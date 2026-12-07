@@ -208,22 +208,22 @@
         (lint-policy-test-decision-is?
           (& resolution)
           "noncanonical-boolean-expression"
-          (Allow)
+          (Warn)
           (Builtin)
           "registry")
         (lint-policy-test-decision-is?
           (& resolution)
           "identical-if-branches"
-          (Allow)
+          (Warn)
           (Builtin)
           "registry")
         (lint-policy-test-decision-is?
           (& resolution)
           "covered-match-arm"
-          (Allow)
+          (Warn)
           (Builtin)
           "registry"))
-      "lint policy: staged boolean/if and covered-match-arm rules are last and default to allow")
+      "lint policy: staged boolean/if and covered-match-arm rules are last and default to warn")
     (lint-policy-test-expect
       (and
         (lint_core.lint-rule-in-built-in-group?
@@ -612,38 +612,9 @@
               true
               (lint-policy-test-origin "legacy-floor")))))]
     [legacy : policy.LintPolicyResolution
-      (policy.lint-policy-legacy-resolution
-        true
-        true
-        true
-        false
-        false
-        false
-        true
-        false
-        false)]
+      (policy.lint-policy-legacy-resolution true true true false false true)]
     [dotted-only : policy.LintPolicyResolution
-      (policy.lint-policy-legacy-resolution
-        false
-        false
-        false
-        false
-        false
-        true
-        false
-        false
-        false)]
-    [boolean-if : policy.LintPolicyResolution
-      (policy.lint-policy-legacy-resolution
-        false
-        false
-        false
-        false
-        false
-        false
-        false
-        true
-        true)]
+      (policy.lint-policy-legacy-resolution false false false false true false)]
     (lint-policy-test-expect
       (lint-policy-test-decision-is?
         floor-resolution
@@ -691,26 +662,12 @@
       "lint policy: removed dotted-field flag must remain a compatibility no-op")
     (lint-policy-test-expect
       (and
-        (= boolean-if.stats.assignments 2)
-        (lint-policy-test-decision-is?
-          boolean-if
-          "noncanonical-boolean-expression"
-          (Warn)
-          (Cli)
-          "legacy-cli")
-        (lint-policy-test-decision-is?
-          boolean-if
-          "identical-if-branches"
-          (Warn)
-          (Cli)
-          "legacy-cli")
-        (not
-          (policy.lint-policy-rule-enabled? (& legacy) "identical-if-branches"))
-        (not
-          (policy.lint-policy-rule-enabled?
-            (& legacy)
-            "noncanonical-boolean-expression")))
-      "lint policy: staged boolean/if flags must enable only their own rules")))
+        (policy.lint-policy-rule-enabled? (& legacy) "identical-if-branches")
+        (policy.lint-policy-rule-enabled?
+          (& legacy)
+          "noncanonical-boolean-expression")
+        (policy.lint-policy-rule-enabled? (& legacy) "covered-match-arm"))
+      "lint policy: boolean/if and covered-match-arm rules are on by default")))
 
 (define (lint-policy-test-resolved-finding) : unit
   (let

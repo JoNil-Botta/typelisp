@@ -1,0 +1,3 @@
+group	linux-family-net.http-2	14977e71e76a7ca919a72f1386a56f786f1b33e8cafff2b425bb0a475129524d	cb0c168385aeb133aef7111fc8bd94c18cb36364ba8d7ff00be1f9c3f89e7f08
+group	windows-family-net.http-2	14977e71e76a7ca919a72f1386a56f786f1b33e8cafff2b425bb0a475129524d	cb0c168385aeb133aef7111fc8bd94c18cb36364ba8d7ff00be1f9c3f89e7f08
+module	stdlib/net/http_redirect_chain.tl	0	0	44	44

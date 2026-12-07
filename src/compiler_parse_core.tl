@@ -3030,12 +3030,14 @@
             (set!
               bindings
               `(begin
-                (set! out (compiler-parse-dispatch-bind out ,spelling (,tag)))
+                (set!
+                  out
+                  (compiler-parse-dispatch-bind out control ,spelling (,tag)))
                 ,bindings)))]
         [_ (comptime-error "expected (tag spelling [value])")]))
     `(begin
       ,decls
-      (define (,function [out : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+      (define (,function [out : sym_i64_env.SymI64Env] [control : i64]) : sym_i64_env.SymI64Env
         ,bindings))))
 
 (define-parse-dispatch
@@ -3443,13 +3445,14 @@
             unit])))
     (compiler-parse-tag-unknown)))
 
+;; `control` is the state the seed marker of `env` names. The caller passes it
+;; so each keyword does not walk the growing env down to that seed.
 (define (compiler-parse-dispatch-bind
   [env : sym_i64_env.SymI64Env]
+  [control : i64]
   [name : (& str)]
   [tag : i64]) : sym_i64_env.SymI64Env
   (let
-    [control : i64
-      (compiler-parse-env-marker-value env compiler-parse-state-marker-id)]
     [owner-address : i64
       (if (= control 0)
         0
@@ -3560,7 +3563,12 @@
                 (compiler-parse-dispatch-exprs
                   (compiler-parse-dispatch-types
                     (compiler-parse-dispatch-unops
-                      (compiler-parse-dispatch-binops seed))))))]
+                      (compiler-parse-dispatch-binops seed control)
+                      control)
+                    control)
+                  control)
+                control)
+              control)]
           (compiler-parse-dispatch-index-populate! control dispatch)
           (compiler-parse-dispatch-cache-set! control dispatch)
           (when

@@ -4245,7 +4245,7 @@
 
 (define (compiler-typecheck-try-query-context-ok? [ctx : tc_core.TcContext]) : bool
   (let
-    [program : ast.AstProgram (tc_api.compiler-typecheck-context-program ctx)]
+    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
     [input-result-id : i64
       (compiler-typecheck-fixture-nominal-id program "InputResult")]
     [outer-result-id : i64

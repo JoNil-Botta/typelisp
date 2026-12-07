@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4710.273	str-cat dispatches on each operand type ((& str)/arena operands select concat3/4/5-borrowed, #9161), so every str-cat call is one more native expr-type macro level whose operands are typechecked at capture; local own cost +584,408,154 Ir (M(T) 124,655,392,833 vs M(B) 124,070,984,679, opt1, same host); no work skipped

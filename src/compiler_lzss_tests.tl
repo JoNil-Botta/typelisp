@@ -354,7 +354,14 @@
       (and
         (> (array-length tokens) 0)
         (compiler-lzss-test-resumable? (& packed) (& text) (& stored))
-        (match (lzss.compiler-lzss-decode-prefix (& packed) 0 half (& stored))
+        (match (lzss.compiler-lzss-decode-range
+          (& packed)
+          0
+          (& (__tl_make-array u8 0))
+          half
+          0
+          false
+          (& stored))
           [(Ok bytes)
             (and
               (= (array-length bytes) half)
@@ -486,7 +493,14 @@
   (let
     [packed : (__tl_dyn-array u8) (__tl_make-array u8 1)]
     (set! (array-ref packed 0) octet)
-    (match (lzss.compiler-lzss-decode-stream (& packed) 0 raw-len model)
+    (match (lzss.compiler-lzss-decode-range
+      (& packed)
+      0
+      (& (__tl_make-array u8 0))
+      raw-len
+      0
+      true
+      model)
       [(Ok _) false]
       [(Err message) (string.eq (& message) expected)])))
 
@@ -527,10 +541,13 @@
         [body : String (lzss.compiler-lzss-finish-writer (&mut writer))]
         [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& body))]
         (and
-          (match (lzss.compiler-lzss-decode-stream
+          (match (lzss.compiler-lzss-decode-range
             (& packed)
             0
+            (& (__tl_make-array u8 0))
             raw-len
+            0
+            true
             (& model))
             [(Ok bytes) (compiler-lzss-test-same? (& bytes) (& text))]
             [(Err _) false])

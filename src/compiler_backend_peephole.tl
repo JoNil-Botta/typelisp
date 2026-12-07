@@ -158,7 +158,7 @@
 ;; edge blocks, so they must reset the carry state before any layout-next block.
 (define (compiler-backend-peephole-prev-splits-edge?
   [function-state : be_state.CompilerBackendFunctionState]
-  [block : compiler_ir_types.CompilerIrBlock]) : bool
+  [block : (& compiler_ir_types.CompilerIrBlock)]) : bool
   (match block
     [(Block _ instrs)
       (let
@@ -220,7 +220,7 @@
               (not
                 (compiler-backend-peephole-prev-splits-edge?
                   function-state
-                  (be_state.compiler-backend-global-shared-view prev)))
+                  prev))
               (=
                 1
                 (backend_label_i64_map.get-value-or (& predcount) cur-label 0))
@@ -12615,24 +12615,37 @@
 ;; must be emitted. Conditional assembly blocks (`.ifdef`/`.ifndef`/`.if`) pass
 ;; `publish? = false` so they still reuse already-emitted unconditional records
 ;; without exposing a conditionally-defined label to later unconditional code.
+;; A record first published by a COMDAT function (`comdat?`) is named by its
+;; bytes and lives in a `discard` COMDAT of its own: the PE linker's section GC
+;; keeps it exactly while a surviving `.pdata` row names it, and equal names
+;; are equal records, so any copy may stand for another object's. Every other
+;; record stays a local label in the plain `.xdata` section.
 (define (compiler-backend-win64-unwind-intern!
   [stream : be_state.CompilerBackendStreamState]
   [info : String]
   [publish? : bool]
-  [home : arena.Arena]) : (Tuple i64 bool)
+  [comdat? : bool]
+  [home : arena.Arena]) : (Tuple String bool)
   (let
     [data : (MutPtr be_state.CompilerBackendStreamStateData)
       (be_state.compiler-backend-stream-state-ptr stream)]
     [ids : backend_string_i64_map.Map
       (unsafe
         (deref data).win64-xdata-ids)]
+    [named? : bool (and publish? comdat?)]
     (match (backend_string_i64_map.get-borrowed (& ids) (& info))
-      [(LookupFound id) (tuple id false)]
+      [(LookupFound id)
+        (tuple (compiler-backend-win64-xdata-label (& info) id) false)]
       [(LookupMissing)
         (let
           [id : i64
             (unsafe
               (deref data).win64-xdata-count)]
+          ;; A negative id marks a record named by its bytes.
+          [key : i64
+            (if named?
+              (- -1 id)
+              id)]
           (unsafe
             (when
               publish?
@@ -12641,17 +12654,51 @@
                 (backend_string_i64_map.insert-ref!
                   (&mut ids)
                   (string.copy (& info))
-                  id))
+                  key))
               (set! (deref data).win64-xdata-ids ids))
             (set! (deref data).win64-xdata-count (+ id 1)))
-          (tuple id true))])))
+          (tuple (compiler-backend-win64-xdata-label (& info) key) true))])))
+
+;; The label of an interned record: `__tl_xdata_` and its bytes as two lowercase
+;; hex digits each for a record named by them (negative KEY), otherwise its
+;; local `.L_tl_xdata_` id. Fixed-width digits keep distinct records apart.
+(define (compiler-backend-win64-xdata-label [info : (& str)] [key : i64]) : String
+  (if (< key 0)
+    (let
+      [digits : String "0123456789abcdef"]
+      [n : i64 (string.string-length info)]
+      [label : String (string.copy "__tl_xdata_")]
+      [value : i64 0]
+      [i : i64 0]
+      ;; INFO spells each byte in decimal, followed by ", " except the last.
+      (while (<= i n)
+        (let
+          [c : char
+            (if (< i n)
+              (string.string-ref info i)
+              ',')]
+          (when
+            (and (>= c '0') (<= c '9'))
+            (set! value (+ (* value 10) (- (cast c : i64) 48))))
+          (when
+            (= c ',')
+            (set!
+              label
+              (str_cat.str-cat
+                label
+                (string.substring (& digits) (/ value 16) 1)
+                (string.substring (& digits) (% value 16) 1)))
+            (set! value 0))
+          (+= i 1)))
+      label)
+    (str_cat.str-cat ".L_tl_xdata_" (string.int->string key))))
 
 ;; The text that replaces a lowered function's `.seh_endproc` line: its end
 ;; label, the record on first use, and its `.pdata` row. A function in a
 ;; `one_only` or `discard` COMDAT (`comdat` non-empty) gets its row in a
 ;; `.pdata` section associative to that COMDAT, so the linker drops or folds
-;; the row with the function; the shared `.xdata` record stays plain for every
-;; survivor.
+;; the row with the function, and the record it publishes first gets a COMDAT
+;; of its own (see compiler-backend-win64-unwind-intern!).
 (define (compiler-backend-win64-unwind-close-text
   [stream : be_state.CompilerBackendStreamState]
   [symbol : String]
@@ -12670,27 +12717,37 @@
         (set! (deref data).win64-unwind-end-count (+ end-id 1)))]
     [end : String
       (str_cat.str-cat ".L_tl_seh_end_" (string.int->string end-id))]
-    [interned : (Tuple i64 bool)
+    [interned : (Tuple String bool)
       (compiler-backend-win64-unwind-intern!
         stream
         (string.copy (& pro.info))
         publish-xdata?
+        (> (string.string-length comdat) 0)
         home)]
-    [xdata : String
-      (str_cat.str-cat
-        ".L_tl_xdata_"
-        (string.int->string (tuple-ref interned 0)))]
+    [xdata : String (tuple-ref interned 0)]
     (str_cat.str-cat
       end
       ":\n"
-      (if (tuple-ref interned 1)
-        (str_cat.str-cat
-          "    .pushsection .xdata,\"dr\"\n    .p2align 2\n"
-          xdata
-          ":\n"
-          (string.copy (& pro.record))
-          "    .popsection\n")
-        "")
+      (cond
+        [(not (tuple-ref interned 1)) ""]
+        [(string.is-string-prefix-at (& xdata) "__tl_xdata_" 0)
+          (str_cat.str-cat
+            "    .pushsection .xdata,\"dr\",discard,"
+            xdata
+            "\n    .globl "
+            xdata
+            "\n    .p2align 2\n"
+            xdata
+            ":\n"
+            (string.copy (& pro.record))
+            "    .popsection\n")]
+        [else
+          (str_cat.str-cat
+            "    .pushsection .xdata,\"dr\"\n    .p2align 2\n"
+            xdata
+            ":\n"
+            (string.copy (& pro.record))
+            "    .popsection\n")])
       "    .pushsection .pdata,\"dr\""
       (if (= (string.string-length comdat) 0)
         ""
@@ -23379,6 +23436,7 @@
         (and
           (= (compiler-backend-tail-symbol-end data n e) (+ n 5))
           (not (compiler-backend-outline-contains? data (+ n 5) e "one_only"))
+          (not (compiler-backend-outline-contains? data (+ n 5) e "discard"))
           (not (compiler-backend-outline-contains? data (+ n 5) e "comdat")))))))
 
 ;; One instruction line of function `f` in block `blk`; returns true when it

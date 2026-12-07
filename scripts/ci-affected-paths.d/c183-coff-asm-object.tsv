@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_coff_asm_object.tl	stage2-coff-relocation-overflow-verifier	@compiler	The TypeLisp assembler writes the extended relocation count in the assembled COFF fixture.

@@ -538,13 +538,18 @@
     [storage : CompilerSemanticFactStorage
       (unsafe
         (compiler-semantic-facts-storage facts))]
+    ;; Every array is allocated at its exact size and filled in place.
     [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
-      (__tl_make-array CompilerSemanticCoverageEnum 0)]
+      (__tl_make-array
+        CompilerSemanticCoverageEnum
+        (array-length storage.coverage-enums))]
     (for [index (iterator.range 0 (array-length storage.coverage-enums))]
       (let
         [source (& (array-ref storage.coverage-enums index))]
         [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
-          (__tl_make-array CompilerSemanticCoverageVariant 0)]
+          (__tl_make-array
+            CompilerSemanticCoverageVariant
+            (array-length source.variants))]
         (for [variant (iterator.range 0 (array-length source.variants))]
           (let
             [from (& (array-ref source.variants variant))]
@@ -552,13 +557,13 @@
               (__tl_make-array i64 (array-length from.payload))]
             (for [slot (iterator.range 0 (array-length from.payload))]
               (set! (array-ref payload slot) (array-ref from.payload slot)))
-            (__tl_array-push!
-              variants
+            (set!
+              (array-ref variants variant)
               (CompilerSemanticCoverageVariant
                 (string.copy (& from.name))
                 payload))))
-        (__tl_array-push!
-          enums
+        (set!
+          (array-ref enums index)
           (CompilerSemanticCoverageEnum (string.copy (& source.name)) variants))))
     (CompilerSemanticCoverageTable enums)))
 
@@ -2174,41 +2179,44 @@
       (string.copy
         (ci.intern-str
           (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
-    [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
-      (__tl_make-array CompilerSemanticCoverageVariant 0)]
     (match (tc.tc-context-enum-variants-at-handle
       ctx
       handle
       -1
       (string.copy (& name)))
       [(Ok defs)
-        (for [index (iterator.range 0 defs.len)]
-          (match (& (array-ref defs.slots index))
-            [(ast.AstVariantDef.Def variant types _)
-              (let
-                [payload : (__tl_dyn-array i64) (__tl_make-array i64 types.len)]
-                (for [slot (iterator.range 0 types.len)]
+        ;; Each declared variant fills its own slot of an exact-size array.
+        (let
+          [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
+            (__tl_make-array CompilerSemanticCoverageVariant defs.len)]
+          (for [index (iterator.range 0 defs.len)]
+            (match (& (array-ref defs.slots index))
+              [(ast.AstVariantDef.Def variant types _)
+                (let
+                  [payload : (__tl_dyn-array i64)
+                    (__tl_make-array i64 types.len)]
+                  (for [slot (iterator.range 0 types.len)]
+                    (set!
+                      (array-ref payload slot)
+                      (if local?
+                        (let
+                          [inner : i64
+                            (compiler-semantic-fact-enum-handle
+                              ctx
+                              (&
+                                (tc.tc-context-type-get
+                                  ctx
+                                  (array-ref types.slots slot))))]
+                          (if (< inner 0)
+                            -1
+                            (compiler-semantic-fact-coverage-slot storage inner)))
+                        -1)))
                   (set!
-                    (array-ref payload slot)
-                    (if local?
-                      (let
-                        [inner : i64
-                          (compiler-semantic-fact-enum-handle
-                            ctx
-                            (&
-                              (tc.tc-context-type-get
-                                ctx
-                                (array-ref types.slots slot))))]
-                        (if (< inner 0)
-                          -1
-                          (compiler-semantic-fact-coverage-slot storage inner)))
-                      -1)))
-                (__tl_array-push!
-                  variants
-                  (CompilerSemanticCoverageVariant
-                    (string.copy (ci.intern-str variant))
-                    payload)))]))
-        (CompilerSemanticCoverageEnum name variants)]
+                    (array-ref variants index)
+                    (CompilerSemanticCoverageVariant
+                      (string.copy (ci.intern-str variant))
+                      payload)))]))
+          (CompilerSemanticCoverageEnum name variants))]
       [(Err _)
         (CompilerSemanticCoverageEnum
           name
@@ -2676,6 +2684,57 @@
         (compiler-semantic-fact-recorder-finish! handoff.recorder))]
     (handoff.consumer handoff.context (& facts))))
 
+;: Observe one check with a fact recorder for `entry-path`; once the check
+;: ends, `consumer` receives the finished facts in `facts-arena`.
+(define (compiler-semantic-check-observation
+  [entry-path : (& str)]
+  [facts-arena : arena.Arena]
+  [checked-generated-source : bool]
+  [must-use-only : bool]
+  [propagation-ranges : (& (__tl_dyn-array i64))]
+  [coverage-positions : (& (__tl_dyn-array i64))]
+  [consumer-context : i64]
+  [consumer : (-> i64 (& facts CompilerSemanticFacts) unit)]) : check.CompilerCheckObservation
+  (let
+    [owner : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.raw-handle facts-arena)))]
+    [recorder : CompilerSemanticFactRecorder
+      (in-arena
+        owner
+        (compiler-semantic-fact-recorder-new
+          (string.copy entry-path)
+          checked-generated-source
+          must-use-only
+          propagation-ranges))]
+    [_coverage : unit
+      (when
+        (> (array-length coverage-positions) 0)
+        (in-arena
+          owner
+          (compiler-semantic-fact-recorder-coverage-positions!
+            recorder
+            coverage-positions)))]
+    [observer : tc.TcSemanticObserver
+      (in-arena owner (compiler-semantic-fact-recorder-observer recorder))]
+    [handoff : (__tl_dyn-array CompilerSemanticConsumerHandoff)
+      (in-arena
+        owner
+        (__tl_make-array
+          (CompilerSemanticConsumerHandoff
+            recorder
+            owner
+            consumer-context
+            consumer)))]
+    ;; The observer and handoff live in `facts-arena`; only their addresses
+    ;; leave this function.
+    (check.CompilerCheckObservation
+      (tc.TcSemanticObserver observer.address)
+      (not must-use-only)
+      (unsafe
+        (cast (ptr->int (__tl_array-data handoff)) : i64))
+      compiler-semantic-consumer-handoff)))
+
 (define (compiler-check-semantic-request
   [request : CompilerSemanticCheckRequest]) : check.ResultCompilerCheck
   (let
@@ -2692,41 +2751,18 @@
                _) (check.CompilerSemanticCheckInput.File path)
              (check.CompilerSemanticCheckInput.PackageEntry path _ _ _))
           path])]
-    [recorder : CompilerSemanticFactRecorder
-      (in-arena
-        request.facts-arena
-        (compiler-semantic-fact-recorder-new
-          (string.copy (& entry-path))
-          request.checked-generated-source
-          request.must-use-only
-          (& request.propagation-ranges)))]
-    [_coverage : unit
-      (when
-        (> (array-length request.coverage-positions) 0)
-        (compiler-semantic-fact-recorder-coverage-positions!
-          recorder
-          (& request.coverage-positions)))]
-    [observer : tc.TcSemanticObserver
-      (in-arena
-        request.facts-arena
-        (compiler-semantic-fact-recorder-observer recorder))]
-    [handoff : (__tl_dyn-array CompilerSemanticConsumerHandoff)
-      (in-arena
-        request.facts-arena
-        (__tl_make-array
-          (CompilerSemanticConsumerHandoff
-            recorder
-            request.facts-arena
-            request.consumer-context
-            request.consumer)))]
     (check.compiler-check-observed-request
       (check.CompilerObservedCheckRequest
         request.input
         request.stdlib-roots
         request.cfgs
         request.job-state
-        observer
-        (not request.must-use-only)
-        (unsafe
-          (cast (ptr->int (__tl_array-data handoff)) : i64))
-        compiler-semantic-consumer-handoff))))
+        (compiler-semantic-check-observation
+          (& entry-path)
+          request.facts-arena
+          request.checked-generated-source
+          request.must-use-only
+          (& request.propagation-ranges)
+          (& request.coverage-positions)
+          request.consumer-context
+          request.consumer)))))

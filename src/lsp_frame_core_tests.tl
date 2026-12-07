@@ -20,6 +20,7 @@
 (import source_text_core as source_text)
 (cfg test (import token))
 (import lsp_frame_core as lsp)
+(cfg test (import lint_driver_core))
 (cfg test (import sym_i64_env))
 (cfg test (import compiler_ast_types as ast))
 (cfg test (import lint_core as lint))
@@ -3362,13 +3363,16 @@
     (let
       [policy : lint_policy.LintPolicyResolution (lsp-lint-test-policy level)]
       [result : lint_result.LintResult
-        (lsp.lsp-lint-result
-          "lsp-lint-policy.tl"
+        (lint_driver_core.selfhost-lint-compose-source
           source
-          (& (lsp_svec.new))
-          (lsp-test-default-cfgs)
-          (& policy)
-          (arena.tl_arena_current))]
+          (lsp.lsp-lint-findings
+            "lsp-lint-policy.tl"
+            source
+            (& (lsp_svec.new))
+            (lsp-test-default-cfgs)
+            (& policy)
+            (arena.tl_arena_current))
+          (& policy))]
       (json.stringify-list (lsp.lsp-lint-result-to-json source 1 (& result))))))
 
 (test

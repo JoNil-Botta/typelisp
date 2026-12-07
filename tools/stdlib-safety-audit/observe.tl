@@ -381,13 +381,14 @@
         roots
         cfgs
         (tc.tc-serial-job-state)
-        (cond
-          [trace? (tc.tc-semantic-observer-new 0 expansion-trace!)]
-          [eager? (tc.tc-semantic-observer-new 1 observe!)]
-          [else (tc.tc-semantic-observer-new 0 observe!)])
-        false
-        0
-        finished))
+        (check.CompilerCheckObservation
+          (cond
+            [trace? (tc.tc-semantic-observer-new 0 expansion-trace!)]
+            [eager? (tc.tc-semantic-observer-new 1 observe!)]
+            [else (tc.tc-semantic-observer-new 0 observe!)])
+          false
+          0
+          finished)))
       [(Ok _ _)
         (unless
           (= trace-depth 0)

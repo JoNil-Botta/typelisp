@@ -513,12 +513,18 @@ sh set +f && mkdir "{{dir}}/source-stdlib" && for source in "{{root}}"/stdlib/*.
 step embedded-check
 exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" check observational_enum_discards.tl
 exit 0
-stderr empty
+# check publishes the same must-use warning as lint from its own check (#7351).
+stderr contains warning[unused-must-use-value]:
+stderr contains observational_enum_discards.tl:85:3
+stderr contains unused must-use value of type RecoverableResult
 stdout contains Type checking passed!
 step source-check
 exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" check observational_enum_discards.tl --stdlib-root source-stdlib
 exit 0
-stderr empty
+# check publishes the same must-use warning as lint from its own check (#7351).
+stderr contains warning[unused-must-use-value]:
+stderr contains observational_enum_discards.tl:85:3
+stderr contains unused must-use value of type RecoverableResult
 stdout contains Type checking passed!
 step embedded-lint
 exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" lint observational_enum_discards.tl --format rich --check

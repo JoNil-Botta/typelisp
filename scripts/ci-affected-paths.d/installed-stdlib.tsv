@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/installed_stdlib_*	stage2-native-integration-corpus,stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	Net, DNS, HTTP and crypto fixtures built from the embedded stdlib by a copied compiler and by the integration corpus.

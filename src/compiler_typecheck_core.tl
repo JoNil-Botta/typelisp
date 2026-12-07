@@ -123883,6 +123883,8 @@
 ;; Whether code of provider USE may reach the (:opaque) representations of
 ;; provider DEF. An unknown provider matches none, not even itself (#8733);
 ;; code typecheck already admitted, which lowering re-reads, matches any.
+;; `tc-opaque-foreign-index?` passes `tc-opaque-provider-key`, which keys a
+;; source without a provider by its own source (#9293).
 (define (tc-provider-same? [use : i64] [def : i64]) : bool
   (or
     (= use (ctfe_support.ctfe-provider-admitted))

@@ -20369,6 +20369,7 @@
                     env
                     (tc-global-shared-view got)))
                 (not (tc-type-regions-all-scratch? (tc-global-shared-view got)))
+                (not (tc-active-region-by-value-arg? ctx env spawn? (& got)))
                 (not (tc-type-contains-reference? (& got)))
                 (not
                   (tc-tagged-arena-handle-borrow?
@@ -20692,6 +20693,153 @@
               (ast.clone-ast-type want))
             (ResultTcNameId.Ok name))])]))
 
+(define (tc-select-temporary-call!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [args : (& args ast.AstExprList)]
+  [info : (&mut info TcCallBuiltinName)]) : ResultTcUnit
+  ;; Only a callable supplies the contract for a borrowed temporary. Leave
+  ;; intrinsic-only calls on their usual operand and diagnostic path.
+  (unless
+    (and
+      (or
+        (= info.arm 2)
+        (= info.arm 7)
+        (= info.arm 15)
+        (= info.arm 16)
+        (and
+          (= info.arm 5)
+          (not (cbi.compiler-builtin-typecheck-array-length-id? info.name-id))))
+      (tc-call-args-borrow-temporary? ctx env args))
+    (return ResultTcUnit.Ok))
+  (let
+    [declared : i64
+      (tc-temporary-stdlib-string-declared
+        ctx
+        env
+        raw-name
+        (tc-selected-call-declared-function ctx env raw-name)
+        info.name-id)]
+    (when
+      (and (< declared 0) (not (tc-name-lexically-bound-id? env raw-name)))
+      (return ResultTcUnit.Ok))
+    ;; Bare length still claims an array receiver before any visible callable.
+    (when
+      (= info.name-id cbi.compiler-builtin-id-length)
+      (let
+        [operand : i64
+          (tc-call-temporary-borrow-operand-id-at
+            ctx
+            env
+            (ast.ast-expr-list-get args 0 0))]
+        ;; A context-dependent receiver (for example an empty array literal)
+        ;; could match the ordinary call only at the type of its parameter.
+        [receiver : ast.AstType
+          (match (tc-expr-id ctx env operand)
+            [(Ok ty) ty]
+            [(Err _)
+              (match (tc-type-strip-region
+                (try (tc-call-target-expr-id ctx env func-id)))
+                [(Func params _)
+                  (tc-type-strip-invalidate
+                    (tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& (deref params))
+                        0
+                        (ast.ast-type-id-fallback))))]
+                [_ (Unit)])])]
+        (match (tc-array-length-receiver ctx receiver)
+          [(Ok _) (return ResultTcUnit.Ok)]
+          [_ unit])))
+    (set! info.arm 0)
+    (set! info.declared declared)
+    (when
+      (and
+        (>= declared 0)
+        (tc-stdlib-string-exported-helper-base-id? info.name-id))
+      (tc-bind-temporary-string-callee! ctx func-id declared info.name-id))
+    ResultTcUnit.Ok))
+
+;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
+;; which `stdlib.runtime` also defines under the same bare alias key when the
+;; runtime prelude is loaded) must resolve to `stdlib.string`'s declaration.
+(define (tc-temporary-stdlib-string-declared
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [raw-name : i64]
+  [declared : i64]
+  [base : i64]) : i64
+  (if (and
+    (tc-stdlib-string-exported-helper-base-id? base)
+    (not (tc-name-lexically-bound-id? env raw-name))
+    (or
+      (tc-context-is-stdlib-string? ctx)
+      (tc-context-imports-stdlib-string? ctx))
+    (or
+      (< declared 0)
+      (and
+        (not (tc-source-value-bound-id? ctx env raw-name))
+        (=
+          (tc-qualified-name-module-id
+            (tc-tli-hydrated-decl-canonical-id ctx declared))
+          cbi.compiler-builtin-id-runtime-module))))
+    (let
+      [stdlib-key : i64
+        (csym.compiler-symbol-module-key-id-by-id
+          cbi.compiler-builtin-id-fix-stdlib_dot_string
+          base)]
+      [stdlib-declared : i64
+        (tc-declared-symbol-index ctx stdlib-key stdlib-key)]
+      (if (>= stdlib-declared 0)
+        stdlib-declared
+        declared))
+    declared))
+
+;; Importing the module permits a bare helper call, but the function value
+;; lives under its module key. Rewriting the head to that plain Var hygiene
+;; global keeps direct-call resolution, global-effect tracking, and repeat
+;; typechecks intact, even when a local shadows the module name.
+(define (tc-bind-temporary-string-callee!
+  [ctx : TcContext]
+  [func-id : i64]
+  [declared : i64]
+  [base : i64]) : unit
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
+    (when
+      (tc-stdlib-string-qualified-helper-id?
+        session
+        key
+        base
+        (ci.intern-str base))
+      (let
+        [head : i64 (tc-call-head-var-id ctx func-id)]
+        [identity : i64
+          (macro-hygiene-global-id
+            session
+            (tc-qualified-name-module-id key)
+            base
+            false)]
+        (when
+          (and
+            (>= head 0)
+            (not
+              (=
+                (tc-expr-var-name-id
+                  (tc-context-expr-segment-bases ctx)
+                  (tc-context-expr-get ctx head))
+                identity)))
+          (tc-dotted-macro-journal-record!
+            (tc-context-macro-state ctx)
+            head
+            (tc-context-expr-get ctx head))
+          (ast.ast-node-set! head (Var identity)))))))
+
 (define (tc-infer-selected-call-resolved
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -20706,7 +20854,6 @@
     intern
     bind)
   (let
-    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     [raw-name : i64
       (macro-expression-probe-name-id
         ctx
@@ -20725,6 +20872,17 @@
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
+    [_ : unit
+      (match (tc-select-temporary-call!
+        ctx
+        env
+        func-id
+        raw-name
+        (& args)
+        (&mut info))
+        [(Err message) (return (TcSelectedResult.Err message sink))]
+        [(Ok) unit])]
+    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     (match (tc-selected-call-target
       ctx
       env
@@ -87509,6 +87667,19 @@
   [id : i64]) : bool
   (>= (tc-call-temporary-borrow-operand-id-at ctx env id) 0))
 
+(define (tc-call-args-borrow-temporary?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [args : (& args ast.AstExprList)]) : bool
+  (for [index (iterator.range 0 args.len)]
+    (when
+      (tc-call-temporary-borrow-arg-id?
+        ctx
+        env
+        (ast.ast-expr-list-get args index 0))
+      (return true)))
+  false)
+
 ;; A call argument that failed to type as an ordinary expression: a borrowed
 ;; temporary types here instead (section 3.10). Ordinary typing rejects every
 ;; borrow of a non-place, so no argument pays for this test unless it failed.
@@ -95046,6 +95217,44 @@
         (set! all-scratch false))
       (set! cursor (tc-name-id-list-rest cursor)))
     all-scratch))
+
+;; A by-value argument whose every region is the active scoped region (a
+;; `with-arena` region or an `in-arena` brand) may reach a plain parameter, as
+;; a scratch body allocation may (SPEC 3.9, 5.16): the callee-store summary
+;; (`tc-call-arena-store-note!`) rejects a callee that stores it outside the
+;; arena, and a call result that can hold it already carries the active region
+;; (`tc-tag-result-region`) or joins its operands' (#10803). Not admitted: a
+;; spawn argument, whose task may outlive the arena, a Copy value, whose
+;; stores that summary does not track, and a value holding a function value
+;; or pointer, which it takes as Copy data although a closure environment may
+;; be an allocation.
+(define (tc-active-region-by-value-arg?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [spawn? : bool]
+  [got : (& got ast.AstType)]) : bool
+  (if (or
+    spawn?
+    (tc-type-copyable? ctx (ast.clone-ast-type got))
+    (tc-type-reaches-writable-storage?
+      ctx
+      (ast.clone-ast-type got)
+      -1
+      false
+      Nil))
+    false
+    (match (tc-active-region env)
+      [(No) false]
+      [(Some active)
+        (let
+          [cursor : TcNameIdList (tc-type-collect-regions got)]
+          [all-active : bool true]
+          (while (and all-active (not (tc-name-id-list-empty? cursor)))
+            (when
+              (!= (tc-name-id-list-head cursor) active)
+              (set! all-active false))
+            (set! cursor (tc-name-id-list-rest cursor)))
+          all-active)])))
 
 (define (tc-clone-out-copy-value-type-list?
   [ctx : TcContext]
@@ -102600,10 +102809,10 @@
   (- -2 head))
 
 ;; The source node of a call head, through span and expansion wrappers, or -1.
-(define (tc-arena-store-head-node [ctx : TcContext] [id : i64]) : i64
+(define (tc-call-head-var-id [ctx : TcContext] [id : i64]) : i64
   (match (tc-context-expr-get ctx id)
     [(or (Spanned inner _) (MacroExpansion inner _ _))
-      (tc-arena-store-head-node ctx inner)]
+      (tc-call-head-var-id ctx inner)]
     [(Var _) id]
     [_ -1]))
 
@@ -102614,7 +102823,7 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [func : i64]) : unit
   (let
-    [head : i64 (tc-arena-store-head-node ctx func)]
+    [head : i64 (tc-call-head-var-id ctx func)]
     [name : i64
       (if (>= head 0)
         (tc-expr-var-name-id

@@ -2021,7 +2021,9 @@ outer `let` or global, captured by an escaping closure, or returned from an
 enclosing function.
 
 An expression whose static type is `(in r T)` escapes at a return of plain type,
-a by-value parameter of plain type (by default; section 5.16), a store into a
+a by-value parameter of plain type (by default: section 5.16 admits a non-Copy
+value of only the active region that holds no function value or pointer), a
+store into a
 plain place, a constructor field, a tuple or array element (other than one of an
 aggregate built inside the active region, whose own escape is then checked), and
 a closure capture, whether or not `T` is Copy. Copying a value whose type holds
@@ -7400,7 +7402,14 @@ whether or not it is used afterwards:
 - Returned from an enclosing function.
 - Passed by value to a parameter of plain type, by default. A borrow parameter
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
-  confinement rule; any other exemption in the checker is not a guarantee.
+  confinement rule. A value whose every region is the active one (this
+  `with-arena`'s region, or the brand of an enclosing `in-arena`) is admitted
+  as a scratch body's allocation is, under the callee-store rule below: the
+  call's result carries that region (#10616). Still rejected: a value of an
+  enclosing arena, a Copy value (whose stores that rule does not track), a
+  value holding a function value or pointer (a closure's environment may be
+  an allocation), and a `spawn` argument. Any other
+  exemption in the checker is not a guarantee.
 
 **Ends and types, the division of the checks:** Every arena end except a phase
 rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
@@ -7421,8 +7430,9 @@ name rule below. Each is kept because the identity rule does not decide it:
   function's own atomic owner returned is caught only here;
 - stores into an outer place, and constructor fields: an escape that is never
   read, a bare arena parameter (#8173), a scratch body's store into a global;
-- lambda captures and lambda results, and by-value plain parameters: the type
-  of the closure or argument outlives the region whatever is later called;
+- lambda captures and lambda results, and by-value plain parameters other than
+  the active-region values admitted above: the type of the closure or argument
+  outlives the region whatever is later called;
 - the clone-out result of a scratch form: a type-level rule on the result;
 - the declared-result flow at every exit (#9442): an arena brand activated or
   left untied in the body cannot reach the declared result type;
@@ -7531,9 +7541,10 @@ returned with `return`, or carried by a `try` error exit whose error payload is
 heap data. A `try` Ok value keeps its operand's region, as a `match` binding
 does. `in-arena` inside the body keeps the body region unless its arena names
 an owner region, as inside `with-arena`. The region is never a branded or
-owned scratch arena's own region, which outlives the rewind. Unlike a
-`with-arena` body, a body allocation may be passed by value to an ordinary
-function; the callee-store rule below covers what that callee does with it.
+owned scratch arena's own region, which outlives the rewind. A body allocation
+may be passed by value to an ordinary function, as an allocation of the active
+`with-arena` region may; the callee-store rule below covers what that callee
+does with it.
 The form's result is its clone-out, which allocates in the arena active around
 the form, so it names that region, and no region when no scoped arena is
 active.
@@ -9915,7 +9926,10 @@ errors. Invalid receive metadata can leave a committed payload prefix, reported
 with its count/truncation and no partially decoded peer. Construction and accept
 publish complete ownership/metadata together or clean up the unpublished owner.
 
-DNS, TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
+Native DNS resolution lives in separate modules. See
+[resolving and connecting to a host](docs/net.md#resolving-and-connecting-to-a-host)
+for address ordering, port application and sequential TCP connection attempts.
+TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
 named pipes and platform host-call implementations are separate modules.
 
 ## 7. Memory model

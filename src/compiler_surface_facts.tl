@@ -753,16 +753,18 @@
 (define (surface-typecheck-fact-reader-u64!
   [reader : (&mut reader byte_reader.ByteReader)])
   (:cold) : i64
-  (if (byte_reader.available? reader 8)
-    (byte_reader.read-u64! reader)
+  (if reader.ok?
     (let
-      [offset : i64 reader.offset]
-      (byte_reader.fail!
-        reader
-        byte_reader.error-truncated
-        offset
-        "surface facts: truncated u64")
-      -1)))
+      [value : i64 (byte_reader.read-u64! reader)]
+      (if reader.ok?
+        value
+        (surface_identity.surface-identity-read-u64-failed!
+          reader
+          byte_reader.error-truncated
+          "surface facts: truncated u64"
+          -1
+          value)))
+    -1))
 
 (define (surface-typecheck-facts-portable-id-valid?
   [id : i64]

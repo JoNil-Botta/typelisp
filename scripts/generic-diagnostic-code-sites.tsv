@@ -1,0 +1,16 @@
+path	definition	code	reason
+src/compiler_diagnostic.tl	CompilerParseKind	E0100	Registry: the append-only parse kind enum keeps its unclassified member (#6953).
+src/compiler_diagnostic.tl	CompilerTypecheckKind	E0200	Registry: the append-only typecheck kind enum keeps its unclassified member (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-for-parse-kind	E0100	Registry: maps the unclassified parse kind to its published code (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-for-typecheck-kind	E0200	Registry: maps the unclassified typecheck kind to its published code (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-parse	E0100	Registry: the published E0100 code itself (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-typecheck	E0200	Registry: the published E0200 code itself (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-registry-code	E0100	Registry: row 0 of the checked code registry (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-code-registry-code	E0200	Registry: row 1 of the checked code registry (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-parse-tag	E0100	Registry: the kind tag table covers every parse kind (#6953).
+src/compiler_diagnostic.tl	compiler-diagnostic-typecheck-tag	E0200	Registry: the kind tag table covers every typecheck kind (#6953).
+src/explain_cli_core.tl	diagnostic-explain-lookup	E0100	Explain lookup of the published code; constructs no diagnostic (#6953).
+src/explain_cli_core.tl	diagnostic-explain-lookup	E0200	Explain lookup of the published code; constructs no diagnostic (#6953).
+src/compiler_parse_core.tl	parse-ast-canonical-diagnostic	E0100	Parser owner: fallback for a parse message without a kind tag; 20 safety fixtures still reach it (#6953).
+src/compiler_typecheck_core.tl	tc-canonical-diagnostic	E0200	Typecheck owner: fallback for an untagged typecheck message, e.g. tc-unresolved-dotted-name-message (#6953).
+src/lsp_frame_core.tl	lsp-analyze-validation-error	E0100	LSP owner: validation errors are published with the parse fallback code (#6953).

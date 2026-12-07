@@ -74946,7 +74946,33 @@
   [target : i64]
   [count : i64])
   (:cold) : ir.CompilerDebugTypeNode
-  (ir.CompilerDebugTypeNode kind name size align target count 0 0 0))
+  (lower-debug-node-with-members kind name size align target count 0 0 0))
+
+;; Type and field names often arrive as views into intern-owned storage. The
+;; debug graph outlives lowering, and a reused driver state can release that
+;; storage before the backend renders DWARF, so every node and member owns a
+;; copy of its name.
+(define (lower-debug-node-with-members
+  [kind : i64]
+  [name : String]
+  [size : i64]
+  [align : i64]
+  [target : i64]
+  [count : i64]
+  [register-words : i64]
+  [first-member : i64]
+  [member-count : i64])
+  (:cold) : ir.CompilerDebugTypeNode
+  (ir.CompilerDebugTypeNode
+    kind
+    (string.copy (& name))
+    size
+    align
+    target
+    count
+    register-words
+    first-member
+    member-count))
 
 ;; The node for KEY, or -1. On a miss, the hash slot where KEY would go is the
 ;; first empty one probed.
@@ -75130,7 +75156,7 @@
     [first : i64 types.graph.member-count]
     (lower-debug-member! types -1 "data" -1 data 0)
     (lower-debug-member! types -1 "len" -1 len 8)
-    (ir.CompilerDebugTypeNode
+    (lower-debug-node-with-members
       ir.compiler-debug-type-view
       name
       size
@@ -75249,7 +75275,7 @@
           index
           (array-ref ids index)
           (array-ref offsets index)))
-      (ir.CompilerDebugTypeNode
+      (lower-debug-node-with-members
         ir.compiler-debug-type-tuple
         name
         size
@@ -75300,13 +75326,8 @@
   [ty : ast.AstType]
   [key : String])
   (:cold) : i64
-  ;; Nominal display names and field names are views into intern-owned
-  ;; storage. The debug graph outlives lowering and a reused driver state can
-  ;; release that storage before the backend renders DWARF, so the graph owns
-  ;; copies (members copy theirs in `lower-debug-member!`).
   (let
-    [name : String
-      (string.copy (& (tc_core.tc-nominal-name-id-display name-id)))]
+    [name : String (tc_core.tc-nominal-name-id-display name-id)]
     [id : i64
       (lower-debug-type-push!
         types
@@ -75362,7 +75383,7 @@
                     field-id
                     (array-ref ids index)
                     offset)]))
-            (ir.CompilerDebugTypeNode
+            (lower-debug-node-with-members
               ir.compiler-debug-type-struct
               name
               size
@@ -75452,7 +75473,7 @@
                       offset)])
                 (+= slot 1))])
           (+= variant 1))
-        (ir.CompilerDebugTypeNode
+        (lower-debug-node-with-members
           ir.compiler-debug-type-enum
           name
           size

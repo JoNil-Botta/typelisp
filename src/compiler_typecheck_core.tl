@@ -40404,6 +40404,26 @@
             token-id
             region-marker-id)]))))
 
+;; `rewind-safe!` trusts the generation recorded for a phase token's variable,
+;; so storing another phase into it in place would rewind past values the
+;; checker still treats as live (#10947). USE names the store.
+(define (tc-arena-phase-token-store-ok
+  [env : TcTypeEnv]
+  [name : i64]
+  [use : String]) : ResultTcUnit
+  (if (< name 0)
+    Ok
+    (match (tc-arena-phase-token-region-active env name)
+      [(Some _)
+        (Err
+          (tc-kind-message
+            (ArenaOwnership)
+            (str_cat.str-cat
+              "typecheck: cannot "
+              use
+              " an active arena phase token; bind a new `arena.phase` instead")))]
+      [(No) Ok])))
+
 (define (tc-arena-phase-token-owner-active-scan
   [env : TcTypeEnv]
   [token-id : i64]
@@ -81803,6 +81823,17 @@
     mutable
     (tc-global-shared-view place-expr))
     [(Ok place)
+      (when
+        mutable
+        (try
+          (tc-arena-phase-token-store-ok
+            env
+            (match (ast.ast-expr-unspan-with-segment-bases
+              expr-bases
+              (& place-expr))
+              [(Var name) name]
+              [_ -1])
+            "mutably borrow")))
       (if (and mutable (not allow-mut-by-value-borrow))
         (let
           [_ (try (tc-mut-borrow-non-call-place-ok ctx env place-expr source))]
@@ -91024,6 +91055,7 @@
     "typecheck: assignment type mismatch")
     [(ResultTcUnit.Err message) (return (ResultTcUnit.Err message))]
     [(ResultTcUnit.Ok) unit])
+  (try (tc-arena-phase-token-store-ok env name "assign to"))
   (tc-arena-store-note-tagged!
     ctx
     (tc-arena-store-expr-node ctx (& value))

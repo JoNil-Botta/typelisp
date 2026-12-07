@@ -1,6 +1,8 @@
-# Safety corpus cases: ArenaPhase fields are opaque, so safe code cannot forge the phase that `rewind-safe!` trusts (#10947).
+# Safety corpus cases: safe code cannot forge the phase that `rewind-safe!` trusts (#10947): ArenaPhase fields are opaque, and an active phase token cannot be assigned or mutably borrowed.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 c208_arena_phase_mark_overwrite_reject|check-fail|tests/safety/c208_arena_phase_mark_overwrite_reject.tl|-|cannot access a private field of stdlib.arena/ArenaPhase
 c208_arena_phase_arena_overwrite_reject|check-fail|tests/safety/c208_arena_phase_arena_overwrite_reject.tl|-|cannot access a private field of stdlib.arena/ArenaPhase
 c208_arena_phase_construct_reject|check-fail|tests/safety/c208_arena_phase_construct_reject.tl|-|cannot construct stdlib.arena/ArenaPhase
+c208_arena_phase_whole_assign_reject|check-fail|tests/safety/c208_arena_phase_whole_assign_reject.tl|-|cannot assign to an active arena phase token
+c208_arena_phase_mut_borrow_reject|check-fail|tests/safety/c208_arena_phase_mut_borrow_reject.tl|-|cannot mutably borrow an active arena phase token

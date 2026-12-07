@@ -33341,7 +33341,7 @@
             ;; default shadows.
             [still-above : bool
               (if cur-above-boundary
-                (not (= name-id (tc-default-boundary-id)))
+                (!= name-id (tc-default-boundary-id))
                 false)]
             (when
               (tc-env-cache-add!
@@ -33865,7 +33865,7 @@
           (&mut shadow-flags)
           true)]
       [has-region-activation : bool
-        (not (= (array-ref shadow-flags (- capacity 1)) 0))]
+        (!= (array-ref shadow-flags (- capacity 1)) 0)]
       [node : TcTypeEnv
         (begin
           (set! (array-ref shadow-flags (- capacity 1)) count)
@@ -34175,8 +34175,7 @@
           [name-id : i64 binding-id]
           [state : TcTopEnvMembershipState
             (tc-type-env-topenv-membership-state env)]
-          [active : bool
-            (not (= (bit-and (tc-topenv-membership-mode state) 1) 0))]
+          [active : bool (!= (bit-and (tc-topenv-membership-mode state) 1) 0)]
           (cond
             [(and active (not (tc-topenv-membership-maybe? state name-id)))
               false]
@@ -45352,8 +45351,7 @@
                               0
                               (ast.ast-param-fallback))
                               [(Param _ text _)
-                                (tc-str-ref-type? (tc-resolve-type ctx text))]
-                              [_ false]))]
+                                (tc-str-ref-type? (tc-resolve-type ctx text))]))]
                         [_ false]))]
                   [(string.eq base "string-ref")
                     (tc-stdlib-string-ref-wrapper-decl? ctx base def-decl)]
@@ -45382,9 +45380,7 @@
                                       (tc-str-ref-type?
                                         (tc-resolve-type ctx left))
                                       (tc-str-ref-type?
-                                        (tc-resolve-type ctx right)))]
-                                  [_ false])]
-                              [_ false]))]
+                                        (tc-resolve-type ctx right)))])]))]
                         [_ false]))]
                   [(string.eq base "string-append")
                     (tc-stdlib-string-copy-wrapper-decl? ctx base def-decl)]
@@ -52474,9 +52470,7 @@
                   (match (tc-lifetime-subst-lookup subst from)
                     [(Some to)
                       (when
-                        (and
-                          (not (= to from))
-                          (tc-name-id-list-contains names to))
+                        (and (!= to from) (tc-name-id-list-contains names to))
                         (set! captures true))]
                     [(No) unit]))
                 (set! cursor (tc-name-id-list-rest cursor)))
@@ -55980,7 +55974,7 @@
         (tc-type-env-topenv-membership-state env)
         (and
           (tc-topenv-membership-state-present? state)
-          (not (= (bit-and (tc-topenv-membership-mode state) 4) 0))))]
+          (!= (bit-and (tc-topenv-membership-mode state) 4) 0)))]
     (tc-type-env-set-topenv-membership-state! env state)
     (tc-topenv-membership-set-explicit-build-active! state true)
     scope))
@@ -106064,7 +106058,7 @@
           (and
             (< pair pieces.event-end)
             (< (array-ref events (* pair 2)) pieces.end)
-            (not (= (array-ref events (+ (* pair 2) 1)) module-id))))
+            (!= (array-ref events (+ (* pair 2) 1)) module-id)))
           (+= pieces.next-event 1)))
       (let
         [at : i64
@@ -112982,7 +112976,7 @@
                     env
                     child
                     pending)]
-                (when (not (= settled child)) (set! changed true))
+                (when (!= settled child) (set! changed true))
                 (ast.ast-expr-list-push (&mut out) settled)))
             (if changed
               (macro-hygiene-expr-push
@@ -113737,7 +113731,7 @@
               session
               name-id
               -1))
-          (not (= renamed (ci.intern "program"))))
+          (!= renamed (ci.intern "program")))
           (macro-hygiene-free-local-id env macro-name -1 renamed)
           renamed))]))
 

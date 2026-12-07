@@ -3752,16 +3752,6 @@
   (let
     [ir-flags : i64 (cursor.read-u8! (&mut rd.cursor))]
     [instr-count : i64 (tli-read-u32! rd)]
-    [params : (__tl_dyn-array tli.TliCompactParam)
-      (read-counted!
-        rd
-        tli.TliCompactParam
-        9
-        (let
-          [pname : String (tli-read-name! rd pool)]
-          [pty : tli.TliType (tli-read-type! rd pool false 1)]
-          [pvar : i64 (tli-read-u32! rd)]
-          (tli.TliCompactParam pname pty pvar)))]
     (when
       (not (= ir-flags (bit-and ir-flags tli.tli-compact-ir-call-free)))
       (tli-fail!
@@ -3769,6 +3759,16 @@
         tli-error-flags
         "TLI compact IR flags contain reserved bits"))
     (let
+      [params : (__tl_dyn-array tli.TliCompactParam)
+        (read-counted!
+          rd
+          tli.TliCompactParam
+          9
+          (let
+            [pname : String (tli-read-name! rd pool)]
+            [pty : tli.TliType (tli-read-type! rd pool false 1)]
+            [pvar : i64 (tli-read-u32! rd)]
+            (tli.TliCompactParam pname pty pvar)))]
       [ret-ty : tli.TliType (tli-read-type! rd pool false 1)]
       [next-var : i64 (tli-read-u32! rd)]
       [rs : tli.TliCompactReturnStorage

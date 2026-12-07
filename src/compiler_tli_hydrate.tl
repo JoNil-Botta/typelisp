@@ -3130,9 +3130,18 @@
       (> owned codec.tli-max-owned-bytes)
       (return
         (TliMultiAttachResult.Err "TLI catalog exceeds the owned-byte limit")))
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle bundle-arena))
+    (let
+      [storage : (Tuple
+        (__tl_dyn-array tli.TliModuleRecord)
+        (__tl_dyn-array bool)
+        (__tl_dyn-array i64))
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle bundle-arena))
+          (tuple
+            (__tl_make-array tli.TliModuleRecord count)
+            (__tl_make-array bool count)
+            (__tl_make-array owned)))]
       (tli-multi-catalog-attach-bundle-with-storage!
         multi
         bundle-arena
@@ -3146,9 +3155,9 @@
         directory
         cfg-digest
         cfgs
-        (__tl_make-array tli.TliModuleRecord count)
-        (__tl_make-array bool count)
-        (__tl_make-array owned)))))
+        (tuple-ref storage 0)
+        (tuple-ref storage 1)
+        (tuple-ref storage 2)))))
 
 ;; Attach a batch-cached bundle whose arena and decoded-record cache are owned
 ;; by the enclosing batch rather than this session's multi-catalog.

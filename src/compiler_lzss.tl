@@ -1852,6 +1852,50 @@
     false
     model))
 
+;; Decode one validated frame with the fixed model, either completely
+;; (`prefix?` false or `needed >= raw-len`) or up to a bounded prefix with
+;; match slack. Frames marked `+` use `history` directly; others decode against
+;; an empty window without allocating one in the `+` case.
+(define (compiler-lzss-decode-frame
+  [payload : (& payload (__tl_dyn-array u8))]
+  [history : (& history (__tl_dyn-array u8))]
+  [raw-limit : i64]
+  [needed : i64]
+  [prefix? : bool]) : CompilerLzssBytes
+  (match (compiler-lzss-frame payload raw-limit)
+    [(Err message) (Err message)]
+    [(Ok raw-len start after)
+      (if (and after (= (array-length history) 0))
+        (Err "compiler lzss: frame needs its preset window")
+        (let
+          [full? : bool (or (not prefix?) (>= needed raw-len))]
+          [target-len : i64
+            (if full?
+              raw-len
+              needed)]
+          [slack : i64
+            (if full?
+              0
+              (compiler-lzss-max-match))]
+          (compiler-lzss-fixed-model-ensure!)
+          (if after
+            (compiler-lzss-decode-range
+              payload
+              start
+              history
+              target-len
+              slack
+              full?
+              (& (array-ref compiler-lzss-fixed-model-cell 0)))
+            (compiler-lzss-decode-range
+              payload
+              start
+              (& (__tl_make-array u8 0))
+              target-len
+              slack
+              full?
+              (& (array-ref compiler-lzss-fixed-model-cell 0))))))]))
+
 ;; Decode one `include-str-lzss` payload after bounded validation of its
 ;; envelope. A frame marked `+` is decoded after `history`, which must then be
 ;; the window it was coded after; other frames ignore it.
@@ -1859,25 +1903,7 @@
   [payload : (& payload (__tl_dyn-array u8))]
   [history : (& history (__tl_dyn-array u8))]
   [raw-limit : i64]) : CompilerLzssBytes
-  (match (compiler-lzss-frame payload raw-limit)
-    [(Err message) (Err message)]
-    [(Ok raw-len compressed-start after)
-      (if (and after (= (array-length history) 0))
-        (Err "compiler lzss: frame needs its preset window")
-        (begin
-          (compiler-lzss-fixed-model-ensure!)
-          (let
-            [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-            (compiler-lzss-decode-range
-              payload
-              compressed-start
-              (if after
-                history
-                (& none))
-              raw-len
-              0
-              true
-              (& (array-ref compiler-lzss-fixed-model-cell 0))))))]))
+  (compiler-lzss-decode-frame payload history raw-limit 0 false))
 
 ;; Decode a bounded prefix of a trusted embedded source frame. The final
 ;; token may cross the requested boundary into the decoder's match slack.
@@ -1886,23 +1912,4 @@
   [history : (& history (__tl_dyn-array u8))]
   [raw-limit : i64]
   [needed : i64]) : CompilerLzssBytes
-  (match (compiler-lzss-frame payload raw-limit)
-    [(Err message) (Err message)]
-    [(Ok raw-len start after)
-      (cond
-        [(and after (= (array-length history) 0))
-          (Err "compiler lzss: frame needs its preset window")]
-        [(>= needed raw-len) (compiler-lzss-decode payload history raw-limit)]
-        [else
-          (compiler-lzss-fixed-model-ensure!)
-          (let
-            [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-            (compiler-lzss-decode-after
-              payload
-              start
-              (if after
-                history
-                (& none))
-              needed
-              true
-              (& (array-ref compiler-lzss-fixed-model-cell 0))))])]))
+  (compiler-lzss-decode-frame payload history raw-limit needed true))

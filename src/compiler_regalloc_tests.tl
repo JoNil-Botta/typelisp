@@ -9795,6 +9795,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -9884,6 +9885,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -12024,6 +12026,7 @@
       [scan : reg.CompilerRegPlanScan
         (reg.compiler-reg-plan-scan-function
           (ast.ast-node-pool-reader-type-segment-bases)
+          Linux
           (& func)
           false)]
       [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
@@ -13133,7 +13136,7 @@
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [scan : reg.CompilerRegPlanScan
-      (reg.compiler-reg-plan-scan-function bases (& func) false)]
+      (reg.compiler-reg-plan-scan-function bases Linux (& func) false)]
     (and
       ;; Kind 0 stays conservative: every call is counted.
       (=
@@ -13596,6 +13599,7 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (&
@@ -13684,6 +13688,7 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (& (reg.compiler-reg-id-seq-empty))
@@ -13714,6 +13719,7 @@
             copy-hints
             (& arg-prefs)
             (& call-points)
+            (& (reg.compiler-reg-call-clobbers-empty))
             div-points
             shift-points
             (& (reg.compiler-reg-id-seq-empty))
@@ -13770,6 +13776,7 @@
         copy-hints
         (& arg-prefs)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (& (reg.compiler-reg-id-seq-empty))
@@ -20321,3 +20328,185 @@
   (test.assert-true
     (compiler-reg-pack-word-redefined-dst-ok?)
     "a redefined pack destination never takes its word's register"))
+
+;; ---------------------------------------------------------------------------
+;; Bottom-up IPRA per-call GP & XMM clobber masks (Linux SysV + Win64).
+;; ---------------------------------------------------------------------------
+(define (compiler-reg-ipra-gp-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_gp_caller(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = add %1, 7 : i64
+       %3 = call ipra_leaf_i64(%0) : i64
+       %4 = add %3, %2 : i64
+       %5 = add %4, %1 : i64
+       return %5
+     }"))
+
+(define (compiler-reg-ipra-xmm-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_xmm_caller(x=%0:f64, n=%1:i64) -> f64 vars 5 {
+     entry:
+       %2 = add %0, %0 : f64
+       %3 = call ipra_leaf_i64(%1) : i64
+       %4 = add %2, %0 : f64
+       return %4
+     }"))
+
+(define (compiler-reg-ipra-gp-untouched-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [expected-b-reg : i64
+      (match target-abi
+        [(Linux) cabi.compiler-reg-id-rsi]
+        [(Windows) cabi.compiler-reg-id-rdx])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (and
+            ;; Param %1 stays ABI-pinned across the leaf call in %rsi (Linux) / %rdx (Win64).
+            (reg.compiler-reg-location-register?
+              (& (reg.compiler-reg-assignment-lookup assignments 1))
+              expected-b-reg)
+            ;; Local %2 spanning the leaf call stays in an untouched caller-saved GP reg.
+            (match (reg.compiler-reg-assignment-lookup assignments 2)
+              [(Some loc)
+                (match loc
+                  [(Register rid)
+                    (and
+                      (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                      (= (bit-and forbidden-mask (shl 1 rid)) 0))]
+                  [_ false])]
+              [(No) false]))]))))
+
+(define (compiler-reg-ipra-fail-closed-mismatch-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    (reg.compiler-reg-ipra-begin! 8)
+    ;; Wrong param-count (2 != 1) must fail closed to full ABI clobber mask (CSR-only).
+    (reg.compiler-reg-ipra-record! callee-id 1 0 129 0 2)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some loc)
+              (match loc
+                [(Register rid)
+                  (not
+                    (cabi.compiler-abi-caller-saved-gp-register?
+                      target-abi
+                      (Internal)
+                      rid))]
+                [_ false])]
+            [(No) false])]))))
+
+(define (compiler-reg-ipra-xmm-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-xmm-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    ;; Integer-only leaf: body-xmm=0, site-xmm=0.
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan-int : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      ;; Partial-XMM leaf: body-xmm={xmm0..xmm3}=15, site-xmm=0.
+      (reg.compiler-reg-ipra-record! callee-id 1 15 site-gp 0 1)
+      (let
+        [plan-part : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        ;; Win64 full caller-saved XMM clobber ({xmm0..xmm5}=63) must use CSR xmm6..15.
+        (reg.compiler-reg-ipra-record! callee-id 1 63 site-gp 0 1)
+        (let
+          [plan-full : reg.CompilerRegPlan
+            (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+          (reg.compiler-reg-ipra-clear!)
+          (and
+            ;; Int-only callee: %2 (non-param float spanning call) takes caller-saved XMM
+            ;; (no spill on Linux, no Win64 nonvolatile xmm6..15 needed).
+            (match plan-int
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (<
+                            (- rid cabi.compiler-reg-id-xmm-base)
+                            (cabi.compiler-abi-caller-saved-xmm-register-count
+                              target-abi
+                              (Internal))))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Partial-XMM callee ({xmm0..xmm3}): %2 takes XMM >= %xmm4 (never clobbered 0..3).
+            (match plan-part
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 4))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Full caller-saved XMM clobber on Win64 uses nonvolatile xmm6..15;
+            ;; on Linux (0 CSR XMMs) %2 takes an XMM >= xmm6 (since only 0..5 clobbered).
+            (match plan-full
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 6))]
+                      [_ false])]
+                  [(No) false])])))))))
+
+(test
+  regalloc-ipra-per-call-clobber-masks
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Linux)
+    "Linux GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Windows)
+    "Win64 GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Linux)
+    "Linux IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Windows)
+    "Win64 IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Linux)
+    "Linux XMM values spanning int-only or partial-XMM calls stay in untouched XMM regs")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Windows)
+    "Win64 XMM values respect xmm0..xmm5 volatile vs xmm6..xmm15 nonvolatile split"))

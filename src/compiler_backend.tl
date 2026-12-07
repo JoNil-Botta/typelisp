@@ -27246,6 +27246,1853 @@
                 1
                 0)))))]))
 
+;; ============================================================================
+;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound post-peephole
+;; physical GP/XMM clobber scanner + caller-side arg/ret/staging mask builder.
+;; ============================================================================
+(defstruct CompilerBackendIpraSccPlan
+  (order (__tl_dyn-array i64))
+  (scc-starts (__tl_dyn-array i64))
+  (scc-ends (__tl_dyn-array i64))
+  (scc-count i64)
+  (scc-id (__tl_dyn-array i64))
+  (has-caller (__tl_dyn-array bool))
+  (has-tail-indirect (__tl_dyn-array bool)))
+
+(defstruct CompilerBackendIpraScanAcc
+  (gp i64)
+  (xmm i64)
+  (fail-closed? bool))
+
+(defstruct CompilerBackendIpraCopyCache
+  (slots (__tl_dyn-array i64)))
+
+(define (compiler-backend-ipra-build-scc
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : CompilerBackendIpraSccPlan
+  (let
+    [n : i64 (compiler_ir_types.compiler-ir-function-seq-count functions)]
+    (if (<= n 0)
+      (CompilerBackendIpraSccPlan
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        (__tl_make-array bool 0)
+        (__tl_make-array bool 0))
+      (let
+        [name-to-idx : backend_label_i64_map.Map
+          (backend_label_i64_map.with-capacity
+            (if (< n 8)
+              8
+              n))]
+        [has-caller : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [has-tail-indirect : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [out-deg : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [last-seen : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [total-edges : i64 0]
+        (for [i (iterator.range 0 n)]
+          (set! (array-ref last-seen i) -1)
+          (match (& (array-ref functions.slots i))
+            [(Function fname _ _ _ _ _ _)
+              (backend_label_i64_map.insert-ref! (&mut name-to-idx) fname i)]))
+        ;; Pass 1: count deduplicated out-degrees and total edges (zero reallocs).
+        (for [u (iterator.range 0 n)]
+          (match (& (array-ref functions.slots u))
+            [(Function _ _ _ _ blocks _ _)
+              (match (& blocks)
+                [(Array bseq)
+                  (let
+                    [bcount : i64
+                      (compiler_ir_types.compiler-ir-block-seq-count bseq)]
+                    (for [bi (iterator.range 0 bcount)]
+                      (match (compiler_ir_types.compiler-ir-block-seq-borrow
+                        bseq
+                        bi)
+                        [(Block _ instrs)
+                          (for [ii (iterator.range 0 instrs.len)]
+                            (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              ii)
+                              [(or (Call _ callee _ _) (TailCall callee _ _))
+                                (let
+                                  [v : i64
+                                    (backend_label_i64_map.get-value-or
+                                      (& name-to-idx)
+                                      callee
+                                      -1)]
+                                  (when
+                                    (>= v 0)
+                                    (when
+                                      (!= v u)
+                                      (set! (array-ref has-caller v) true))
+                                    (when
+                                      (!= (array-ref last-seen v) u)
+                                      (set! (array-ref last-seen v) u)
+                                      (set!
+                                        (array-ref out-deg u)
+                                        (+ (array-ref out-deg u) 1))
+                                      (+= total-edges 1))))]
+                              [(TailCallIndirect _ _ _)
+                                (set! (array-ref has-tail-indirect u) true)]
+                              [_ unit]))])))])]))
+        (let
+          [csr-start : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+          [csr-cursor : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+          [csr-to : (__tl_dyn-array i64) (__tl_make-array i64 total-edges)]
+          [acc : i64 0]
+          (for [i (iterator.range 0 n)]
+            (set! (array-ref last-seen i) -1)
+            (set! (array-ref csr-start i) acc)
+            (set! (array-ref csr-cursor i) acc)
+            (+= acc (array-ref out-deg i)))
+          (set! (array-ref csr-start n) acc)
+          ;; Pass 2: fill CSR adjacency directly in deterministic IR order.
+          (for [u (iterator.range 0 n)]
+            (when
+              (> (array-ref out-deg u) 0)
+              (match (& (array-ref functions.slots u))
+                [(Function _ _ _ _ blocks _ _)
+                  (match (& blocks)
+                    [(Array bseq)
+                      (let
+                        [bcount : i64
+                          (compiler_ir_types.compiler-ir-block-seq-count bseq)]
+                        (for [bi (iterator.range 0 bcount)]
+                          (match (compiler_ir_types.compiler-ir-block-seq-borrow
+                            bseq
+                            bi)
+                            [(Block _ instrs)
+                              (for [ii (iterator.range 0 instrs.len)]
+                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  ii)
+                                  [(or (Call _ callee _ _)
+                                       (TailCall callee _ _))
+                                    (let
+                                      [v : i64
+                                        (backend_label_i64_map.get-value-or
+                                          (& name-to-idx)
+                                          callee
+                                          -1)]
+                                      (when
+                                        (and
+                                          (>= v 0)
+                                          (!= (array-ref last-seen v) u))
+                                        (set! (array-ref last-seen v) u)
+                                        (let
+                                          [pos : i64 (array-ref csr-cursor u)]
+                                          (set! (array-ref csr-to pos) v)
+                                          (set!
+                                            (array-ref csr-cursor u)
+                                            (+ pos 1)))))]
+                                  [_ unit]))])))])])))
+          ;; Iterative Tarjan SCC in deterministic 0..n-1 root & IR edge order.
+          (let
+            [disc : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [low : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [on-stack : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [tstack : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [tstop : i64 0]
+            [dfs-node : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [dfs-edge : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [dtop : i64 0]
+            [timer : i64 0]
+            [order : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [order-len : i64 0]
+            [scc-starts : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [scc-ends : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [scc-id : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+            [scc-count : i64 0]
+            (for [i (iterator.range 0 n)]
+              (set! (array-ref disc i) -1)
+              (set! (array-ref scc-id i) -1))
+            (for [root (iterator.range 0 n)]
+              (when
+                (< (array-ref disc root) 0)
+                (set! (array-ref disc root) timer)
+                (set! (array-ref low root) timer)
+                (+= timer 1)
+                (set! (array-ref tstack tstop) root)
+                (+= tstop 1)
+                (set! (array-ref on-stack root) true)
+                (set! (array-ref dfs-node dtop) root)
+                (set! (array-ref dfs-edge dtop) (array-ref csr-start root))
+                (+= dtop 1)
+                (while (> dtop 0)
+                  (let
+                    [frame : i64 (- dtop 1)]
+                    [u : i64 (array-ref dfs-node frame)]
+                    [ei : i64 (array-ref dfs-edge frame)]
+                    [eend : i64 (array-ref csr-start (+ u 1))]
+                    (if (< ei eend)
+                      (let
+                        [v : i64 (array-ref csr-to ei)]
+                        (set! (array-ref dfs-edge frame) (+ ei 1))
+                        (if (< (array-ref disc v) 0)
+                          (begin
+                            (set! (array-ref disc v) timer)
+                            (set! (array-ref low v) timer)
+                            (+= timer 1)
+                            (set! (array-ref tstack tstop) v)
+                            (+= tstop 1)
+                            (set! (array-ref on-stack v) true)
+                            (set! (array-ref dfs-node dtop) v)
+                            (set!
+                              (array-ref dfs-edge dtop)
+                              (array-ref csr-start v))
+                            (+= dtop 1))
+                          (when
+                            (and
+                              (array-ref on-stack v)
+                              (< (array-ref disc v) (array-ref low u)))
+                            (set! (array-ref low u) (array-ref disc v)))))
+                      (begin
+                        (-= dtop 1)
+                        (when
+                          (> dtop 0)
+                          (let
+                            [parent : i64 (array-ref dfs-node (- dtop 1))]
+                            (when
+                              (< (array-ref low u) (array-ref low parent))
+                              (set! (array-ref low parent) (array-ref low u)))))
+                        (when
+                          (= (array-ref low u) (array-ref disc u))
+                          (let
+                            [s-start : i64 order-len]
+                            (while true
+                              (-= tstop 1)
+                              (let
+                                [w : i64 (array-ref tstack tstop)]
+                                (set! (array-ref on-stack w) false)
+                                (set! (array-ref scc-id w) scc-count)
+                                (set! (array-ref order order-len) w)
+                                (+= order-len 1)
+                                (when (= w u) (break))))
+                            (set! (array-ref scc-starts scc-count) s-start)
+                            (set! (array-ref scc-ends scc-count) order-len)
+                            (+= scc-count 1)))))))))
+            (CompilerBackendIpraSccPlan
+              order
+              scc-starts
+              scc-ends
+              scc-count
+              scc-id
+              has-caller
+              has-tail-indirect)))))))
+
+(define (compiler-backend-ipra-callee-eligible?
+  [backend-state : be_state.CompilerBackendState]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : bool
+  (and
+    (compiler_abi.compiler-abi-internal?
+      (compiler_regalloc.compiler-reg-direct-call-convention name))
+    (not (be_operand.compiler-backend-index-c-export? program-index name))
+    (not
+      (be_scalar.compiler-backend-optional-runtime-function? backend-state name))
+    (not (cbi.compiler-builtin-backend-tl-alloc-id? name))
+    (!= name cbi.compiler-builtin-id-tl-alloc-global)
+    (not (be_calls.compiler-backend-tls-current-arena-call-id? name))
+    (let
+      [sym : String
+        (be_state.compiler-backend-symbol-text-index program-index name)]
+      [asm-sym : String
+        (be_operand.compiler-backend-function-symbol-index program-index name)]
+      (and
+        (not (string.eq (& sym) "main"))
+        (not (string.eq (& sym) "tl_alloc"))
+        (not (string.eq (& sym) "tl_alloc_global"))
+        (not (string.eq (& sym) "tl_zero_bytes"))
+        (not (string.is-string-prefix-at (& asm-sym) "_tl_stdlib_crypto_" 0))
+        (not (string.is-string-prefix-at (& asm-sym) "_tl_crypto_" 0))
+        (not (be_facts.compiler-backend-inline-memory-call-name? (& sym)))))))
+
+;; Compute caller-side callsite arg-marshalling + return + staging scratch
+;; clobber mask packed as `(gp | (xmm << 16))` for an Internal callee.
+;; Kept separate from callee body clobbers so unused arg registers stay free
+;; when safe while staging scratch registers are never clobbered.
+(define (compiler-backend-ipra-callee-callsite-mask
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [func : (& func compiler_ir_types.CompilerIrFunction)]) : i64
+  (let
+    [policy : be_state.CompilerBackendTargetPolicy
+      (be_state.compiler-backend-target-policy-new target)]
+    [windows? : bool policy.windows]
+    [abi : compiler_abi.CompilerRegTargetAbi policy.abi]
+    [full-gp : i64 (compiler_regalloc.compiler-reg-abi-caller-saved-gp-mask)]
+    [full-xmm : i64
+      (compiler_regalloc.compiler-reg-abi-caller-saved-xmm-mask abi)]
+    (match func
+      [(Function _ params ret-ty _ _ _ _)
+        (let
+          ;; Reserve %rax (bit 0) at every callsite so the -O2 peephole's
+          ;; dead-%rax-before-direct-_tl_-call fusion remains sound.
+          [site-gp : i64 1]
+          [site-xmm : i64 0]
+          [int-idx : i64 0]
+          [float-idx : i64 0]
+          [abi-pos : i64 0]
+          [has-stack-arg? : bool false]
+          [has-mem-agg? : bool false]
+          (for [pi (iterator.range 0 params.len)]
+            (match (compiler_ir_types.compiler-ir-param-seq-borrow params pi)
+              [(Param _ ty _)
+                (cond
+                  [(compiler_ir_types.compiler-ir-representation-internal-transport?
+                      type-segment-bases
+                      (& ty))
+                    ;; Large/by-value memory aggregate transport: staging may
+                    ;; use group-sysv-mem-step1 scratch GP/XMM or copy-thunk.
+                    (set! has-mem-agg? true)]
+                  [(be_facts.compiler-backend-group-type?
+                      type-segment-bases
+                      program-index
+                      ty)
+                    (let
+                      [w0-sse : bool
+                        (be_facts.compiler-backend-group-word-sse?
+                          type-segment-bases
+                          program-index
+                          (& ty)
+                          0)]
+                      [w1-sse : bool
+                        (be_facts.compiler-backend-group-word-sse?
+                          type-segment-bases
+                          program-index
+                          (& ty)
+                          1)]
+                      [w0-stack : bool
+                        (compiler_abi.compiler-abi-stack-call-arg-for-banks?
+                          abi
+                          (Internal)
+                          w0-sse
+                          int-idx
+                          float-idx
+                          abi-pos)]
+                      [int1 : i64
+                        (if w0-sse
+                          int-idx
+                          (+ int-idx 1))]
+                      [float1 : i64
+                        (if w0-sse
+                          (+ float-idx 1)
+                          float-idx)]
+                      [w1-stack : bool
+                        (compiler_abi.compiler-abi-stack-call-arg-for-banks?
+                          abi
+                          (Internal)
+                          w1-sse
+                          int1
+                          float1
+                          (+ abi-pos 1))]
+                      [sysv-no-fit : bool
+                        (and
+                          (compiler_abi.compiler-abi-aggregate-eightbyte-classes?
+                            abi
+                            (Internal))
+                          (or w0-stack w1-stack))]
+                      (if sysv-no-fit
+                        (set! has-stack-arg? true)
+                        (begin
+                          (if w0-stack
+                            (set! has-stack-arg? true)
+                            (if w0-sse
+                              (let
+                                [slot : i64
+                                  (if windows?
+                                    abi-pos
+                                    float-idx)]
+                                (when
+                                  (and (>= slot 0) (< slot 16))
+                                  (set! site-xmm (bit-or site-xmm (shl 1 slot)))))
+                              (let
+                                [rid : i64
+                                  (compiler_abi.compiler-abi-gp-arg-register-id
+                                    abi
+                                    (Internal)
+                                    (if windows?
+                                      abi-pos
+                                      int-idx))]
+                                (when
+                                  (and (>= rid 0) (< rid 16))
+                                  (set! site-gp (bit-or site-gp (shl 1 rid)))))))
+                          (if w1-stack
+                            (set! has-stack-arg? true)
+                            (if w1-sse
+                              (let
+                                [slot : i64
+                                  (if windows?
+                                    (+ abi-pos 1)
+                                    float1)]
+                                (when
+                                  (and (>= slot 0) (< slot 16))
+                                  (set! site-xmm (bit-or site-xmm (shl 1 slot)))))
+                              (let
+                                [rid : i64
+                                  (compiler_abi.compiler-abi-gp-arg-register-id
+                                    abi
+                                    (Internal)
+                                    (if windows?
+                                      (+ abi-pos 1)
+                                      int1))]
+                                (when
+                                  (and (>= rid 0) (< rid 16))
+                                  (set! site-gp (bit-or site-gp (shl 1 rid)))))))
+                          (set!
+                            int-idx
+                            (if w1-sse
+                              int1
+                              (+ int1 1)))
+                          (set!
+                            float-idx
+                            (if w1-sse
+                              (+ float1 1)
+                              float1))))
+                      (+= abi-pos 2))]
+                  [(be_operand.compiler-backend-float-type? ty)
+                    (if (compiler_abi.compiler-abi-stack-call-arg-for-banks?
+                      abi
+                      (Internal)
+                      true
+                      int-idx
+                      float-idx
+                      abi-pos)
+                      (set! has-stack-arg? true)
+                      (let
+                        [slot : i64
+                          (if windows?
+                            abi-pos
+                            float-idx)]
+                        (when
+                          (and (>= slot 0) (< slot 16))
+                          (set! site-xmm (bit-or site-xmm (shl 1 slot))))))
+                    (+= float-idx 1)
+                    (+= abi-pos 1)]
+                  [else
+                    (if (compiler_abi.compiler-abi-stack-call-arg-for-banks?
+                      abi
+                      (Internal)
+                      false
+                      int-idx
+                      float-idx
+                      abi-pos)
+                      (set! has-stack-arg? true)
+                      (let
+                        [rid : i64
+                          (compiler_abi.compiler-abi-gp-arg-register-id
+                            abi
+                            (Internal)
+                            (if windows?
+                              abi-pos
+                              int-idx))]
+                        (when
+                          (and (>= rid 0) (< rid 16))
+                          (set! site-gp (bit-or site-gp (shl 1 rid))))))
+                    (+= int-idx 1)
+                    (+= abi-pos 1)])]))
+          ;; Return register clobbers at the call site.
+          (cond
+            [(match (& ret-ty)
+                [(Unit) true]
+                [_ false])
+              unit]
+            [(be_facts.compiler-backend-group-type?
+                type-segment-bases
+                program-index
+                ret-ty)
+              (let
+                [w0-sse : bool
+                  (be_facts.compiler-backend-group-word-sse?
+                    type-segment-bases
+                    program-index
+                    (& ret-ty)
+                    0)]
+                [w1-sse : bool
+                  (be_facts.compiler-backend-group-word-sse?
+                    type-segment-bases
+                    program-index
+                    (& ret-ty)
+                    1)]
+                (if w0-sse
+                  (set! site-xmm (bit-or site-xmm 1))
+                  (set! site-gp (bit-or site-gp 1)))
+                (if w1-sse
+                  (set!
+                    site-xmm
+                    (bit-or
+                      site-xmm
+                      (if w0-sse
+                        2
+                        1)))
+                  (set!
+                    site-gp
+                    (bit-or
+                      site-gp
+                      (if (not w0-sse)
+                        4
+                        1)))))]
+            [(be_operand.compiler-backend-float-type? ret-ty)
+              (set! site-xmm (bit-or site-xmm 1))]
+            [else (set! site-gp (bit-or site-gp 1))])
+          ;; Caller-side staging scratches: fail closed on memory-aggregate
+          ;; transport staging, and include %r10 on stack-arg staging fallback.
+          (cond
+            [has-mem-agg?
+              (set! site-gp full-gp)
+              (set! site-xmm full-xmm)]
+            [has-stack-arg? (set! site-gp (bit-or site-gp (shl 1 10)))]
+            [else unit])
+          (bit-or
+            (bit-and site-gp full-gp)
+            (shl (bit-and site-xmm full-xmm) 16)))])))
+
+;; Parse an AT&T register token `[s, e)` starting with `%`.
+;; Returns 0..15 for GP regs, 32..47 for xmm0..15/ymm0..15/zmm0..15,
+;; 48 for xmm/ymm/zmm16..31 or k0..k7, or -1 (fail-closed) if unrecognized.
+(define (compiler-backend-ipra-parse-reg [data : (Ptr u8)] [s : i64] [e : i64]) : i64
+  (let
+    [end : i64 e]
+    ;; Strip trailing AVX-512 opmask `{kN}` / `{z}` decorators.
+    (let
+      [brace : i64
+        (be_operand.compiler-backend-peephole-scan-byte-range data s end 123)]
+      (when (< brace end) (set! end brace)))
+    (let
+      [len : i64 (- end s)]
+      (if (or
+        (< len 3)
+        (!= (be_state.compiler-backend-peephole-byte-at data s) 37))
+        -1
+        (let
+          [b1 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 1))]
+          [b2 : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 2))]
+          (cond
+            ;; %xmmN / %ymmN / %zmmN (bytes: x=120, y=121, z=122, m=109)
+            [(and
+                (>= len 5)
+                (or (= b1 120) (= b1 121) (= b1 122))
+                (= b2 109)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
+                  109))
+              (let
+                [d0 : i64
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
+                (cond
+                  [(or (< d0 48) (> d0 57)) -1]
+                  [(= len 5) (+ 32 (- d0 48))]
+                  [(= len 6)
+                    (let
+                      [d1 : i64
+                        (be_state.compiler-backend-peephole-byte-at
+                          data
+                          (+ s 5))]
+                      (if (or (< d1 48) (> d1 57))
+                        -1
+                        (let
+                          [num : i64 (+ (* (- d0 48) 10) (- d1 48))]
+                          (cond
+                            [(< num 16) (+ 32 num)]
+                            [(< num 32) 48]
+                            [else -1]))))]
+                  [else -1]))]
+            ;; %k0..%k7 (k=107)
+            [(and (= len 3) (= b1 107) (>= b2 48) (<= b2 55)) 48]
+            ;; %r8..%r15[dwb] (r=114)
+            [(and (= b1 114) (>= b2 49) (<= b2 57))
+              (let
+                [num : i64 (- b2 48)]
+                [pos : i64 (+ s 3)]
+                (when
+                  (and
+                    (= num 1)
+                    (< pos end)
+                    (let
+                      [d1 : i64
+                        (be_state.compiler-backend-peephole-byte-at data pos)]
+                      (and (>= d1 48) (<= d1 53))))
+                  (set!
+                    num
+                    (+
+                      10
+                      (-
+                        (be_state.compiler-backend-peephole-byte-at data pos)
+                        48)))
+                  (+= pos 1))
+                (cond
+                  [(or (< num 8) (> num 15)) -1]
+                  [(= pos end) num]
+                  [(= (+ pos 1) end)
+                    (let
+                      [suf : i64
+                        (be_state.compiler-backend-peephole-byte-at data pos)]
+                      ;; d=100, w=119, b=98
+                      (if (or (= suf 100) (= suf 119) (= suf 98))
+                        num
+                        -1))]
+                  [else -1]))]
+            [else
+              (cond
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rax")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%eax")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ax")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%al")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ah"))
+                  0]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rcx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ecx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%cx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%cl")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ch"))
+                  1]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rdx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%edx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%dx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%dl")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%dh"))
+                  2]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rbx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ebx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%bx")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%bl")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%bh"))
+                  3]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rsp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%esp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%sp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%spl"))
+                  4]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rbp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%ebp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%bp")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%bpl"))
+                  5]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rsi")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%esi")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%si")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%sil"))
+                  6]
+                [(or
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%rdi")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%edi")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%di")
+                    (be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      s
+                      end
+                      "%dil"))
+                  7]
+                [else -1])]))))))
+
+(define (compiler-backend-ipra-record-dst-operand!
+  [acc : (&mut acc CompilerBackendIpraScanAcc)]
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : unit
+  (let
+    [lo : i64 s]
+    [hi : i64 e]
+    (while (and
+      (< lo hi)
+      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
+      (+= lo 1))
+    (while (and
+      (> hi lo)
+      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
+      (-= hi 1))
+    (if (>= lo hi)
+      (set! acc.fail-closed? true)
+      (let
+        [b0 : i64 (be_state.compiler-backend-peephole-byte-at data lo)]
+        (cond
+          [(= b0 37)
+            ;; Register operand (unless it is segment-prefixed memory like %fs:0).
+            (let
+              [colon : i64
+                (be_operand.compiler-backend-peephole-scan-byte-range
+                  data
+                  lo
+                  hi
+                  58)]
+              (if (< colon hi)
+                unit
+                (let
+                  [rid : i64 (compiler-backend-ipra-parse-reg data lo hi)]
+                  (cond
+                    [(and (>= rid 0) (< rid 16))
+                      (set! acc.gp (bit-or acc.gp (shl 1 rid)))]
+                    [(and (>= rid 32) (< rid 48))
+                      (set! acc.xmm (bit-or acc.xmm (shl 1 (- rid 32))))]
+                    [(= rid 48) unit]
+                    [else (set! acc.fail-closed? true)]))))]
+          [(= b0 36) (set! acc.fail-closed? true)]
+          [else
+            ;; Memory operand: must not contain a bare `%` outside parentheses.
+            (let
+              [depth : i64 0]
+              [saw-paren? : bool false]
+              [bad? : bool false]
+              (for [i (iterator.range lo hi)]
+                (let
+                  [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+                  (cond
+                    [(= b 40)
+                      (+= depth 1)
+                      (set! saw-paren? true)]
+                    [(= b 41) (-= depth 1)]
+                    [(and (= b 37) (= depth 0)) (set! bad? true)]
+                    [else unit])))
+              (when (or bad? (not saw-paren?)) (set! acc.fail-closed? true)))])))))
+
+(define (compiler-backend-ipra-last-comma [data : (Ptr u8)] [s : i64] [e : i64]) : i64
+  (let
+    [depth : i64 0]
+    [last : i64 -1]
+    (for [i (iterator.range s e)]
+      (let
+        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+        (cond
+          [(= b 40) (+= depth 1)]
+          [(= b 41) (-= depth 1)]
+          [(and (= b 44) (= depth 0)) (set! last i)]
+          [else unit])))
+    last))
+
+(define (compiler-backend-ipra-first-comma
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [depth : i64 0]
+    (for [i (iterator.range s e)]
+      (let
+        [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+        (cond
+          [(= b 40) (+= depth 1)]
+          [(= b 41) (-= depth 1)]
+          [(and (= b 44) (= depth 0)) (return i)]
+          [else unit])))
+    -1))
+
+(define (compiler-backend-ipra-range-starts-with?
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]
+  [prefix : (& str)]) : bool
+  (let
+    [plen : i64 (string.string-length prefix)]
+    (and
+      (<= (+ s plen) e)
+      (be_operand.compiler-backend-peephole-range-eq? data s (+ s plen) prefix))))
+
+(define (compiler-backend-ipra-zero-write-mnemonic?
+  [data : (Ptr u8)]
+  [ms : i64]
+  [me : i64]) : bool
+  (or
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "ret")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "retq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "nop")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "nopl")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "nopw")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "ud2")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "int3")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "pause")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "mfence")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "lfence")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "sfence")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "cld")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "std")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vzeroupper")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "endbr64")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "leave")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "leaveq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "pushq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "pushl")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "pushw")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpb")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpw")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpl")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "testb")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "testw")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "testl")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "testq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "bt")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "btw")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "btl")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "btq")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "ucomiss")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "ucomisd")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "comiss")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "comisd")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vucomiss")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vucomisd")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vcomiss")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vcomisd")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "ptest")
+    (be_operand.compiler-backend-peephole-range-eq? data ms me "vptest")
+    (compiler-backend-ipra-range-starts-with? data ms me "prefetch")
+    ;; Conditional jumps (all j* except jmp/jmpq which are handled separately).
+    (and
+      (= (be_state.compiler-backend-peephole-byte-at data ms) 106)
+      (>= (- me ms) 2)
+      (<= (- me ms) 4)
+      (not (be_operand.compiler-backend-peephole-range-eq? data ms me "jmp"))
+      (not (be_operand.compiler-backend-peephole-range-eq? data ms me "jmpq")))))
+
+;; Explicit allowlist of AT&T x86-64 mnemonics that write ONLY their last operand.
+;; Anything not recognized here (or in the special handlers) fails closed.
+(define (compiler-backend-ipra-write-last-mnemonic?
+  [data : (Ptr u8)]
+  [ms : i64]
+  [me : i64]) : bool
+  (let
+    [b0 : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
+    (cond
+      ;; a: add*, adc*, and*, aes*
+      [(= b0 97)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "add")
+          (compiler-backend-ipra-range-starts-with? data ms me "adc")
+          (compiler-backend-ipra-range-starts-with? data ms me "and")
+          (compiler-backend-ipra-range-starts-with? data ms me "aes"))]
+      ;; b: bsf*, bsr*, bswap*, bts*, btr*, btc*, blend*, bls*, bextr*, bzhi*
+      [(= b0 98)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "bsf")
+          (compiler-backend-ipra-range-starts-with? data ms me "bsr")
+          (compiler-backend-ipra-range-starts-with? data ms me "bswap")
+          (compiler-backend-ipra-range-starts-with? data ms me "bts")
+          (compiler-backend-ipra-range-starts-with? data ms me "btr")
+          (compiler-backend-ipra-range-starts-with? data ms me "btc")
+          (compiler-backend-ipra-range-starts-with? data ms me "blend")
+          (compiler-backend-ipra-range-starts-with? data ms me "bls")
+          (compiler-backend-ipra-range-starts-with? data ms me "bextr")
+          (compiler-backend-ipra-range-starts-with? data ms me "bzhi"))]
+      ;; c: cmov*, cvt*, cmp[sp][sd]
+      [(= b0 99)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "cmov")
+          (compiler-backend-ipra-range-starts-with? data ms me "cvt")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpss")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpsd")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "cmpps")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "cmppd"))]
+      ;; d: dec*, divss/divsd/divps/divpd (integer div* is handled earlier!)
+      [(= b0 100)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "dec")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "divss")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "divsd")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "divps")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "divpd"))]
+      ;; e: extractps
+      [(= b0 101)
+        (be_operand.compiler-backend-peephole-range-eq? data ms me "extractps")]
+      ;; i: inc*, insertps (idiv*/imul* are handled earlier!)
+      [(= b0 105)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "inc")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "insertps"))]
+      ;; k: kmov*, kand*, kor*, kxor*, knot*, kshift*, kadd*
+      [(= b0 107)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "kmov")
+          (compiler-backend-ipra-range-starts-with? data ms me "kand")
+          (compiler-backend-ipra-range-starts-with? data ms me "kor")
+          (compiler-backend-ipra-range-starts-with? data ms me "kxor")
+          (compiler-backend-ipra-range-starts-with? data ms me "knot")
+          (compiler-backend-ipra-range-starts-with? data ms me "kshift")
+          (compiler-backend-ipra-range-starts-with? data ms me "kadd"))]
+      ;; l: lea*, lzcnt*
+      [(= b0 108)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "lea")
+          (compiler-backend-ipra-range-starts-with? data ms me "lzcnt"))]
+      ;; m: mov*, min*, max*, mulss/mulsd/mulps/mulpd (integer mul* handled earlier!)
+      [(= b0 109)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "mov")
+          (compiler-backend-ipra-range-starts-with? data ms me "min")
+          (compiler-backend-ipra-range-starts-with? data ms me "max")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "mulss")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "mulsd")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "mulps")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "mulpd"))]
+      ;; n: neg*, not*
+      [(= b0 110)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "neg")
+          (compiler-backend-ipra-range-starts-with? data ms me "not"))]
+      ;; o: or*
+      [(= b0 111) (compiler-backend-ipra-range-starts-with? data ms me "or")]
+      ;; p: pop*, popcnt*, pxor/pand/por/padd/psub/pmul/pmin/pmax/psll/psrl/psra/pshuf/punpck/pack/pinsr/pextr/pblend/pmov/pcmpeq/pcmpgt/pabs/psign/phadd/phsub/pmadd/pavg/psadbw/pclmulqdq/pdep/pext
+      [(= b0 112)
+        (or
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "popq")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "popl")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "popw")
+          (compiler-backend-ipra-range-starts-with? data ms me "popcnt")
+          (compiler-backend-ipra-range-starts-with? data ms me "pxor")
+          (compiler-backend-ipra-range-starts-with? data ms me "pand")
+          (compiler-backend-ipra-range-starts-with? data ms me "por")
+          (compiler-backend-ipra-range-starts-with? data ms me "padd")
+          (compiler-backend-ipra-range-starts-with? data ms me "psub")
+          (compiler-backend-ipra-range-starts-with? data ms me "pmul")
+          (compiler-backend-ipra-range-starts-with? data ms me "pmin")
+          (compiler-backend-ipra-range-starts-with? data ms me "pmax")
+          (compiler-backend-ipra-range-starts-with? data ms me "psll")
+          (compiler-backend-ipra-range-starts-with? data ms me "psrl")
+          (compiler-backend-ipra-range-starts-with? data ms me "psra")
+          (compiler-backend-ipra-range-starts-with? data ms me "pshuf")
+          (compiler-backend-ipra-range-starts-with? data ms me "punpck")
+          (compiler-backend-ipra-range-starts-with? data ms me "pack")
+          (compiler-backend-ipra-range-starts-with? data ms me "pinsr")
+          (compiler-backend-ipra-range-starts-with? data ms me "pextr")
+          (compiler-backend-ipra-range-starts-with? data ms me "pblend")
+          (compiler-backend-ipra-range-starts-with? data ms me "pmov")
+          (compiler-backend-ipra-range-starts-with? data ms me "pcmpeq")
+          (compiler-backend-ipra-range-starts-with? data ms me "pcmpgt")
+          (compiler-backend-ipra-range-starts-with? data ms me "pabs")
+          (compiler-backend-ipra-range-starts-with? data ms me "psign")
+          (compiler-backend-ipra-range-starts-with? data ms me "phadd")
+          (compiler-backend-ipra-range-starts-with? data ms me "phsub")
+          (compiler-backend-ipra-range-starts-with? data ms me "pmadd")
+          (compiler-backend-ipra-range-starts-with? data ms me "pavg")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "psadbw")
+          (be_operand.compiler-backend-peephole-range-eq?
+            data
+            ms
+            me
+            "pclmulqdq")
+          (compiler-backend-ipra-range-starts-with? data ms me "pdep")
+          (compiler-backend-ipra-range-starts-with? data ms me "pext"))]
+      ;; r: rol*, ror*, round*, rcpss, rsqrtss
+      [(= b0 114)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "rol")
+          (compiler-backend-ipra-range-starts-with? data ms me "ror")
+          (compiler-backend-ipra-range-starts-with? data ms me "round")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "rcpss")
+          (be_operand.compiler-backend-peephole-range-eq? data ms me "rsqrtss"))]
+      ;; s: sub*, sbb*, shl*, shr*, sal*, sar*, set*, sqrt*, shuf*, sha*
+      [(= b0 115)
+        (or
+          (compiler-backend-ipra-range-starts-with? data ms me "sub")
+          (compiler-backend-ipra-range-starts-with? data ms me "sbb")
+          (compiler-backend-ipra-range-starts-with? data ms me "shl")
+          (compiler-backend-ipra-range-starts-with? data ms me "shr")
+          (compiler-backend-ipra-range-starts-with? data ms me "sal")
+          (compiler-backend-ipra-range-starts-with? data ms me "sar")
+          (compiler-backend-ipra-range-starts-with? data ms me "set")
+          (compiler-backend-ipra-range-starts-with? data ms me "sqrt")
+          (compiler-backend-ipra-range-starts-with? data ms me "shuf")
+          (compiler-backend-ipra-range-starts-with? data ms me "sha"))]
+      ;; t: tzcnt*
+      [(= b0 116) (compiler-backend-ipra-range-starts-with? data ms me "tzcnt")]
+      ;; u: unpck*
+      [(= b0 117) (compiler-backend-ipra-range-starts-with? data ms me "unpck")]
+      ;; v: AVX/AVX2/AVX-512 single-dest instructions (explicitly exclude
+      ;; vzeroall, vgather*, vpgather* which modify non-last operands).
+      [(= b0 118)
+        (and
+          (>= (- me ms) 4)
+          (not
+            (be_operand.compiler-backend-peephole-range-eq?
+              data
+              ms
+              me
+              "vzeroall"))
+          (not (compiler-backend-ipra-range-starts-with? data ms me "vgather"))
+          (not (compiler-backend-ipra-range-starts-with? data ms me "vpgather")))]
+      ;; x: xor* (xchg*/xadd*/xgetbv are handled earlier!)
+      [(= b0 120) (compiler-backend-ipra-range-starts-with? data ms me "xor")]
+      [else false])))
+
+(define (compiler-backend-ipra-parse-nonneg-int
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (if (>= s e)
+    -1
+    (let
+      [val : i64 0]
+      (for [i (iterator.range s e)]
+        (let
+          [b : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+          (if (or (< b 48) (> b 57))
+            (return -1)
+            (set! val (+ (* val 10) (- b 48))))))
+      val)))
+
+(define (compiler-backend-ipra-scan-call-target!
+  [acc : (&mut acc CompilerBackendIpraScanAcc)]
+  [src : (& str)]
+  [data : (Ptr u8)]
+  [ts : i64]
+  [te : i64]
+  [backend-state : be_state.CompilerBackendState]
+  [sym-to-fn : (& backend_string_i64_map.Map)]
+  [scc-id : (& (__tl_dyn-array i64))]
+  [current-scc : i64]
+  [emitted-known : (& (__tl_dyn-array bool))]
+  [emitted-gp : (& (__tl_dyn-array i64))]
+  [emitted-xmm : (& (__tl_dyn-array i64))]
+  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
+  (let
+    [lo : i64 ts]
+    [hi : i64 te]
+    (while (and
+      (< lo hi)
+      (= (be_state.compiler-backend-peephole-byte-at data lo) 32))
+      (+= lo 1))
+    (while (and
+      (> hi lo)
+      (= (be_state.compiler-backend-peephole-byte-at data (- hi 1)) 32))
+      (-= hi 1))
+    (if (>= lo hi)
+      (set! acc.fail-closed? true)
+      (if (compiler-backend-ipra-range-starts-with?
+        data
+        lo
+        hi
+        "tl_copy_chunks_")
+        ;; Scan & cache the exact emitted body of `tl_copy_chunks_<K>`.
+        (let
+          [idx : i64 (compiler-backend-ipra-parse-nonneg-int data (+ lo 15) hi)]
+          [count : i64
+            (be_scalar.compiler-backend-state-copy-thunk-count backend-state)]
+          (if (or (< idx 0) (>= idx count))
+            (set! acc.fail-closed? true)
+            (begin
+              (when
+                (<= (array-length copy-thunk-cache.slots) idx)
+                (let
+                  [old-len : i64 (array-length copy-thunk-cache.slots)]
+                  [new-cap : i64
+                    (let
+                      [doubled : i64 (* old-len 2)]
+                      [need : i64 (+ idx 1)]
+                      (if (> doubled need)
+                        doubled
+                        (if (< need 32)
+                          32
+                          need)))]
+                  [grown : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+                  (for [ci (iterator.range 0 old-len)]
+                    (set!
+                      (array-ref grown ci)
+                      (array-ref copy-thunk-cache.slots ci)))
+                  (for [ci (iterator.range old-len new-cap)]
+                    (set! (array-ref grown ci) -1))
+                  (set! copy-thunk-cache.slots grown)))
+              (let
+                [cached : i64 (array-ref copy-thunk-cache.slots idx)]
+                (when
+                  (< cached 0)
+                  (let
+                    [bodies : (__tl_dyn-array String)
+                      (be_scalar.compiler-backend-state-copy-thunk-bodies
+                        backend-state)]
+                    [thunk-body (& (array-ref bodies idx))]
+                    [tacc : CompilerBackendIpraScanAcc
+                      (CompilerBackendIpraScanAcc 0 0 false)]
+                    (compiler-backend-ipra-scan-text!
+                      (&mut tacc)
+                      thunk-body
+                      false
+                      backend-state
+                      sym-to-fn
+                      scc-id
+                      -1
+                      emitted-known
+                      emitted-gp
+                      emitted-xmm
+                      copy-thunk-cache)
+                    (set!
+                      cached
+                      (if tacc.fail-closed?
+                        -2
+                        (bit-or
+                          (bit-and tacc.gp 65535)
+                          (shl (bit-and tacc.xmm 65535) 16))))
+                    (set! (array-ref copy-thunk-cache.slots idx) cached)))
+                (if (= cached -2)
+                  (set! acc.fail-closed? true)
+                  (begin
+                    (set! acc.gp (bit-or acc.gp (bit-and cached 65535)))
+                    (set!
+                      acc.xmm
+                      (bit-or acc.xmm (bit-and (shr cached 16) 65535)))))))))
+        ;; Internal symbol lookup (any @PLT / extern / unemitted target fails closed).
+        (let
+          [sym : String (string.substring src lo (- hi lo))]
+          (match (backend_string_i64_map.get-borrowed sym-to-fn (& sym))
+            [(LookupFound callee-idx)
+              (cond
+                [(and
+                    (>= current-scc 0)
+                    (= (array-ref scc-id callee-idx) current-scc))
+                  ;; Intra-SCC edge: unioned across all members when the SCC completes.
+                  unit]
+                [(array-ref emitted-known callee-idx)
+                  (set!
+                    acc.gp
+                    (bit-or acc.gp (array-ref emitted-gp callee-idx)))
+                  (set!
+                    acc.xmm
+                    (bit-or acc.xmm (array-ref emitted-xmm callee-idx)))]
+                [else (set! acc.fail-closed? true)])]
+            [(LookupMissing) (set! acc.fail-closed? true)]))))))
+
+(define (compiler-backend-ipra-scan-line!
+  [acc : (&mut acc CompilerBackendIpraScanAcc)]
+  [src : (& str)]
+  [data : (Ptr u8)]
+  [line-s : i64]
+  [line-e : i64]
+  [has-tail-indirect? : bool]
+  [backend-state : be_state.CompilerBackendState]
+  [sym-to-fn : (& backend_string_i64_map.Map)]
+  [scc-id : (& (__tl_dyn-array i64))]
+  [current-scc : i64]
+  [emitted-known : (& (__tl_dyn-array bool))]
+  [emitted-gp : (& (__tl_dyn-array i64))]
+  [emitted-xmm : (& (__tl_dyn-array i64))]
+  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
+  (when acc.fail-closed? (return unit))
+  (let
+    [e : i64 line-e]
+    (while (and
+      (> e line-s)
+      (let
+        [b : i64 (be_state.compiler-backend-peephole-byte-at data (- e 1))]
+        (or (= b 32) (= b 9) (= b 13))))
+      (-= e 1))
+    (when (<= e line-s) (return unit))
+    (let
+      [b0 : i64 (be_state.compiler-backend-peephole-byte-at data line-s)]
+      ;; Unindented lines: labels (`foo:`, `.L1:`, `997:`), comments (`#`), directives (`.`).
+      (when
+        (and (!= b0 32) (!= b0 9))
+        (unless
+          (or
+            (= b0 35)
+            (= b0 46)
+            (= (be_state.compiler-backend-peephole-byte-at data (- e 1)) 58))
+          (set! acc.fail-closed? true))
+        (return unit))
+      (let
+        [ms : i64 line-s]
+        (while (and
+          (< ms e)
+          (let
+            [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
+            (or (= b 32) (= b 9))))
+          (+= ms 1))
+        (when (>= ms e) (return unit))
+        (let
+          [fb : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
+          ;; Indented directives (`.globl`, `.cfi_*`, `.seh_*`, `.p2align`, `.quad`, ...) or comments.
+          (when (or (= fb 46) (= fb 35)) (return unit)))
+        (let
+          [me : i64 ms]
+          (while (and
+            (< me e)
+            (let
+              [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
+              (and (!= b 32) (!= b 9))))
+            (+= me 1))
+          ;; Strip `lock` prefix.
+          (when
+            (be_operand.compiler-backend-peephole-range-eq? data ms me "lock")
+            (set! ms me)
+            (while (and
+              (< ms e)
+              (let
+                [b : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
+                (or (= b 32) (= b 9))))
+              (+= ms 1))
+            (when (>= ms e) (set! acc.fail-closed? true) (return unit))
+            (set! me ms)
+            (while (and
+              (< me e)
+              (let
+                [b : i64 (be_state.compiler-backend-peephole-byte-at data me)]
+                (and (!= b 32) (!= b 9))))
+              (+= me 1)))
+          (let
+            [os : i64 me]
+            (while (and
+              (< os e)
+              (let
+                [b : i64 (be_state.compiler-backend-peephole-byte-at data os)]
+                (or (= b 32) (= b 9))))
+              (+= os 1))
+            (cond
+              ;; `rep` / `repe` / `repz` / `repne` / `repnz` string ops.
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "rep")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "repe")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "repz")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "repne")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "repnz"))
+                (cond
+                  [(compiler-backend-ipra-range-starts-with? data os e "movs")
+                    (set! acc.gp (bit-or acc.gp 194))]
+                  [(compiler-backend-ipra-range-starts-with? data os e "stos")
+                    (set! acc.gp (bit-or acc.gp 130))]
+                  [(or
+                      (compiler-backend-ipra-range-starts-with?
+                        data
+                        os
+                        e
+                        "cmps")
+                      (compiler-backend-ipra-range-starts-with?
+                        data
+                        os
+                        e
+                        "scas"))
+                    (set! acc.gp (bit-or acc.gp 194))]
+                  [(be_operand.compiler-backend-peephole-range-eq?
+                      data
+                      os
+                      e
+                      "ret")
+                    unit]
+                  [else (set! acc.fail-closed? true)])]
+              [(compiler-backend-ipra-zero-write-mnemonic? data ms me) unit]
+              ;; `call` / `callq`
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "call")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "callq"))
+                (unless
+                  (be_peephole.compiler-backend-peephole-line-noreturn-abort?
+                    data
+                    line-s
+                    e)
+                  (if (or
+                    (>= os e)
+                    (= (be_state.compiler-backend-peephole-byte-at data os) 42))
+                    (set! acc.fail-closed? true)
+                    (compiler-backend-ipra-scan-call-target!
+                      acc
+                      src
+                      data
+                      os
+                      e
+                      backend-state
+                      sym-to-fn
+                      scc-id
+                      current-scc
+                      emitted-known
+                      emitted-gp
+                      emitted-xmm
+                      copy-thunk-cache)))]
+              ;; `jmp` / `jmpq`
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "jmp")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "jmpq"))
+                (if (>= os e)
+                  (set! acc.fail-closed? true)
+                  (let
+                    [ob0 : i64
+                      (be_state.compiler-backend-peephole-byte-at data os)]
+                    (cond
+                      ;; Local `.L...` or numeric local label `997b`/`1f`.
+                      [(or (= ob0 46) (and (>= ob0 48) (<= ob0 57))) unit]
+                      ;; Indirect `jmp *...`: fail closed if function has TailCallIndirect,
+                      ;; otherwise it is a local switch jump table.
+                      [(= ob0 42)
+                        (when has-tail-indirect? (set! acc.fail-closed? true))]
+                      ;; Direct tail call to a function symbol.
+                      [else
+                        (compiler-backend-ipra-scan-call-target!
+                          acc
+                          src
+                          data
+                          os
+                          e
+                          backend-state
+                          sym-to-fn
+                          scc-id
+                          current-scc
+                          emitted-known
+                          emitted-gp
+                          emitted-xmm
+                          copy-thunk-cache)])))]
+              ;; Implicit-write GP instructions.
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cqto")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cqo")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cdq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cltd")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cwd"))
+                (set! acc.gp (bit-or acc.gp 4))]
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cltq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cdqe")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cwde")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cbtw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cbw"))
+                (set! acc.gp (bit-or acc.gp 1))]
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "divb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "divw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "divl")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "divq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "idivb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "idivw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "idivl")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "idivq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "mulb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "mulw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "mull")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "mulq"))
+                (set! acc.gp (bit-or acc.gp 5))]
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "imulb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "imulw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "imull")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "imulq"))
+                (let
+                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
+                  (if (< lc 0)
+                    (set! acc.gp (bit-or acc.gp 5))
+                    (compiler-backend-ipra-record-dst-operand!
+                      acc
+                      data
+                      (+ lc 1)
+                      e)))]
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xchgb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xchgw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xchgl")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xchgq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xaddb")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xaddw")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xaddl")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xaddq"))
+                (let
+                  [fc : i64 (compiler-backend-ipra-first-comma data os e)]
+                  (if (< fc 0)
+                    (set! acc.fail-closed? true)
+                    (begin
+                      (compiler-backend-ipra-record-dst-operand! acc data os fc)
+                      (compiler-backend-ipra-record-dst-operand!
+                        acc
+                        data
+                        (+ fc 1)
+                        e))))]
+              [(or
+                (be_operand.compiler-backend-peephole-range-eq?
+                  data
+                  ms
+                  me
+                  "cmpxchgb")
+                (be_operand.compiler-backend-peephole-range-eq?
+                  data
+                  ms
+                  me
+                  "cmpxchgw")
+                (be_operand.compiler-backend-peephole-range-eq?
+                  data
+                  ms
+                  me
+                  "cmpxchgl")
+                (be_operand.compiler-backend-peephole-range-eq?
+                  data
+                  ms
+                  me
+                  "cmpxchgq"))
+                (set! acc.gp (bit-or acc.gp 1))
+                (let
+                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
+                  (if (< lc 0)
+                    (set! acc.fail-closed? true)
+                    (compiler-backend-ipra-record-dst-operand!
+                      acc
+                      data
+                      (+ lc 1)
+                      e)))]
+              [(be_operand.compiler-backend-peephole-range-eq?
+                  data
+                  ms
+                  me
+                  "cmpxchg16b")
+                (set! acc.gp (bit-or acc.gp 5))]
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "syscall")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cpuid")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xgetbv"))
+                (set! acc.fail-closed? true)]
+              [(compiler-backend-ipra-write-last-mnemonic? data ms me)
+                (let
+                  [lc : i64 (compiler-backend-ipra-last-comma data os e)]
+                  (compiler-backend-ipra-record-dst-operand!
+                    acc
+                    data
+                    (if (< lc 0)
+                      os
+                      (+ lc 1))
+                    e))]
+              [else (set! acc.fail-closed? true)])))))))
+
+(define (compiler-backend-ipra-scan-text!
+  [acc : (&mut acc CompilerBackendIpraScanAcc)]
+  [src : (& str)]
+  [has-tail-indirect? : bool]
+  [backend-state : be_state.CompilerBackendState]
+  [sym-to-fn : (& backend_string_i64_map.Map)]
+  [scc-id : (& (__tl_dyn-array i64))]
+  [current-scc : i64]
+  [emitted-known : (& (__tl_dyn-array bool))]
+  [emitted-gp : (& (__tl_dyn-array i64))]
+  [emitted-xmm : (& (__tl_dyn-array i64))]
+  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
+  (let
+    [n : i64 (string.string-length src)]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data src))]
+    [i : i64 0]
+    (while (and (< i n) (not acc.fail-closed?))
+      (let
+        [nl : i64
+          (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
+        (compiler-backend-ipra-scan-line!
+          acc
+          src
+          data
+          i
+          nl
+          has-tail-indirect?
+          backend-state
+          sym-to-fn
+          scc-id
+          current-scc
+          emitted-known
+          emitted-gp
+          emitted-xmm
+          copy-thunk-cache)
+        (set! i (+ nl 1))))))
+
+(define (compiler-backend-ipra-scan-text-standalone
+  [src : (& str)]
+  [has-tail-indirect? : bool]
+  [backend-state : be_state.CompilerBackendState]) : CompilerBackendIpraScanAcc
+  (let
+    [acc : CompilerBackendIpraScanAcc (CompilerBackendIpraScanAcc 0 0 false)]
+    [empty-syms : backend_string_i64_map.Map
+      (backend_string_i64_map.with-capacity 4)]
+    [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [empty-bool : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    [cache : CompilerBackendIpraCopyCache
+      (CompilerBackendIpraCopyCache (__tl_make-array i64 0))]
+    (compiler-backend-ipra-scan-text!
+      (&mut acc)
+      src
+      has-tail-indirect?
+      backend-state
+      (& empty-syms)
+      (& empty-i64)
+      -1
+      (& empty-bool)
+      (& empty-i64)
+      (& empty-i64)
+      (&mut cache))
+    acc))
+
+(define (compiler-backend-ipra-scan-textbuf-chunks!
+  [acc : (&mut acc CompilerBackendIpraScanAcc)]
+  [out : (& out text_buf.TextBuf)]
+  [chunk-start : i64]
+  [chunk-end : i64]
+  [has-tail-indirect? : bool]
+  [backend-state : be_state.CompilerBackendState]
+  [sym-to-fn : (& backend_string_i64_map.Map)]
+  [scc-id : (& (__tl_dyn-array i64))]
+  [current-scc : i64]
+  [emitted-known : (& (__tl_dyn-array bool))]
+  [emitted-gp : (& (__tl_dyn-array i64))]
+  [emitted-xmm : (& (__tl_dyn-array i64))]
+  [copy-thunk-cache : (&mut copy-thunk-cache CompilerBackendIpraCopyCache)]) : unit
+  (when
+    (< chunk-start chunk-end)
+    (match (& out.chunks)
+      [(text_buf.TextBufChunkNil) unit]
+      [(text_buf.TextBufChunkInline chunk)
+        (when
+          (and (= chunk-start 0) (> chunk-end 0))
+          (compiler-backend-ipra-scan-text!
+            acc
+            (& chunk)
+            has-tail-indirect?
+            backend-state
+            sym-to-fn
+            scc-id
+            current-scc
+            emitted-known
+            emitted-gp
+            emitted-xmm
+            copy-thunk-cache))]
+      [(text_buf.TextBufChunkDense store _)
+        (let
+          [slots (& (deref store).slots)]
+          [limit : i64
+            (if (< chunk-end (array-length slots))
+              chunk-end
+              (array-length slots))]
+          (for [ci (iterator.range chunk-start limit)]
+            (when acc.fail-closed? (break))
+            (compiler-backend-ipra-scan-text!
+              acc
+              (& (array-ref slots ci))
+              has-tail-indirect?
+              backend-state
+              sym-to-fn
+              scc-id
+              current-scc
+              emitted-known
+              emitted-gp
+              emitted-xmm
+              copy-thunk-cache)))])))
+
 (define (compiler-backend-emit-function-seq-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -27262,6 +29109,7 @@
   [emit-entry : bool]
   [crt-entry : bool]
   [scratch : i64]
+  [ipra-arena-handle : i64]
   [buf : text_buf.TextBuf]) : be_state.ResultCompilerBackendBuffer
   (let
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
@@ -27278,124 +29126,352 @@
         (not (be_state.compiler-backend-state-debug-info? backend-state)))]
     [home-arena : i64
       (be_state.compiler-backend-state-emission-arena backend-state)]
-    (for [index
-      (iterator.range
-        0
-        (compiler_ir_types.compiler-ir-function-seq-count functions))]
+    [fn-count : i64
+      (compiler_ir_types.compiler-ir-function-seq-count functions)]
+    [ipra-enabled? : bool
+      (and
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          backend-state)
+        (> fn-count 1))]
+    [abi : compiler_abi.CompilerRegTargetAbi
+      (be_state.compiler-backend-target-policy-new target).abi]
+    [full-gp : i64 (compiler_regalloc.compiler-reg-abi-caller-saved-gp-mask)]
+    [full-xmm : i64
+      (compiler_regalloc.compiler-reg-abi-caller-saved-xmm-mask abi)]
+    [scc-plan : CompilerBackendIpraSccPlan
+      (if ipra-enabled?
+        (unsafe
+          (in-arena
+            (arena.from-raw-handle ipra-arena-handle)
+            (compiler-backend-ipra-build-scc functions)))
+        (CompilerBackendIpraSccPlan
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          0
+          (__tl_make-array i64 0)
+          (__tl_make-array bool 0)
+          (__tl_make-array bool 0)))]
+    [sym-to-fn : backend_string_i64_map.Map
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (if ipra-enabled?
+            (let
+              [m : backend_string_i64_map.Map
+                (backend_string_i64_map.with-capacity fn-count)]
+              (for [i (iterator.range 0 fn-count)]
+                (match (& (array-ref functions.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (backend_string_i64_map.insert-ref!
+                      (&mut m)
+                      (be_operand.compiler-backend-function-symbol-index
+                        program-index
+                        fname)
+                      i)]))
+              m)
+            (backend_string_i64_map.with-capacity 0))))]
+    [eligible : (__tl_dyn-array bool)
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (if ipra-enabled?
+            (let
+              [arr : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
+              (for [i (iterator.range 0 fn-count)]
+                (match (& (array-ref functions.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (set!
+                      (array-ref arr i)
+                      (compiler-backend-ipra-callee-eligible?
+                        backend-state
+                        program-index
+                        fname))]))
+              arr)
+            (__tl_make-array bool 0))))]
+    [emitted-known : (__tl_dyn-array bool)
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (__tl_make-array
+            bool
+            (if ipra-enabled?
+              fn-count
+              0))))]
+    [emitted-gp : (__tl_dyn-array i64)
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (__tl_make-array
+            i64
+            (if ipra-enabled?
+              fn-count
+              0))))]
+    [emitted-xmm : (__tl_dyn-array i64)
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (__tl_make-array
+            i64
+            (if ipra-enabled?
+              fn-count
+              0))))]
+    [copy-thunk-cache : CompilerBackendIpraCopyCache
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (CompilerBackendIpraCopyCache (__tl_make-array i64 0))))]
+    [scc-total : i64
+      (if ipra-enabled?
+        scc-plan.scc-count
+        fn-count)]
+    (when
+      ipra-enabled?
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle ipra-arena-handle)
+          (compiler_regalloc.compiler-reg-ipra-begin! fn-count))))
+    (for [si (iterator.range 0 scc-total)]
       (let
-        [func : compiler_ir_types.CompilerIrFunction
-          (be_state.compiler-backend-global-array-element-shared-view
-            functions.slots
-            index)]
-        [outline-mode : i64
-          (if (and track-cold-outline? compiler-backend-program-has-cold?)
-            (compiler-backend-cold-outline-function-mode
-              program-index
-              home-arena
-              (& func))
-            -1)]
-        [caller-arena : arena.Arena (arena.current)]
-        [chunk-start : i64 0]
-        [byte-start : i64 0]
-        (cond
-          [(>= outline-mode 0)
-            (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+        [s-lo : i64
+          (if ipra-enabled?
+            (array-ref scc-plan.scc-starts si)
+            si)]
+        [s-hi : i64
+          (if ipra-enabled?
+            (array-ref scc-plan.scc-ends si)
+            (+ si 1))]
+        [scc-needs-scan? : bool false]
+        [scc-acc : CompilerBackendIpraScanAcc
+          (CompilerBackendIpraScanAcc 0 0 false)]
+        (when
+          ipra-enabled?
+          (for [pos (iterator.range s-lo s-hi)]
             (let
-              [out-before : text_buf.TextBuf
-                (compiler-backend-assembly-stream-output stream)]
-              (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
-              (set! byte-start (text_buf.length (& out-before))))]
-          [track-cold-outline?
-            (let
-              [out-before : text_buf.TextBuf
-                (compiler-backend-assembly-stream-output stream)]
-              (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
-              (set! byte-start (text_buf.length (& out-before))))]
-          [else unit])
-        (let
-          [emitted
-            (begin
+              [fidx : i64 (array-ref scc-plan.order pos)]
               (when
-                streaming?
-                (compiler-backend-assembly-stream-begin-raw!
+                (and
+                  (array-ref scc-plan.has-caller fidx)
+                  (array-ref eligible fidx))
+                (set! scc-needs-scan? true)
+                (break)))))
+        (for [pos (iterator.range s-lo s-hi)]
+          (let
+            [index : i64
+              (if ipra-enabled?
+                (array-ref scc-plan.order pos)
+                pos)]
+            [func : compiler_ir_types.CompilerIrFunction
+              (be_state.compiler-backend-global-array-element-shared-view
+                functions.slots
+                index)]
+            [outline-mode : i64
+              (if (and track-cold-outline? compiler-backend-program-has-cold?)
+                (compiler-backend-cold-outline-function-mode
+                  program-index
+                  home-arena
+                  (& func))
+                -1)]
+            [caller-arena : arena.Arena (arena.current)]
+            [chunk-start : i64 0]
+            [byte-start : i64 0]
+            (cond
+              [(and streaming? (or (>= outline-mode 0) scc-needs-scan?))
+                (compiler-backend-assembly-stream-flush-batch!
                   backend-state
-                  stream))
+                  stream)
+                (let
+                  [out-before : text_buf.TextBuf
+                    (compiler-backend-assembly-stream-output stream)]
+                  (set!
+                    chunk-start
+                    (text_buf.chunk-count (& out-before.chunks) 0))
+                  (set! byte-start (text_buf.length (& out-before))))]
+              [track-cold-outline?
+                (let
+                  [out-before : text_buf.TextBuf
+                    (compiler-backend-assembly-stream-output stream)]
+                  (set!
+                    chunk-start
+                    (text_buf.chunk-count (& out-before.chunks) 0))
+                  (set! byte-start (text_buf.length (& out-before))))]
+              [else unit])
+            (let
+              [emitted
+                (begin
+                  (when
+                    streaming?
+                    (compiler-backend-assembly-stream-begin-raw!
+                      backend-state
+                      stream))
+                  (cfg
+                    compile-profile
+                    (be_state.compiler-backend-profile-detail-start
+                      program-index.profile-state))
+                  (compiler-backend-emit-function-escaping
+                    type-segment-bases
+                    target
+                    (be_simd.compiler-backend-effective-function-mode
+                      mode
+                      backend-state
+                      func)
+                    (be_state.compiler-backend-global-shared-view func)
+                    (owned_view.compiler-owned-reference-shared-view
+                      all-functions)
+                    globals
+                    global-types
+                    (owned_view.compiler-owned-reference-shared-view externs)
+                    plan
+                    program-index
+                    (owned_view.compiler-owned-reference-shared-view spans)
+                    (owned_view.compiler-owned-reference-shared-view span-index)
+                    emit-entry
+                    crt-entry
+                    scratch))]
               (cfg
                 compile-profile
-                (be_state.compiler-backend-profile-detail-start
-                  program-index.profile-state))
-              (compiler-backend-emit-function-escaping
-                type-segment-bases
-                target
-                (be_simd.compiler-backend-effective-function-mode
-                  mode
-                  backend-state
-                  func)
-                (be_state.compiler-backend-global-shared-view func)
-                (owned_view.compiler-owned-reference-shared-view all-functions)
-                globals
-                global-types
-                (owned_view.compiler-owned-reference-shared-view externs)
-                plan
-                program-index
-                (owned_view.compiler-owned-reference-shared-view spans)
-                (owned_view.compiler-owned-reference-shared-view span-index)
-                emit-entry
-                crt-entry
-                scratch))]
-          (cfg
-            compile-profile
-            (be_state.compiler-backend-profile-detail-finish
-              program-index.profile-state
-              "function"
-              (be_state.compiler-backend-profile-function-name
-                backend-state
-                func)))
-          (match emitted
-            [(Ok head)
-              (if streaming?
-                (let
-                  [has-cold-edge? : bool
-                    (and
-                      track-cold-outline?
-                      (< outline-mode 0)
-                      (be_operand.compiler-backend-string-contains?
-                        (& head)
-                        "_branch_cold_"))]
-                  (compiler-backend-assembly-stream-process-string!
-                    head
+                (be_state.compiler-backend-profile-detail-finish
+                  program-index.profile-state
+                  "function"
+                  (be_state.compiler-backend-profile-function-name
                     backend-state
-                    stream)
-                  (when
-                    (or (>= outline-mode 0) has-cold-edge?)
-                    (set! compiler-backend-emitting-cold-fn? (= outline-mode 2))
-                    (compiler-backend-assembly-stream-flush-batch!
-                      backend-state
-                      stream)
-                    (set! compiler-backend-emitting-cold-fn? false)
+                    func)))
+              (match emitted
+                [(Ok head)
+                  (if streaming?
                     (let
-                      [out-after : text_buf.TextBuf
-                        (compiler-backend-assembly-stream-output stream)]
-                      (compiler-backend-cold-outline-record!
-                        home-arena
-                        chunk-start
-                        (text_buf.chunk-count (& out-after.chunks) 0)
-                        byte-start
-                        (text_buf.length (& out-after))
-                        (if has-cold-edge?
-                          0
-                          outline-mode))))
-                  (compiler-backend-assembly-stream-rewind-raw! stream)
-                  (unsafe
-                    (arena.set! caller-arena))
-                  unit)
-                (set! buf (text_buf.append buf head)))]
-            [(Err message)
-              (when
-                streaming?
-                (unsafe
-                  (arena.set! caller-arena)))
-              (return (Err message))]))))
+                      [has-cold-edge? : bool
+                        (and
+                          track-cold-outline?
+                          (< outline-mode 0)
+                          (be_operand.compiler-backend-string-contains?
+                            (& head)
+                            "_branch_cold_"))]
+                      (compiler-backend-assembly-stream-process-string!
+                        head
+                        backend-state
+                        stream)
+                      (when
+                        (or (>= outline-mode 0) has-cold-edge? scc-needs-scan?)
+                        (set!
+                          compiler-backend-emitting-cold-fn?
+                          (= outline-mode 2))
+                        (compiler-backend-assembly-stream-flush-batch!
+                          backend-state
+                          stream)
+                        (set! compiler-backend-emitting-cold-fn? false)
+                        (let
+                          [out-after : text_buf.TextBuf
+                            (compiler-backend-assembly-stream-output stream)]
+                          [chunk-end : i64
+                            (text_buf.chunk-count (& out-after.chunks) 0)]
+                          (when
+                            (or (>= outline-mode 0) has-cold-edge?)
+                            (compiler-backend-cold-outline-record!
+                              home-arena
+                              chunk-start
+                              chunk-end
+                              byte-start
+                              (text_buf.length (& out-after))
+                              (if has-cold-edge?
+                                0
+                                outline-mode)))
+                          (when
+                            scc-needs-scan?
+                            (unsafe
+                              (in-arena
+                                (arena.from-raw-handle ipra-arena-handle)
+                                (compiler-backend-ipra-scan-textbuf-chunks!
+                                  (&mut scc-acc)
+                                  (& out-after)
+                                  chunk-start
+                                  chunk-end
+                                  (array-ref scc-plan.has-tail-indirect index)
+                                  backend-state
+                                  (& sym-to-fn)
+                                  (& scc-plan.scc-id)
+                                  si
+                                  (& emitted-known)
+                                  (& emitted-gp)
+                                  (& emitted-xmm)
+                                  (&mut copy-thunk-cache)))))))
+                      (compiler-backend-assembly-stream-rewind-raw! stream)
+                      (unsafe
+                        (arena.set! caller-arena))
+                      unit)
+                    (begin
+                      (when
+                        scc-needs-scan?
+                        (unsafe
+                          (in-arena
+                            (arena.from-raw-handle ipra-arena-handle)
+                            (compiler-backend-ipra-scan-text!
+                              (&mut scc-acc)
+                              (& head)
+                              (array-ref scc-plan.has-tail-indirect index)
+                              backend-state
+                              (& sym-to-fn)
+                              (& scc-plan.scc-id)
+                              si
+                              (& emitted-known)
+                              (& emitted-gp)
+                              (& emitted-xmm)
+                              (&mut copy-thunk-cache))))
+                        ;; Non-streaming PIC defers zero-coalesce until after
+                        ;; emit-function-seq-into: guard zero-stores on XMM.
+                        (when
+                          (and
+                            (be_state.compiler-backend-state-tail-merging-enabled?
+                              backend-state)
+                            (be_operand.compiler-backend-string-contains?
+                              (& head)
+                              " $0, "))
+                          (set! scc-acc.xmm (bit-or scc-acc.xmm full-xmm))))
+                      (set! buf (text_buf.append buf head))))]
+                [(Err message)
+                  (when
+                    streaming?
+                    (unsafe
+                      (arena.set! caller-arena)))
+                  (return (Err message))]))))
+        (when
+          scc-needs-scan?
+          (let
+            [final-gp : i64
+              (if scc-acc.fail-closed?
+                full-gp
+                (bit-and scc-acc.gp full-gp))]
+            [final-xmm : i64
+              (if scc-acc.fail-closed?
+                full-xmm
+                (bit-and scc-acc.xmm full-xmm))]
+            (for [pos (iterator.range s-lo s-hi)]
+              (let
+                [fidx : i64 (array-ref scc-plan.order pos)]
+                (set! (array-ref emitted-gp fidx) final-gp)
+                (set! (array-ref emitted-xmm fidx) final-xmm)
+                (set! (array-ref emitted-known fidx) true)
+                (when
+                  (array-ref eligible fidx)
+                  (match (& (array-ref functions.slots fidx))
+                    [(Function fname fparams _ _ _ _ _)
+                      (let
+                        [site-packed : i64
+                          (compiler-backend-ipra-callee-callsite-mask
+                            type-segment-bases
+                            target
+                            program-index
+                            (& (array-ref functions.slots fidx)))]
+                        (unsafe
+                          (in-arena
+                            (arena.from-raw-handle ipra-arena-handle)
+                            (compiler_regalloc.compiler-reg-ipra-record!
+                              fname
+                              final-gp
+                              final-xmm
+                              (bit-and site-packed 65535)
+                              (bit-and (shr site-packed 16) 65535)
+                              fparams.len))))]))))))))
     (Ok buf)))
 
 (define (compiler-backend-emit-functions-buffer-into
@@ -27428,6 +29504,7 @@
               program-index.backend-state)))
         buf)]
     [scratch : arena.Arena (arena.make)]
+    [ipra-arena : arena.Arena (arena.make)]
     [result : be_state.ResultCompilerBackendBuffer
       (compiler-backend-emit-function-seq-into
         type-segment-bases
@@ -27445,7 +29522,10 @@
         emit-entry
         crt-entry
         (arena.raw-handle scratch)
+        (arena.raw-handle ipra-arena)
         with-c-entry)]
+    (compiler_regalloc.compiler-reg-ipra-clear!)
+    (arena.destroy-safe! ipra-arena)
     (arena.destroy-safe! scratch)
     result))
 

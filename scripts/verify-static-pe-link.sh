@@ -79,11 +79,19 @@ check_package() {
 }
 
 # Request a real standard library call whose definition lives in the archive.
-# The Windows host can produce the native TLCI companion. Linux cross runs
-# can use the matching Windows-target sysroot when one is installed.
+# The Windows host can produce the native TLCI companion: its bootstrap
+# installs the compiler's sysroot beside it, and a bare compiler builds its
+# own. Linux cross runs can use the matching Windows-target sysroot when one
+# is installed. stage2-owned-archive-oracles proves job-count invariance.
 sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
+build_sysroot=0
 if [ "$windows" = 1 ]; then
-    sysroot="$RUN/sysroot"
+    sysroot=$(cygpath -am "")
+    if [ ! -s "$sysroot/lib/x86_64-pc-windows-msvc/stdlib.tli" ] ||
+        [ ! -s "$sysroot/lib/x86_64-pc-windows-msvc/libstdlib.a" ]; then
+        sysroot="$RUN/sysroot"
+        build_sysroot=1
+    fi
 fi
 check_hydrated() {
     cat > "$RUN/hydrated.tl" <<'SRC'
@@ -99,7 +107,7 @@ SRC
 }
 
 # Keep both generations ordered while overlapping them with the independent
-# sysroot build. Each package, binary and event stream has one writer.
+# jobs. Each package, binary and event stream has one writer.
 check_generations() (
     set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
         --stdlib-root stdlib --stdlib-root src --cfg compiler-build-identity --cfg embedded-stdlib-tlci --opt-level 2
@@ -147,8 +155,9 @@ bounded_pool_run_job() {
 
 PE_QUEUE="$RUN/queue"
 : > "$PE_QUEUE"
-if [ "$windows" = 1 ]; then
-    printf '%s\n' 'generations|4096' 'sysroot|2048' 'hydrated|512|sysroot' >> "$PE_QUEUE"
+[ "$windows" = 0 ] || printf '%s\n' 'generations|4096' >> "$PE_QUEUE"
+if [ "$build_sysroot" = 1 ]; then
+    printf '%s\n' 'sysroot|2048' 'hydrated|512|sysroot' >> "$PE_QUEUE"
 elif [ -n "$sysroot" ]; then
     printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
 fi

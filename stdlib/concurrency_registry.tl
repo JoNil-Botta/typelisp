@@ -19,6 +19,7 @@
 ;: Checked share result. Sharing issues a fresh Box identity.
 (defenum ConcurrencyShareResult
   (:cleanup cleanup-concurrency-share-result)
+  (:must-use)
   (ConcurrencyShared ConcurrencyAuthority (:owned))
   (ConcurrencyShareErr))
 
@@ -27,6 +28,7 @@
 ;: mutex guard) takes this form and must revoke it exactly once with
 ;: `concurrency-authority-token-cleanup`.
 (defenum ConcurrencyTokenResult
+  (:must-use)
   (ConcurrencyToken (Box i64))
   (ConcurrencyTokenErr))
 

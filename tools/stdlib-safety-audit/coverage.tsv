@@ -19,9 +19,9 @@ graph	linux-modules-009	21d8787e9f3c3d4242ed17662b81839392f506a669fd8218728953a0
 graph	linux-modules-010	cf119d4cb440abeb3d5bc80802a900075989ca5a132892ab2d014d9a485ec19e
 graph	linux-modules-011	68235f36a8656c8b4b45a8298e32a0484a2c0c12e4bc982793c6e37a2c67f191
 graph	linux-modules-012	83ec2b58f1b97a344e677dafca8bfb89ba3550d3b6640d6a465c2cd3f1813af9
-graph	linux-modules-013	2f10515835b89514fef3d5e994be90c758854e1c14982a08f267d8544698409d
-graph	linux-modules-014	75f45cc68eb7ef00edf020aad58b5431c852d1c67a224c3fe1d2ec9fb3606ca3
-graph	linux-modules-015	ebcd9382a70680b2d469fabc148aaff076fca85dc98777ff05dea2e7b7e99cc3
+graph	linux-modules-013	b8363ebdf39b2583336bc88ace8ca316458a357a8511f6faad93eb5365896058
+graph	linux-modules-014	2f00e6eb61de8ef3c2e1aa0d6988550e83eeef63625b935c5509795da57d1182
+graph	linux-modules-015	3846cc9ef5db46ededd93256f8065d3d91030e2bd3a37293c467de3bccda2d10
 graph	linux-modules-016	c82f78eb1106dafbb818414c1af2378b7064ada9cd9d5d0cfb2f2e4b4960d155
 graph	linux-modules-017	e5dfb80008096c7e3e227f6e9d871cc129f877057ec6676ba30015007ba89934
 graph	linux-modules-018	f0f6cf7da70a3843b25caedde283c9e56e9a9df0abec88b06ed35a06049f199f
@@ -66,9 +66,9 @@ graph	windows-modules-009	9e0655385bc9f6e0778503532f6eec8d7dc26c78d8ad27e09a272f
 graph	windows-modules-010	098f0544e19e51b674308b3b23a2b3f8c0b68e96e28e7dbf6b5f9e96362ac6ea
 graph	windows-modules-011	51a4678c89fd3e59709b8fc0676fcce10142e8ab570c61fca17ac09fa4d14c85
 graph	windows-modules-012	135798de70389f5a7e00f039616065b975115ea33ab66810a4039d366d5d10ca
-graph	windows-modules-013	2f10515835b89514fef3d5e994be90c758854e1c14982a08f267d8544698409d
-graph	windows-modules-014	75f45cc68eb7ef00edf020aad58b5431c852d1c67a224c3fe1d2ec9fb3606ca3
-graph	windows-modules-015	ebcd9382a70680b2d469fabc148aaff076fca85dc98777ff05dea2e7b7e99cc3
+graph	windows-modules-013	b8363ebdf39b2583336bc88ace8ca316458a357a8511f6faad93eb5365896058
+graph	windows-modules-014	2f00e6eb61de8ef3c2e1aa0d6988550e83eeef63625b935c5509795da57d1182
+graph	windows-modules-015	3846cc9ef5db46ededd93256f8065d3d91030e2bd3a37293c467de3bccda2d10
 graph	windows-modules-016	c82f78eb1106dafbb818414c1af2378b7064ada9cd9d5d0cfb2f2e4b4960d155
 graph	windows-modules-017	63d0340706fd9a0b4958b664ff85b626b997794dd65a982f8c21e92d729c425a
 graph	windows-modules-018	2d1e1b74b0d5da57317bbe0f5e6bd2a4d12edbf8521d6a1104d56114670a040b
@@ -182,14 +182,15 @@ module	stdlib/net/http_auth_wire.tl	0	0	45	45
 module	stdlib/net/http_body_decode.tl	0	0	57	57
 module	stdlib/net/http_body_encode.tl	0	0	24	24
 module	stdlib/net/http_body_source.tl	0	0	90	90
+module	stdlib/net/http_client.tl	0	0	39	39
 module	stdlib/net/http_collect.tl	0	0	14	14
 module	stdlib/net/http_connector.tl	0	0	64	64
 module	stdlib/net/http_exchange.tl	0	0	135	135
 module	stdlib/net/http_head_codec.tl	55	55	55	55
 module	stdlib/net/http_origin_auth.tl	0	0	27	27
-module	stdlib/net/http_pool.tl	0	0	113	113
-module	stdlib/net/http_redirect.tl	0	0	48	48
-module	stdlib/net/http_redirect_chain.tl	0	0	44	44
+module	stdlib/net/http_pool.tl	0	0	114	114
+module	stdlib/net/http_redirect.tl	0	0	49	49
+module	stdlib/net/http_redirect_chain.tl	0	0	45	45
 module	stdlib/net/http_trailer.tl	28	28	28	28
 module	stdlib/net/http_trailer_policy.tl	33	33	33	33
 module	stdlib/net/http_types.tl	68	68	68	68

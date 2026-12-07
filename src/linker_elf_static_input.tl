@@ -135,8 +135,8 @@
           (<= s.alignment (cast 8 : u64)))
           unwind
           -1)]
-      ;; Output properties are AND-merged and TypeLisp start objects carry
-      ;; none, so dropping the note never claims a property.
+      ;; Dropping the note never claims a property, and nothing in a static
+      ;; TypeLisp image consumes these notes.
       [(string.eq name ".note.gnu.property") 0]
       [(= (bit-and flags 2) 0) 0]
       [(and (= flags 6) (= s.section-type 1)) code]

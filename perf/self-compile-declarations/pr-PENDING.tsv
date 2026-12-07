@@ -1,1 +1,0 @@
-self_compile/compile_cli_opt1	+900	Checked string concat prefix sums and TextBuf length guards (#10615) run inside the compiler stdlib: local +92487662 Ir (+746 ppm) measured main vs branch on the same stage3; no work skipped

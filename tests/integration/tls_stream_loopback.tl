@@ -1,10 +1,15 @@
 ;# Exercise the public TLS stream against loopback-only OpenSSL processes:
 ;# an HTTP GET with ALPN and close_notify, peer truncation, certificate
-;# rejections, a TLS 1.2-only peer and a silent TCP peer under a deadline
-;# or, without one, a work budget.
+;# rejections, a TLS 1.2-only peer, a silent TCP peer under a deadline or,
+;# without one, a work budget, and peers that flood the handshake with
+;# ChangeCipherSpec records or the session with KeyUpdate messages, which the
+;# work budget of one operation cuts off. Certificates are validated at a fixed instant
+;# inside the fixtures' validity window, so the outcome does not depend on the
+;# host clock.
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
+(import stdlib.iterator)
 (cfg windows (import stdlib.msvc))
 (import stdlib.net)
 (import stdlib.net.ip)
@@ -21,15 +26,20 @@
 (include-str root "stdlib/tests/fixtures/tls_client/root.pem.in")
 (include-str other-root "stdlib/tests/fixtures/tls_client/ec-root.pem.in")
 
+;: 2027-01-01, inside the fixture leaf's 2026-2028 validity window.
+(define in-window : i64
+  1798761600000)
+
 ;: 2029-01-01, after the leaf expires, and 2025-06-01, before either is valid.
 (define after-expiry : i64
   1861920000000)
 (define before-validity : i64
   1748736000000)
 
+;: Fixture anchors validated at `in-window`.
 (define (config [anchors : (& str)]) : tls.TlsConfig
   (match (tls.config-from-pem "fixture" (buf.str-as-bytes anchors))
-    [(tls.ConfigOk value) value]
+    [(tls.ConfigOk value) (tls.config-with-validation-time value in-window)]
     [(tls.ConfigErr _) (io.panic "fixture anchors rejected")]))
 
 (define (limits [ms : i64]) : net.NetLimits
@@ -245,7 +255,7 @@
             [_ 36]))])))
 
 ;: Each certificate failure fails closed with its own typed error.
-(define (certificates
+(define (certificate-rejections
   [port : i64]
   [_log : String]
   [_peer : (&mut process.ProcessChild)]) : i64
@@ -352,7 +362,7 @@
                       54)])]
               (unless (= r 42) (return r))
               (unless (< (- (host.now-ms 0) started) 5000) (return 56))
-              ;; Without a deadline, the work budget of one call still ends the handshake.
+              ;; Without a deadline, the connect's work budget still ends the handshake.
               (set!
                 r
                 (match (dial port)
@@ -374,6 +384,115 @@
                     (tls.connect (& cfg) "bücher.example" tcp (limits 300))
                     6
                     58)]))]))]))
+
+;: A peer that sends KeyUpdate messages without end and never application
+;: data: each `read` with a small work budget returns `TlsWouldBlock` long
+;: before its deadline instead of consuming updates until it, the stream stays
+;: healthy, and `close` still sends close_notify.
+(define (key-updates
+  [port : i64]
+  [_log : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (let
+    [cfg (config (& root))]
+    (match (open port (& cfg) "localhost")
+      [(tls.ConnectFailed _) 81]
+      [(tls.Connected s)
+        (let
+          [chunk (buf.from-array (__tl_make-array u8 64))]
+          (for [_ (iterator.range 0 2)]
+            (match (tls.read
+              s
+              (buf.as-mut-bytes (&mut chunk))
+              (net.NetLimits
+                (net.Deadline (+ (host.now-ms 0) 3000))
+                net.never-canceled
+                16))
+              [(tls.TlsStreamIo io next)
+                (set! s next)
+                (match io
+                  [(tls.TlsWouldBlock) unit]
+                  [(tls.TlsFailed error)
+                    (tls.abort s)
+                    (return (+ 4000 (error-code error)))]
+                  [_
+                    (tls.abort s)
+                    (return 82)])]))
+          (match (tls.close s (limits 5000))
+            [(tls.TlsClosed) 42]
+            [(tls.TlsCloseFailed error) (+ 4100 (error-code error))]))])))
+
+;: Write `count` compatibility ChangeCipherSpec records to `peer`.
+(define (send-ccs [peer : (&mut net.TcpStream)] [count : i64]) : bool
+  (let
+    [records (buf.from-array (__tl_make-array u8 (* 6 count)))]
+    [offset : i64 0]
+    (for [i (iterator.range 0 count)]
+      (let
+        [view (buf.as-mut-bytes (&mut records))]
+        [at (* 6 i)]
+        (buf.bytes-set! view at 20)
+        (buf.bytes-set! view (+ at 1) 3)
+        (buf.bytes-set! view (+ at 2) 3)
+        (buf.bytes-set! view (+ at 3) 0)
+        (buf.bytes-set! view (+ at 4) 1)
+        (buf.bytes-set! view (+ at 5) 1)))
+    (while (< offset (* 6 count))
+      (let
+        [r
+          (net.tcp-stream-write!
+            peer
+            (buf.as-bytes (& records))
+            offset
+            (- (* 6 count) offset)
+            (limits 5000))]
+        (match r.status
+          [(net.Err _) (return false)]
+          [(net.Ok) (set! offset (+ offset r.count))])))
+    true))
+
+;: A peer that answers the ClientHello only with ChangeCipherSpec records,
+;: which TLS 1.3 tolerates before the server Finished: the connect's work
+;: budget ends the handshake before the queued records or the deadline do.
+(define (ccs-flood) : i64
+  (match (net.tcp-listener-bind
+    (host.adapter)
+    (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
+    (limits 5000))
+    [(net.ListenerError _) 71]
+    [(net.ListenerOk bound)
+      (with
+        ([listener bound net.cleanup-tcp-listener])
+        (match (net.tcp-listener-local-address! (&mut listener))
+          [(net.AddressError _) 72]
+          [(net.Address address)
+            (match (dial (net.socket-addr-port address))
+              [(net.StreamError _) 73]
+              [(net.StreamOk tcp)
+                (match (net.tcp-listener-accept! (&mut listener) (limits 5000))
+                  [(net.AcceptError _)
+                    (net.cleanup-tcp-stream tcp)
+                    74]
+                  [(net.AcceptOk accepted _)
+                    (with
+                      ([peer accepted net.cleanup-tcp-stream])
+                      (if (send-ccs (&mut peer) 4096)
+                        (let
+                          [cfg (config (& root))]
+                          (expect-failure
+                            (tls.connect
+                              (& cfg)
+                              "localhost"
+                              tcp
+                              (net.NetLimits
+                                (net.Deadline (+ (host.now-ms 0) 3000))
+                                net.never-canceled
+                                64))
+                            15
+                            75))
+                        (begin
+                          (net.cleanup-tcp-stream tcp)
+                          77)))])])]))]))
 
 (define (scenarios [directory : (& str)]) : i64
   (let
@@ -401,7 +520,7 @@
       (run-peer
         (& (str_cat.str-cat "exec openssl s_server -naccept 4 -www " tls13))
         (& log)
-        certificates))
+        certificate-rejections))
     (unless (= r 42) (return r))
     (set!
       r
@@ -409,6 +528,15 @@
         "exec openssl s_server -naccept 1 -www -tls1_2"
         (& log)
         downgrade))
+    (unless (= r 42) (return r))
+    (set!
+      r
+      (run-peer
+        (& (str_cat.str-cat "yes k | openssl s_server -naccept 1 " tls13))
+        (& log)
+        key-updates))
+    (unless (= r 42) (return r))
+    (set! r (ccs-flood))
     (unless (= r 42) (return r))
     (set! r (silent))
     (when

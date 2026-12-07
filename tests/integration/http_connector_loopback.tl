@@ -548,8 +548,6 @@
     [v4-host (str_cat.str-cat "127.0.0.1:" port-str)]
     [loop-host (str_cat.str-cat "loop.test:" port-str)]
     [expected-conns : i64 0]
-    [baseline-fds : i64 (open-fds)]
-    (expect (>= baseline-fds 0) "readable fd baseline")
     ;; 1. HTTPS fail-closed rejection (zero sockets opened).
     (let
       [https-url
@@ -1102,8 +1100,6 @@
       false)
       [(HttpExchangeTerminal (HttpBodyIoFailure)) unit]
       [_ (io.panic "out-of-range progress must fail")])
-    ;; 12. Verify deterministic cleanup (Linux FD count returns to baseline).
-    (expect (= (open-fds) baseline-fds) "no leaked file descriptors")
     expected-conns))
 
 (define (main) : i64
@@ -1111,7 +1107,11 @@
   (let
     [now (sockets.now-ms 0)]
     [deadline (+ now 30000)]
+    ;; Taken before the server thread opens anything: after the join every
+    ;; client, connector, resolver and server socket must be closed again.
+    [baseline-fds : i64 (open-fds)]
     (when (< now 0) (return 30))
+    (expect (>= baseline-fds 0) "readable fd baseline")
     (match (unsafe
       (thread.spawn server-worker deadline))
       [(ThreadSpawnErr _) 31]
@@ -1142,4 +1142,7 @@
             (expect
               (= closed expected)
               "server closed every connection cleanly")
+            ;; Linux fd count returns to baseline. Compared only after the
+            ;; join so the server's last close cannot race the count.
+            (expect (= (open-fds) baseline-fds) "no leaked file descriptors")
             42))])))

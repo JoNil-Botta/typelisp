@@ -40,6 +40,14 @@ means no case runs. Output order, summaries, and exit codes are identical for
 every job count. With `--fail-fast`, cases launch in waves of N and the wave
 holding the first failure still finishes. Package integration programs share
 the case deadline, suite budget, and 1 MiB capture limits.
+`--message-format json` writes discovery, start, result, and summary records
+to stdout ([CLI events](cli-events.md)). `--junit <path>` writes a JUnit XML
+report atomically; both list cases in selection order for every job count.
+The JUnit report keeps `system-out` and `system-err` only for cases the
+effective `--show-output` policy shows (failures by default), so its memory
+is bounded by the shown output rather than by every case's capture. A
+nonzero exit with no failed case, such as a failed event write, adds a
+`typelisp test` error case.
 
 `--filter <substring>` selects inline-test names and package integration
 paths. `--exact <name>` selects a complete name or normalized integration
@@ -100,21 +108,23 @@ passes a Result residual through to the enclosing function, using the checked
 typecheck's semantic facts and the shared `try` compatibility query, and
 prints one inventory summary line (candidates and rejection categories) on
 stderr;
-`--covered-match-arm` reports a match arm that the earlier arms together
-already cover (such as `_` after every variant), reading each scrutinee's
+The default `covered-match-arm` rule reports a match arm that the earlier
+arms together already cover (such as `_` after every variant), reading each scrutinee's
 enum and its declared variants from the checked typecheck; an arm the
 checker's exhaustiveness rule still needs is not reported;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
-`--noncanonical-boolean-expression` reports exactly `(not (= a b))`,
+The default `noncanonical-boolean-expression` rule reports exactly `(not (= a b))`,
 `(not (!= a b))`, `(if c true false)` and `(if c false true)` written with the
 core operators, renders the replacement (`(!= a b)`, `(= a b)`, `c`,
 `(not c)`) and attaches a machine-applicable edit unless the replaced text
-holds a comment. `--identical-if-branches` reports an `if` whose two branches
+holds a comment. The default `identical-if-branches` rule reports an `if`
+whose two branches
 are structurally identical; it offers no edit because the condition is still
 evaluated. Both rules skip quoted data, macro expansions, and the `if` forms
-that `cond`, `when`, `unless`, `and` and `or` produce, and both default to
-`allow` until the repository is migrated.
+that `cond`, `when`, `unless`, `and` and `or` produce. All three warn by
+default; the repository records its remaining findings in the lint baseline
+described below.
 Legacy string-path imports are rejected by the parser rather than reported by
 an opt-in lint rule. Findings use rich source diagnostics by default,
 including the rule ID accepted by `;; lint-allow: <rule-id>` and a suggested

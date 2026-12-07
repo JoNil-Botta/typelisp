@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-dep-contexts.cases	stage2-public-tool-cli-transcripts-2	-	Package dependency context and target activation matrix through the public CLI on both hosts.

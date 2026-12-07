@@ -100,7 +100,7 @@
 ;; The one whole-program walk.
 (define (compiler-backend-collect-program-collections
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendProgramCollections
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendProgramCollections
   (let
     [collections : be_state.CompilerBackendProgramCollections
       (be_state.compiler-backend-program-collections-new)]
@@ -1586,7 +1586,7 @@
 (define (compiler-backend-program-initializers
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]) : String
   (let
     [startup : String
@@ -1624,7 +1624,7 @@
 (define (compiler-backend-global-initializers
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]) : String
   (let
     [initializers : String
@@ -1893,7 +1893,7 @@
 (define (compiler-backend-runtime-plan-with-index-for-with-backend-state
   [backend-state : be_state.CompilerBackendState]
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlanWithIndex
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : be_state.ResultBackendRuntimePlanWithIndex
   (let
     [index : be_state.CompilerBackendRuntimeIndex
       (compiler-backend-runtime-index backend-state functions externs)]
@@ -2180,7 +2180,7 @@
 
 (define (compiler-backend-runtime-plan-with-index-with-backend-state
   [backend-state : be_state.CompilerBackendState]
-  [program : compiler_ir_types.CompilerIrProgram]) : be_state.ResultBackendRuntimePlanWithIndex
+  [program : (& compiler_ir_types.CompilerIrProgram)]) : be_state.ResultBackendRuntimePlanWithIndex
   ;; Seed builtin/runtime ids before scratch-backed per-function emission. The
   ;; runtime-plan id predicates are then lookup-only in scratch arenas.
   (cbi.compiler-builtin-refresh!)
@@ -2322,7 +2322,7 @@
   [backend-state : be_state.CompilerBackendState]
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
   [referenced : (& referenced be_state.BackendSymbolSet)]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : i64
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : i64
   (let
     [mask : i64 0]
     [capacity : i64 (backend_i64_i64_map.capacity (& runtime-index.calls))]
@@ -2368,7 +2368,7 @@
   [backend-state : be_state.CompilerBackendState]
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
   [referenced : (& referenced be_state.BackendSymbolSet)]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [emit-entry : bool]) : runtime_common.CompilerBackendRuntimeFeatures
   (let
     [features : runtime_common.CompilerBackendRuntimeFeatures
@@ -3333,13 +3333,13 @@
 (define (compiler-backend-emit-program-prefix-buffer
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-features : runtime_common.CompilerBackendRuntimeFeatures]
   [program-index : be_state.CompilerBackendProgramIndex]
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
-  [closure-names : be_state.BackendSymbolSeq]
+  [closure-names : (& be_state.BackendSymbolSeq)]
   [referenced-symbols : (& be_state.BackendSymbolSet)]
   [strings : be_state.BackendStringSeq]
   [str-descs : be_state.BackendStringSeq]
@@ -3425,8 +3425,8 @@
                 [descriptor-buf : text_buf.TextBuf
                   (be_facts.compiler-backend-emit-closure-descriptors-into
                     closure-names
-                    (be_state.compiler-backend-global-shared-view functions)
-                    (owned_view.compiler-owned-reference-shared-view externs)
+                    functions
+                    externs
                     program-index
                     target
                     lane-id-buf)]
@@ -3540,7 +3540,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]) : ResultCompilerBackendGlobalsAndCollections
   (let

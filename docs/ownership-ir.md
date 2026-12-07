@@ -1679,8 +1679,6 @@ is deliberate and has a regression twin:
   (`loop_mut_borrow_continue_edge_reject` and
   `loop_mut_borrow_operand_continue_reject` now expect
   `cannot mutably borrow borrowed place`).
-- **Debugging.** A compiler built with `--cfg ownership-mir-dump` prints each
-  normalized body before the core check.
 
 #### Every safety case main accepts and this compiler rejects
 

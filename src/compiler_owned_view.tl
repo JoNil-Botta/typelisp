@@ -28,12 +28,19 @@
       (let
         [value-ty : comptime.Expr
           (comptime.reference-element-type reference-ty)]
-        `(unsafe
-          (ptr-read
+        (if (string.eq (type-kind value-ty) "str")
+          `(let
+            [shared-ref ,reference]
+            (unsafe
+              (string-from-bytes
+                (string-data shared-ref)
+                (__tl_string_length shared-ref))))
+          `(unsafe
             (ptr-read
-              (ptr-cast
-                (__tl_array-data (array ,reference))
-                : (Ptr (Ptr ,value-ty))))))))))
+              (ptr-read
+                (ptr-cast
+                  (__tl_array-data (array ,reference))
+                  : (Ptr (Ptr ,value-ty)))))))))))
 
 (defmacro (compiler-owned-shared-view [place : Expr]) : Expr
   `(unsafe
@@ -51,14 +58,6 @@
   `(let
     [owned-cells (compiler-owned-reference-shared-view (& ,cells))]
     (set! (array-ref owned-cells ,index) ,value)))
-
-;; An explicit write into a box cell reached through a shared reference, as
-;; `compiler-owned-cell-set!` writes a dynamic-array cell: the box's by-value
-;; view shares its contents. The aliasing is the caller's contract.
-(defmacro (compiler-owned-box-cell-set! [cell : Expr] [value : Expr]) : Expr
-  `(let
-    [owned-box (compiler-owned-reference-shared-view (& ,cell))]
-    (set! (deref owned-box) ,value)))
 
 (defmacro (compiler-owned-string-place-shared-view [place : Expr]) : Expr
   `(let
@@ -149,7 +148,7 @@
 ;; One field of a payload, viewed without copying the rest of it: through a
 ;; Box, the field alone is read from the payload pointer (a bitwise view, as
 ;; `compiler-owned-box-shared-view` gives of the whole payload); a payload
-;; matched through a shared reference is projected directly.
+;; matched through a shared reference is projected through the reference bridge.
 (defmacro (compiler-owned-box-field-shared-view [value : Expr] [field : Expr]) : Expr
   (let
     [value-ty : comptime.Expr (comptime.expr-type value)]
@@ -160,7 +159,8 @@
         ,field)
       `(let
         [payload ,value]
-        (compiler-owned-shared-view (__tl-project-field payload ,field))))))
+        (compiler-owned-reference-shared-view
+          (& (__tl-project-field payload ,field)))))))
 
 (defmacro (compiler-owned-typed-box-field-shared-view
   [value : Expr]

@@ -22,6 +22,48 @@
   (Ok String)
   (Err tokens.FormatSourceError))
 
+(defmacro (fmt-trial
+  [inner : Expr]
+  [layout : Expr]
+  [indent : Expr]
+  [col : Expr]
+  [buf : Expr]
+  [args : Expr ...]) : Expr
+  `(let
+    [trial-layout : FormatLayout ,layout]
+    [trial-indent : i64 ,indent]
+    [trial-col : i64 ,col]
+    (if trial-layout.emit
+      (let
+        [remaining : i64 (- trial-layout.width trial-col)]
+        [flat-width : i64
+          (,inner
+            ,@args
+            (FormatLayout false trial-layout.width false remaining)
+            trial-indent
+            0
+            ,buf)]
+        (,inner
+          ,@args
+          (FormatLayout
+            true
+            trial-layout.width
+            (<= flat-width remaining)
+            trial-layout.limit)
+          trial-indent
+          trial-col
+          ,buf))
+      (,inner
+        ,@args
+        (FormatLayout
+          false
+          trial-layout.width
+          trial-layout.flat
+          trial-layout.limit)
+        trial-indent
+        trial-col
+        ,buf))))
+
 (define (format-rules-node-colon? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
@@ -290,6 +332,7 @@
     buf))
 
 (define (format-rules-layout-return-type-tail
+  [mode : i64]
   [colon : (& cst.FormatCst)]
   [typ : (& cst.FormatCst)]
   [layout : FormatLayout]
@@ -302,83 +345,11 @@
     typ
     layout
     indent
-    (format-rules-layout-text " " layout indent col buf)
+    (cond
+      [(= mode 0) (format-rules-layout-text " " layout indent col buf)]
+      [(= mode 1) (format-rules-layout-hard-line layout indent col buf)]
+      [else (format-rules-layout-soft-line layout indent col buf)])
     buf))
-
-(define (format-rules-layout-return-type-breakable-tail-inner
-  [colon : (& cst.FormatCst)]
-  [typ : (& cst.FormatCst)]
-  [layout : FormatLayout]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-colon-pair
-    colon
-    typ
-    layout
-    indent
-    (format-rules-layout-soft-line layout indent col buf)
-    buf))
-
-(define (format-rules-layout-return-type-breakable-tail
-  [colon : (& cst.FormatCst)]
-  [typ : (& cst.FormatCst)]
-  [layout : FormatLayout]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (if layout.emit
-    (let
-      [remaining : i64 (- layout.width col)]
-      [flat-width : i64
-        (format-rules-layout-return-type-breakable-tail-inner
-          colon
-          typ
-          (FormatLayout false layout.width false remaining)
-          indent
-          0
-          buf)]
-      (format-rules-layout-return-type-breakable-tail-inner
-        colon
-        typ
-        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
-        indent
-        col
-        buf))
-    (format-rules-layout-return-type-breakable-tail-inner
-      colon
-      typ
-      (FormatLayout false layout.width layout.flat layout.limit)
-      indent
-      col
-      buf)))
-
-(define (format-rules-layout-metadata-return-type-tail
-  [spmd-callable? : bool]
-  [colon : (& cst.FormatCst)]
-  [typ : (& cst.FormatCst)]
-  [layout : FormatLayout]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (if spmd-callable?
-    (format-rules-layout-colon-pair
-      colon
-      typ
-      layout
-      indent
-      (format-rules-layout-hard-line layout indent col buf)
-      buf)
-    (format-rules-layout-return-type-breakable-tail
-      colon
-      typ
-      layout
-      indent
-      col
-      buf)))
 
 (define (format-rules-layout-inline-tail
   [slots : (& slots (Slice cst.FormatCst))]
@@ -521,10 +492,10 @@
                 "]"
                 layout
                 indent
-                (format-rules-layout-arm-hard-tail
-                  false
-                  false
+                (format-rules-layout-hard-tail
                   body
+                  false
+                  false
                   layout
                   (+ indent 2)
                   (format-rules-layout-cst
@@ -539,16 +510,33 @@
         [_ col])]
     [else (format-rules-layout-cst node layout indent col buf)]))
 
-(define (format-rules-layout-arm-hard-tail
-  [arms : bool]
-  [or-arms : bool]
-  [items : (& items (Slice cst.FormatCst))]
+(define (format-rules-layout-open-head
+  [head : (& str)]
   [layout : FormatLayout]
   [indent : i64]
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-hard-tail items arms or-arms layout indent col buf))
+  (format-rules-layout-text
+    head
+    layout
+    indent
+    (format-rules-layout-text "(" layout indent col buf)
+    buf))
+
+(define (format-rules-layout-close-hard-tail
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
+  [indent : i64]
+  [col : i64]
+  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
+  (:cold) : i64
+  (format-rules-layout-text
+    ")"
+    layout
+    indent
+    (format-rules-layout-hard-tail rest false false layout (+ indent 2) col buf)
+    buf))
 
 ;; `(head first arm...)` for match, or `(head arm...)` for a cond that has a
 ;; multi-form arm, with every arm on its own line. A match arm whose pattern
@@ -564,12 +552,7 @@
   (:cold) : i64
   (let
     [after-head : i64
-      (format-rules-layout-text
-        head
-        layout
-        indent
-        (format-rules-layout-text "(" layout indent col buf)
-        buf)]
+      (format-rules-layout-open-head head layout indent col buf)]
     (format-rules-layout-text
       ")"
       layout
@@ -577,18 +560,18 @@
       (match rest
         [(slice first & arms)
           (if skip-first
-            (format-rules-layout-arm-hard-tail
-              true
-              true
+            (format-rules-layout-hard-tail
               arms
+              true
+              true
               layout
               (+ indent 2)
               (format-rules-layout-space-cst first layout indent after-head buf)
               buf)
-            (format-rules-layout-arm-hard-tail
+            (format-rules-layout-hard-tail
+              rest
               true
               false
-              rest
               layout
               (+ indent 2)
               after-head
@@ -729,34 +712,15 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if layout.emit
-    (let
-      [remaining : i64 (- layout.width col)]
-      [flat-width : i64
-        (format-rules-layout-delimited-inner
-          open
-          items
-          close
-          (FormatLayout false layout.width false remaining)
-          indent
-          0
-          buf)]
-      (format-rules-layout-delimited-inner
-        open
-        items
-        close
-        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
-        indent
-        col
-        buf))
-    (format-rules-layout-delimited-inner
-      open
-      items
-      close
-      (FormatLayout false layout.width layout.flat layout.limit)
-      indent
-      col
-      buf)))
+  (fmt-trial
+    format-rules-layout-delimited-inner
+    layout
+    indent
+    col
+    buf
+    open
+    items
+    close))
 
 (define (format-rules-layout-inline-form-inner
   [head : (& str)]
@@ -774,12 +738,7 @@
       rest
       layout
       indent
-      (format-rules-layout-text
-        head
-        layout
-        indent
-        (format-rules-layout-text "(" layout indent col buf)
-        buf)
+      (format-rules-layout-open-head head layout indent col buf)
       buf)
     buf))
 
@@ -791,31 +750,14 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if layout.emit
-    (let
-      [remaining : i64 (- layout.width col)]
-      [flat-width : i64
-        (format-rules-layout-inline-form-inner
-          head
-          rest
-          (FormatLayout false layout.width false remaining)
-          indent
-          0
-          buf)]
-      (format-rules-layout-inline-form-inner
-        head
-        rest
-        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
-        indent
-        col
-        buf))
-    (format-rules-layout-inline-form-inner
-      head
-      rest
-      (FormatLayout false layout.width layout.flat layout.limit)
-      indent
-      col
-      buf)))
+  (fmt-trial
+    format-rules-layout-inline-form-inner
+    layout
+    indent
+    col
+    buf
+    head
+    rest))
 
 (define (format-rules-layout-line-form
   [head : (& str)]
@@ -825,23 +767,11 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-text
-    ")"
+  (format-rules-layout-close-hard-tail
+    rest
     layout
     indent
-    (format-rules-layout-hard-tail
-      rest
-      false
-      false
-      layout
-      (+ indent 2)
-      (format-rules-layout-text
-        head
-        layout
-        indent
-        (format-rules-layout-text "(" layout indent col buf)
-        buf)
-      buf)
+    (format-rules-layout-open-head head layout indent col buf)
     buf))
 
 (define (format-rules-layout-first-line-form
@@ -853,27 +783,15 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-text
-    ")"
+  (format-rules-layout-close-hard-tail
+    rest
     layout
     indent
-    (format-rules-layout-hard-tail
-      rest
-      false
-      false
+    (format-rules-layout-space-cst
+      first
       layout
-      (+ indent 2)
-      (format-rules-layout-space-cst
-        first
-        layout
-        indent
-        (format-rules-layout-text
-          head
-          layout
-          indent
-          (format-rules-layout-text "(" layout indent col buf)
-          buf)
-        buf)
+      indent
+      (format-rules-layout-open-head head layout indent col buf)
       buf)
     buf))
 
@@ -948,37 +866,16 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if layout.emit
-    (let
-      [remaining : i64 (- layout.width col)]
-      [flat-width : i64
-        (format-rules-layout-let-binding-annotated-inner
-          name
-          colon
-          typ
-          init
-          (FormatLayout false layout.width false remaining)
-          indent
-          0
-          buf)]
-      (format-rules-layout-let-binding-annotated-inner
-        name
-        colon
-        typ
-        init
-        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
-        indent
-        col
-        buf))
-    (format-rules-layout-let-binding-annotated-inner
-      name
-      colon
-      typ
-      init
-      (FormatLayout false layout.width layout.flat layout.limit)
-      indent
-      col
-      buf)))
+  (fmt-trial
+    format-rules-layout-let-binding-annotated-inner
+    layout
+    indent
+    col
+    buf
+    name
+    colon
+    typ
+    init))
 
 (define (format-rules-layout-let-binding-unannotated-inner
   [name : (& cst.FormatCst)]
@@ -1017,31 +914,14 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if layout.emit
-    (let
-      [remaining : i64 (- layout.width col)]
-      [flat-width : i64
-        (format-rules-layout-let-binding-unannotated-inner
-          name
-          init
-          (FormatLayout false layout.width false remaining)
-          indent
-          0
-          buf)]
-      (format-rules-layout-let-binding-unannotated-inner
-        name
-        init
-        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
-        indent
-        col
-        buf))
-    (format-rules-layout-let-binding-unannotated-inner
-      name
-      init
-      (FormatLayout false layout.width layout.flat layout.limit)
-      indent
-      col
-      buf)))
+  (fmt-trial
+    format-rules-layout-let-binding-unannotated-inner
+    layout
+    indent
+    col
+    buf
+    name
+    init))
 
 (define (format-rules-layout-let-item-list
   [items : (& items (Slice cst.FormatCst))]
@@ -1176,12 +1056,7 @@
   (let
     [start : FormatLetTail
       (FormatLetTail
-        (format-rules-layout-text
-          "let"
-          layout
-          indent
-          (format-rules-layout-text "(" layout indent col buf)
-          buf)
+        (format-rules-layout-open-head "let" layout indent col buf)
         false)]
     [body-indent : i64 (+ indent 2)]
     [tail : FormatLetTail
@@ -1249,32 +1124,21 @@
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-text
-    ")"
+  (format-rules-layout-close-hard-tail
+    body-items
     layout
     indent
-    (format-rules-layout-hard-tail
-      body-items
-      false
-      false
+    (format-rules-layout-return-type-tail
+      0
+      colon
+      typ
       layout
       (+ indent 2)
-      (format-rules-layout-return-type-tail
-        colon
-        typ
+      (format-rules-layout-space-cst
+        target
         layout
-        (+ indent 2)
-        (format-rules-layout-space-cst
-          target
-          layout
-          indent
-          (format-rules-layout-text
-            head
-            layout
-            indent
-            (format-rules-layout-text "(" layout indent col buf)
-            buf)
-          buf)
+        indent
+        (format-rules-layout-open-head head layout indent col buf)
         buf)
       buf)
     buf))
@@ -1316,14 +1180,24 @@
                   false
                   layout
                   indent
-                  (format-rules-layout-metadata-return-type-tail
-                    spmd-callable?
-                    next
-                    typ
-                    layout
-                    indent
-                    next-col
-                    buf)
+                  (if spmd-callable?
+                    (format-rules-layout-return-type-tail
+                      1
+                      next
+                      typ
+                      layout
+                      indent
+                      next-col
+                      buf)
+                    (fmt-trial
+                      format-rules-layout-return-type-tail
+                      layout
+                      indent
+                      next-col
+                      buf
+                      2
+                      next
+                      typ))
                   buf)]
               [_
                 (format-rules-layout-hard-tail
@@ -1367,44 +1241,7 @@
         target
         layout
         indent
-        (format-rules-layout-text
-          "define"
-          layout
-          indent
-          (format-rules-layout-text "(" layout indent col buf)
-          buf)
-        buf)
-      buf)
-    buf))
-
-(define (format-rules-layout-define-body
-  [target : (& cst.FormatCst)]
-  [body-items : (& (Slice cst.FormatCst))]
-  [layout : FormatLayout]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-text
-    ")"
-    layout
-    indent
-    (format-rules-layout-hard-tail
-      body-items
-      false
-      false
-      layout
-      (+ indent 2)
-      (format-rules-layout-space-cst
-        target
-        layout
-        indent
-        (format-rules-layout-text
-          "define"
-          layout
-          indent
-          (format-rules-layout-text "(" layout indent col buf)
-          buf)
+        (format-rules-layout-open-head "define" layout indent col buf)
         buf)
       buf)
     buf))
@@ -1458,7 +1295,8 @@
                 indent
                 col
                 buf)
-              (format-rules-layout-define-body
+              (format-rules-layout-first-line-form
+                "define"
                 target
                 after-target
                 layout
@@ -1557,32 +1395,9 @@
   (:cold) : i64
   (match node
     [(BracketList items)
-      (if layout.emit
-        (let
-          [remaining : i64 (- layout.width col)]
-          [flat-width : i64
-            (format-rules-layout-or-arm-inner
-              (cst.fmt-cst-list-view items)
-              (FormatLayout false layout.width false remaining)
-              indent
-              0
-              buf)]
-          (format-rules-layout-or-arm-inner
-            (cst.fmt-cst-list-view items)
-            (FormatLayout
-              true
-              layout.width
-              (<= flat-width remaining)
-              layout.limit)
-            indent
-            col
-            buf))
-        (format-rules-layout-or-arm-inner
-          (cst.fmt-cst-list-view items)
-          (FormatLayout false layout.width layout.flat layout.limit)
-          indent
-          col
-          buf))]
+      (let
+        [view : (& node (Slice cst.FormatCst)) (cst.fmt-cst-list-view items)]
+        (fmt-trial format-rules-layout-or-arm-inner layout indent col buf view))]
     [_ (format-rules-layout-cst node layout indent col buf)]))
 
 (define (format-rules-layout-or-arm-inner

@@ -1,5 +1,6 @@
 (module spmd_fixture)
 
+(import stdlib.arena)
 (import stdlib.math)
 (import stdlib.comptime)
 
@@ -49,7 +50,14 @@
   `(begin
     (module fixture.generated)
     (define (answer) : i64
-      41)))
+      41)
+    (define (release [value : i64]) : unit
+      (if (= value 0)
+        unit
+        unit))
+    ;; A resource scope in the template itself, not only through an operand.
+    (define (held-answer [held : i64]) : i64
+      (with ([kept held release]) (- kept 1)))))
 
 (defmacro (package-decls) : Decls
   `(begin
@@ -57,7 +65,9 @@
       40)
     (unsafe
       (define (package-unsafe-answer [value : i64]) : i64
-        value))))
+        value))
+    (define (package-decls-arena-answer [scope : arena.Arena] [value : i64]) : i64
+      (in-arena scope (+ value 1)))))
 
 ;; A Decls macro whose template only splices its operands, so it compiles to a
 ;; native transformer. The consumer's `in-arena` body therefore reaches the
@@ -117,6 +127,23 @@
   (match value
     [(comptime.Expr.Call (comptime.Expr.Var f) args) `(+ 1 2)]
     [_ `(+ 3 4)]))
+
+(define package-cleanup-total : i64
+  0)
+
+(define (package-cleanup-add [value : i64]) : unit
+  (set! package-cleanup-total (+ package-cleanup-total value)))
+
+;; The output declares a type-level cleanup function beside its struct; the
+;; consumer sees both. The field hook names a definition-site global, which
+;; lowering must still root (#10508).
+(defmacro (package-cleanup-decls) : Decls
+  `(begin
+    (defstruct PackageCleanup
+      (:cleanup close-package-cleanup)
+      (value i64 (:cleanup package-cleanup-add)))
+    (define (drop-package-cleanup [owned : PackageCleanup]) : unit
+      (close-package-cleanup owned))))
 
 (define (helper [x : i64] [scale : i64])
   (:spmd-callable

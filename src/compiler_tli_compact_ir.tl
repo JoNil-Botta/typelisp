@@ -1685,195 +1685,147 @@
         (tli-clone-compact-value (& (array-ref args.args i)))))
     (tli.TliCompactCallArgs out args.sret-index)))
 
+(define (tli-clone-compact-values
+  [vals : (& (__tl_dyn-array tli.TliCompactValue))]) : (__tl_dyn-array
+    tli.TliCompactValue)
+  (let
+    [n : i64 (array-length vals)]
+    [out : (__tl_dyn-array tli.TliCompactValue)
+      (__tl_make-array tli.TliCompactValue n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (tli-clone-compact-value (& (array-ref vals i)))))
+    out))
+
+(define (tli-clone-compact-phi-inputs
+  [inputs : (& (__tl_dyn-array tli.TliCompactPhiInput))]) : (__tl_dyn-array
+    tli.TliCompactPhiInput)
+  (let
+    [n : i64 (array-length inputs)]
+    [out : (__tl_dyn-array tli.TliCompactPhiInput)
+      (__tl_make-array tli.TliCompactPhiInput n)]
+    (for [i (iterator.range 0 n)]
+      (set!
+        (array-ref out i)
+        (tli.TliCompactPhiInput
+          (tli-clone-compact-value (& (array-ref inputs i).value))
+          (array-ref inputs i).label)))
+    out))
+
+(define (tli-clone-compact-switch-cases
+  [cases : (& (__tl_dyn-array tli.TliCompactSwitchCase))]) : (__tl_dyn-array
+    tli.TliCompactSwitchCase)
+  (let
+    [n : i64 (array-length cases)]
+    [out : (__tl_dyn-array tli.TliCompactSwitchCase)
+      (__tl_make-array tli.TliCompactSwitchCase n)]
+    (for [i (iterator.range 0 n)]
+      (set!
+        (array-ref out i)
+        (tli.TliCompactSwitchCase
+          (array-ref cases i).value
+          (array-ref cases i).label)))
+    out))
+
+(define (tli-clone-spmd-let-bindings
+  [bindings : (& (__tl_dyn-array tli.TliSpmdLetBinding))]) : (__tl_dyn-array
+    tli.TliSpmdLetBinding)
+  (let
+    [n : i64 (array-length bindings)]
+    [out : (__tl_dyn-array tli.TliSpmdLetBinding) (__tl_make-array)]
+    (for [i (iterator.range 0 n)]
+      (__tl_array-push!
+        out
+        (tli.TliSpmdLetBinding
+          (string.copy (& (array-ref bindings i).name))
+          (array-ref bindings i).has-type
+          (tli-clone-type (& (array-ref bindings i).ty))
+          (box (tli-clone-spmd-expr (& (deref (array-ref bindings i).init)))))))
+    out))
+
+(define (tli-cv [v : (& tli.TliCompactValue)]) : tli.TliCompactValue
+  (tli-clone-compact-value v))
+
+(define (tli-ct [t : (& tli.TliType)]) : tli.TliType
+  (tli-clone-type t))
+
+(define (tli-ce [e : (& tli.TliSpmdExpr)]) : (Box tli.TliSpmdExpr)
+  (box (tli-clone-spmd-expr e)))
+
 (define (tli-clone-compact-binop [op : (& tli.TliCompactBinOp)]) : tli.TliCompactBinOp
   (match op
-    [(tli.TliCompactBinOp.Add) (tli.TliCompactBinOp.Add)]
-    [(tli.TliCompactBinOp.Sub) (tli.TliCompactBinOp.Sub)]
-    [(tli.TliCompactBinOp.Mul) (tli.TliCompactBinOp.Mul)]
-    [(tli.TliCompactBinOp.Div) (tli.TliCompactBinOp.Div)]
-    [(tli.TliCompactBinOp.Mod) (tli.TliCompactBinOp.Mod)]
-    [(tli.TliCompactBinOp.SafeDiv) (tli.TliCompactBinOp.SafeDiv)]
-    [(tli.TliCompactBinOp.SafeMod) (tli.TliCompactBinOp.SafeMod)]
-    [(tli.TliCompactBinOp.Eq) (tli.TliCompactBinOp.Eq)]
-    [(tli.TliCompactBinOp.Ne) (tli.TliCompactBinOp.Ne)]
-    [(tli.TliCompactBinOp.Lt) (tli.TliCompactBinOp.Lt)]
-    [(tli.TliCompactBinOp.Le) (tli.TliCompactBinOp.Le)]
-    [(tli.TliCompactBinOp.Gt) (tli.TliCompactBinOp.Gt)]
-    [(tli.TliCompactBinOp.Ge) (tli.TliCompactBinOp.Ge)]
-    [(tli.TliCompactBinOp.BitTestEq) (tli.TliCompactBinOp.BitTestEq)]
-    [(tli.TliCompactBinOp.BitTestNe) (tli.TliCompactBinOp.BitTestNe)]
-    [(tli.TliCompactBinOp.And) (tli.TliCompactBinOp.And)]
-    [(tli.TliCompactBinOp.Or) (tli.TliCompactBinOp.Or)]
-    [(tli.TliCompactBinOp.BitAnd) (tli.TliCompactBinOp.BitAnd)]
-    [(tli.TliCompactBinOp.BitOr) (tli.TliCompactBinOp.BitOr)]
-    [(tli.TliCompactBinOp.BitXor) (tli.TliCompactBinOp.BitXor)]
-    [(tli.TliCompactBinOp.Shl ty) (tli.TliCompactBinOp.Shl (tli-clone-type ty))]
-    [(tli.TliCompactBinOp.Shr ty) (tli.TliCompactBinOp.Shr (tli-clone-type ty))]
-    [(tli.TliCompactBinOp.Rotr) (tli.TliCompactBinOp.Rotr)]))
+    [(Add) (Add)]
+    [(Sub) (Sub)]
+    [(Mul) (Mul)]
+    [(Div) (Div)]
+    [(Mod) (Mod)]
+    [(SafeDiv) (SafeDiv)]
+    [(SafeMod) (SafeMod)]
+    [(Eq) (Eq)]
+    [(Ne) (Ne)]
+    [(Lt) (Lt)]
+    [(Le) (Le)]
+    [(Gt) (Gt)]
+    [(Ge) (Ge)]
+    [(BitTestEq) (BitTestEq)]
+    [(BitTestNe) (BitTestNe)]
+    [(And) (And)]
+    [(Or) (Or)]
+    [(BitAnd) (BitAnd)]
+    [(BitOr) (BitOr)]
+    [(BitXor) (BitXor)]
+    [(Shl ty) (Shl (tli-ct ty))]
+    [(Shr ty) (Shr (tli-ct ty))]
+    [(Rotr) (Rotr)]))
 
 (define (tli-clone-compact-unop [op : (& tli.TliCompactUnOp)]) : tli.TliCompactUnOp
   (match op
-    [(tli.TliCompactUnOp.Neg) (tli.TliCompactUnOp.Neg)]
-    [(tli.TliCompactUnOp.Not) (tli.TliCompactUnOp.Not)]
-    [(tli.TliCompactUnOp.BitNot) (tli.TliCompactUnOp.BitNot)]
-    [(tli.TliCompactUnOp.Sqrt) (tli.TliCompactUnOp.Sqrt)]
-    [(tli.TliCompactUnOp.BitLength) (tli.TliCompactUnOp.BitLength)]))
+    [(Neg) (Neg)]
+    [(Not) (Not)]
+    [(BitNot) (BitNot)]
+    [(Sqrt) (Sqrt)]
+    [(BitLength) (BitLength)]))
 
 (define (tli-clone-compact-instr [ins : (& tli.TliCompactInstr)]) : tli.TliCompactInstr
   (match ins
-    [(tli.TliCompactInstr.Mov d v t)
-      (tli.TliCompactInstr.Mov d (tli-clone-compact-value v) (tli-clone-type t))]
-    [(tli.TliCompactInstr.Alloc d t)
-      (tli.TliCompactInstr.Alloc d (tli-clone-type t))]
-    [(tli.TliCompactInstr.AddrOf d s w) (tli.TliCompactInstr.AddrOf d s w)]
-    [(tli.TliCompactInstr.Gep d b i t)
-      (tli.TliCompactInstr.Gep
-        d
-        (tli-clone-compact-value b)
-        (tli-clone-compact-value i)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Load d p t)
-      (tli.TliCompactInstr.Load
-        d
-        (tli-clone-compact-value p)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.StoreOwned d v t)
-      (tli.TliCompactInstr.StoreOwned
-        (tli-clone-compact-value d)
-        (tli-clone-compact-value v)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.StorePtr d v t)
-      (tli.TliCompactInstr.StorePtr
-        (tli-clone-compact-value d)
-        (tli-clone-compact-value v)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.CopyBytes d s n)
-      (tli.TliCompactInstr.CopyBytes
-        (tli-clone-compact-value d)
-        (tli-clone-compact-value s)
-        n)]
-    [(tli.TliCompactInstr.BoundsCheck i l ok)
-      (tli.TliCompactInstr.BoundsCheck
-        (tli-clone-compact-value i)
-        (tli-clone-compact-value l)
-        ok)]
-    [(tli.TliCompactInstr.Cast d v f t)
-      (tli.TliCompactInstr.Cast
-        d
-        (tli-clone-compact-value v)
-        (tli-clone-type f)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Bitcast d v f t)
-      (tli.TliCompactInstr.Bitcast
-        d
-        (tli-clone-compact-value v)
-        (tli-clone-type f)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.BinOp d op a b t)
-      (tli.TliCompactInstr.BinOp
-        d
-        (tli-clone-compact-binop op)
-        (tli-clone-compact-value a)
-        (tli-clone-compact-value b)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.UnOp d op v t)
-      (tli.TliCompactInstr.UnOp
-        d
-        (tli-clone-compact-unop op)
-        (tli-clone-compact-value v)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Call d s a t)
-      (tli.TliCompactInstr.Call
-        d
-        (string.copy s)
-        (tli-clone-compact-call-args a)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.CallIndirect d c a t)
-      (tli.TliCompactInstr.CallIndirect
-        d
-        (tli-clone-compact-value c)
-        (tli-clone-compact-call-args a)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.CallIndirectC d c a t)
-      (tli.TliCompactInstr.CallIndirectC
-        d
-        (tli-clone-compact-value c)
-        (tli-clone-compact-call-args a)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.TailCall s a t)
-      (tli.TliCompactInstr.TailCall
-        (string.copy s)
-        (tli-clone-compact-call-args a)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Store g v t)
-      (tli.TliCompactInstr.Store
-        (string.copy g)
-        (tli-clone-compact-value v)
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Jump l) (tli.TliCompactInstr.Jump l)]
-    [(tli.TliCompactInstr.Branch c t f)
-      (tli.TliCompactInstr.Branch (tli-clone-compact-value c) t f)]
-    [(tli.TliCompactInstr.TotalEnumBranch c t f)
-      (tli.TliCompactInstr.TotalEnumBranch (tli-clone-compact-value c) t f)]
-    [(tli.TliCompactInstr.Return has v)
-      (tli.TliCompactInstr.Return has (tli-clone-compact-value v))]
-    [(tli.TliCompactInstr.Phi d inputs t)
-      (let
-        [n : i64 (array-length inputs)]
-        [out : (__tl_dyn-array tli.TliCompactPhiInput)
-          (__tl_make-array tli.TliCompactPhiInput n)]
-        (for [i (iterator.range 0 n)]
-          (set!
-            (array-ref out i)
-            (tli.TliCompactPhiInput
-              (tli-clone-compact-value (& (array-ref inputs i).value))
-              (array-ref inputs i).label)))
-        (tli.TliCompactInstr.Phi d out (tli-clone-type t)))]
-    [(tli.TliCompactInstr.Pack d vals t)
-      (let
-        [n : i64 (array-length vals)]
-        [out : (__tl_dyn-array tli.TliCompactValue)
-          (__tl_make-array tli.TliCompactValue n)]
-        (for [i (iterator.range 0 n)]
-          (set!
-            (array-ref out i)
-            (tli-clone-compact-value (& (array-ref vals i)))))
-        (tli.TliCompactInstr.Pack d out (tli-clone-type t)))]
-    [(tli.TliCompactInstr.Word d v idx t)
-      (tli.TliCompactInstr.Word
-        d
-        (tli-clone-compact-value v)
-        idx
-        (tli-clone-type t))]
-    [(tli.TliCompactInstr.Switch v def cases b)
-      (let
-        [n : i64 (array-length cases)]
-        [out : (__tl_dyn-array tli.TliCompactSwitchCase)
-          (__tl_make-array tli.TliCompactSwitchCase n)]
-        (for [i (iterator.range 0 n)]
-          (set!
-            (array-ref out i)
-            (tli.TliCompactSwitchCase
-              (array-ref cases i).value
-              (array-ref cases i).label)))
-        (tli.TliCompactInstr.Switch (tli-clone-compact-value v) def out b))]
-    [(tli.TliCompactInstr.TotalEnumSwitch v def cases b trap)
-      (let
-        [n : i64 (array-length cases)]
-        [out : (__tl_dyn-array tli.TliCompactSwitchCase)
-          (__tl_make-array tli.TliCompactSwitchCase n)]
-        (for [i (iterator.range 0 n)]
-          (set!
-            (array-ref out i)
-            (tli.TliCompactSwitchCase
-              (array-ref cases i).value
-              (array-ref cases i).label)))
-        (tli.TliCompactInstr.TotalEnumSwitch
-          (tli-clone-compact-value v)
-          def
-          out
-          b
-          trap))]))
+    [(Mov d v t) (Mov d (tli-cv v) (tli-ct t))]
+    [(Alloc d t) (Alloc d (tli-ct t))]
+    [(AddrOf d s w) (AddrOf d s w)]
+    [(Gep d b i t) (Gep d (tli-cv b) (tli-cv i) (tli-ct t))]
+    [(Load d p t) (Load d (tli-cv p) (tli-ct t))]
+    [(StoreOwned d v t) (StoreOwned (tli-cv d) (tli-cv v) (tli-ct t))]
+    [(StorePtr d v t) (StorePtr (tli-cv d) (tli-cv v) (tli-ct t))]
+    [(CopyBytes d s n) (CopyBytes (tli-cv d) (tli-cv s) n)]
+    [(BoundsCheck i l ok) (BoundsCheck (tli-cv i) (tli-cv l) ok)]
+    [(Cast d v f t) (Cast d (tli-cv v) (tli-ct f) (tli-ct t))]
+    [(Bitcast d v f t) (Bitcast d (tli-cv v) (tli-ct f) (tli-ct t))]
+    [(BinOp d o a b t)
+      (BinOp d (tli-clone-compact-binop o) (tli-cv a) (tli-cv b) (tli-ct t))]
+    [(UnOp d o v t) (UnOp d (tli-clone-compact-unop o) (tli-cv v) (tli-ct t))]
+    [(Call d s a t)
+      (Call d (string.copy s) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(CallIndirect d c a t)
+      (CallIndirect d (tli-cv c) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(CallIndirectC d c a t)
+      (CallIndirectC d (tli-cv c) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(TailCall s a t)
+      (TailCall (string.copy s) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(Store g v t) (Store (string.copy g) (tli-cv v) (tli-ct t))]
+    [(Jump l) (Jump l)]
+    [(Branch c t f) (Branch (tli-cv c) t f)]
+    [(TotalEnumBranch c t f) (TotalEnumBranch (tli-cv c) t f)]
+    [(Return has v) (Return has (tli-cv v))]
+    [(Phi d inputs t) (Phi d (tli-clone-compact-phi-inputs inputs) (tli-ct t))]
+    [(Pack d vals t) (Pack d (tli-clone-compact-values vals) (tli-ct t))]
+    [(Word d v idx t) (Word d (tli-cv v) idx (tli-ct t))]
+    [(Switch v def cases b)
+      (Switch (tli-cv v) def (tli-clone-compact-switch-cases cases) b)]
+    [(TotalEnumSwitch v def cases b trap)
+      (TotalEnumSwitch
+        (tli-cv v)
+        def
+        (tli-clone-compact-switch-cases cases)
+        b
+        trap)]))
 
 (define (tli-clone-compact-return-storage
   [rs : (& tli.TliCompactReturnStorage)]) : tli.TliCompactReturnStorage
@@ -1933,14 +1885,7 @@
     (for [i (iterator.range 0 rn)]
       (set!
         (array-ref refs i)
-        (tli.TliCompactExternRef
-          (string.copy (& (array-ref b.extern-refs i).symbol))
-          (array-ref b.extern-refs i).abi
-          (string.copy (& (array-ref b.extern-refs i).link-symbol))
-          (tli-clone-type (& (array-ref b.extern-refs i).ty))
-          (tli-clone-compact-return-storage
-            (& (array-ref b.extern-refs i).return-storage))
-          (array-ref b.extern-refs i).cold?)))
+        (tli-clone-compact-extern-ref (& (array-ref b.extern-refs i)))))
     (tli.TliCompactIrBody
       b.ir-flags
       b.instr-count
@@ -1973,80 +1918,25 @@
 
 (define (tli-clone-spmd-expr [expr : (& tli.TliSpmdExpr)]) : tli.TliSpmdExpr
   (match expr
-    [(tli.TliSpmdExpr.Literal l)
-      (tli.TliSpmdExpr.Literal (tli-clone-spmd-literal l))]
-    [(tli.TliSpmdExpr.Var s) (tli.TliSpmdExpr.Var (string.copy s))]
-    [(tli.TliSpmdExpr.Unary op inner)
-      (tli.TliSpmdExpr.Unary op (box (tli-clone-spmd-expr (& (deref inner)))))]
-    [(tli.TliSpmdExpr.Binary op l r)
-      (tli.TliSpmdExpr.Binary
-        op
-        (box (tli-clone-spmd-expr (& (deref l))))
-        (box (tli-clone-spmd-expr (& (deref r)))))]
-    [(tli.TliSpmdExpr.Call f args)
-      (tli.TliSpmdExpr.Call
-        (box (tli-clone-spmd-expr (& (deref f))))
-        (tli-clone-spmd-exprs args))]
-    [(tli.TliSpmdExpr.If c t e)
-      (tli.TliSpmdExpr.If
-        (box (tli-clone-spmd-expr (& (deref c))))
-        (box (tli-clone-spmd-expr (& (deref t))))
-        (box (tli-clone-spmd-expr (& (deref e)))))]
-    [(tli.TliSpmdExpr.Let bindings body)
-      (let
-        [n : i64 (array-length bindings)]
-        [out : (__tl_dyn-array tli.TliSpmdLetBinding) (__tl_make-array)]
-        (for [i (iterator.range 0 n)]
-          (__tl_array-push!
-            out
-            (tli.TliSpmdLetBinding
-              (string.copy (& (array-ref bindings i).name))
-              (array-ref bindings i).has-type
-              (tli-clone-type (& (array-ref bindings i).ty))
-              (box
-                (tli-clone-spmd-expr (& (deref (array-ref bindings i).init)))))))
-        (tli.TliSpmdExpr.Let out (box (tli-clone-spmd-expr (& (deref body))))))]
-    [(tli.TliSpmdExpr.Begin items)
-      (tli.TliSpmdExpr.Begin (tli-clone-spmd-exprs items))]
-    [(tli.TliSpmdExpr.Ann e ty)
-      (tli.TliSpmdExpr.Ann
-        (box (tli-clone-spmd-expr (& (deref e))))
-        (tli-clone-type ty))]
-    [(tli.TliSpmdExpr.Cast e ty)
-      (tli.TliSpmdExpr.Cast
-        (box (tli-clone-spmd-expr (& (deref e))))
-        (tli-clone-type ty))]
-    [(tli.TliSpmdExpr.ArrayRef a idx)
-      (tli.TliSpmdExpr.ArrayRef
-        (box (tli-clone-spmd-expr (& (deref a))))
-        (box (tli-clone-spmd-expr (& (deref idx)))))]
-    [(tli.TliSpmdExpr.ArraySet a idx v)
-      (tli.TliSpmdExpr.ArraySet
-        (box (tli-clone-spmd-expr (& (deref a))))
-        (box (tli-clone-spmd-expr (& (deref idx))))
-        (box (tli-clone-spmd-expr (& (deref v)))))]
-    [(tli.TliSpmdExpr.StructGet e f)
-      (tli.TliSpmdExpr.StructGet
-        (box (tli-clone-spmd-expr (& (deref e))))
-        (string.copy f))]
-    [(tli.TliSpmdExpr.StructSet e f v)
-      (tli.TliSpmdExpr.StructSet
-        (box (tli-clone-spmd-expr (& (deref e))))
-        (string.copy f)
-        (box (tli-clone-spmd-expr (& (deref v)))))]
-    [(tli.TliSpmdExpr.Tuple items)
-      (tli.TliSpmdExpr.Tuple (tli-clone-spmd-exprs items))]
-    [(tli.TliSpmdExpr.TupleRef e idx)
-      (tli.TliSpmdExpr.TupleRef (box (tli-clone-spmd-expr (& (deref e)))) idx)]
-    [(tli.TliSpmdExpr.Set p v)
-      (tli.TliSpmdExpr.Set
-        (box (tli-clone-spmd-expr (& (deref p))))
-        (box (tli-clone-spmd-expr (& (deref v)))))]
-    [(tli.TliSpmdExpr.Borrow is-mut life e)
-      (tli.TliSpmdExpr.Borrow
-        is-mut
-        (string.copy life)
-        (box (tli-clone-spmd-expr (& (deref e)))))]))
+    [(Literal l) (Literal (tli-clone-spmd-literal l))]
+    [(Var s) (Var (string.copy s))]
+    [(Unary op inner) (Unary op (tli-ce inner))]
+    [(Binary op l r) (Binary op (tli-ce l) (tli-ce r))]
+    [(Call f args) (Call (tli-ce f) (tli-clone-spmd-exprs args))]
+    [(If c t e) (If (tli-ce c) (tli-ce t) (tli-ce e))]
+    [(Let bindings body)
+      (Let (tli-clone-spmd-let-bindings bindings) (tli-ce body))]
+    [(Begin items) (Begin (tli-clone-spmd-exprs items))]
+    [(Ann e ty) (Ann (tli-ce e) (tli-ct ty))]
+    [(Cast e ty) (Cast (tli-ce e) (tli-ct ty))]
+    [(ArrayRef a idx) (ArrayRef (tli-ce a) (tli-ce idx))]
+    [(ArraySet a idx v) (ArraySet (tli-ce a) (tli-ce idx) (tli-ce v))]
+    [(StructGet e f) (StructGet (tli-ce e) (string.copy f))]
+    [(StructSet e f v) (StructSet (tli-ce e) (string.copy f) (tli-ce v))]
+    [(Tuple items) (Tuple (tli-clone-spmd-exprs items))]
+    [(TupleRef e idx) (TupleRef (tli-ce e) idx)]
+    [(Set p v) (Set (tli-ce p) (tli-ce v))]
+    [(Borrow is-mut life e) (Borrow is-mut (string.copy life) (tli-ce e))]))
 
 (define (tli-clone-compact-body-entry [entry : (& tli.TliCompactBodyEntry)]) : tli.TliCompactBodyEntry
   (tli.TliCompactBodyEntry

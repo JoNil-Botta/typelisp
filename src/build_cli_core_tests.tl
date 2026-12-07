@@ -37,6 +37,7 @@
 (cfg test (import compiler_lower as lower))
 (import compiler_diagnostic)
 (import package_lock_core)
+(import package_dep_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (cfg test (import compiler_parse_core))
 (cfg test (import sym_i64_env))
@@ -323,7 +324,8 @@
   (build.BuildPackageGraphNode
     manifest-path
     (build-package-graph-test-manifest name)
-    (Local)))
+    (Local)
+    true))
 
 (define (build-package-graph-test-link-arg-target
   [node : build.BuildPackageGraphNode]
@@ -347,7 +349,12 @@
 (define (build-package-graph-test-archives
   [nodes : (& build.BuildPackageGraphNodeVec)]
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
-  (match (build.build-package-graph-link-inputs false nodes (Release) target)
+  (match (build.build-package-graph-link-inputs
+    false
+    true
+    nodes
+    (Release)
+    target)
     [(Ok inputs) (build_run_core.source-tool-link-inputs-archives inputs)]
     [(Err _) (process.args-single "error")]))
 
@@ -379,7 +386,8 @@
         (build.BuildPackageGraphNode
           "root/app/typelisp.pkg"
           bin-manifest
-          (Local))]
+          (Local)
+          true)]
       [dep-node : build.BuildPackageGraphNode
         (build-package-graph-test-node "root/dep/typelisp.pkg" "dep")]
       [bin-artifacts : build.BuildPackageArtifactPaths
@@ -441,8 +449,14 @@
             (&
               (load.compiler-pkg-dep-list-push
                 (& (load.compiler-pkg-dep-list-empty))
-                (load.CompilerPkgDep "first-a" "first")))
-            (load.CompilerPkgDep "first-b" "first/."))]
+                (load.CompilerPkgDep
+                  "first-a"
+                  "first"
+                  (package_dep_core.package-dep-activation-default))))
+            (load.CompilerPkgDep
+              "first-b"
+              "first/."
+              (package_dep_core.package-dep-activation-default)))]
         [merged-catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
             (& nodes)
@@ -495,7 +509,11 @@
             (load.compiler-pkg-dep-list-at merged-catalog-deps 2).alias
             "second")))
       (let
-        [dep : load.CompilerPkgDep (load.CompilerPkgDep "dep" "../dep")]
+        [dep : load.CompilerPkgDep
+          (load.CompilerPkgDep
+            "dep"
+            "../dep"
+            (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
             (& (load.compiler-pkg-dep-list-empty))
@@ -504,7 +522,8 @@
           (build.BuildPackageGraphNode
             "root/app/typelisp.pkg"
             (build-package-graph-test-manifest-with-deps "app" deps)
-            (Local))]
+            (Local)
+            true)]
         [nodes : build.BuildPackageGraphNodeVec
           (build.build-package-graph-node-vec-push
             (build.build-package-graph-node-vec-with-capacity 4)
@@ -534,7 +553,11 @@
               (build.cleanup-build-package-schedule-pass pass)
               ok)]))
       (let
-        [dep : load.CompilerPkgDep (load.CompilerPkgDep "runtime" "../runtime")]
+        [dep : load.CompilerPkgDep
+          (load.CompilerPkgDep
+            "runtime"
+            "../runtime"
+            (package_dep_core.package-dep-activation-default))]
         [deps : load.CompilerPkgDepList
           (load.compiler-pkg-dep-list-push
             (& (load.compiler-pkg-dep-list-empty))
@@ -547,7 +570,8 @@
           (build.BuildPackageGraphNode
             "acquired/layer/typelisp.pkg"
             (build-package-graph-test-manifest-with-deps "layer" deps)
-            (Local))]
+            (Local)
+            true)]
         [state : build.BuildPackageGraphState
           (build.BuildPackageGraphState
             (build_string_i64_map.with-capacity 4)
@@ -557,7 +581,9 @@
             (&mut (cli_option.compiler-invocation-paths))
             "unreadable/typelisp.pkg"
             (& resolve-manifest)
-            (Locked))
+            (Locked)
+            (package_dep_core.PackageDepContext.TestContext)
+            (target_cfg.CompilerTargetCfg.Linux))
             [(Err (PackageFailure diag))
               (string.eq
                 (compiler_diagnostic.compiler-diagnostic-message
@@ -1349,8 +1375,15 @@
   (unless
     (let
       [remote : load.CompilerPkgDep
-        (load.CompilerPkgDep "remote" "target/typelisp/git-deps/remote")]
-      [local : load.CompilerPkgDep (load.CompilerPkgDep "local" "../local")]
+        (load.CompilerPkgDep
+          "remote"
+          "target/typelisp/git-deps/remote"
+          (package_dep_core.package-dep-activation-default))]
+      [local : load.CompilerPkgDep
+        (load.CompilerPkgDep
+          "local"
+          "../local"
+          (package_dep_core.package-dep-activation-default))]
       [deps : load.CompilerPkgDepList
         (load.compiler-pkg-dep-list-push
           (&
@@ -1371,14 +1404,22 @@
         (build_run_core.source-tool-args-append expected0 "remote")]
       [expected2 : process.ProcessStringList
         (build_run_core.source-tool-args-append
-          expected1
-          "target/typelisp/git-deps/remote")]
+          (build_run_core.source-tool-args-append
+            (build_run_core.source-tool-args-append
+              expected1
+              "target/typelisp/git-deps/remote")
+            "normal")
+          "all")]
       [expected3 : process.ProcessStringList
         (build_run_core.source-tool-args-append expected2 "--resolved-dep")]
       [expected4 : process.ProcessStringList
         (build_run_core.source-tool-args-append expected3 "local")]
       [expected : process.ProcessStringList
-        (build_run_core.source-tool-args-append expected4 "../local")]
+        (build_run_core.source-tool-args-append
+          (build_run_core.source-tool-args-append
+            (build_run_core.source-tool-args-append expected4 "../local")
+            "normal")
+          "all")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
 
@@ -1537,7 +1578,8 @@
         ""
         ""
         (load.compiler-pkg-unread-lock))
-      provenance)))
+      provenance
+      true)))
 
 ;; wa and wb each export `m` for every target, their own vendored library and
 ;; search path, and one raw argument.
@@ -1564,6 +1606,7 @@
     [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolLinkInputs
     (match (build.build-package-graph-link-inputs
       false
+      true
       (& nodes)
       (Release)
       target)
@@ -1579,6 +1622,7 @@
     [node : build.BuildPackageGraphNode]) : String
     (match (build.build-package-graph-link-inputs
       false
+      true
       (&
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
@@ -2141,3 +2185,172 @@
         (not (string.eq (& literal-digest) (& empty-digest))))
       (io.panic
         "missing, empty and literal native inputs require distinct digests"))))
+
+(cfg
+  test
+  (define (build-package-dep-contexts-parse [kind : (& str)] [deps : (& str)]) : load.ResultCompilerPkgManifestDiagnostic
+    (load.compiler-load-parse-manifest-diagnostic
+      ""
+      (&
+        (str_cat.str-cat
+          "(package (name \"app\") (version \"0.1.0\") (kind \""
+          (string.copy kind)
+          "\") (dependencies "
+          (string.copy deps)
+          "))")))))
+
+(cfg
+  test
+  (define (build-package-dep-contexts-error [kind : (& str)] [deps : (& str)]) : String
+    (match (build-package-dep-contexts-parse kind deps)
+      [(Ok _) ""]
+      [(Err diag)
+        (compiler_diagnostic.compiler-diagnostic-message (& (deref diag)))])))
+
+(cfg
+  test
+  (define (build-package-dep-contexts-aliases
+    [deps : (& load.CompilerPkgDeps)]
+    [context : package_dep_core.PackageDepContext]
+    [target : target_cfg.CompilerTargetCfg]) : String
+    (let
+      [view : load.CompilerPkgDeps
+        (build_run_core.source-tool-package-deps-view deps context target)]
+      [out : String ""]
+      (for [index
+        (iterator.range 0 (load.compiler-pkg-dep-list-count (& view.ordered)))]
+        (let
+          [dep : load.CompilerPkgDep
+            (load.compiler-pkg-dep-list-at (& view.ordered) index)]
+          (set! out (str_cat.str-cat out (string.copy (& dep.alias)) ";"))))
+      out)))
+
+(test
+  build-package-dependency-activation-selects-views
+  (match (build-package-dep-contexts-parse
+    "bin"
+    "(core \"../core\") (kit \"../kit\" (context test)) (lio \"../lio\" (targets linux-x86_64)) (wt \"../wt\" (targets windows-x86_64) (context test))")
+    [(Err _) (io.panic "dependency activation manifest failed to parse")]
+    [(Ok manifest)
+      (unless
+        (and
+          (string.eq
+            (build-package-dep-contexts-aliases
+              (& manifest.deps)
+              (package_dep_core.PackageDepContext.NormalContext)
+              (target_cfg.CompilerTargetCfg.Linux))
+            "core;lio;")
+          (string.eq
+            (build-package-dep-contexts-aliases
+              (& manifest.deps)
+              (package_dep_core.PackageDepContext.TestContext)
+              (target_cfg.CompilerTargetCfg.Linux))
+            "core;kit;lio;")
+          (string.eq
+            (build-package-dep-contexts-aliases
+              (& manifest.deps)
+              (package_dep_core.PackageDepContext.NormalContext)
+              (target_cfg.CompilerTargetCfg.Windows))
+            "core;")
+          (string.eq
+            (build-package-dep-contexts-aliases
+              (& manifest.deps)
+              (package_dep_core.PackageDepContext.TestContext)
+              (target_cfg.CompilerTargetCfg.Windows))
+            "core;kit;wt;"))
+        (io.panic "dependency activation views differ"))]))
+
+(test
+  build-package-dependency-activation-rejects-noncanonical
+  (unless
+    (and
+      (string.eq
+        (build-package-dep-contexts-error
+          "staticlib"
+          "(kit \"../kit\" (context test))")
+        "")
+      (string.eq
+        (build-package-dep-contexts-error "staticlib" "(core \"../core\")")
+        "library package `app` cannot declare normal dependency `core`; declare `core` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (context normal))")
+        "manifest dependency `kit` spells the default `(context normal)`; omit the qualifier")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (context dev))")
+        "manifest dependency `kit` has unknown context `dev`; the only qualifier context is `test`")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (context test) (context test))")
+        "manifest dependency `kit` repeats qualifier `context`")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (targets linux-x86_64) (targets linux-x86_64))")
+        "manifest dependency `kit` repeats qualifier `targets`")
+      (string.eq
+        (build-package-dep-contexts-error "bin" "(kit \"../kit\" (targets))")
+        "manifest dependency `kit` qualifier `targets` must name at least one target")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (targets linux-x86_64 windows-x86_64))")
+        "manifest dependency `kit` lists every target; omit `targets` to select all targets")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (targets linux-x86_64 linux-x86_64))")
+        "manifest dependency `kit` repeats target `linux-x86_64`")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (targets macos))")
+        "manifest dependency `kit` has unknown target `macos`; expected linux-x86_64 or windows-x86_64")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (profile dev))")
+        "manifest dependency `kit` has unknown qualifier `profile`; expected `(context test)` or `(targets ...)`")
+      (string.eq
+        (build-package-dep-contexts-error "bin" "(kit \"../kit\" \"../other\")")
+        "manifest dependency `kit` qualifiers after the source must be `(context test)` or `(targets ...)`")
+      (string.eq
+        (build-package-dep-contexts-error
+          "bin"
+          "(kit \"../kit\" (context test)) (kit \"../kit2\" (targets linux-x86_64))")
+        "duplicate dependency alias `kit`"))
+    (io.panic "dependency activation diagnostics differ")))
+
+(test
+  build-package-dependency-source-and-handoff-round-trip
+  (unless
+    (and
+      (match (package_dep_core.package-dep-source-from-location
+        "https://github.com/owner/kit.git#rev=0123")
+        [(Ok (PackageDepGit git))
+          (and
+            (string.eq git.remote "https://github.com/owner/kit.git")
+            (string.eq git.pin-kind "rev")
+            (string.eq git.pin-value "0123"))]
+        [_ false])
+      (match (package_dep_core.package-dep-source-from-location "../kit")
+        [(Ok (PackageDepPath path)) (string.eq path "../kit")]
+        [_ false])
+      (match (package_dep_core.package-dep-activation-from-names
+        "test"
+        "windows-x86_64")
+        [(Ok activation)
+          (and
+            activation.test-only
+            (string.eq
+              (package_dep_core.package-dep-targets-name (& activation.targets))
+              "windows-x86_64"))]
+        [(Err _) false])
+      (match (package_dep_core.package-dep-activation-from-names "dev" "all")
+        [(Ok _) false]
+        [(Err _) true]))
+    (io.panic "dependency source or handoff round trip failed")))

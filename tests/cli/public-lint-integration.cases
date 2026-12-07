@@ -170,9 +170,9 @@ end-file
 cwd pkg
 step semantic-error-before-generation
 exec "{{compiler}}" lint
-exit 1
-stderr contains unbound name unknown-value
-sh test ! -f "{{dir}}/pkg/debt.jsonl"
+stdout contains semantic-skipped src/main.tl
+stdout contains semantic-skipped=1
+sh test -f "{{dir}}/pkg/debt.jsonl"
 
 case lint-suppression-floor
 file pkg/typelisp.pkg

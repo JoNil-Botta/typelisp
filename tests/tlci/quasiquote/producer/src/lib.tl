@@ -91,3 +91,20 @@
     ([i : i64 0 4] [slot : i64 0])
     (= (% i 2) 1)
     (set! (array-ref ,out slot) i)))
+
+;; The binders below share a name with the caller's operand, which must keep
+;; its own binding through both routes.
+(defmacro (foreach-capture [out : Expr] [value : Expr]) : Expr
+  `(foreach ([i : i64 0 3]) (set! (array-ref ,out i) ,value)))
+
+(defmacro (with-arena-capture [value : Expr]) : Expr
+  `(with-arena r (+ ,value 2)))
+
+(defmacro (broadcast-value [out : Expr] [xs : Expr]) : Expr
+  `(foreach
+    ([i : i64 0 4])
+    (set!
+      (array-ref ,out i)
+      (+
+        (spmd-broadcast (array-ref ,xs i) 0)
+        (spmd-shuffle (array-ref ,xs i) (- i i))))))

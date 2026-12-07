@@ -2453,18 +2453,53 @@
     (- col 1)
     0))
 
+;; Byte `idx` of `line-text` continues a UTF-8 character, so it takes no column
+;; of its own when the line is drawn.
+(define (compiler-diagnostic-continuation-byte-at?
+  [line-text : (& str)]
+  [idx : i64]) : bool
+  (and
+    (>= idx 0)
+    (< idx (string.string-length line-text))
+    (= (bit-and (cast (string.string-ref line-text idx) : i64) 192) 128)))
+
+;; The caret line's lead-in up to 1-based byte column `col` of `line-text`,
+;; drawn as the terminal draws the line: a tab stays a tab and each UTF-8
+;; character is one space (continuation bytes add none). Columns past the end
+;; of the line are one space each. Reported columns stay byte columns.
+(define (compiler-diagnostic-caret-padding [line-text : (& str)] [col : i64])
+  (:cold) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [length : i64 (string.string-length line-text)]
+    (for [idx (iterator.range 0 (compiler-diagnostic-column-padding col))]
+      (cond
+        [(and (< idx length) (= (string.string-ref line-text idx) '\t'))
+          (text_buf.append! out "\t")]
+        [(compiler-diagnostic-continuation-byte-at? line-text idx) unit]
+        [else (text_buf.append! out " ")]))
+    (text_buf.render out)))
+
+;; Carets under a one-line span: one per UTF-8 character of `line-text` it
+;; covers (continuation bytes add none), at least one. A span over several
+;; lines marks only its start.
 (define (compiler-diagnostic-span-width
-  [span : (& span CompilerDiagnosticSpan)]) : i64
+  [span : (& span CompilerDiagnosticSpan)]
+  [line-text : (& str)]) : i64
   (if (=
     (compiler-diagnostic-span-start-line span)
     (compiler-diagnostic-span-end-line span))
     (let
-      [raw-width : i64
-        (-
-          (compiler-diagnostic-span-end-col span)
-          (compiler-diagnostic-span-start-col span))]
-      (if (> raw-width 0)
-        raw-width
+      [width : i64 0]
+      (for [idx
+        (iterator.range
+          (- (compiler-diagnostic-span-start-col span) 1)
+          (- (compiler-diagnostic-span-end-col span) 1))]
+        (unless
+          (compiler-diagnostic-continuation-byte-at? line-text idx)
+          (+= width 1)))
+      (if (> width 0)
+        width
         1))
     1))
 
@@ -2595,12 +2630,13 @@
         [gutter : String (compiler-diagnostic-line-gutter line)]
         [blank : String (compiler-diagnostic-blank-gutter line)]
         [padding : String
-          (compiler-diagnostic-repeat
-            " "
-            (compiler-diagnostic-column-padding
-              (compiler-diagnostic-span-start-col span)))]
+          (compiler-diagnostic-caret-padding
+            (& line-text)
+            (compiler-diagnostic-span-start-col span))]
         [underline : String
-          (compiler-diagnostic-repeat "^" (compiler-diagnostic-span-width span))]
+          (compiler-diagnostic-repeat
+            "^"
+            (compiler-diagnostic-span-width span (& line-text)))]
         (str_cat.str-cat
           (str_cat.str-cat gutter " | " (str_cat.str-cat line-text "\n"))
           (str_cat.str-cat

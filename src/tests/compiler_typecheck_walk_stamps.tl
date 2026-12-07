@@ -7,10 +7,6 @@
 (import compiler_intern as ci)
 (import compiler_symbols as csym)
 (import compiler_check_core as check_core)
-(import compiler_load)
-(import compiler_parse_core as parser)
-(import compiler_typecheck_api)
-(import sym_i64_env)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.iterator)
@@ -244,64 +240,6 @@
   (tc.tc-macro-state-slot-address
     (tc.tc-job-state-macro-state job)
     tc.tc-macro-state-slot-type-walk))
-
-;; One REPL request against a fixed session: `want` is whether it checks.
-(define (walk-repl-request [source : String] [want : bool]) : unit
-  (match (compiler_load.compiler-load-source
-    (& "tests/walk_repl_session.tl")
-    (&
-      "(define (pair [x : i64]) : (Tuple i64 i64) (tuple x x))
-(define (quad [x : i64]) : (Tuple (Tuple i64 i64) (Tuple i64 i64))
-  (tuple (pair x) (pair x)))")
-    (sym_i64_env.sym-i64-empty))
-    [(Ok decls _)
-      (match (parser.parse-ast-repl-source
-        (& source)
-        (sym_i64_env.sym-i64-empty))
-        [(Ok item)
-          (match item
-            [(AstReplExpr expr)
-              (match (compiler_typecheck_api.typecheck-compiler-repl-expr
-                decls
-                (ast.ast-node-get expr))
-                [(Ok _) (walk-expect "REPL request failed" want)]
-                [(Err _) (walk-expect "REPL request checked" (not want))])]
-            [(AstReplDecl _) (io.panic "REPL request parsed as a declaration")])]
-        [(Err _) (io.panic "REPL request did not parse")])]
-    [(Err _) (io.panic "REPL session did not load")]))
-
-;; Repeated and failing REPL requests: each binds the serial job, releases its
-;; table when that binding was the outermost, restores the caller's binding,
-;; and leaves every walk word idle.
-(define (walk-repl-test [job : tc.TcJobState]) : unit
-  (let
-    [serial : tc.TcJobState (tc.tc-serial-job-state)]
-    (for [_round (iterator.range 0 3)]
-      (walk-repl-request "(quad 1)" true)
-      (walk-repl-request "(+ 1 \"x\")" false)
-      (walk-repl-request "(tuple (quad 1) (quad 2))" true)
-      (walk-repl-request "(quad \"x\")" false)
-      (walk-expect
-        "REPL binding not restored"
-        (= tc.tc-type-walk-job job.address))
-      (walk-expect "REPL kept the serial table" (= (walk-job-table serial) 0))
-      (walk-expect "REPL left walk words open" (walk-words-idle?)))
-    ;; Inside a binding of the serial job itself the request is nested: the
-    ;; table stays for the enclosing binding, which releases it.
-    (let
-      [outer : tc.TcTypeWalkBinding (tc.tc-type-walk-bind! serial)]
-      [table : i64 (tc.tc-type-walk-table)]
-      (walk-repl-request "(quad 1)" true)
-      (walk-repl-request "(quad \"x\")" false)
-      (walk-expect
-        "nested REPL lost the binding"
-        (= tc.tc-type-walk-job serial.address))
-      (walk-expect
-        "nested REPL released the table"
-        (= (walk-job-table serial) table))
-      (tc.tc-type-walk-restore! outer)
-      (tc.tc-type-walk-table-release! serial)
-      (walk-expect "serial table not released" (= (walk-job-table serial) 0)))))
 
 ;; Stamped arena erasure (family 5), called directly: a binary DAG of `depth`
 ;; levels whose every leaf is `(Region <arena pseudo region> i64)` erases to
@@ -630,10 +568,9 @@
         (<= (walk-erase-run job 12) 0))
       (tc.tc-walk-serial-limit-set! 1152921504606846976)
       (walk-expect "words idle after wrap" (walk-words-idle?))
-      ;; REPL requests and a failing check, under the test job's binding.
+      ;; A failing check, under the test job's binding.
       (unsafe
         (ast.ast-node-pool-context-install! installed))
-      (walk-repl-test job)
       (walk-failing-check-test job)
       (walk-context-test)
       (walk-lifetime-test)

@@ -174,12 +174,12 @@ self_test() {
     check_evidence "$work/pass.tsv" > "$work/pass.out"
     grep -F 'bytes_per_dispatch=4.057' "$work/pass.out" >/dev/null
 
-    write_evidence_fixture "$work/breach.tsv" windows 97825
+    write_evidence_fixture "$work/breach.tsv" windows 109356
     if check_evidence "$work/breach.tsv" > "$work/breach.out" 2>&1; then
         echo "[tlci-size-ratchet] breach fixture unexpectedly passed" >&2
         return 1
     fi
-    grep -F 'raw=97825 baseline=88931 max=97824' "$work/breach.out" >/dev/null
+    grep -F 'raw=109356 baseline=99414 max=109355' "$work/breach.out" >/dev/null
     grep -F 'Reproduce: scripts/verify-tlci-native-route-stress.sh' \
         "$work/breach.out" >/dev/null
 

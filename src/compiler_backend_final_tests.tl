@@ -274,6 +274,34 @@
           (+ (layout.compiler-object-layout-u32-at obj (+ header 20)) field)))
       -1)))
 
+;; The file offset of the `.xdata` byte named by the relocated field: a record
+;; may sit in the plain `.xdata` or in a COMDAT `.xdata` of its own, so the
+;; relocation's symbol selects the section. -1 for any other target.
+(define (coff-relocated-xdata
+  [obj : (& str)]
+  [header : i64]
+  [field : i64]
+  [relocation : i64]) : i64
+  (let
+    [symbols (layout.compiler-object-layout-u32-at obj 8)]
+    [symbol
+      (+
+        symbols
+        (* 18 (layout.compiler-object-layout-u32-at obj (+ relocation 4))))]
+    [section (layout.compiler-object-layout-u16-at obj (+ symbol 12))]
+    [target (+ 20 (* 40 (- section 1)))]
+    (when
+      (or
+        (< section 1)
+        (>= section 0xfffe)
+        (not (string.is-string-prefix-at obj ".xdata" target)))
+      (return -1))
+    (let
+      [offset (coff-relocated-offset obj header field relocation target)]
+      (if (< offset 0)
+        -1
+        (+ (layout.compiler-object-layout-u32-at obj (+ target 20)) offset)))))
+
 (define (coff-symbol-section [obj : (& str)] [name : (& str)]) : i64
   (let
     [symbols (layout.compiler-object-layout-u32-at obj 8)]
@@ -296,7 +324,6 @@
 (define (startup-ranges-ok? [text : (& str)] [obj : (& str)]) : bool
   (let
     [parser (reader.new-windows-reader)]
-    [xdata (coff-section obj ".xdata")]
     [names : (Array String 5)
       (array
         "_tl_start"
@@ -313,7 +340,6 @@
         "_tl_start"
         "tl_tlci_call_image_entry"
         "tl_tlci_call_macro_entry")]
-    (unless (>= xdata 0) (return false))
     ;; Mark the byte after each fixture's terminal instruction independently of
     ;; the emitted unwind directives. Labels consume no bytes. A body that ends
     ;; in a noreturn call is closed by a `ud2`, so the call's return address
@@ -362,7 +388,6 @@
         [(Ok _) unit]
         [(Err _) (return false)]))
     (let
-      [xdata-raw (layout.compiler-object-layout-u32-at obj (+ xdata 20))]
       [sections (layout.compiler-object-layout-u16-at obj 2)]
       [shared-record : i64 -1]
       (for [i (iterator.range 0 5)]
@@ -417,14 +442,15 @@
                                 (+ field 4)
                                 (+ reloc 10)
                                 code)]
+                            ;; The record's file offset, so rows share a
+                            ;; record exactly when they name the same bytes.
                             [record
-                              (coff-relocated-offset
+                              (coff-relocated-xdata
                                 obj
                                 pdata
                                 (+ field 8)
-                                (+ reloc 20)
-                                xdata)]
-                            [at (+ xdata-raw record)]
+                                (+ reloc 20))]
+                            [at record]
                             [action : i64
                               (if (= i 4)
                                 0x6204

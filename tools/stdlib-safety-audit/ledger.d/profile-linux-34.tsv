@@ -28,7 +28,7 @@ call	function:stdlib.runtime/region-abort	function:stdlib.runtime/os-exit
 call	function:stdlib.runtime/shift-abort	function:stdlib.runtime/os-exit
 call	function:stdlib.runtime/shift-abort-at	function:stdlib.runtime/os-exit
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	101	5	unsafe	-	-	-
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	46	5	ordinary	-	-	-

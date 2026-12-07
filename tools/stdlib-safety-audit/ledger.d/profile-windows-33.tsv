@@ -71,7 +71,7 @@ decl	extern:stdlib.runtime/runtime-backtrace-string-end	extern	stdlib/runtime.tl
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	101	5	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-windows-capture-stack-back-trace	extern	stdlib/runtime.tl	75	5	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-windows-get-environment-strings	extern	stdlib/runtime.tl	83	3	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	50	5	unsafe	-	-	-
 decl	function:stdlib.runtime/abort-exit	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.runtime/abort-write-address	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.runtime/abort-write-backtrace	function	stdlib/runtime.tl	877	5	ordinary	-	-	-

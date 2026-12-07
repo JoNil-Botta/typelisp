@@ -63,7 +63,7 @@ decl	extern:stdlib.runtime/runtime-backtrace-stack-low	extern	stdlib/runtime.tl	
 decl	extern:stdlib.runtime/runtime-backtrace-string-begin	extern	stdlib/runtime.tl	58	3	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-backtrace-string-end	extern	stdlib/runtime.tl	61	3	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	96	5	unsafe	-	-	-
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	372	5	unsafe	-	-	-
 decl	function:stdlib.runtime/abort-exit	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.runtime/abort-write-address	function	stdlib/runtime.tl	0	0	ordinary	-	-	-

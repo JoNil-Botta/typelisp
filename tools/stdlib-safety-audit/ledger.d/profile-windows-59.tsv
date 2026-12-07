@@ -77,7 +77,7 @@ decl	extern:stdlib.runtime/runtime-backtrace-string-end	extern	stdlib/runtime.tl
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	96	5	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-windows-capture-stack-back-trace	extern	stdlib/runtime.tl	75	5	unsafe	-	-	-
 decl	extern:stdlib.runtime/runtime-windows-get-environment-strings	extern	stdlib/runtime.tl	83	3	ordinary	-	-	-
-decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
+decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	42	5	unsafe	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	46	5	ordinary	-	-	-

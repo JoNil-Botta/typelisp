@@ -882,23 +882,14 @@
       (unsafe
         (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
 
-;; The plain-row arm of `clone-ast-type`: a row without a boxed payload is
-;; copied as it stands. Its single-block body is small enough to inline.
-(define (clone-ast-type-row [ty : (& ty AstType)]) : AstType
-  (unsafe
-    (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType)))))
-
-;; A macro rather than a function: almost every clone is of a row without a
-;; boxed payload, a plain 24 B copy, and the out-of-line function made each of
-;; them pay a call. The site now tests the tag inline; only the boxed variants
-;; reach `clone-ast-type-boxed`. TY, a type reference, is evaluated once for the
-;; test and once in the selected arm.
-(defmacro (clone-ast-type [ty : Expr]) : Expr
-  `(match ,ty
+(define (clone-ast-type [ty : (& ty AstType)]) : AstType
+  (match ty
     [(or (AstType.Func _ _) (AstType.Tuple _) (AstType.EnumArgs _ _)
          (AstType.StructArgs _ _) (AstType.VarArgs _ _))
-      (clone-ast-type-boxed ,ty)]
-    [_ (clone-ast-type-row ,ty)]))
+      (clone-ast-type-boxed ty)]
+    [_
+      (unsafe
+        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
 
 (define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
   (match ty

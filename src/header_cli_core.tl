@@ -7,7 +7,6 @@
 ;; `--emit-abi`, the table's canonical serialization) to stdout or `--out`.
 ;; It never assembles, archives, links, runs a preprocessor or needs a C
 ;; compiler.
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.io)
 (import stdlib.string)
@@ -99,7 +98,7 @@
     [(Err diag) (Err (cdiag.compiler-diagnostic-list-single (deref diag)))]
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& path))
         (& source)
         cfgs)
         [(Fatal diagnostics) (Err (deref diagnostics))]
@@ -245,12 +244,12 @@
       1]
     [(OkIoBytes contents)
       (match (header-table-from-source
-        (owned_view.compiler-owned-shared-view config.input-path)
+        (string.copy (& config.input-path))
         (byte_buf.to-string contents)
-        (owned_view.compiler-owned-shared-view config.options.stdlib-bindings)
+        (header_svec.clone-vec (& config.options.stdlib-bindings))
         (target_cfg.compiler-target-cfgs-with-names
           config.options.values.target
-          (owned_view.compiler-owned-shared-view config.options.values.cfgs))
+          (header_svec.clone-vec (& config.options.values.cfgs)))
         (header-target-abi (& config.options.values.target))
         (& config.exports))
         [(Err diagnostics)

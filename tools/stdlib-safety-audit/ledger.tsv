@@ -217,7 +217,6 @@ coverage	enum:stdlib.json/JsonParseResult	unreviewed
 coverage	enum:stdlib.json/JsonParseStringResult	unreviewed
 coverage	enum:stdlib.json/JsonParseValueResult	unreviewed
 coverage	enum:stdlib.json/Value	unreviewed
-coverage	enum:stdlib.math/MathRoundMode	unreviewed
 coverage	enum:stdlib.msvc/MsvcError	unreviewed
 coverage	enum:stdlib.msvc/MsvcMaybeSdk	unreviewed
 coverage	enum:stdlib.msvc/MsvcMaybeString	unreviewed
@@ -786,6 +785,8 @@ coverage	function:stdlib.math/math-powf-zero-inf-nan?	unreviewed
 coverage	function:stdlib.math/math-round-bits	unreviewed
 coverage	function:stdlib.math/math-round-f32	unreviewed
 coverage	function:stdlib.math/math-round-f64	unreviewed
+coverage	function:stdlib.math/math-round-fraction	unreviewed
+coverage	function:stdlib.math/math-round-small	unreviewed
 coverage	function:stdlib.math/math-trig-input-limb	unreviewed
 coverage	function:stdlib.math/math-trig-kernel-cos-f32	unreviewed
 coverage	function:stdlib.math/math-trig-kernel-cos-f64	unreviewed

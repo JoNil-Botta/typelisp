@@ -2,5 +2,5 @@
 # reflection inspects beneath outer Region/Invalidate qualifiers (#8110).
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-comptime_tuple_layout|all|0,2|tests/integration/comptime_tuple_layout.tl|0|u8,u8 2 1 ok\nu8,i64 16 8 ok\ni32,u8 8 4 ok\n(u8,i16),u8 6 2 ok\nu8,(i32,u8),[u16;3] 20 4 ok\nu8,Small 6 2 ok\nbool,Box 16 8 ok\n|-|stdlib/io.tl stdlib/string.tl|-
+comptime_tuple_layout|all|0,2|tests/integration/comptime_tuple_layout.tl|0|u8,u8 2 1 ok\nu8,i64 16 8 ok\ni32,u8 8 4 ok\n(u8,i16),u8 6 2 ok\nu8,(i32,u8),[u16;3] 20 4 ok\nu8,Small 6 2 ok\nbool,Box 16 8 ok\nchain30 248 8\ndag14 16384\n|-|stdlib/comptime.tl stdlib/io.tl stdlib/string.tl|-
 comptime_region_qualified_reflection|all|0,2|tests/integration/comptime_region_qualified_reflection.tl|0|invalidate/2\nregion/i64\nregion/i64\nregion/region\nregion/region\nregion/i64/dynamic\nregion/box/2\n|-|stdlib/arena.tl stdlib/comptime.tl stdlib/io.tl|-

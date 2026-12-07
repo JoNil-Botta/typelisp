@@ -872,6 +872,55 @@
       (& a)
       (& (ast.ast-type-cons (& b) (& (ast.ast-type-list-new)))))))
 
+;; `depth` levels of `(Tuple t t)` over i64. Each level reaches the previous
+;; tuple id twice, so the type is a DAG of `depth` distinct tuples (#9582).
+(define (compiler-ctfe-tuple-dag [depth : i64]) : ast.AstType
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [id : i64 (ast.ty-node-push (& (I64)))]
+    [level : i64 0]
+    (while (< level depth)
+      (set!
+        id
+        (ast.ty-node-push
+          (&
+            (ast.ast-ty-tuple
+              (ast.ast-type-list-cons-id
+                id
+                (& (ast.ast-type-list-cons-id id (& (ast.ast-type-list-new)))))))))
+      (+= level 1))
+    (ast.ast-node-pool-context-type-get pools id)))
+
+;; `depth` levels of `(Tuple u8 t)` over i64.
+(define (compiler-ctfe-tuple-chain [depth : i64]) : ast.AstType
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [id : i64 (ast.ty-node-push (& (I64)))]
+    [u8-id : i64 (ast.ty-node-push (& (U8)))]
+    [level : i64 0]
+    (while (< level depth)
+      (set!
+        id
+        (ast.ty-node-push
+          (&
+            (ast.ast-ty-tuple
+              (ast.ast-type-list-cons-id
+                u8-id
+                (& (ast.ast-type-list-cons-id id (& (ast.ast-type-list-new)))))))))
+      (+= level 1))
+    (ast.ast-node-pool-context-type-get pools id)))
+
+(define (compiler-ctfe-pool-layout-is?
+  [ty : ast.AstType]
+  [layouts : (& layouts ctfe.CtfeLayoutInfoList)]
+  [size : i64]
+  [align : i64]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    (and
+      (= (ctfe.ctfe-type-size-with-pools pools layouts (& ty)) size)
+      (= (ctfe.ctfe-type-align-with-pools pools layouts (& ty)) align))))
+
 ;; A bare tuple lays out like the backend's tuples: elements at their aligned
 ;; offsets, the total rounded up to the widest alignment. Unknown and oversized
 ;; elements reject instead of reporting one word (#10952).
@@ -882,6 +931,21 @@
         (ctfe.ctfe-layout-info-list-with-capacity 1)
         (Info "Packet" true 16 8 (ctfe.ctfe-layout-field-list-empty))
         cbi.compiler-builtin-id-fix-Packet)]
+    ;; Each nested tuple is laid out once per query: a deep chain and a DAG
+    ;; that is exponential as a tree finish at once. Query the layout walk
+    ;; directly; evaluating a type literal also resolves its whole tree.
+    [walks-once : bool
+      (and
+        (compiler-ctfe-pool-layout-is?
+          (compiler-ctfe-tuple-chain 40)
+          (& layouts)
+          328
+          8)
+        (compiler-ctfe-pool-layout-is?
+          (compiler-ctfe-tuple-dag 40)
+          (& layouts)
+          8796093022208
+          8))]
     [env : ctfe.CtfeEnv (ctfe-env-with-layouts layouts)]
     [byte-pair : ast.AstType (compiler-ctfe-tuple2 (U8) (U16))]
     [huge : ast.AstType (ast.ast-ty-array (& (U8)) 5000000000000000000)]
@@ -929,6 +993,7 @@
         env
         24
         8)
+      walks-once
       (compiler-ctfe-type-layout-error-is?
         (compiler-ctfe-tuple2 (U8) (Str))
         env

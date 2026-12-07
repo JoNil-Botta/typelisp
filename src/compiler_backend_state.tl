@@ -1540,12 +1540,29 @@
         (compiler-backend-target-coff? target)
         (deref (compiler-backend-state-view state)).function-sections))))
 
-;; A regular COFF object numbers at most 32767 sections. Each function may
-;; need four (code, `.pdata`, abort rows, backtrace rows) and its closure
-;; adapter as many again; 1024 stay for the shared sections and runtime
-;; helper COMDATs. A program with more functions keeps one `.text`.
+;; The sections one function of a COMDAT program can add: its code COMDAT
+;; (whose switch tables stay in it), one associative `.pdata` for all its
+;; rows, a `discard` `.xdata` record for each of its three unwind units (the
+;; body, the shrinkwrap save region, and the C export entry that follows the
+;; body in its COMDAT; compiler-backend-win64-unwind-close-text), and its
+;; associative abort rows (`.rdata$TLAS`) and backtrace rows (`.rdata$TLBTM`).
+(define compiler-backend-coff-sections-per-function : i64
+  7)
+
+;; The sections its closure entry adds: the `discard` code COMDAT, its `.pdata`
+;; and its `.xdata` record. The entry has no abort or backtrace rows.
+(define compiler-backend-coff-sections-per-closure-entry : i64
+  3)
+
+;; A regular COFF object numbers at most 32767 sections; 1024 stay for the
+;; shared sections and the runtime helper and abort thunk COMDATs. A program
+;; whose functions could need more keeps one `.text`.
 (define compiler-backend-coff-function-section-limit : i64
-  (/ (- 32767 1024) 8))
+  (/
+    (- 32767 1024)
+    (+
+      compiler-backend-coff-sections-per-function
+      compiler-backend-coff-sections-per-closure-entry)))
 
 ;; A closed executable image also keeps one `.text`: there the compiler owns
 ;; the whole text and folds identical functions into one body

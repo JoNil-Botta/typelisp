@@ -16420,6 +16420,48 @@ f:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  coff-function-section-budget
+  (let
+    [limit : i64 be_state.compiler-backend-coff-function-section-limit]
+    [windows : be_state.CompilerBackendTarget
+      (be_state.CompilerBackendTarget.Windows)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    ;; Every function and its closure entry at their worst case, with the
+    ;; reserve, fit one regular COFF object.
+    (test.assert-true
+      (<=
+        (+
+          1024
+          (*
+            limit
+            (+
+              be_state.compiler-backend-coff-sections-per-function
+              be_state.compiler-backend-coff-sections-per-closure-entry)))
+        32767)
+      "the budget's worst case fits a regular COFF object")
+    (be_state.compiler-backend-state-set-function-sections! state limit)
+    (test.assert-true
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program at the budget gets per-function COMDATs")
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections?
+        state
+        (be_state.CompilerBackendTarget.Linux))
+      "an ELF program keeps one .text")
+    (be_state.compiler-backend-state-set-function-sections! state (+ limit 1))
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program over the budget keeps one .text")
+    (be_state.compiler-backend-state-set-closed-executable! state true)
+    (be_state.compiler-backend-state-set-function-sections! state 1)
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a closed image keeps one .text")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   win64-unwind-lowering-associates-discard-comdat-and-guards-ifdef-xdata
   (let
     [state

@@ -56,7 +56,10 @@ llvm_rows() {
 kept_rows() {
     llvm-readobj --sections --symbols "$3" > "$RUN/cv-object.txt"
     awk -F '\t' '
-        FNR == 1 { file++ }
+        # Number each input by its argument position, so an empty input
+        # (which reads no record) cannot shift the files after it.
+        BEGIN { for (i = 1; i < ARGC; i++) position[ARGV[i]] = i }
+        FILENAME != current { current = FILENAME; file = position[FILENAME] }
         file == 1 && $1 == "contribution" && $4 < 0 { kept[$14] = 1; next }
         file == 2 {
             split($0, f, " ")

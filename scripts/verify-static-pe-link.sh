@@ -82,11 +82,11 @@ check_package() {
 # The Windows host can produce the native TLCI companion: its bootstrap
 # installs the compiler's sysroot beside it, and a bare compiler builds its
 # own. Linux cross runs can use the matching Windows-target sysroot when one
-# is installed. stage2-owned-archive-oracles proves job-count invariance.
+# is installed.
 sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
 build_sysroot=0
 if [ "$windows" = 1 ]; then
-    sysroot=$(cygpath -am "")
+    sysroot=$(cygpath -am "${TL%/*}")
     if [ ! -s "$sysroot/lib/x86_64-pc-windows-msvc/stdlib.tli" ] ||
         [ ! -s "$sysroot/lib/x86_64-pc-windows-msvc/libstdlib.a" ]; then
         sysroot="$RUN/sysroot"

@@ -160,7 +160,7 @@ test "$(cat "$RUN/run.status")" = 37
 test "$(cat "$RUN/run.out")" = 'argument hello'
 # Exercise the ordinary, hydrated single-stdlib archive row as shipped. The
 # bootstrap installs the compiler's sysroot beside it; a bare compiler builds
-# its own. stage2-owned-archive-oracles proves the pair is job-count invariant.
+# its own.
 sysroot=${TL%/*}
 if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
     [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" ]; then

@@ -413,7 +413,7 @@
               round
               (+ worker 1))]
           [code : i64 (arena-atomic-join handle)]
-          (cond [(not (= rest 42)) rest] [(not (= code 42)) code] [else 42]))))))
+          (cond [(!= rest 42) rest] [(!= code 42) code] [else 42]))))))
 
 (define (stress-validate-slot
   [round : i64]
@@ -428,9 +428,9 @@
     (cond
       [(or
           (= address 0)
-          (not (= length (stress-allocation-length worker iteration))))
+          (!= length (stress-allocation-length worker iteration)))
         10]
-      [(not (= (bit-and address 7) 0)) 11]
+      [(!= (bit-and address 7) 0) 11]
       [(!= (arena-atomic-raw-read address 0) (stress-first-sentinel round slot))
         12]
       [(!=

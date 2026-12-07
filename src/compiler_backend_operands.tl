@@ -2314,6 +2314,14 @@
 
 (define compiler-backend-raw-thread-init-symbol : String
   "tl_thread_init")
+(define compiler-backend-linux-clone-symbol : String
+  "tl_linux_clone")
+
+(define (compiler-backend-shared-object-forbidden-thread-symbol?
+  [symbol : (& str)]) : bool
+  (or
+    (string.eq symbol compiler-backend-raw-thread-init-symbol)
+    (string.eq symbol compiler-backend-linux-clone-symbol)))
 
 (define (compiler-backend-shared-object-thread-diagnostic) : (Box
     compiler_diagnostic.CompilerDiagnostic)
@@ -2329,7 +2337,7 @@
   [symbol : String]) : be_state.ResultCompilerBackend
   (if (and
     (be_state.compiler-backend-state-emission-target-policy state).shared-object
-    (string.eq (& symbol) compiler-backend-raw-thread-init-symbol))
+    (compiler-backend-shared-object-forbidden-thread-symbol? (& symbol)))
     (Err (compiler-backend-shared-object-thread-diagnostic))
     (Ok symbol)))
 

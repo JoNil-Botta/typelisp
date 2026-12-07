@@ -655,6 +655,7 @@ surface:tl_env_var_exists	builtin/fixed	-	-	compiler-private	unassessed	unassess
 surface:tl_env_var_value	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_hash_string	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_int_to_string	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
+surface:tl_linux_clone	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_mem_copy8_fwd	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_mem_copy_fwd	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_mem_fill8	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl

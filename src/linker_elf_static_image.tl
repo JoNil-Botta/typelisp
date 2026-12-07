@@ -53,12 +53,13 @@
         (return (Err "overlapping static ELF relocations")))
       (le.set-u16! written slot (bit-or prior mask)))
     (if (< idx 0)
+      ;; graph.check-defined! has already rejected undefined strong symbols.
       (unless
         (array-ref g.symbols.slots r.symbol).weak
         (return
           (Err
             (cat.str-cat
-              "undefined reference to "
+              "internal error: unchecked undefined reference to "
               (string.copy (& (array-ref g.symbols.slots r.symbol).name))))))
       (let
         [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots idx))]
@@ -288,6 +289,7 @@
     (try (dwarf.prepare! g (&mut p)))
     ;; Boundary definitions are the last symbols of the link.
     (graph.resolve-winners! g)
+    (try (graph.check-defined! g))
     (Ok p)))
 
 (define (emit

@@ -1,0 +1,3 @@
+group	linux-family-net-0	d75f73094bfda0ffa8cf85e5723dfecd1703bfc6f91c05c13edc45d7033fd3b1	b7c86c7442508a4aa1dbd8328c41aac73aac8cdc887a3986f8842813fe56f77a
+group	windows-family-net-0	d75f73094bfda0ffa8cf85e5723dfecd1703bfc6f91c05c13edc45d7033fd3b1	b7c86c7442508a4aa1dbd8328c41aac73aac8cdc887a3986f8842813fe56f77a
+module	stdlib/net_idna.tl	0	0	23	23

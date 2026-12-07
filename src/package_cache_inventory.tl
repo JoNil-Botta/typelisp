@@ -66,56 +66,6 @@
       (not (package-inventory-build-output? normalized))
       (not (package-cache-inventory-bookkeeping? (& first))))))
 
-;; Count the terminating NUL and reserve the two-character wildcard suffix
-;; used by the Windows directory reader.
-(define (package-inventory-windows-path-fits? [units : i64] [directory : bool])
-  (:cold) : bool
-  (and
-    (> units 0)
-    (<=
-      units
-      (if directory
-        258
-        260))))
-
-(cfg
-  windows
-  (define (package-inventory-windows-destination-error
-    [entry : (& str)]
-    [inventory : (& owner inv.GitCheckoutInventory)])
-    (:cold) : String
-    (unless
-      (package-inventory-windows-path-fits?
-        (fs.windows-full-path-units entry)
-        true)
-      (return (string.copy entry)))
-    (let
-      [names : (Array String 4)
-        (array
-          (string.copy (& package-cache-inventory-name))
-          (string.copy (& package-cache-commit-proof-name))
-          (string.copy (& package-cache-metadata-name))
-          (string.copy (& package-cache-complete-marker-name)))]
-      (for [name (& names)]
-        (let
-          [path : String (fs.path-join entry name)]
-          (unless
-            (package-inventory-windows-path-fits?
-              (fs.windows-full-path-units (& path))
-              false)
-            (return path)))))
-    (for [index (iterator.range 0 (array-length inventory.entries))]
-      (let
-        [record : (& owner inv.GitInventoryEntry)
-          (& (array-ref inventory.entries index))]
-        [path : String (fs.path-join entry (& record.path))]
-        (unless
-          (package-inventory-windows-path-fits?
-            (fs.windows-full-path-units (& path))
-            (= (inv.git-inventory-kind-tag (& record.kind)) 1))
-          (return path))))
-    ""))
-
 (define (package-inventory-commit-format [commit : (& str)])
   (:cold) : git.GitObjectFormat
   (if (= (string.string-length commit) 40)
@@ -702,18 +652,6 @@
             decoded.tree.binary
             entries))
         (Err "checkout inventory: unterminated Git tree listing")))))
-
-(test
-  package-inventory-destination-path-budget
-  (unless
-    (and
-      (package-inventory-windows-path-fits? 258 true)
-      (not (package-inventory-windows-path-fits? 259 true))
-      (package-inventory-windows-path-fits? 260 false)
-      (not (package-inventory-windows-path-fits? 261 false))
-      (not (package-inventory-windows-path-fits? 0 false)))
-    (io.panic
-      "Windows checkout path budget must include the terminator and directory wildcard")))
 
 (test
   package-inventory-native-search-root-policy

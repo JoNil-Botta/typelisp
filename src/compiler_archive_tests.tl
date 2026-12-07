@@ -488,7 +488,13 @@
       (&mut g)
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
     (try
-      (pe.admit! (&mut g) (&mut libs.keys) (&mut inspect) (input.primary) bytes))
+      (pe.admit!
+        (&mut g)
+        (&mut libs.keys)
+        (& libs.paths)
+        (&mut inspect)
+        (input.primary)
+        bytes))
     (try (pe.index! (&mut libs) (& path) data))
     (libraries.push-ref! (&mut libs.files) (pe.Library path (string.copy data)))
     (when

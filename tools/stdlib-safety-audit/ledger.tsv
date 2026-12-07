@@ -473,6 +473,9 @@ coverage	function:stdlib.format/debug-layout	unreviewed
 coverage	function:stdlib.format/debug-list-ready?	unreviewed
 coverage	function:stdlib.format/debug-list-state	unreviewed
 coverage	function:stdlib.format/debug-map-state	unreviewed
+coverage	function:stdlib.format/debug-mode-decimal	unreviewed
+coverage	function:stdlib.format/debug-mode-lower-hex	unreviewed
+coverage	function:stdlib.format/debug-mode-upper-hex	unreviewed
 coverage	function:stdlib.format/debug-options	unreviewed
 coverage	function:stdlib.format/debug-set-state	unreviewed
 coverage	function:stdlib.format/debug-struct-state	unreviewed

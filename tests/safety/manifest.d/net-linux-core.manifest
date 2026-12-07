@@ -1,0 +1,2 @@
+net_linux_adapter_escape_reject|check-fail|tests/safety/net_linux_adapter_escape_reject.tl|-|region-tagged value cannot escape with-arena
+net_linux_slot_copy_reject|check-fail|tests/safety/net_linux_slot_copy_reject.tl|-|use of moved value `table`

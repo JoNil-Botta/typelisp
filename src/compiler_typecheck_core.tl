@@ -97573,16 +97573,18 @@
 (define (tc-arena-store-wild-node [indirect : i64]) : i64
   (+ indirect 1))
 
-;; Intern only observed (fixed arity, parameter hash bucket) pairs. A
-;; collision may merge functions within one arity. Unknown calls reach every
-;; pair and every pair reaches the wild candidates, including externs.
+;; Intern only observed (fixed arity, parameter hash) pairs. Keep the whole
+;; hash: a narrowed bucket merged unrelated signatures, so a module's callback
+;; changed other modules' summaries. A hash collision may still merge
+;; functions within one arity. Unknown calls reach every pair and every pair
+;; reaches the wild candidates, including externs.
 (define (tc-arena-store-bucket-node
   [ctx : TcContext]
   [arity : i64]
   [hash : i64]) : i64
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
-    [key : (Tuple i64 i64) (tuple arity (bit-and hash 63))]
+    [key : (Tuple i64 i64) (tuple arity hash)]
     [nodes : arena_store_nodes.Map
       (unsafe
         (deref state).arena-nodes)]

@@ -3372,7 +3372,17 @@
             "comptime: non-finite f64 result is not supported"))))))
 
 ;; A float value entering an f32-typed position (annotation, typed binding,
-;; assignment) is binary32-rounded there, as the checker types the literal f32.
+;; assignment, contextually typed literal) is binary32-rounded there, as the
+;; checker types it f32.
+(define (ctfe-coerce-to-expected
+  [value : CompilerCtfeValue]
+  [expected : (& ast.AstMaybeType)]
+  [expr : (& ast.AstExpr)]
+  [fuel : i64]) : ResultCtfe
+  (match expected
+    [(Some ty) (ctfe-coerce-to-type value ty expr fuel)]
+    [(No) (Ok value fuel)]))
+
 (define (ctfe-coerce-to-type
   [value : CompilerCtfeValue]
   [ty : (& ast.AstType)]
@@ -5001,22 +5011,51 @@
   [expr : (& ast.AstExpr)]
   [env : (& env CtfeEnv)]
   [fuel : i64]) : ResultCtfe
+  (ctfe-eval-expected expr env fuel (& (ast.AstMaybeType.No))))
+
+;; Evaluate `expr` where the checker types it by context as EXPECTED (an
+;; annotation, a typed binding or assignment, or an operand of arithmetic at
+;; that type). The type flows into the value-producing tails of the expression
+;; so each literal there is evaluated at the type the checker gave it, and
+;; every intermediate result rounds as it does at runtime.
+(define (ctfe-eval-expected
+  [expr : (& ast.AstExpr)]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (<= fuel 0)
     (ctfe-fuel-exhausted expr)
-    (ctfe-eval-node expr (deref env) (- fuel 1))))
+    (ctfe-eval-node-expected expr (deref env) (- fuel 1) expected)))
 
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
+  (ctfe-eval-node-expected expr env fuel (& (ast.AstMaybeType.No))))
+
+(define (ctfe-eval-node-expected
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match expr
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
          (Comptime inner-box))
-      (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)]
+      (ctfe-eval-expected (& (ctfe-ast-get env inner-box)) env fuel expected)]
     [(Ann inner-box ty-id)
-      (match (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)
-        [(Ok value next-fuel)
-          (ctfe-coerce-to-type value (& (ctfe-ty-get env ty-id)) expr next-fuel)]
-        [(Err diag) (Err diag)])]
+      (let
+        [ann-ty : ast.AstMaybeType
+          (ast.AstMaybeType.Some (ctfe-ty-get env ty-id))]
+        (match (ctfe-eval-expected
+          (& (ctfe-ast-get env inner-box))
+          env
+          fuel
+          (& ann-ty))
+          [(Ok value next-fuel)
+            (ctfe-coerce-to-expected value (& ann-ty) expr next-fuel)]
+          [(Err diag) (Err diag)]))]
     [(Literal lit)
-      (ctfe-eval-literal lit expr (ctfe-env-structural-session env) fuel)]
+      (match (ctfe-eval-literal lit expr (ctfe-env-structural-session env) fuel)
+        [(Ok value next-fuel)
+          (ctfe-coerce-to-expected value expected expr next-fuel)]
+        [(Err diag) (Err diag)])]
     [(Var name)
       (ctfe-eval-var
         (cis.intern-expression-name-fallback-id
@@ -5032,9 +5071,16 @@
         (& (ctfe-ast-get env right-box))
         expr
         env
-        fuel)]
+        fuel
+        expected)]
     [(Unary op inner-box)
-      (ctfe-eval-unary op (& (ctfe-ast-get env inner-box)) expr env fuel)]
+      (ctfe-eval-unary
+        op
+        (& (ctfe-ast-get env inner-box))
+        expr
+        env
+        fuel
+        expected)]
     [(Call func-box args)
       (ctfe-eval-call (& (ctfe-ast-get env func-box)) args expr env fuel)]
     [(If cond-box then-branch-box else-branch-box)
@@ -5043,11 +5089,18 @@
         (& (ctfe-ast-get env then-branch-box))
         (& (ctfe-ast-get env else-branch-box))
         env
-        fuel)]
+        fuel
+        expected)]
     [(Let let-box)
       (match let-box
         [(Let bindings body-box)
-          (ctfe-eval-let-at bindings 0 (& (ctfe-ast-get env body-box)) env fuel)])]
+          (ctfe-eval-let-at
+            bindings
+            0
+            (& (ctfe-ast-get env body-box))
+            env
+            fuel
+            expected)])]
     [(ArrayRef array-box index-box)
       (ctfe-eval-array-ref
         (& (ctfe-ast-get env array-box))
@@ -5057,7 +5110,8 @@
         fuel)]
     [(While cond-box body-box)
       (ctfe-eval-while (& (ctfe-ast-get env cond-box)) body-box expr env fuel)]
-    [(or (Begin exprs) (Unsafe exprs)) (ctfe-eval-begin-at exprs 0 env fuel)]
+    [(or (Begin exprs) (Unsafe exprs))
+      (ctfe-eval-begin-at exprs 0 env fuel expected)]
     [(Set name rhs-box)
       (ctfe-eval-set name (& (ctfe-ast-get env rhs-box)) expr env fuel)]
     [(Replace place-box replacement-box)
@@ -5082,7 +5136,8 @@
             arms
             expr
             env
-            fuel)])]
+            fuel
+            expected)])]
     [(StructGet inner-box field)
       (ctfe-eval-struct-get
         (& (ctfe-ast-get env inner-box))
@@ -10498,21 +10553,126 @@
   [right : (& ast.AstExpr)]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (match op
+    [(or (Add) (Sub) (Mul) (Div) (Mod))
+      (match expected
+        ;; Arithmetic operands have the contextual result type.
+        [(Some _)
+          (match (ctfe-eval-expected left env fuel expected)
+            [(Ok lv left-fuel)
+              (match (ctfe-eval-expected right env left-fuel expected)
+                [(Ok rv right-fuel)
+                  (ctfe-apply-binop op lv (& rv) expr env right-fuel)]
+                [(Err diag) (Err diag)])]
+            [(Err diag) (Err diag)])]
+        [(No) (ctfe-eval-binary-peers op left right expr env fuel)])]
+    [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
+      (ctfe-eval-binary-peers op left right expr env fuel)]
+    [_
+      (match (compiler-ctfe-eval left env fuel)
+        [(Ok lv left-fuel)
+          (match (compiler-ctfe-eval right env left-fuel)
+            [(Ok rv right-fuel)
+              (ctfe-apply-binop op lv (& rv) expr env right-fuel)]
+            [(Err diag) (Err diag)])]
+        [(Err diag) (Err diag)])]))
+
+;; Without a context the operands of arithmetic and comparisons type each
+;; other: an untyped literal operand takes the other operand's type. A
+;; literal-only left operand is evaluated again at the right operand's type
+;; when that differs; it has no effects and charges the same fuel both times.
+(define (ctfe-eval-binary-peers
+  [op : ast.AstBinOp]
+  [left : (& ast.AstExpr)]
+  [right : (& ast.AstExpr)]
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (match (compiler-ctfe-eval left env fuel)
     [(Ok lv left-fuel)
-      (match (compiler-ctfe-eval right env left-fuel)
-        [(Ok rv right-fuel) (ctfe-apply-binop op lv (& rv) expr env right-fuel)]
+      (match (ctfe-eval-expected
+        right
+        env
+        left-fuel
+        (& (ctfe-value-numeric-type (& lv))))
+        [(Ok rv right-fuel)
+          (if (and
+            (not (ctfe-value-same-numeric-kind? (& lv) (& rv)))
+            (ctfe-untyped-literal-tree? left env))
+            (match (ctfe-eval-expected
+              left
+              env
+              fuel
+              (& (ctfe-value-numeric-type (& rv))))
+              [(Ok typed-lv _)
+                (ctfe-apply-binop op typed-lv (& rv) expr env right-fuel)]
+              [(Err diag) (Err diag)])
+            (ctfe-apply-binop op lv (& rv) expr env right-fuel))]
         [(Err diag) (Err diag)])]
     [(Err diag) (Err diag)]))
+
+(define (ctfe-value-same-numeric-kind?
+  [a : (& CompilerCtfeValue)]
+  [b : (& CompilerCtfeValue)]) : bool
+  (match a
+    [(F32 _)
+      (match b
+        [(F32 _) true]
+        [_ false])]
+    [(F64 _)
+      (match b
+        [(F64 _) true]
+        [_ false])]
+    [(I64 _)
+      (match b
+        [(I64 _) true]
+        [_ false])]
+    [_ true]))
+
+;; The numeric type a value gives an untyped literal peer.
+(define (ctfe-value-numeric-type [value : (& CompilerCtfeValue)]) : ast.AstMaybeType
+  (match value
+    [(F32 _) (ast.AstMaybeType.Some (F32))]
+    [(F64 _) (ast.AstMaybeType.Some (F64))]
+    [(I64 _) (ast.AstMaybeType.Some (I64))]
+    [_ (ast.AstMaybeType.No)]))
+
+;; An expression built only from numeric literals, arithmetic and negation
+;; has no type of its own; the checker gives it the type of its context.
+(define (ctfe-untyped-literal-tree? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
+  (match expr
+    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
+      (ctfe-untyped-literal-tree? (& (ctfe-ast-get env inner-box)) env)]
+    [(Literal lit)
+      (match lit
+        [(or (Int _ _) (Float _)) true]
+        [_ false])]
+    [(Binary op left-box right-box)
+      (match op
+        [(or (Add) (Sub) (Mul) (Div) (Mod))
+          (and
+            (ctfe-untyped-literal-tree? (& (ctfe-ast-get env left-box)) env)
+            (ctfe-untyped-literal-tree? (& (ctfe-ast-get env right-box)) env))]
+        [_ false])]
+    [(Unary op inner-box)
+      (match op
+        [(Neg)
+          (ctfe-untyped-literal-tree? (& (ctfe-ast-get env inner-box)) env)]
+        [_ false])]
+    [_ false]))
 
 (define (ctfe-eval-unary
   [op : ast.AstUnOp]
   [inner : (& ast.AstExpr)]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval inner env fuel)
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (match (match op
+    [(Neg) (ctfe-eval-expected inner env fuel expected)]
+    [_ (compiler-ctfe-eval inner env fuel)])
     [(Ok v inner-fuel) (ctfe-apply-unop op (& v) expr inner-fuel)]
     [(Err diag) (Err diag)]))
 
@@ -10521,14 +10681,15 @@
   [then-branch : (& ast.AstExpr)]
   [else-branch : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match (compiler-ctfe-eval cond env fuel)
     [(Ok cond-value cond-fuel)
       (match cond-value
         [(Bool b)
           (if b
-            (compiler-ctfe-eval then-branch env cond-fuel)
-            (compiler-ctfe-eval else-branch env cond-fuel))]
+            (ctfe-eval-expected then-branch env cond-fuel expected)
+            (ctfe-eval-expected else-branch env cond-fuel expected))]
         [_ (ctfe-eval-error cond "comptime 'if' condition must be bool")])]
     [(Err diag) (Err diag)]))
 
@@ -10546,7 +10707,12 @@
       (match cond-value
         [(Bool keep-going)
           (if keep-going
-            (match (ctfe-eval-begin-at body 0 env cond-fuel)
+            (match (ctfe-eval-begin-at
+              body
+              0
+              env
+              cond-fuel
+              (& (ast.AstMaybeType.No)))
               [(Ok _ body-fuel)
                 (ctfe-eval-while cond body origin env body-fuel)]
               [(Err diag) (Err diag)])
@@ -10563,29 +10729,34 @@
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval rhs env fuel)
-    [(Ok rhs-value rhs-fuel)
-      (let
-        [value : CompilerCtfeValue
-          (match (ctfe-env-lookup-type-id (& env) name-id)
-            [(Some ty)
-              (match (ctfe-coerce-to-type rhs-value (& ty) rhs rhs-fuel)
-                [(Ok coerced _) coerced]
-                [(Err diag) (return (Err diag))])]
-            [(No) rhs-value])]
-        ;; Mutable macro locals can retain syntax assembled in a newer captured
-        ;; snapshot. Publish that cursor before the next sibling expression is
-        ;; evaluated, otherwise it can allocate the same node id and overwrite
-        ;; the value just stored.
-        (match (& value)
-          [(or (CapturedExpr _ _ pools) (CapturedExprList _ pools)
-               (CapturedExprClause _ pools) (CapturedExprClauseList _ pools))
-            (ctfe-env-adopt-captured-pools! (& env) pools)]
-          [_ unit])
-        (if (ctfe-env-set-local-id! env name-id value)
-          (Ok (Unit) rhs-fuel)
-          (ctfe-eval-error origin "comptime set! requires a local let binding")))]
-    [(Err diag) (Err diag)]))
+  (let
+    [binding-ty : ast.AstMaybeType (ctfe-env-lookup-type-id (& env) name-id)]
+    (match (ctfe-eval-expected rhs env fuel (& binding-ty))
+      [(Ok rhs-value rhs-fuel)
+        (let
+          [value : CompilerCtfeValue
+            (match (ctfe-coerce-to-expected
+              rhs-value
+              (& binding-ty)
+              rhs
+              rhs-fuel)
+              [(Ok coerced _) coerced]
+              [(Err diag) (return (Err diag))])]
+          ;; Mutable macro locals can retain syntax assembled in a newer captured
+          ;; snapshot. Publish that cursor before the next sibling expression is
+          ;; evaluated, otherwise it can allocate the same node id and overwrite
+          ;; the value just stored.
+          (match (& value)
+            [(or (CapturedExpr _ _ pools) (CapturedExprList _ pools)
+                 (CapturedExprClause _ pools) (CapturedExprClauseList _ pools))
+              (ctfe-env-adopt-captured-pools! (& env) pools)]
+            [_ unit])
+          (if (ctfe-env-set-local-id! env name-id value)
+            (Ok (Unit) rhs-fuel)
+            (ctfe-eval-error
+              origin
+              "comptime set! requires a local let binding")))]
+      [(Err diag) (Err diag)])))
 
 (define (ctfe-eval-replace
   [place : (& ast.AstExpr)]
@@ -10626,9 +10797,10 @@
   [index : i64]
   [body : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (>= index (ast.ast-let-binding-list-len bindings))
-    (compiler-ctfe-eval body env fuel)
+    (ctfe-eval-expected body env fuel expected)
     (match (ast.ast-let-binding-list-get
       bindings
       index
@@ -10636,14 +10808,19 @@
       [(Binding name maybe-ty value-expr-box)
         (let
           [value-expr : ast.AstExpr (ctfe-ast-get env value-expr-box)]
-          (match (compiler-ctfe-eval (& value-expr) env fuel)
+          [declared : ast.AstMaybeType
+            (match (& maybe-ty)
+              [(Some _)
+                (ast.AstMaybeType.Some
+                  (ctfe-binding-type (& maybe-ty) (Unit) (& env)))]
+              [(No) (ast.AstMaybeType.No)])]
+          (match (ctfe-eval-expected (& value-expr) env fuel (& declared))
             [(Ok value value-fuel)
               (let
                 [ty : ast.AstType
-                  (ctfe-binding-type
-                    (& maybe-ty)
-                    (ctfe-cast-source-type (& value-expr) (& value) env)
-                    env)]
+                  (match (& declared)
+                    [(Some declared-ty) (ast.clone-ast-type declared-ty)]
+                    [(No) (ctfe-cast-source-type (& value-expr) (& value) env)])]
                 (match (ctfe-coerce-to-type
                   (ctfe-value-owned-copy (& value))
                   (& ty)
@@ -10655,7 +10832,8 @@
                       (+ index 1)
                       body
                       (ctfe-env-extend-local-typed-id env name coerced ty)
-                      coerced-fuel)]
+                      coerced-fuel
+                      expected)]
                   [(Err diag) (Err diag)]))]
             [(Err diag) (Err diag)]))])))
 
@@ -10665,18 +10843,19 @@
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (>= index exprs.len)
     (Ok (Unit) fuel)
     (let
       [head : ast.AstExpr
         (ctfe-ast-get env (ast.ast-expr-list-get exprs index 0))]
-      (match (compiler-ctfe-eval (& head) env fuel)
-        [(Ok value head-fuel)
-          (if (= (+ index 1) exprs.len)
-            (Ok value head-fuel)
-            (ctfe-eval-begin-at exprs (+ index 1) env head-fuel))]
-        [(Err diag) (Err diag)]))))
+      (if (= (+ index 1) exprs.len)
+        (ctfe-eval-expected (& head) env fuel expected)
+        (match (compiler-ctfe-eval (& head) env fuel)
+          [(Ok _ head-fuel)
+            (ctfe-eval-begin-at exprs (+ index 1) env head-fuel expected)]
+          [(Err diag) (Err diag)])))))
 
 ;; Evaluate a small CTFE-owned `match` subset. Runtime enum/struct values still
 ;; have no CTFE representation; this covers scalar values and the public
@@ -11061,7 +11240,8 @@
   [arms : (& arms ast.AstMatchArmList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (for [index (iterator.range 0 arms.len)]
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
       [(Arm pattern body-box)
@@ -11072,7 +11252,11 @@
           env)
           [(Matched arm-env)
             (return
-              (compiler-ctfe-eval (& (ctfe-ast-get env body-box)) arm-env fuel))]
+              (ctfe-eval-expected
+                (& (ctfe-ast-get env body-box))
+                arm-env
+                fuel
+                expected))]
           [(No) unit])]))
   (ctfe-eval-error origin "comptime: no matching match arm"))
 
@@ -11081,7 +11265,8 @@
   [arms : (& ast.AstMatchArmList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match (compiler-ctfe-eval scrutinee env fuel)
     [(Ok value scrutinee-fuel)
       (ctfe-eval-match-arms
@@ -11090,7 +11275,8 @@
         arms
         origin
         env
-        scrutinee-fuel)]
+        scrutinee-fuel
+        expected)]
     [(Err diag) (Err diag)]))
 
 ;; --- quote / quasiquote -----------------------------------------------------

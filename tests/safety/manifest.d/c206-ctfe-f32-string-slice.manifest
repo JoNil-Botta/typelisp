@@ -4,3 +4,4 @@
 ctfe_f32_overflow_reject|check-fail|tests/safety/ctfe_f32_overflow_reject.tl|tests/safety/ctfe_f32_overflow_reject.tl:4:3|error[E0206]: comptime: non-finite f32 result is not supported
 ctfe_string_slice_overflow_reject|check-fail|tests/safety/ctfe_string_slice_overflow_reject.tl|-|error[E0506]: string-slice range out of bounds
 ctfe_f32_literal_overflow_reject|check-fail|tests/safety/ctfe_f32_literal_overflow_reject.tl|tests/safety/ctfe_f32_literal_overflow_reject.tl:4:3|error[E0206]: comptime: non-finite f32 result is not supported
+ctfe_f32_context_overflow_reject|check-fail|tests/safety/ctfe_f32_context_overflow_reject.tl|tests/safety/ctfe_f32_context_overflow_reject.tl:5:3|error[E0206]: comptime: non-finite f32 result is not supported

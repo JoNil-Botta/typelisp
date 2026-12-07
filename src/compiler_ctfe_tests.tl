@@ -711,7 +711,8 @@
         "comptime: non-finite f32 result is not supported"))))
 
 ;; f32 values entering CTFE through an annotation, a typed binding or mixed
-;; arithmetic are binary32, and float -> integer casts truncate toward zero
+;; arithmetic are binary32, literals under an f32 context are evaluated at f32
+;; through every operation, and float -> integer casts truncate toward zero
 ;; before the target range applies, matching runtime (#10942).
 (define (compiler-ctfe-f32-binary32-ok?) : bool
   (let
@@ -750,8 +751,57 @@
         (& (I32)))]
     [f64-to-u8 : i64
       (ast.ast-expr-cast (ast.ast-node-push (Literal (Float "-0.5"))) (& (U8)))]
+    [near-one-diff : i64
+      (ast.ast-node-push
+        (Binary
+          (Sub)
+          (ast.ast-node-push (Literal (Float "1.00000001")))
+          (ast.ast-node-push (Literal (Float "1.0")))))]
+    [diff-f32 : i64
+      (ast.ast-expr-ann-id near-one-diff (ast.ty-node-push (& (F32))))]
+    [y-id : i64 (ctfe.ctfe-materialize-generated-name-id "y")]
+    [typed-let-diff : i64
+      (ast.ast-expr-let
+        (ast.ast-let-binding-cons
+          (& (ast.ast-let-binding-id y-id (Some (F32)) near-one-diff))
+          (& (ast.ast-let-binding-list-new)))
+        (ast.ast-expr-cast (ast.ast-node-push (Var y-id)) (& (F64))))]
+    [zero-f32 : i64
+      (ast.ast-expr-ann-id
+        (ast.ast-node-push (Literal (Float "0.0")))
+        (ast.ty-node-push (& (F32))))]
+    [peer-diff : i64 (ast.ast-node-push (Binary (Add) zero-f32 near-one-diff))]
+    [peer-diff-left : i64
+      (ast.ast-node-push (Binary (Add) near-one-diff zero-f32))]
+    [if-diff-f32 : i64
+      (ast.ast-expr-ann-id
+        (ast.ast-node-push
+          (If
+            (ast.ast-node-push (Literal (Bool true)))
+            near-one-diff
+            (ast.ast-node-push (Literal (Float "0.5")))))
+        (ast.ty-node-push (& (F32))))]
+    [big : i64 (ast.ast-node-push (Literal (Float "1e30")))]
+    [context-overflow : i64
+      (ast.ast-expr-ann-id
+        (ast.ast-node-push
+          (Binary (Div) (ast.ast-node-push (Binary (Mul) big big)) big))
+        (ast.ty-node-push (& (F32))))]
+    [peer-eq : i64
+      (ast.ast-node-push
+        (Binary (Eq) tenth-f32 (ast.ast-node-push (Literal (Float "0.1")))))]
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     (and
+      (compiler-ctfe-eval-f32-ok? diff-f32 env 0.0)
+      (compiler-ctfe-eval-f64-ok? typed-let-diff env 0.0)
+      (compiler-ctfe-eval-f32-ok? peer-diff env 0.0)
+      (compiler-ctfe-eval-f32-ok? peer-diff-left env 0.0)
+      (compiler-ctfe-eval-f32-ok? if-diff-f32 env 0.0)
+      (compiler-ctfe-eval-bool-ok? peer-eq env true)
+      (compiler-ctfe-eval-error-ok?
+        context-overflow
+        env
+        "comptime: non-finite f32 result is not supported")
       (compiler-ctfe-eval-f32-ok? tenth-f32 env 0.10000000149011612)
       (compiler-ctfe-eval-f32-ok? square env 0.010000000707805157)
       (compiler-ctfe-eval-f64-ok? widened env 0.10000000149011612)

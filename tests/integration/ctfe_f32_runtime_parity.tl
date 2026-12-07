@@ -1,9 +1,10 @@
 ;; Compile-time f32 values are binary32 values, exactly as at runtime: an f32
 ;; literal, binding or assignment rounds to binary32, f32 arithmetic rounds
 ;; each result, and float -> integer casts truncate toward zero before the
-;; target range applies (#10942). Each comptime fold is compared with the same
+;; target range applies (#10942). A literal under an f32 context (annotation,
+;; typed binding, f32 peer operand, if/let tail) is f32 at every operation. Each comptime fold is compared with the same
 ;; operation on runtime globals (integer folds are compared as i64); main
-;; returns the mask of mismatches.
+;; returns the number of the first mismatching check, or 0.
 (define ga : f32
   (ann 0.1 : f32))
 (define gb : f32
@@ -20,6 +21,10 @@
   2147483647.9)
 (define gq : f64
   -0.5)
+(define gx : f32
+  1.00000001)
+(define gone : f32
+  1.0)
 
 (define (main) : i64
   (let
@@ -44,37 +49,43 @@
     [c-f64-i32-low : i64 (comptime (cast -2147483648.5 : i32))]
     [c-f64-i32-high : i64 (comptime (cast 2147483647.9 : i32))]
     [c-f64-u32 : i64 (comptime (cast -0.5 : u32))]
-    (+
-      (if (= c-mul (* ga ga))
-        0
-        1)
-      (if (= c-widen (cast ga : f64))
-        0
-        2)
-      (if (= c-let (cast ga : f64))
-        0
-        4)
-      (if (= c-set (cast ga : f64))
-        0
-        8)
-      (if (= c-mixed (+ ga gd))
-        0
-        16)
-      (if (= c-f32-i32 (cast (cast gb : i32) : i64))
-        0
-        32)
-      (if (= c-f32-i64 (cast gc : i64))
-        0
-        64)
-      (if (= c-f32-u8 (cast (cast ge : u8) : i64))
-        0
-        128)
-      (if (= c-f64-i32-low (cast (cast gn : i32) : i64))
-        0
-        256)
-      (if (= c-f64-i32-high (cast (cast gp : i32) : i64))
-        0
-        512)
-      (if (= c-f64-u32 (cast (cast gq : u32) : i64))
-        0
-        1024))))
+    [r-diff : f32 (- gx gone)]
+    [c-diff : f32 (comptime (ann (- 1.00000001 1.0) : f32))]
+    [c-let-diff : f32
+      (comptime
+        (let
+          [y : f32 (- 1.00000001 1.0)]
+          y))]
+    [c-peer : f32 (comptime (+ (ann 0.0 : f32) (- 1.00000001 1.0)))]
+    [c-if-tail : f32
+      (comptime
+        (ann
+          (if true
+            (- 1.00000001 1.0)
+            0.5)
+          : f32))]
+    [c-let-tail : f32
+      (comptime
+        (ann
+          (let
+            [_k 2]
+            (- 1.00000001 1.0))
+          : f32))]
+    (cond
+      [(!= c-mul (* ga ga)) 1]
+      [(!= c-widen (cast ga : f64)) 2]
+      [(!= c-let (cast ga : f64)) 3]
+      [(!= c-set (cast ga : f64)) 4]
+      [(!= c-mixed (+ ga gd)) 5]
+      [(!= c-f32-i32 (cast (cast gb : i32) : i64)) 6]
+      [(!= c-f32-i64 (cast gc : i64)) 7]
+      [(!= c-f32-u8 (cast (cast ge : u8) : i64)) 8]
+      [(!= c-f64-i32-low (cast (cast gn : i32) : i64)) 9]
+      [(!= c-f64-i32-high (cast (cast gp : i32) : i64)) 10]
+      [(!= c-f64-u32 (cast (cast gq : u32) : i64)) 11]
+      [(!= c-diff r-diff) 12]
+      [(!= c-let-diff r-diff) 13]
+      [(!= c-peer r-diff) 14]
+      [(!= c-if-tail r-diff) 15]
+      [(!= c-let-tail r-diff) 16]
+      [else 0])))

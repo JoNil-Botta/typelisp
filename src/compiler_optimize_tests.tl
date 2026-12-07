@@ -1202,18 +1202,75 @@
             "entry:\n"
             a4
             "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 12)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "jump loop\nloop:\nstore_ptr %7, 1 : i64\nbranch %2, loop, exit\nexit:\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 13)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\nstore_ptr %7, 11 : i64\n%8 = call ro_inspect(%7) : i64\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "store_ptr %7, 11 : i64\n%8 = call ro_inspect(%7) : i64\ncopy_bytes %0, %7, 32\nreturn %0")))]
+        [(= mode 14)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 7 : i64\n%8 = call stash(%1, %7) : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 15)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "%9 = alloc i64\n%10 = alloc i64\n%11 = addr_of %10 storage 2\nstore_ptr %7, 7 : i64\n%12 = call wrap([sret arg 0] %11, %7) : u64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 16)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 7 : i64\ncopy_bytes %0, %7, 32\ntailcall finish(%1) : u64")]
+        [(= mode 17)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\nbranch %2, early, main\nearly:\nstore_ptr %0, 99 : i64\nreturn %0\nmain:\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 18)
+          (str_cat.str-cat
+            "entry:\nstore_ptr %0, 99 : i64\nbranch %2, early, main\nearly:\nreturn %0\nmain:\n"
+            a4
+            "store_ptr %7, 42 : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 19)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "%8 = call make_obj([sret arg 0] %7, %7) : u64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 20)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\n%8 = call tl_memcpy(%0, %7, 32) : u64\n%9 = load %8 : i64\nreturn %0")]
         [else
           (str_cat.str-cat
             "entry:\n"
             a4
-            "jump loop\nloop:\nstore_ptr %7, 1 : i64\nbranch %2, loop, exit\nexit:\ncopy_bytes %0, %7, 32\nreturn %0")]))))
+            "store_ptr %7, 1 : i64\n%8 = call tl_memcpy(%0, %7, %1) : u64\nreturn %0")]))))
 
 (define (compiler-optimize-nrvo-self-test) : i64
   (let
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [s-ro : i64 (ir.compiler-ir-symbol "ro_inspect")]
     [mode : i64 0]
-    (while (<= mode 12)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-ro)
+      (bit-or
+        (opt.opt-direct-call-clean-memory-bit)
+        (opt.opt-direct-call-param-deref-only-bit 0)))
+    (while (<= mode 21)
       (let
-        [fwd? : bool (<= mode 4)]
+        [fwd? : bool (or (<= mode 4) (= mode 13))]
         [sret-name : String
           (if (= mode 11)
             (ir.compiler-ir-global-init-sret-param-name)
@@ -1241,6 +1298,8 @@
             sret-var
             sret-bytes
             (& params)
+            (& clean)
+            (& mem)
             in-blocks)]
         [out-func : ir.CompilerIrFunction
           (ir.CompilerIrFunction.Function
@@ -1378,11 +1437,26 @@
             "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
             a2
             "copy_bytes %6, %0, 16\n%18 = call wr0_noderef([sret arg 0] %12, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
-        [else
+        [(= mode 13)
           (str_cat.str-cat
             "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
             a2
-            "copy_bytes %6, %0, 16\n%18 = call wr0_rd12([sret arg 0] %12, %6, %6) : u64\n%19 = load %12 : i64\nreturn %19")]))))
+            "copy_bytes %6, %0, 16\n%18 = call wr0_rd12([sret arg 0] %12, %6, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
+        [(= mode 14)
+          (str_cat.str-cat
+            "entry:\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr0_rd1(%1, %6) : i64\n%19 = load %6 : i64\nreturn %19")]
+        [(= mode 15)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            a2
+            "copy_bytes %6, %12, 16\n%18 = call wr0_rd1(%12, %6) : i64\n%19 = load %6 : i64\nreturn %19")]
+        [else
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            a2
+            "%13 = add %12, 0 : u64\ncopy_bytes %6, %13, 16\nstore_ptr %12, 99 : i64\n%14 = load %6 : i64\nreturn %14")]))))
 
 (define (compiler-optimize-copy-fwd-synergy-self-test) : i64
   (let
@@ -1434,7 +1508,7 @@
       (bit-or
         (opt.opt-direct-call-param-deref-only-bit 1)
         (opt.opt-direct-call-param-deref-only-bit 2)))
-    (while (<= mode 13)
+    (while (<= mode 16)
       (let
         [fwd? : bool (<= mode 6)]
         [in-blocks : ir.CompilerIrBlockList

@@ -101702,13 +101702,14 @@
   (when
     (= (array-length sc.src-roots) 0)
     (set! sc.src-roots (__tl_make-array i64 12)))
-  (opt-mark-reset! (&mut sc.marks) sc.frame 48)
+  (opt-mark-reset! (&mut sc.marks) sc.frame 64)
   (unless (opt-mark-push! (&mut sc.marks) src) (return 0))
   (let
     [view (ir.compiler-ir-block-list-view ctx.blocks)]
     [wp : i64 0]
     [al : bool true]
     [ap : bool true]
+    [seen-t1? : bool false]
     (while (and (< wp sc.marks.len) (or al ap))
       (let
         [v : i64 (array-ref sc.marks.list wp)]
@@ -101719,7 +101720,9 @@
             (opt-addr-taken-var? (& opt-function-addr-taken.marks) v))
           (return 0))
         (cond
-          [(array-ref sc.is-param v) (set! al false)]
+          [(array-ref sc.is-param v)
+            (set! al false)
+            (set! seen-t1? true)]
           [(> (opt-fwd-local-root-words ctx (& sc) v) 0)
             (set! ap false)
             (if (and al (< sc.src-rc 12))
@@ -101754,9 +101757,36 @@
                                   (& inp.value)
                                   -1))
                               (return 0))))]
-                      [(or (Load _ _ _) (Mov _ (GlobalAddr _) _)
-                           (BinOp _ (Add) _ _ _))
-                        (set! al false)]
+                      [(or (Load _ _ _) (Mov _ (GlobalAddr _) _))
+                        (set! al false)
+                        (set! seen-t1? true)]
+                      [(BinOp _ (Add) lhs rhs _)
+                        (let
+                          [lv : i64 (opt-aggregate-split-value-var-or lhs -1)]
+                          [rv : i64 (opt-aggregate-split-value-var-or rhs -1)]
+                          (when
+                            (or
+                              (and
+                                (>= lv 0)
+                                (< lv sc.frame)
+                                (or
+                                  (array-ref sc.fwd-dst lv)
+                                  (opt-addr-taken-var?
+                                    (& opt-function-addr-taken.marks)
+                                    lv)
+                                  (> (opt-fwd-local-root-words ctx (& sc) lv) 0)))
+                              (and
+                                (>= rv 0)
+                                (< rv sc.frame)
+                                (or
+                                  (array-ref sc.fwd-dst rv)
+                                  (opt-addr-taken-var?
+                                    (& opt-function-addr-taken.marks)
+                                    rv)
+                                  (> (opt-fwd-local-root-words ctx (& sc) rv) 0))))
+                            (return 0))
+                          (set! al false)
+                          (set! seen-t1? true))]
                       [(Cast _ b ft tt)
                         (unless
                           (ir.compiler-ir-storage-address-cast? ft tt)
@@ -101769,7 +101799,7 @@
                             (return 0))
                           (set! al false))
                         (match b
-                          [(GlobalAddr _) unit]
+                          [(GlobalAddr _) (set! seen-t1? true)]
                           [_
                             (unless
                               (opt-mark-push!
@@ -101812,7 +101842,7 @@
                         (opt-mark-push! (&mut sc.slot-ms) (- slot k)))]
                     [_ unit])])))
           (return 2))))
-    (opt-fwd-b2i ap)))
+    (opt-fwd-b2i (and ap seen-t1?))))
 
 (define (opt-copy-fwd-var-confined-local?
   [ctx : (OptFwdCtx blocks uses clean mem)]
@@ -102359,6 +102389,8 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [sc : (& OptFwdScratch)]
   [uses : (& (__tl_dyn-array i64))]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
   [sp : OptNrvoSpec]
   [instr : (& instr ir.CompilerIrInstr)]
   [ms : (& OptMarkSet)]
@@ -102400,7 +102432,7 @@
         (+
           (opt-fwd-b2i (opt-mark-val? ms d))
           (opt-fwd-b2i (opt-mark-val? ms s))))]
-    [(Call rv name args ty)
+    [(Call rv name args _)
       (let
         [ru? : bool (and (>= rv 0) (> (opt-ctor-fwd-use-count uses rv) 0))]
         (when
@@ -102427,9 +102459,11 @@
             (when (!= h 1) (return 0))
             (when ru? (set! (deref prop) true))
             (return 1))
-          (if (and (< si 0) ru? (opt-nrvo-ptr-ty? ty))
-            0
-            h)))]
+          (let
+            [ro-h : i64 (opt-fwd-call-ro-hits clean mem true name args ms)]
+            (if (> ro-h 0)
+              ro-h
+              0))))]
     [_ 0]))
 
 (define (opt-nrvo-reach-hits?
@@ -102483,12 +102517,13 @@
 (define (opt-nrvo-try-cand
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i64))]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
   [sc : (&mut OptFwdScratch)]
   [sp : OptNrvoSpec]
   [bf : (&mut (__tl_dyn-array i64))]) : bool
   (let
-    [ep (opt_i64_i64_map.with-capacity 1)]
-    [ctx (OptFwdCtx blocks uses (& ep) (& ep) false)]
+    [ctx (OptFwdCtx blocks uses clean mem true)]
     [words : i64 (opt-fwd-local-root-words ctx (& sc) sp.cand)]
     [view (ir.compiler-ir-block-list-view blocks)]
     [bc : i64 (array-length view)]
@@ -102527,6 +102562,8 @@
                           blocks
                           (& sc)
                           uses
+                          clean
+                          mem
                           sp
                           ins-p
                           (& sc.dst-ms)
@@ -102582,11 +102619,14 @@
                         [(Return (Some (Var rv))) (!= rv sp.sret)]
                         [_ true]))]
                   [eff? : bool
-                    (match (opt-instr-effect
-                      (& opt-function-addr-taken.marks)
-                      ins-p)
-                      [(or (Pure) (ControlFlow)) false]
-                      [_ true])]
+                    (match ins-p
+                      [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
+                      [_
+                        (match (opt-instr-effect
+                          (& opt-function-addr-taken.marks)
+                          ins-p)
+                          [(or (Pure) (ControlFlow)) false]
+                          [_ true])])]
                   (when
                     (or (and ul? so?) (and ac? (or cl? ul? so? eff?)))
                     (return false))
@@ -102646,6 +102686,8 @@
   [sret : i64]
   [sret-bytes : i64]
   [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (when
     (or (< sret 0) (>= sret frame) (<= sret-bytes 0) (!= (% sret-bytes 8) 0))
@@ -102696,7 +102738,14 @@
           (when
             (and
               (!= cand sret)
-              (opt-nrvo-try-cand (& cur) (& uses) (&mut sc) sp (&mut bf)))
+              (opt-nrvo-try-cand
+                (& cur)
+                (& uses)
+                clean
+                mem
+                (&mut sc)
+                sp
+                (&mut bf)))
             (let
               [db : i64 (array-ref sc.def-b cand)]
               [dp : i64 (array-ref sc.def-p cand)]
@@ -106435,6 +106484,8 @@
           (opt-exclusive-sret-var (& s.func))
           (opt-exclusive-sret-bytes (& s.func))
           (& (opt-pass-params s))
+          (& (__tl-project-field ,summaries direct-call-clean))
+          (& (__tl-project-field ,summaries call-memory))
           (opt-pass-blocks s))
         s))))
 
@@ -124481,7 +124532,7 @@
               (opt-direct-call-clean-unconditional-global-bit))))))))
 
 ;; Bit `4 + k` (`0 <= k < 16`) in `direct-call-clean`: for a `clean-memory-bit`
-;; callee, parameter `k` is strictly dereference-only (never cast to integer,
+;; or param-write-only callee, parameter `k` is strictly dereference-only (never cast to integer,
 ;; bitcast, pointer-compared, returned, stored, or passed to an unknown,
 ;; indirect, or non-deref-only call). Imported `.tli` summaries mask to bits
 ;; 0..3, so external callees fail closed.

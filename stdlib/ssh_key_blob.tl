@@ -24,11 +24,13 @@
 
 ;: Decoded nested public key or an error at an offset in the source view.
 (defenum KeyResult
+  (:must-use)
   (Key KeyBlob)
   (InvalidKey wire.SshWireError))
 
 ;: Decoded signature or an error at an offset in the source view.
 (defenum SignatureResult
+  (:must-use)
   (Signature SignatureBlob)
   (InvalidSignature wire.SshWireError))
 
@@ -134,6 +136,7 @@
 
 ;: Owned canonical encoded blob or a structured error.
 (defenum EncodedBlob
+  (:must-use)
   (Bytes buf.ByteBuf)
   (BlobError wire.SshWireError))
 

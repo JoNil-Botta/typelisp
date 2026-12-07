@@ -56,6 +56,7 @@
 
 ;: Initialization failure publishes no proposal or transcript.
 (defenum Start
+  (:must-use)
   (Ready Client)
   (InvalidStart))
 

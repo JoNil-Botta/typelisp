@@ -138,6 +138,7 @@
 
 ;: The outcome of a check that produces no value.
 (defenum SshWireCheck
+  (:must-use)
   (SshWireOk)
   (SshWireErr SshWireError))
 
@@ -689,6 +690,7 @@
 
 ;: The outcome of `parse-identification`.
 (defenum SshIdentParse
+  (:must-use)
   (SshIdentParseOk SshIdentification)
   (SshIdentParseErr SshWireError))
 
@@ -760,6 +762,7 @@
 ;: `SshIdentBanner` means a whole line other than the identification was
 ;: read; `SshIdentComplete` means the identification line was.
 (defenum SshIdentStep
+  (:must-use)
   (SshIdentNeedMore i64)
   (SshIdentBanner i64)
   (SshIdentComplete i64)
@@ -1057,6 +1060,7 @@
 
 ;: The outcome of `frame-plan`.
 (defenum SshFramePlanResult
+  (:must-use)
   (SshFramePlanOk SshFramePlan)
   (SshFramePlanErr SshWireError))
 
@@ -1089,6 +1093,7 @@
 ;: The outcome of `encode-frame`: the packet without its tag, or why none
 ;: was built.
 (defenum SshFrameResult
+  (:must-use)
   (SshFrameOk byte_buf.ByteBuf)
   (SshFrameErr SshWireError))
 
@@ -1128,6 +1133,7 @@
 
 ;: The outcome of `open-plain-body`.
 (defenum SshBodyResult
+  (:must-use)
   (SshBodyOk SshPacketBody)
   (SshBodyErr SshWireError))
 
@@ -1158,6 +1164,7 @@
 ;: One step of `packet-reader-next!`: `consumed` input bytes were taken, and
 ;: `SshPacketComplete` means they finished a packet.
 (defenum SshPacketStep
+  (:must-use)
   (SshPacketNeedMore i64)
   (SshPacketComplete i64)
   (SshPacketFailed SshWireError))

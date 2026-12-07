@@ -147,6 +147,7 @@
 
 ;: Outcome of a check that produces no owner.
 (defenum Check
+  (:must-use)
   (Passed)
   (Failed KexError))
 

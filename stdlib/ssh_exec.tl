@@ -173,6 +173,7 @@
 
 ;: A decoded connection message as one engine event, or none.
 (defenum Decoded
+  (:must-use)
   (Mapped sess.Event)
   (Rejected))
 

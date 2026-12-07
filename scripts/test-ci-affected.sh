@@ -50,6 +50,8 @@ awk -F '\t' '
         while (match(command, /scripts\/[A-Za-z0-9_.-]+\.sh/)) {
             script = substr(command, RSTART, RLENGTH)
             command = substr(command, RSTART + RLENGTH)
+            # The metadata-only --self-test boundary of the traversal below.
+            if (script == "scripts/ci-affected.sh" && command ~ /^[[:space:]]+--self-test([[:space:];]|$)/) continue
             if (script == "scripts/verify-integration.sh" && $1 != "stage2-native-integration-corpus") continue
             if (script == "scripts/verify-cross-mode-differential.sh" && $1 != "stage2-cross-mode-semantic-abi-differential") continue
             print $1 "\t" script
@@ -167,10 +169,10 @@ awk -F '\t' '{sub(/\r$/, "")} {n=split($9, words, " "); for(i=1;i<=n;i++) if(wor
     done
 done >> "$work/inventory-owners.tsv"
 # The public-tool family runs these transcripts and corpora together, and each
-# map row that owns one of their inputs names the whole family, so every file
-# requires every part.
+# map row that owns one of their inputs names the whole family and this
+# selector self-test, which audits them, so every file requires every gate.
 for affected_inventory in tests/cli/public-*.cases; do
-    for public_tool_gate in stage2-public-tool-affected-map stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-cli-transcripts-4 stage2-public-tool-corpora; do
+    for public_tool_gate in ci-affected-selector-self-test stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-cli-transcripts-4 stage2-public-tool-corpora; do
         printf '%s\t%s\n' "$affected_inventory" "$public_tool_gate"
     done
 done >> "$work/inventory-owners.tsv"

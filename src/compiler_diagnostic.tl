@@ -661,15 +661,14 @@
         (string.eq code "E0506")
         (string.eq code "E0507"))
       "comptime"]
-    [(or
-      (string.is-string-prefix-at code "E07" 0)
-      (string.is-string-prefix-at code "E08" 0))
-      (for [index (iterator.range 61 (compiler-diagnostic-code-registry-count))]
+    [else
+      ;; Tool, driver, emission and link codes carry their category in their
+      ;; command registry row.
+      (for [index (iterator.range 41 (compiler-diagnostic-code-registry-count))]
         (let
           [entry (compiler-diagnostic-command-registry-entry index)]
           (when (string.eq code (& entry.code)) (return entry.category))))
-      "typecheck"]
-    [else "typecheck"]))
+      "typecheck"]))
 
 (define (compiler-diagnostic-source-read-failure?
   [diag : (& CompilerDiagnostic)]) : bool

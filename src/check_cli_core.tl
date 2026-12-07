@@ -24,6 +24,7 @@
 (import compiler_intern as ci)
 (import package_source_core)
 (import build_run_core)
+(import package_dep_core)
 (import test_cli_core)
 (import stdlib.string)
 (import stdlib.vector)
@@ -477,6 +478,18 @@
         (& manifest-dir)
         (& cli-options))]
     [options : compiler_load.ResolvedCompilerConfig resolved]
+    ;; The entry and public surface check against normal dependencies; inline
+    ;; tests and doctests add the test-only ones.
+    [normal-deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.NormalContext)
+        (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
+    [test-deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
@@ -485,6 +498,7 @@
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.values.target))
+      (package_dep_core.PackageDepContext.TestContext)
       (& cli-options)
       (& manifest))
       [(Ok) unit]
@@ -520,7 +534,7 @@
         options.values.target
         (& options.stdlib-bindings)
         (& manifest-dir)
-        (& manifest.deps)
+        (& normal-deps)
         cfgs
         graph-cfgs
         (& cli-options.stdlib-roots))
@@ -538,7 +552,7 @@
               (& entry-path)
               (& options.stdlib-bindings)
               (& manifest-dir)
-              (& manifest.deps)
+              (& normal-deps)
               emit-entry
               cfgs))]
         ;; Reachable paths own their strings and carry no session-local ids.
@@ -567,18 +581,18 @@
                     (svec.clone-vec (& options.stdlib-bindings))
                     (string.copy (& manifest-dir))
                     (string.copy (& manifest.name))
-                    (compiler_load.clone-compiler-pkg-deps (& manifest.deps))
+                    (compiler_load.clone-compiler-pkg-deps (& test-deps))
                     cfgs
                     graph-cfgs
                     (& cli-options.stdlib-roots)
                     "typecheck-prefix-inline-check-package")]
-                (when (not (= status 0)) (return status))
+                (when (!= status 0) (return status))
                 ;; Inline preflight resets the loader pools and interned cfg ids.
                 (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
                   entry-path
                   (svec.clone-vec (& options.stdlib-bindings))
                   (string.copy (& manifest-dir))
-                  (compiler_load.clone-compiler-pkg-deps (& manifest.deps))
+                  (compiler_load.clone-compiler-pkg-deps (& normal-deps))
                   emit-entry
                   (compiler_load.compiler-pkg-graph-cfgs
                     options.values.target
@@ -616,7 +630,7 @@
                     reachable
                     options.stdlib-bindings
                     manifest-dir
-                    manifest.deps
+                    test-deps
                     (&
                       (compiler_check_core.compiler-check-package-config
                         (compiler_load.compiler-pkg-graph-cfgs

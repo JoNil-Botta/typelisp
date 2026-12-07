@@ -167,28 +167,8 @@
     (unsafe
       (fmt-format-file check path))))
 
-(define (fmt-files-from [check : bool] [paths : fmt_svec.Vec] [status : i64])
-  (:cold) : i64
-  (for [index (iterator.range 0 (fmt_svec.len (& paths)))]
-    (let
-      [path : String (fmt_svec.get (& paths) index "")]
-      [file-status : i64 (fmt-format-file-scoped check path)]
-      (set!
-        status
-        (if (= status 0)
-          file-status
-          status))))
-  status)
-
 (define (fmt-files [check : bool] [paths : fmt_svec.Vec] [status : i64])
   (:cold) : i64
-  (fmt-files-from check paths status))
-
-(define (fmt-package-files-from
-  [check : bool]
-  [paths : fmt_svec.Vec]
-  [status : i64])
-  (:cold) : i64
   (for [index (iterator.range 0 (fmt_svec.len (& paths)))]
     (let
       [path : String (fmt_svec.get (& paths) index "")]
@@ -199,10 +179,6 @@
           file-status
           status))))
   status)
-
-(define (fmt-package-files [check : bool] [paths : fmt_svec.Vec] [status : i64])
-  (:cold) : i64
-  (fmt-package-files-from check paths status))
 
 (define (fmt-package
   [check : bool]
@@ -224,7 +200,7 @@
           (& source-set.manifest.settings)
           options)
         (& options.cfgs))
-        [(None) (fmt-package-files check source-set.sources 0)]
+        [(None) (fmt-files check source-set.sources 0)]
         [(OpposingAlias alias target required-target)
           (io.print-error
             (load.compiler-load-render-package-diagnostic

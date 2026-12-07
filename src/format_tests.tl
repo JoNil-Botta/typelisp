@@ -4,15 +4,10 @@
 (import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.string)
-(import stdlib.vector)
-(import (vector.vector String) as fmt_svec)
 (import format_tokens as tokens)
-(import format_rules)
 (import format_cli_core as fcli)
 (import format_cst as cst)
 (import format_rules as rules)
-(import stdlib.result)
-(import (result.result i64 tokens.FormatSourceError) as result_fmt_i64)
 
 (test
   fmt-write-failure-diagnostic-includes-path-and-reason
@@ -24,7 +19,7 @@
         (io.panic (string.copy message)))]))
 
 (define (fmt-assert-source-diagnostic [source : String] [expected : (& str)]) : unit
-  (match (format_rules.format-rules-render-source-width-result source 80)
+  (match (rules.format-rules-render-source-width-result source 80)
     [(Ok _) (io.panic "fmt parse unexpectedly succeeded")]
     [(Err err)
       (let
@@ -60,9 +55,9 @@
     "error[E0605]: bad.tl:1:5: format lexer: unknown character escape"))
 
 (define (fmt-render-80 [source : String]) : String
-  (match (format_rules.format-rules-render-source-width-result source 80)
-    [(format_rules.ResultFormatString.Ok formatted) formatted]
-    [(format_rules.ResultFormatString.Err err)
+  (match (rules.format-rules-render-source-width-result source 80)
+    [(rules.ResultFormatString.Ok formatted) formatted]
+    [(rules.ResultFormatString.Err err)
       (io.panic (tokens.format-source-error-message err))]))
 
 ;; A match or cond arm with several body forms breaks like a `begin` body;
@@ -104,7 +99,7 @@
       (io.panic once))))
 
 (define (fmt-malformed-int-error? [source : String]) : bool
-  (match (format_rules.format-rules-render-source-width-result source 80)
+  (match (rules.format-rules-render-source-width-result source 80)
     [(Ok _) false]
     [(Err err)
       (string.eq

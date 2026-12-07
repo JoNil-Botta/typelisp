@@ -386,16 +386,9 @@
   (match (hydrate.tli-catalog-record catalog index)
     [(Some row)
       (let
-        [edge : hydrate.TliHydratedImport
-          (hydrate.tli-hydrate-import (& (array-ref row.imports 0)))]
-        (test.assert-owned-string-eq
-          (intern.intern-str edge.alias)
-          "alias"
-          "projected alias")
-        (test.assert-owned-string-eq
-          (intern.intern-str edge.item)
-          "item"
-          "projected item"))]
+        [imp (& (array-ref row.imports 0))]
+        (test.assert-string-eq (& imp.alias) "alias" "projected alias")
+        (test.assert-string-eq (& imp.item) "item" "projected item"))]
     [(None) (io.panic "root is not available")]))
 
 (define (tli-test-lazy-closure [wire : (& wire (__tl_dyn-array u8))]) : unit
@@ -410,8 +403,6 @@
       [used : i64 (hydrate.tli-catalog-owned-bytes (& catalog))]
       [symbols : (__tl_dyn-array i64)
         (hydrate.tli-catalog-startup-symbols (& catalog))]
-      [archive-symbols : (__tl_dyn-array String)
-        (hydrate.tli-catalog-startup-archive-symbols (& catalog))]
       (test.assert-i64-eq
         (hydrate.tli-catalog-ready-count (& catalog))
         2
@@ -425,15 +416,15 @@
         (intern.intern-str (array-ref symbols 1))
         "__tl_mod_init_root"
         "root initializes second")
-      (test.assert-i64-eq
-        (array-length archive-symbols)
-        2
-        "two archive startup symbols")
-      (test.assert-true
-        (string.eq (& (array-ref archive-symbols 0)) "_tl___tl_mod_init_dep")
+      (test.assert-owned-string-eq
+        (hydrate.tli-hydrate-archive-user-symbol
+          (& (intern.intern-str (array-ref symbols 0))))
+        "_tl___tl_mod_init_dep"
         "dependency archive initializes first")
-      (test.assert-true
-        (string.eq (& (array-ref archive-symbols 1)) "_tl___tl_mod_init_root")
+      (test.assert-owned-string-eq
+        (hydrate.tli-hydrate-archive-user-symbol
+          (& (intern.intern-str (array-ref symbols 1))))
+        "_tl___tl_mod_init_root"
         "root archive initializes second")
       (test.assert-i64-eq
         (tli-hydrate-root! (&mut catalog))
@@ -531,35 +522,40 @@
 (test
   tli-projects-arena-effect-mask-and-extra-indices
   (let
-    [summary : tli.TliFnSummary
-      (tli.TliFnSummary
+    [row : hydrate.TliHydratedFnSummaryRow
+      (hydrate.TliHydratedFnSummaryRow
         0
         (bit-or (shl 1 63) 1)
         (__tl_make-array 64 80)
-        (__tl_make-array tli.TliGlobalWrite 0)
+        (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
+        0
         -1
         (cast 0 : u8)
         0
         0
         0
-        (make-array u8 32))]
+        (make-array u8 32)
+        false
+        false
+        -1
+        -1)]
     (test.assert-true
-      (hydrate.tli-hydrate-arena-arg-store? (& summary) 0)
+      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 0)
       "first mask bit")
     (test.assert-true
-      (hydrate.tli-hydrate-arena-arg-store? (& summary) 63)
+      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 63)
       "last mask bit")
     (test.assert-true
-      (hydrate.tli-hydrate-arena-arg-store? (& summary) 64)
+      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 64)
       "first extra index")
     (test.assert-true
-      (hydrate.tli-hydrate-arena-arg-store? (& summary) 80)
+      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 80)
       "higher extra index")
     (test.assert-true
-      (not (hydrate.tli-hydrate-arena-arg-store? (& summary) 65))
+      (not (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 65))
       "missing extra index")
     (test.assert-true
-      (not (hydrate.tli-hydrate-arena-arg-store? (& summary) -1))
+      (not (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) -1))
       "negative index")))
 
 (test
@@ -909,27 +905,19 @@
         (when
           (sysroot.tli-sysroot-dir-overrides-stdlib? (& missing-dir))
           (io.panic "absent directory reported stdlib override"))
-        (when
-          (sysroot.tli-sysroot-dir-overrides-module?
-            (& root)
-            "arena.tl"
-            "(define x : i64 1)\n")
-          (io.panic "missing file reported stdlib override"))
         (match (io.try-write-file
           (& top-file)
           (byte_buf.str-as-bytes "(define x : i64 1)\n"))
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-dir-overrides-module?
-            (& root)
-            "arena.tl"
+          (sysroot.tli-sysroot-file-overrides-expected?
+            (& top-file)
             "(define x : i64 1)\n")
           (io.panic "exact-matching file reported stdlib override"))
         (unless
-          (sysroot.tli-sysroot-dir-overrides-module?
-            (& root)
-            "arena.tl"
+          (sysroot.tli-sysroot-file-overrides-expected?
+            (& top-file)
             "(define x : i64 2)\n")
           (io.panic "modified top-level file missed stdlib override"))
         (match (io.try-write-file
@@ -938,9 +926,8 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (when
-          (sysroot.tli-sysroot-dir-overrides-module?
-            (& root)
-            "arena.tl"
+          (sysroot.tli-sysroot-file-overrides-expected?
+            (& top-file)
             "(define x : i64 1)\n\n")
           (io.panic "blanked inline-test file reported stdlib override"))
         (tli-test-mkdir (& nested-dir))
@@ -950,9 +937,8 @@
           [(OkIoUnit) unit]
           [(ErrIoUnit error) (io.panic (io.error-message error))])
         (unless
-          (sysroot.tli-sysroot-dir-overrides-module?
-            (& root)
-            "compress/adler32.tl"
+          (sysroot.tli-sysroot-file-overrides-expected?
+            (& nested-file)
             "(define y : i64 0)\n")
           (io.panic "modified nested file missed stdlib override"))
         (fs.try-remove-file-if-exists (& nested-file))
@@ -1129,16 +1115,16 @@
       [(Ok _) unit]
       [(Err failure) (io.panic failure.message)])
     (let
-      [archive-inits : (__tl_dyn-array String)
-        (hydrate.tli-catalog-startup-archive-symbols (& catalog))]
+      [inits : (__tl_dyn-array i64)
+        (hydrate.tli-catalog-startup-symbols (& catalog))]
       (test.assert-i64-eq
-        (array-length archive-inits)
+        (array-length inits)
         1
         "one archive startup init symbol")
-      (test.assert-true
-        (string.eq
-          (& (array-ref archive-inits 0))
-          "_tl___tl_mod_init_stdlib_format_writer_core")
+      (test.assert-owned-string-eq
+        (hydrate.tli-hydrate-archive-user-symbol
+          (& (intern.intern-str (array-ref inits 0))))
+        "_tl___tl_mod_init_stdlib_format_writer_core"
         "writer registry archive startup symbol"))))
 
 (test
@@ -2264,15 +2250,17 @@
     (strings.push-ref! (&mut roots) "nonexistent-batch-root-a")
     (test.assert-true
       (not
-        (sysroot.tli-sysroot-stdlib-roots-override?
-          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
-          (& roots)))
+        (sysroot.tli-sysroot-stdlib-roots-override-cached?
+          (& roots.slots)
+          (strings.len (& roots))
+          ""))
       "first missing root check returns false")
     (test.assert-true
       (not
-        (sysroot.tli-sysroot-stdlib-roots-override?
-          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
-          (& roots)))
+        (sysroot.tli-sysroot-stdlib-roots-override-cached?
+          (& roots.slots)
+          (strings.len (& roots))
+          ""))
       "second identical root check hits batch override cache")
     (test.assert-i64-eq
       (sysroot.tli-batch-cache-test-override-misses)
@@ -2288,9 +2276,10 @@
     (strings.push-ref! (&mut roots) "nonexistent-batch-root-b")
     (test.assert-true
       (not
-        (sysroot.tli-sysroot-stdlib-roots-override?
-          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
-          (& roots)))
+        (sysroot.tli-sysroot-stdlib-roots-override-cached?
+          (& roots.slots)
+          (strings.len (& roots))
+          ""))
       "different roots recompute cleanly")
     (test.assert-i64-eq
       (sysroot.tli-batch-cache-test-override-misses)

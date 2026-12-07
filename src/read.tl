@@ -973,17 +973,23 @@
       "reader: unterminated list: reached end of input before "
       (quoted-close-delimiter expected))))
 
+;; The error's span is the wrong closer; the message names the opener it
+;; failed to close, so both ends of the mismatch are located.
 (define (mismatched-close-message
   [expected : i64]
   [actual : i64]
-  [actual-span : token.SourceSpan]) : String
+  [open-span : token.SourceSpan]) : String
   (str_cat.str-cat
     "reader: mismatched delimiter: expected "
     (quoted-close-delimiter expected)
-    " but found "
-    (quoted-close-delimiter actual)
+    " to close "
+    (if (= expected (token.tag-rparen))
+      "'('"
+      "'['")
     " at "
-    (span-location actual-span)))
+    (span-location open-span)
+    " but found "
+    (quoted-close-delimiter actual)))
 
 ;; --------------------------------------------------------------------------
 ;; The reader proper: forms and lists, mutually recursive.
@@ -1206,7 +1212,7 @@
               (return
                 (Err
                   (token.SourceError
-                    (mismatched-close-message close-tag t span)
+                    (mismatched-close-message close-tag t open-span)
                     span
                     DelimiterError))))]
           [else

@@ -1,5 +1,5 @@
 path	required	advisory	reason
-src/git_pack_core.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus	@compiler	Native Git pack framing, verification, and staged store.
+src/git_pack_core.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus,stage2-ssh-ipc-git-must-use	@compiler	Native Git pack framing, verification, and staged store.
 tests/integration/git_pack_fixtures.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Independent SHA-1 and SHA-256 pack bytes shared by both hosts.
 tests/integration/git_pack_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Cross-host incremental pack conformance.
 tests/safety/git_pack_state_opaque_reject.tl	stage2-safety-corpus	@corpus	Rejects direct writes to unverified reader state.

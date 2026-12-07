@@ -137,6 +137,20 @@
         (& expected)
         "family-tagged IPv4 formatting"))))
 
+(define (assert-ipv6-segment-indexes) : unit
+  (let
+    [address : net_ip.Ipv6Addr
+      (net_ip.ipv6 0x0102 0x0304 0x0506 0x0708 0x090a 0x0b0c 0x0d0e 0x0f10)]
+    [expected : (Array i64 8)
+      (array 0x0102 0x0304 0x0506 0x0708 0x090a 0x0b0c 0x0d0e 0x0f10)]
+    [index : i64 0]
+    (while (< index 8)
+      (test.assert-i64-eq
+        (cast (net_ip.ipv6-segment (& address) index) : i64)
+        (array-ref expected index)
+        "IPv6 segment byte order")
+      (set! index (+ index 1)))))
+
 (define (assert-byte-constructors) : unit
   (let
     [four : String "ABCD"]
@@ -333,6 +347,7 @@
 (define (main) : i64
   (assert-positive-text)
   (assert-constructors-and-identity)
+  (assert-ipv6-segment-indexes)
   (assert-byte-constructors)
   (assert-negative-text)
   (assert-exhaustive-ipv4-suffix-roundtrip)

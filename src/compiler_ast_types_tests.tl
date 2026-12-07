@@ -1016,7 +1016,7 @@
   (let
     [start : i64 scratch.len]
     [expr : ast.AstExpr (ast.ast-node-get expr-id)]
-    (ast.ast-expr-child-ids-into! expr scratch)
+    (ast.ast-expr-ref-child-ids-into! (& expr) scratch)
     (let
       [end : i64 scratch.len]
       [changed? : bool false]

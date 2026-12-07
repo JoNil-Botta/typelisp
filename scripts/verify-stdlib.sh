@@ -197,6 +197,7 @@ net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_body_source.tl
+net/http_client.tl
 net/http_collect.tl
 net/http_connector.tl
 net/http_exchange.tl

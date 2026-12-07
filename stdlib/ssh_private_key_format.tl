@@ -438,6 +438,7 @@
 
 ;: Envelope framing plan or error before a scratch allocation.
 (defenum ArmorResult
+  (:must-use)
   (OkArmor Armor)
   (ErrArmor KeyError))
 

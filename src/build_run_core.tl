@@ -1664,6 +1664,52 @@
                 (fs.windows?)
                 (source-tool-package-archive? (& inputs.origins) (& archive))))))))))
 
+;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
+;; the first search directory that holds it, as link.exe resolves `name.lib`
+;; before /LIBPATH; "" when none does.
+(define (source-tool-pe-library-path
+  [inputs : (& SourceToolLinkInputs)]
+  [name : (& str)]) : String
+  (let
+    [file : String (str_cat.str-cat (string.copy name) ".lib")]
+    (for [i (iterator.range -1 (process.args-count inputs.search-dirs))]
+      (let
+        [path : String
+          (if (< i 0)
+            (string.copy (& file))
+            (fs.path-join (& (process.args-ref inputs.search-dirs i)) (& file)))]
+        (match (fs.try-file-kind (& path))
+          [(OkFsFileKind kind)
+            (when (fs.file-kind-regular? kind) (return path))]
+          [_ unit])))
+    ""))
+
+;; When every native library is a COFF archive in a search directory, the
+;; internal PE linker reads them ahead of the package archives, in link.exe
+;; command order. Otherwise the inputs are unchanged and keep the host linker.
+;; Input in those archives that the internal linker does not take returns
+;; NeedsHost, so a link that the host linker completes still completes.
+(define (source-tool-pe-native-inputs [inputs : (& SourceToolLinkInputs)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [out : SourceToolLinkInputs (clone-source-tool-link-inputs inputs)]
+    [archives : process.ProcessStringList (process.args-empty)]
+    (when (= (process.args-count inputs.libs) 0) (return out))
+    (for [i (iterator.range 0 (process.args-count inputs.libs))]
+      (let
+        [path : String
+          (source-tool-pe-library-path
+            inputs
+            (& (process.args-ref inputs.libs i)))]
+        (when (string.eq (& path) "") (return out))
+        (set!
+          archives
+          (process.args-append archives (process.args-single path)))))
+    (set! out.archives (process.args-append archives out.archives))
+    (set! out.libs (process.args-empty))
+    (set! out.search-dirs (process.args-empty))
+    out))
+
 (define (source-tool-pe-host-reason [inputs : (& SourceToolLinkInputs)]) : String
   (cond
     [(> (process.args-count inputs.libs) 0)
@@ -1709,7 +1755,8 @@
   (and
     (be_facts.compiler-backend-target-windows? target)
     (let
-      [reason (source-tool-pe-host-reason inputs)]
+      [native : SourceToolLinkInputs (source-tool-pe-native-inputs inputs)]
+      [reason (source-tool-pe-host-reason (& native))]
       (string.eq (& reason) ""))))
 
 (define (source-tool-link
@@ -1788,7 +1835,9 @@
               (Err message))]))]
     [(Windows)
       (let
-        [reason (source-tool-pe-host-reason (& link-inputs))]
+        [native : SourceToolLinkInputs
+          (source-tool-pe-native-inputs (& link-inputs))]
+        [reason (source-tool-pe-host-reason (& native))]
         (when
           (string.eq (& reason) "")
           (let
@@ -1797,7 +1846,8 @@
                 (if debug?
                   (match (static_pe.link-debug
                     (& obj-path)
-                    (& link-inputs.archives)
+                    (& native.archives)
+                    (process.args-count link-inputs.libs)
                     (& pdb-name))
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
@@ -1813,7 +1863,10 @@
                         (& pdb-name)
                         (& pair.image.bytes)
                         (& pair.pdb))])
-                  (match (static_pe.link (& obj-path) (& link-inputs.archives))
+                  (match (static_pe.link
+                    (& obj-path)
+                    (& native.archives)
+                    (process.args-count link-inputs.libs))
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]

@@ -10,6 +10,7 @@
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
+(import linker_pe_codeview_types as cvt)
 (import linker_pdb_msf as msf)
 (import linker_pe_rsds as rsds)
 (import stdlib.process)
@@ -238,19 +239,6 @@
     (graph.add-section!
       g
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
-    (when
-      (> (fs.file-size-status object) input.max-bytes)
-      (return (Err "COFF object exceeds input limit")))
-    (match (io.try-read-file object)
-      [(ErrIoBytes error) (return (Err (io.error-message error)))]
-      [(OkIoBytes contents)
-        (try
-          (resolve.admit!
-            g
-            (&mut libs.keys)
-            inspect
-            (input.primary)
-            (buf.to-array contents)))])
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
@@ -265,6 +253,20 @@
                 0
                 "COFF archive exceeds input limit"))))
         (try (resolve.open! (&mut libs) (& path)))))
+    (when
+      (> (fs.file-size-status object) input.max-bytes)
+      (return (Err "COFF object exceeds input limit")))
+    (match (io.try-read-file object)
+      [(ErrIoBytes error) (return (Err (io.error-message error)))]
+      [(OkIoBytes contents)
+        (try
+          (resolve.admit!
+            g
+            (&mut libs.keys)
+            (& libs.paths)
+            inspect
+            (input.primary)
+            (buf.to-array contents)))])
     (resolve.select! g (&mut libs) s inspect)))
 
 (define (resolve-graph
@@ -292,23 +294,32 @@
 (define (unclassified [message : String]) : graph.Failure
   (graph.Failure (graph.Invariant) message))
 
-;; Only an unresolved import marks the state for a host linker.
-(define (link-failure [s : (& imp.State)] [failure : graph.Failure]) : ResultLink
-  (if s.needs-host
+;; An unresolved import marks the state for a host linker. Any input a user's
+;; native library brings may still link through the host linker, as it did
+;; before the internal linker took it.
+(define (link-failure
+  [s : (& imp.State)]
+  [natives : i64]
+  [failure : graph.Failure]) : ResultLink
+  (if (or s.needs-host (> natives 0))
     (NeedsHost failure.message)
     (Failed failure)))
 
-(define (link [object : (& str)] [libraries : (& process.ProcessStringList)]) : ResultLink
+(define (link
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [natives : i64]) : ResultLink
   (let
     [s (imp.new)]
     [g (graph.new)]
     [inspect (resolve.inspection false)]
     (match (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))
-      [(Err message) (return (link-failure (& s) (graph.failed (& g) message)))]
+      [(Err message)
+        (return (link-failure (& s) natives (graph.failed (& g) message)))]
       [(Ok) unit])
     (match (image! g (& s) inspect.enabled)
       [(Ok image) (Linked image)]
-      [(Err message) (link-failure (& s) (unclassified message))])))
+      [(Err message) (link-failure (& s) natives (unclassified message))])))
 
 (defenum DebugDirectory
   (NoDirectory)
@@ -322,7 +333,7 @@
   (Ok DebugInfo)
   (Err msf.Failure))
 
-;; Pack the selected image's C13 lines into a PDB. A reserved CodeView
+;; Pack the selected image's C13 lines and merged CodeView types into a PDB. A reserved CodeView
 ;; directory receives the matching RSDS record in the image bytes.
 (define (debug-info!
   [image : (&mut VerifiedImage)]
@@ -337,12 +348,17 @@
             (& (deref selected).graph)
             (& (deref selected).plan))
             [(Ok lines) lines]
-            [(Err message) (return (Err (msf.failed message)))])]
+            [(Err failure) (return (Err failure))])]
+        [types
+          (match (cvt.merge inspect (& (deref selected).graph))
+            [(Ok types) types]
+            [(Err failure) (return (Err failure))])]
         [raw
           (buf.from-array
             (try
               (pdb.build
                 (& lines)
+                (& types)
                 (& image.bytes.slots)
                 (& (deref selected).graph)
                 (& (deref selected).plan))))]
@@ -384,7 +400,8 @@
     [inspect (resolve.inspection true)]
     [g (graph.new)]
     ;; Public --debug never gains a host fallback from a graph limit, so a
-    ;; resolution failure stays a hard internal failure here.
+    ;; resolution failure stays a hard internal failure here unless a user's
+    ;; native library is on the link (`debug-failure`).
     (match (resolve-graph! object libraries s (&mut inspect) (&mut g))
       [(Err message) (return (Err (unclassified message)))]
       [(Ok) unit])
@@ -409,10 +426,14 @@
   (Failed graph.Failure))
 
 ;; A host linker can still link past a PDB format limit, as it can resolve an
-;; unsupported import.
-(define (debug-failure [s : (& imp.State)] [failure : graph.Failure]) : ResultDebugLink
+;; unsupported import or take any input of a user's native library.
+(define (debug-failure
+  [s : (& imp.State)]
+  [natives : i64]
+  [failure : graph.Failure]) : ResultDebugLink
   (if (or
     s.needs-host
+    (> natives 0)
     (match (& failure.kind)
       [(graph.Capacity) true]
       [_ false]))
@@ -424,12 +445,13 @@
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [natives : i64]
   [pdb-name : (& str)]) : ResultDebugLink
   (let
     [s (imp.new)]
     (match (resolve-debug-image object libraries (&mut s) pdb-name)
       [(Ok pair) (Linked pair)]
-      [(Err failure) (debug-failure (& s) failure)])))
+      [(Err failure) (debug-failure (& s) natives failure)])))
 
 (test
   pdb-capacity-needs-host
@@ -459,18 +481,19 @@
           0)))
     (match (pdb.build
       (& debug)
+      (& (cvt.empty))
       (& (__tl_make-array u8 0))
       (& (graph.new))
       (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))
       [(Ok _) (test.assert-true false "over-limit PDB accepted")]
       [(Err failure)
-        (match (debug-failure (& state) (pdb-failure failure))
+        (match (debug-failure (& state) 0 (pdb-failure failure))
           [(NeedsHost message)
             (test.assert-string-eq
               (& message)
               "PDB modules exceed u16 stream indices"
               "capacity message")]
           [_ (test.assert-true false "PDB capacity did not select the host")])])
-    (match (debug-failure (& state) (pdb-failure (msf.failed "invalid C13")))
+    (match (debug-failure (& state) 0 (pdb-failure (msf.failed "invalid C13")))
       [(Failed _) unit]
       [_ (test.assert-true false "malformed debug input selected the host")])))

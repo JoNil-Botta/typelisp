@@ -4,6 +4,7 @@
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
+(import linker_pdb_msf as msf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
@@ -50,7 +51,7 @@
 
 (defenum ResultProjection
   (Ok Projection)
-  (Err String))
+  (Err msf.Failure))
 
 (defstruct Container
   (:lifetimes obj)
@@ -131,40 +132,62 @@
             (when
               (>= out.checksums 0)
               (return (Err (error-at c at "duplicate C13 checksum table"))))
-            (unless
-              (= (% size 8) 0)
-              (return (Err (error-at c (+ at 4) "partial C13 checksum entry"))))
             (set! out.checksums start)
             (set! out.checksums-end end)]
           [(= (le.read-u32 raw at) 0xf2)
             (unless
               (>= size 12)
               (return (Err (error-at c (+ at 4) "short C13 line header"))))]
+          [(skipped? (le.read-u32 raw at)) unit]
           [else (return (Err (error-at c at "unsupported C13 subsection")))])
         (set! at next)))
-    (when
-      (< out.strings 0)
-      (return (Err (error-at c c.start "missing C13 string table"))))
     (Ok out)))
 
+;; C compilers emit symbol records and inlinee lines beside the line table.
+;; The PDB does not describe them yet; their fixups are consumed unread.
+(define (skipped? [kind : i64]) : bool
+  (or (= kind 0xf1) (= kind 0xf6)))
+
+(define (checksum-size [kind : i64]) : i64
+  (cond
+    [(= kind 0) 0]
+    [(= kind 1) 16]
+    [(= kind 2) 20]
+    [(= kind 3) 32]
+    [else -1]))
+
+;; Entries are indexed by the 4-byte word at which they start, the unit of a
+;; line block's checksum offset; other words keep start -1. Each entry is a
+;; name offset, a checksum size and kind (none, MD5, SHA-1 or SHA-256), the
+;; checksum, then padding to 4 bytes.
 (define (file-entries! [c : (& (Container obj))] [t : (& Tables)]) : ResultFiles
   (let
     [raw (& c.object.raw)]
-    [count (/ (- t.checksums-end t.checksums) 8)]
+    [count (/ (- t.checksums-end t.checksums) 4)]
     [files (__tl_make-array FileEntry count)]
     ;; Entries may repeat a filename. Each string is scanned and later copied
     ;; once, through the first entry that names it, so both stay linear in
     ;; the string table.
     [first (__tl_make-array i64 (- t.strings-end t.strings))]
+    [at t.checksums]
     (for [i (iterator.range 0 count)]
+      (set! (array-ref files i) (FileEntry -1 0 -1 -1)))
+    (while (< at t.checksums-end)
+      (unless
+        (reader.range-present? t.checksums-end at 6)
+        (return (Err (error-at c at "partial C13 checksum entry"))))
       (let
-        [at (+ t.checksums (* 8 i))]
+        [i (/ (- at t.checksums) 4)]
         [offset (le.read-u32 raw at)]
         [start (+ t.strings offset)]
         [end start]
+        [bytes (le.byte-le-at raw (+ at 4))]
+        [next (+ t.checksums (align4 (+ (- at t.checksums) 6 bytes)))]
         (unless
-          (= (le.read-u32 raw (+ at 4)) 0)
-          (return (Err (error-at c (+ at 4) "expected C13 checksum kind none"))))
+          (and
+            (= bytes (checksum-size (le.byte-le-at raw (+ at 5))))
+            (<= next t.checksums-end))
+          (return (Err (error-at c (+ at 4) "unsupported C13 checksum entry"))))
         ;; A name may be empty: the compiler emits `.cv_file N ""` for code
         ;; with no source path. The table's leading NUL is the empty name at
         ;; offset 0.
@@ -182,7 +205,8 @@
             (while (!= (le.byte-le-at raw end) 0)
               (+= end 1))
             (set! (array-ref first offset) (+ i 1))
-            (set! (array-ref files i) (FileEntry start (- end start) -1 i))))))
+            (set! (array-ref files i) (FileEntry start (- end start) -1 i))))
+        (set! at next)))
     (Ok files)))
 
 (define (record-byte [c : (& (Container obj))] [edge : i64]) : i64
@@ -279,13 +303,16 @@
             (return (Err (error-at c block "short C13 file block"))))
           (let
             [checksum (le.read-u32 raw block)]
-            [index (/ checksum 8)]
+            [index (/ checksum 4)]
             [count (le.read-u32 raw (+ block 4))]
             [length (le.read-u32 raw (+ block 8))]
             [rows (+ block 12)]
             [cols (+ rows (* count 8))]
             (unless
-              (and (= (% checksum 8) 0) (< index (array-length files)))
+              (and
+                (= (% checksum 4) 0)
+                (< index (array-length files))
+                (>= (array-ref (deref files) index).start 0))
               (return
                 (Err
                   (error-at c block "invalid module-local C13 checksum offset"))))
@@ -408,24 +435,40 @@
   [c : (& (Container obj))]
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]
+  [t : (& Tables)]
+  [files : (&mut files (__tl_dyn-array FileEntry))]
   [out : (&mut Projection)]) : graph.Status
   (let
     [size (- c.end c.start)]
-    [t (try (tables c))]
-    [files (try (file-entries! c (& t)))]
     [fixups (__tl_make-array i32 (/ (+ size 3) 4))]
+    [skip (__tl_make-array bool (/ (+ size 3) 4))]
     [edge c.first-edge]
     [at (+ c.start 4)]
     [raw (& c.object.raw)]
+    ;; `tables` checked the subsection chain.
+    (while (< at c.end)
+      (let
+        [start (+ at 8)]
+        [end (+ start (le.read-u32 raw (+ at 4)))]
+        (when
+          (skipped? (le.read-u32 raw at))
+          (for [word
+            (iterator.range (/ (- start c.start) 4) (/ (+ (- end c.start) 3) 4))]
+            (set! (array-ref skip word) true)))
+        (set! at (+ start (align4 (- end start))))))
     ;; Reuse the checked edge chain, in reverse physical relocation order.
     (while (>= edge 0)
       (let
         [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
         (unless
-          (= (% e.offset 4) 0)
-          (return (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
-        (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32))
+          (array-ref skip (/ e.offset 4))
+          (unless
+            (= (% e.offset 4) 0)
+            (return
+              (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
+          (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32)))
         (set! edge e.next)))
+    (set! at (+ c.start 4))
     (while (< at c.end)
       (let
         [size (le.read-u32 raw (+ at 4))]
@@ -435,16 +478,7 @@
           (when
             (< t.checksums 0)
             (return (Err (error-at c at "missing C13 checksum table"))))
-          (try
-            (read-lines!
-              c
-              g
-              p
-              start
-              (+ start size)
-              (&mut fixups)
-              (&mut files)
-              out)))
+          (try (read-lines! c g p start (+ start size) (&mut fixups) files out)))
         (set! at (+ start (align4 size)))))
     (for [i (iterator.range 0 (array-length fixups))]
       (let
@@ -457,6 +491,95 @@
                 c
                 (record-byte c (- (cast entry : i64) 1))
                 "unexpected C13 fixup"))))))
+    (Ok)))
+
+(define (container
+  [object : (& obj resolve.Object)]
+  [g : (& g graph.Graph)]
+  [j : i64]) : (Container obj)
+  (let
+    [raw (& object.raw)]
+    [sec : (& g graph.LinkSection)
+      (& (array-ref g.sections.slots (+ object.first-section j)))]
+    [h (+ 20 (* 40 j))]
+    [start (le.read-u32 raw (+ h 20))]
+    [overflow (!= (bit-and (le.read-u32 raw (+ h 36)) 0x01000000) 0)]
+    [relocs (le.read-u32 raw (+ h 24))]
+    [count
+      (if overflow
+        (le.read-u32 raw relocs)
+        (le.read-u16 raw (+ h 32)))]
+    (Container
+      object
+      (+ j 1)
+      start
+      (+ start sec.size)
+      (+ relocs (* 10 (- count 1)))
+      sec.first-edge)))
+
+(define (codeview?
+  [object : (& resolve.Object)]
+  [g : (& graph.Graph)]
+  [j : i64]) : bool
+  (=
+    (array-ref g.sections.slots (+ object.first-section j)).class
+    input.codeview))
+
+(define (project-object!
+  [object : (& obj resolve.Object)]
+  [g : (& g graph.Graph)]
+  [p : (& p layout.Plan)]
+  [out : (&mut Projection)]) : graph.Status
+  (let
+    [sections (le.read-u16 (& object.raw) 2)]
+    ;; /Gy splits one object's CodeView across associative `.debug$S`
+    ;; sections that share its single string and checksum tables.
+    [t (Tables -1 -1 -1 -1)]
+    [checks : i64 -1]
+    (for [j (iterator.range 0 sections)]
+      (when
+        (codeview? object g j)
+        (let
+          [c (container object g j)]
+          [part (try (tables (& c)))]
+          (when
+            (>= part.strings 0)
+            (when
+              (>= t.strings 0)
+              (return
+                (Err (error-at (& c) c.start "duplicate C13 string table"))))
+            (set! t.strings part.strings)
+            (set! t.strings-end part.strings-end))
+          (when
+            (>= part.checksums 0)
+            (when
+              (>= t.checksums 0)
+              (return
+                (Err (error-at (& c) c.start "duplicate C13 checksum table"))))
+            (set! t.checksums part.checksums)
+            (set! t.checksums-end part.checksums-end)
+            (set! checks j)))))
+    (let
+      [files
+        (if (< checks 0)
+          (__tl_make-array FileEntry 0)
+          (let
+            [c (container object g checks)]
+            (when
+              (< t.strings 0)
+              (return (Err (error-at (& c) c.start "missing C13 string table"))))
+            (try (file-entries! (& c) (& t)))))]
+      (for [j (iterator.range 0 sections)]
+        (when
+          (codeview? object g j)
+          (try
+            (read-container!
+              (& (container object g j))
+              g
+              p
+              (& t)
+              (&mut files)
+              out)))))
     (Ok)))
 
 (define (project
@@ -472,48 +595,9 @@
       (let
         [object : (& inspect resolve.Object)
           (& (array-ref inspect.objects.slots i))]
-        [raw (& object.raw)]
-        [seen false]
-        (for [j (iterator.range 0 (le.read-u16 raw 2))]
-          (let
-            [id (+ object.first-section j)]
-            [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots id))]
-            (when
-              (= sec.class input.codeview)
-              (let
-                [h (+ 20 (* 40 j))]
-                [start (le.read-u32 raw (+ h 20))]
-                [overflow
-                  (!= (bit-and (le.read-u32 raw (+ h 36)) 0x01000000) 0)]
-                [relocs (le.read-u32 raw (+ h 24))]
-                [count
-                  (if overflow
-                    (le.read-u32 raw relocs)
-                    (le.read-u16 raw (+ h 32)))]
-                [last-reloc (+ relocs (* 10 (- count 1)))]
-                (when
-                  seen
-                  (return
-                    (Err
-                      (input.debug-error
-                        (& object.origin)
-                        (+ j 1)
-                        h
-                        "duplicate .debug$S"))))
-                (set! seen true)
-                (try
-                  (read-container!
-                    (&
-                      (Container
-                        object
-                        (+ j 1)
-                        start
-                        (+ start sec.size)
-                        last-reloc
-                        sec.first-edge))
-                    g
-                    p
-                    (&mut out)))))))))
+        (match (project-object! object g p (&mut out))
+          [(Ok) unit]
+          [(Err why) (return (Err (msf.failed why)))])))
     (Ok out)))
 
 ;; A C13 table as the compiler writes it for files "a.tl" and "", plus a third
@@ -553,10 +637,16 @@
   empty-c13-filenames
   (match (filename-entries 6)
     [(Ok files)
-      (test.assert-i64-eq (array-length files) 3 "checksum entries")
+      ;; Three 8-byte entries, indexed by the 4-byte word each starts at.
+      (test.assert-i64-eq (array-length files) 6 "checksum words")
       (test.assert-i64-eq (array-ref files 0).size 4 "named file")
-      (test.assert-i64-eq (array-ref files 1).size 0 "compiler empty name")
-      (test.assert-i64-eq (array-ref files 2).size 0 "leading empty name")]
+      (test.assert-i64-eq (array-ref files 2).size 0 "compiler empty name")
+      (test.assert-i64-eq (array-ref files 4).size 0 "leading empty name")
+      (for [word (iterator.range 0 3)]
+        (test.assert-i64-eq
+          (array-ref files (+ 1 (* 2 word))).start
+          -1
+          "entry interior"))]
     [(Err message) (test.assert-true false message)])
   ;; Offset 2 starts inside "a.tl"; offset 8 is past the table.
   (for [bad (iterator.range 0 2)]

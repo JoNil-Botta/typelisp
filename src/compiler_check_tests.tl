@@ -1579,7 +1579,7 @@
 (define (compiler-check-inline-layout-name-ok?
   [ctx : tc_core.TcContext]
   [name : String]) : bool
-  (match (tc_api.compiler-typecheck-context-program ctx)
+  (match (tc_core.tc-context-program ctx)
     [(Program decls-box)
       (let
         [decls : ast.AstDeclList (deref decls-box)]

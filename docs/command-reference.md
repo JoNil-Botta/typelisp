@@ -20,6 +20,7 @@ Commands:
     typelisp expand         Show the checked expansion of a macro invocation
     typelisp explain        Explain a diagnostic code
     typelisp fmt            Format source files or a package
+    typelisp header         Render the C header of a source file's C exports
     typelisp init           Scaffold a package in the current directory
     typelisp inspect        Inspect a TypeLisp comptime image
     typelisp lint           Lint source files or a package
@@ -340,6 +341,29 @@ Options:
     --target <target>              Validate target; formatting retains all target branches
     --cfg <name>                   Accept cfg selection; every CST branch remains formatted
     --stdlib-root <dir>            Accepted but unused; formatting does not load imports
+```
+
+## typelisp header
+
+```text
+Usage:
+    typelisp header <file.tl> --export <name>... [--out <file>] [--emit-abi] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+
+Summary:
+    Check a source file and print the deterministic C header for the named
+    C exports: functions carrying (:export-symbol "<name>") that --export
+    names. Rendering never assembles, links or needs a C compiler.
+
+Options:
+    --export <name>                Export the function with this :export-symbol name (repeatable)
+    --out <file>                   Write the header to a file instead of stdout
+    --emit-abi                     Print the canonical C ABI table instead of the header
+    --target <target>              linux-x86_64 or windows-x86_64
+    --cfg <name>                   Enable a compile-time cfg predicate name
+    --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
+    --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
+    --debug, -g, --backtrace        Accept debug selection; no code is emitted
+    --stdlib-root <dir>            Search root for stdlib/... imports
 ```
 
 ## typelisp init

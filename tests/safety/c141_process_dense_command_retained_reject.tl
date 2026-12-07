@@ -9,4 +9,4 @@
       (pb.command-empty (& text))]
     [extended : (pb.ProcessBorrowedCommand text text text text text)
       (pb.command-with-env base (& text) (& text))]
-    (pb.env-count (& (pb.command-env (& base))))))
+    (pb.env-count (pb.command-env (& base)))))

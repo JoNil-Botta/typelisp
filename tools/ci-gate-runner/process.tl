@@ -632,11 +632,11 @@
         (let
           [command : child.ProcessCommand
             (child.command-from-argv-vec (string.copy exe) args)]
-          [raw : runtime.ProcessRuntimeCommand
-            (child.runtime-command (& command))]
+          [valid : bool (child.command-valid? (& command))]
+          [raw : runtime.ProcessRuntimeCommand (child.runtime-command command)]
           (when
             (or
-              (not (child.command-valid? (& command)))
+              (not valid)
               (runtime.maybe-string-info-present?
                 (&
                   (runtime.maybe-string-info

@@ -1,0 +1,19 @@
+# Safety corpus cases: #10616/#8475 controls for active-arena values passed by value to plain parameters.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_by_value_closure_global_reject|check-fail|tests/safety/arena_by_value_closure_global_reject.tl|tests/safety/arena_by_value_closure_global_reject.tl:21:9|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
+arena_by_value_declared_result_reject|check-fail|tests/safety/arena_by_value_declared_result_reject.tl|tests/safety/arena_by_value_declared_result_reject.tl:11:17|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'r'
+arena_by_value_deep_store_reject|check-fail|tests/safety/arena_by_value_deep_store_reject.tl|tests/safety/arena_by_value_deep_store_reject.tl:14:18|error[E0205]: typecheck: cannot call `forward` here
+arena_by_value_fn_field_reject|check-fail|tests/safety/arena_by_value_fn_field_reject.tl|tests/safety/arena_by_value_fn_field_reject.tl:22:20|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here
+arena_by_value_fn_param_reject|check-fail|tests/safety/arena_by_value_fn_param_reject.tl|tests/safety/arena_by_value_fn_param_reject.tl:21:20|error[E0205]: typecheck: cannot call `apply` here
+arena_by_value_format_store_reject|check-fail|tests/safety/arena_by_value_format_store_reject.tl|tests/safety/arena_by_value_format_store_reject.tl:8:19|error[E0205]: typecheck: cannot store region-tagged value into assignment
+arena_by_value_global_store_reject|check-fail|tests/safety/arena_by_value_global_store_reject.tl|tests/safety/arena_by_value_global_store_reject.tl:13:18|error[E0205]: typecheck: cannot call `keep` here
+arena_by_value_mut_stash_reject|check-fail|tests/safety/arena_by_value_mut_stash_reject.tl|tests/safety/arena_by_value_mut_stash_reject.tl:14:26|error[E0205]: typecheck: cannot call `stash` here
+arena_by_value_mutual_store_reject|check-fail|tests/safety/arena_by_value_mutual_store_reject.tl|tests/safety/arena_by_value_mutual_store_reject.tl:17:18|error[E0205]: typecheck: cannot call `pong` here
+arena_by_value_nested_outer_store_reject|check-fail|tests/safety/arena_by_value_nested_outer_store_reject.tl|tests/safety/arena_by_value_nested_outer_store_reject.tl:16:32|error[E0205]: typecheck: cannot call `stash` here
+arena_by_value_outer_region_reject|check-fail|tests/safety/arena_by_value_outer_region_reject.tl|tests/safety/arena_by_value_outer_region_reject.tl:13:31|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
+arena_by_value_result_escape_reject|check-fail|tests/safety/arena_by_value_result_escape_reject.tl|tests/safety/arena_by_value_result_escape_reject.tl:8:21|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'r'
+arena_by_value_returned_closure_reject|check-fail|tests/safety/arena_by_value_returned_closure_reject.tl|tests/safety/arena_by_value_returned_closure_reject.tl:16:20|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here
+arena_by_value_spawn_reject|check-fail|tests/safety/arena_by_value_spawn_reject.tl|tests/safety/arena_by_value_spawn_reject.tl:13:9|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
+arena_by_value_unknown_fn_reject|check-fail|tests/safety/arena_by_value_unknown_fn_reject.tl|tests/safety/arena_by_value_unknown_fn_reject.tl:17:8|error[E0205]: typecheck: cannot pass `store` to `run`
+arena_by_value_wrapped_result_reject|check-fail|tests/safety/arena_by_value_wrapped_result_reject.tl|tests/safety/arena_by_value_wrapped_result_reject.tl:15:19|error[E0205]: typecheck: cannot store region-tagged value into assignment

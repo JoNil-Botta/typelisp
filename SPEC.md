@@ -2021,7 +2021,9 @@ outer `let` or global, captured by an escaping closure, or returned from an
 enclosing function.
 
 An expression whose static type is `(in r T)` escapes at a return of plain type,
-a by-value parameter of plain type (by default; section 5.16), a store into a
+a by-value parameter of plain type (by default: section 5.16 admits a non-Copy
+value of only the active region that holds no function value or pointer), a
+store into a
 plain place, a constructor field, a tuple or array element (other than one of an
 aggregate built inside the active region, whose own escape is then checked), and
 a closure capture, whether or not `T` is Copy. Copying a value whose type holds
@@ -4430,6 +4432,36 @@ Package integration programs run through the same scheduler and are subject
 to the case deadline, `--suite-timeout-ms`, and the 1 MiB capture limits.
 `--verbose` reports the effective job count and staging usage.
 
+Every selected case yields one result with status `pass`, `fail`,
+`should-fail`, `ignored`, `slow-skipped`, `crash` (the child ended without a
+completion record), `timeout`, `spawn-error` (the runner could not start or
+observe the child), or `not-run` (fail-fast, suite budget, or an earlier
+failure of the source). The human output, `--message-format json`, and
+`--junit` read that same result. With `--message-format json`, stdout carries
+the schema-1 test records described in `docs/cli-events.md`; human progress
+and the children's streams go to stderr. `--junit <path>` additionally writes
+a JUnit XML report: one `testsuite` per source and one `testcase` per
+discovered case in selection order, so the report and the event order do not
+depend on `--jobs` or completion order. `failure` marks `fail`; `error`
+marks `crash`, `timeout`, and `spawn-error`; `skipped` marks `ignored`,
+`slow-skipped`, and `not-run`. A `should-fail` case passes. Each case carries
+`typelisp.ordinal` and `typelisp.status` properties. Times are decimal
+seconds with millisecond precision. Text that XML 1.0 cannot carry exactly
+(invalid UTF-8, NUL, other control characters) makes `system-out`,
+`system-err`, or the failure body RFC 4648 base64, and a
+`typelisp.system-out.encoding`, `typelisp.system-err.encoding`, or
+`typelisp.failure.encoding` property is set to `base64`. Attribute values
+replace such characters with U+FFFD. `system-out` and `system-err` appear
+only for cases whose output the effective `--show-output` policy shows
+(failed cases by default), so the report never retains passing cases'
+output. The report is written to a sibling temporary file and atomically
+renamed over the path. A write or rename failure removes the temporary and
+fails the command. The report is published after every other part of the
+command, including the event stream, has finished; a command that exits
+nonzero without a failed case, including one that fails before any case is
+discovered, adds one `error` case named `typelisp test` carrying the exit
+status.
+
 `--isolation in-process` runs all selected tests from a source in a single
 child. A hard failure ends that source's run. This mode uses the suite
 deadline and reports captured streams for the source together. Per-case
@@ -4528,10 +4560,40 @@ Example:
   `(alias "relative/or/absolute/path")`, or a GitHub shorthand source,
   `(alias (github "owner/repo" (rev "0123456789abcdef0123456789abcdef01234567")))`. A `staticlib` package must
   not declare normal TypeLisp package dependencies. Its manifest is rejected
-  at the first dependency alias, before any path or Git source is resolved,
-  fetched, built, or loaded. The diagnostic names the library and alias and
-  directs the author to declare the dependency in the consuming executable,
-  remove or combine the library dependency, or use `link` for native inputs.
+  at the first normal dependency alias, before any path or Git source is
+  resolved, fetched, built, or loaded. The diagnostic names the library and
+  alias and directs the author to declare the dependency in the consuming
+  executable, remove or combine the library dependency, or use `link` for
+  native inputs.
+- A dependency source may be followed by at most one `(context test)` and at
+  most one non-empty `(targets target...)` qualifier, in either order:
+  `(kit "../kit" (context test))`,
+  `(io "../io" (targets linux-x86_64))`. Omitting both is the canonical
+  normal, all-target dependency. `test` is the only context; `(context
+  normal)` and a `targets` list naming both `linux-x86_64` and
+  `windows-x86_64` spell the default and are rejected as non-canonical, as are
+  repeated qualifiers or targets, unknown contexts, targets or qualifiers, and
+  an empty target list. An alias still names exactly one source. Targets are
+  TypeLisp targets selected by `--target` or the manifest, never the host.
+  Test activation is unrelated to `cfg test` and to the `dev` profile, which
+  never activates dependencies. Native `link` scopes are separate.
+- Commands select their active direct dependencies from the declarations
+  before any path, lock, cache, or Git work. A dependency whose target does
+  not match the requested target, or a test-only dependency outside test
+  material, is never resolved, fetched, built, cataloged, or linked. The
+  normal view holds normal dependencies; the test view adds test-only ones.
+  Production emission (`build`/`run` objects, archives, public `tli`/`tlci`,
+  catalogs, link inputs, and artifact freshness) and plain `doc` use the
+  normal view. `test`, `test --check`, and `doc --test` use the test view.
+  `check` checks the entry against the normal view and inline tests and
+  doctests against the test view. `build` validates the root's inline tests
+  and doctests against the test view, so it also builds test-only
+  dependencies, but they never enter the root's production artifacts.
+  `lint` resolves package imports in the test view. Package workers receive
+  the exact active dependencies with their activation and the selected
+  context. A `staticlib` may declare test-only dependencies for its own
+  validation as a command root; when another package acquires it, those
+  declarations are ignored and its test material is not validated there.
 - GitHub shorthand also accepts `github.com/owner/repo` addresses. It requires
   exactly one non-empty `rev`, `tag`, or `branch` string pin. A `rev` must be
   a full lowercase hexadecimal object ID (40 digits for SHA-1, or 64 for
@@ -4547,7 +4609,11 @@ Example:
   resolved commits are recorded as deterministic lock entries. `--locked`
   requires matching lock entries and never rewrites `typelisp.lock`; missing,
   stale, or extra lock entries fail. `--update-lock` refreshes remote pins and
-  rewrites `typelisp.lock`.
+  rewrites `typelisp.lock`. Only active remote dependencies are resolved. A
+  lock entry of a declared remote dependency that the command does not
+  activate is kept unchanged when it still matches its declaration, and
+  `--locked` accepts it without fetching or checking the cache; it does not
+  require one. A stale entry for an inactive dependency is an extra entry.
 - `typelisp.lock` is a deterministic v1 S-expression lockfile for resolved
   remote package pins:
 
@@ -7400,7 +7466,14 @@ whether or not it is used afterwards:
 - Returned from an enclosing function.
 - Passed by value to a parameter of plain type, by default. A borrow parameter
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
-  confinement rule; any other exemption in the checker is not a guarantee.
+  confinement rule. A value whose every region is the active one (this
+  `with-arena`'s region, or the brand of an enclosing `in-arena`) is admitted
+  as a scratch body's allocation is, under the callee-store rule below: the
+  call's result carries that region (#10616). Still rejected: a value of an
+  enclosing arena, a Copy value (whose stores that rule does not track), a
+  value holding a function value or pointer (a closure's environment may be
+  an allocation), and a `spawn` argument. Any other
+  exemption in the checker is not a guarantee.
 
 **Ends and types, the division of the checks:** Every arena end except a phase
 rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
@@ -7421,8 +7494,9 @@ name rule below. Each is kept because the identity rule does not decide it:
   function's own atomic owner returned is caught only here;
 - stores into an outer place, and constructor fields: an escape that is never
   read, a bare arena parameter (#8173), a scratch body's store into a global;
-- lambda captures and lambda results, and by-value plain parameters: the type
-  of the closure or argument outlives the region whatever is later called;
+- lambda captures and lambda results, and by-value plain parameters other than
+  the active-region values admitted above: the type of the closure or argument
+  outlives the region whatever is later called;
 - the clone-out result of a scratch form: a type-level rule on the result;
 - the declared-result flow at every exit (#9442): an arena brand activated or
   left untied in the body cannot reach the declared result type;
@@ -7531,9 +7605,10 @@ returned with `return`, or carried by a `try` error exit whose error payload is
 heap data. A `try` Ok value keeps its operand's region, as a `match` binding
 does. `in-arena` inside the body keeps the body region unless its arena names
 an owner region, as inside `with-arena`. The region is never a branded or
-owned scratch arena's own region, which outlives the rewind. Unlike a
-`with-arena` body, a body allocation may be passed by value to an ordinary
-function; the callee-store rule below covers what that callee does with it.
+owned scratch arena's own region, which outlives the rewind. A body allocation
+may be passed by value to an ordinary function, as an allocation of the active
+`with-arena` region may; the callee-store rule below covers what that callee
+does with it.
 The form's result is its clone-out, which allocates in the arena active around
 the form, so it names that region, and no region when no scoped arena is
 active.

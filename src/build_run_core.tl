@@ -28,10 +28,12 @@
 (import linker_elf_static as static_elf)
 (import linker_pe_static as static_pe)
 (import linker_pe_pair as pe_pair)
+(import linker_static_graph as link_graph)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
+(import package_dep_core)
 (import compiler_runtime_bindings as runtime_bindings)
 (import stdlib.byte_buf)
 (import stdlib.json)
@@ -107,6 +109,13 @@
   (match target
     [(Linux) (Linux)]
     [(Windows) (Windows)]))
+
+(define (source-tool-backend-target-cfg
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : target_cfg.CompilerTargetCfg
+  (match target
+    [(Linux) (target_cfg.CompilerTargetCfg.Linux)]
+    [(Windows) (target_cfg.CompilerTargetCfg.Windows)]))
 
 (define (source-tool-backend-mode [mode : cli_option.CliBackendMode])
   (:cold) : be_state.CompilerBackendMode
@@ -1088,33 +1097,103 @@
         (source-tool-forward-output output)
         (if (process.success? output)
           Ok
-          (Err
-            (str_cat.str-cat
-              "Error: "
-              failure-name
-              " '"
-              tool
-              "' failed for target "
-              (source-tool-target-name target)
-              " with status "
-              (string.int->string (process.output-status output))
+          (let
+            [status : String
+              (string.int->string (process.output-status output))]
+            [notes : String
               (if (events.machine?)
                 ""
                 (let
                   [stderr : String (process.output-stderr output)]
-                  (source-tool-link-failure-notes (& stderr) (& link-inputs)))))))]
+                  (source-tool-link-failure-notes (& stderr) (& link-inputs))))]
+            (Err
+              (match role
+                [(Linker)
+                  (str_cat.str-cat
+                    (source-tool-host-link-error
+                      (LinkHostFailed)
+                      target
+                      (str_cat.str-cat "'" tool "' exited with status " status))
+                    notes)]
+                [(Archiver)
+                  (str_cat.str-cat
+                    "Error: "
+                    failure-name
+                    " '"
+                    tool
+                    "' failed for target "
+                    (source-tool-target-name target)
+                    " with status "
+                    status
+                    notes)]))))]
       [(ErrProcessOutput error)
         (source-tool-native-event! (& role-name) target (& tool) -1)
         (Err
-          (str_cat.str-cat
-            "Error: failed to run "
-            failure-name
-            " '"
-            tool
-            "' for target "
-            (source-tool-target-name target)
-            ": "
-            (process.error-message error)))])))
+          (match role
+            [(Linker)
+              (source-tool-host-link-error
+                (LinkHostUnavailable)
+                target
+                (str_cat.str-cat "'" tool "': " (process.error-message error)))]
+            [(Archiver)
+              (str_cat.str-cat
+                "Error: failed to run "
+                failure-name
+                " '"
+                tool
+                "' for target "
+                (source-tool-target-name target)
+                ": "
+                (process.error-message error))]))])))
+
+;; The host tool's name, status and error text stay in the note.
+(define (source-tool-host-link-error
+  [kind : cdiag.CompilerLinkKind]
+  [target : be_state.CompilerBackendTarget]
+  [detail : String])
+  (:cold) : String
+  (cdiag.compiler-diagnostic-link
+    kind
+    (&
+      (str_cat.str-cat
+        (match kind
+          [(LinkHostUnavailable) "cannot start the host linker for target "]
+          [_ "host linker failed for target "])
+        (source-tool-target-name target)))
+    (& detail)))
+
+;; A pure linker failure as a coded diagnostic. Capacity and the other
+;; invariant kinds keep their uncoded text: they are not fixable in the source.
+(define (source-tool-static-link-error
+  [linker : (& str)]
+  [failure : (& link_graph.Failure)])
+  (:cold) : String
+  (match (& failure.kind)
+    [(UndefinedSymbol)
+      (cdiag.compiler-diagnostic-link
+        (LinkUndefinedSymbol)
+        (& failure.message)
+        "")]
+    [(DuplicateSymbol)
+      (cdiag.compiler-diagnostic-link
+        (LinkDuplicateSymbol)
+        (& failure.message)
+        "")]
+    [(OutputWrite)
+      (source-tool-output-write-error (string.copy (& failure.message)))]
+    [_
+      (str_cat.str-cat
+        "Error: "
+        (string.copy linker)
+        ": "
+        (string.copy (& failure.message)))]))
+
+(define (source-tool-output-write-error [detail : String])
+  (:cold) : String
+  (cdiag.compiler-diagnostic-link
+    (LinkOutputWrite)
+    "cannot write the linked output"
+    (& detail)))
 
 (define (source-tool-command-for-target
   [_target : be_state.CompilerBackendTarget]
@@ -1617,11 +1696,13 @@
   (:cold) : SourceToolCommandStatus
   (let
     [pdb-path : String (source-tool-pdb-path bin-path)]
-    (try (static_elf.publish (& pdb-path) (byte_buf.as-bytes pdb)))
+    (match (static_elf.publish (& pdb-path) (byte_buf.as-bytes pdb))
+      [(Err why) (return (Err (source-tool-output-write-error why)))]
+      [(Ok) unit])
     (match (static_elf.publish bin-path (byte_buf.as-bytes image))
       [(Err why)
         (fs.remove-file-status (& pdb-path))
-        (return (Err why))]
+        (return (Err (source-tool-output-write-error why)))]
       [(Ok) unit])
     (match (pe_pair.check-written bin-path (& pdb-path) pdb-name image pdb)
       [(Ok) (Ok)]
@@ -1677,17 +1758,15 @@
                   "typelisp-static-elf-v1"
                   0)
                 (return (Ok))]
-              [(Failed message)
-                (source-tool-native-event!
-                  "linker"
-                  target
-                  "typelisp-static-elf-v1"
-                  1)
-                (return
-                  (Err (str_cat.str-cat "Error: static ELF link: " message)))]
-              [(Capacity reason)
+              [(Failed failure)
+                ;; Past its capacity the static linker yields to the host
+                ;; linker, except for a debug link.
                 (when
-                  debug?
+                  (or
+                    debug?
+                    (match (& failure.kind)
+                      [(Capacity) false]
+                      [_ true]))
                   (source-tool-native-event!
                     "linker"
                     target
@@ -1695,10 +1774,10 @@
                     1)
                   (return
                     (Err
-                      (str_cat.str-cat
-                        "Error: static ELF link capacity: "
-                        reason))))
-                (set! capacity reason)
+                      (source-tool-static-link-error
+                        "static ELF link"
+                        (& failure)))))
+                (set! capacity failure.message)
                 (set! (deref external-fallback) true)])))
         (match (source-tool-run-command-for
           tools
@@ -1711,10 +1790,9 @@
             (if (deref external-fallback)
               (Err
                 (str_cat.str-cat
-                  "Error: static ELF link capacity: "
-                  capacity
-                  "; external link: "
-                  message))
+                  message
+                  "\nnote: host linker selected after static ELF link capacity: "
+                  capacity))
               (Err message))]))]
     [(Windows)
       (let
@@ -1732,8 +1810,11 @@
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
-                    [(Failed why)
-                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Failed failure)
+                      (Err
+                        (source-tool-static-link-error
+                          "static PE link"
+                          (& failure)))]
                     [(Linked pair)
                       (source-tool-publish-pe-pair
                         (& bin-path)
@@ -1744,14 +1825,17 @@
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
-                    [(Failed why)
-                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Failed failure)
+                      (Err
+                        (source-tool-static-link-error
+                          "static PE link"
+                          (& failure)))]
                     [(Linked image)
                       (match (static_elf.publish
                         (& bin-path)
                         (byte_buf.as-bytes (& image.bytes)))
                         [(Ok) (Ok)]
-                        [(Err why) (Err why)])])))]
+                        [(Err why) (Err (source-tool-output-write-error why))])])))]
             (unless
               (deref external-fallback)
               (source-tool-link-plan! target (& link-inputs.origins) "")
@@ -2318,11 +2402,12 @@
     [(OkIoUnit) (Ok)]
     [(ErrIoUnit error)
       (Err
-        (str_cat.str-cat
-          "build: failed to replace "
-          (string.copy destination)
-          ": "
-          (io.error-message error)))]))
+        (source-tool-output-write-error
+          (str_cat.str-cat
+            "failed to replace "
+            (string.copy destination)
+            ": "
+            (io.error-message error))))]))
 
 ;; The PDB replaces its destination before the image does. If the image
 ;; cannot follow, the previous PDB returns beside the previous image.
@@ -2343,11 +2428,12 @@
             [(ErrIoUnit error)
               (return
                 (Err
-                  (str_cat.str-cat
-                    "build: failed to set aside "
-                    pdb-destination
-                    ": "
-                    (io.error-message error))))])])]
+                  (source-tool-output-write-error
+                    (str_cat.str-cat
+                      "failed to set aside "
+                      pdb-destination
+                      ": "
+                      (io.error-message error)))))])])]
     (match (source-tool-replace-linked (& pdb) (& pdb-destination))
       [(Ok) unit]
       [(Err message)
@@ -2648,11 +2734,44 @@
       (source-tool-worker-append-resolved-deps
         (source-tool-args-append
           (source-tool-args-append
-            (source-tool-args-append args "--resolved-dep")
-            (& dep.alias))
-          (& dep.path))
+            (source-tool-args-append
+              (source-tool-args-append
+                (source-tool-args-append args "--resolved-dep")
+                (& dep.alias))
+              (& dep.path))
+            (&
+              (package_dep_core.package-dep-context-name
+                (if dep.activation.test-only
+                  (package_dep_core.PackageDepContext.TestContext)
+                  (package_dep_core.PackageDepContext.NormalContext)))))
+          (&
+            (package_dep_core.package-dep-targets-name
+              (& dep.activation.targets))))
         deps
         (+ index 1)))))
+
+;: The active dependency view of a package for one context and requested
+;: TypeLisp target, in manifest order. Inactive declarations are dropped
+;: before any path, lock, cache, or artifact work.
+(define (source-tool-package-deps-view
+  [deps : (& load.CompilerPkgDeps)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg]) : load.CompilerPkgDeps
+  (let
+    [target-name : String (target_cfg.compiler-target-name target)]
+    [out : load.CompilerPkgDepList (load.compiler-pkg-dep-list-empty)]
+    (for [index
+      (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+      (let
+        [dep : load.CompilerPkgDep
+          (load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+        (when
+          (package_dep_core.package-dep-active?
+            (& dep.activation)
+            (package_dep_core.clone-package-dep-context (& context))
+            (& target-name))
+          (set! out (load.compiler-pkg-dep-list-push (& out) dep)))))
+    (load.compiler-pkg-deps-from-list out)))
 
 (define (source-tool-worker-append-link-values
   [args : process.ProcessStringList]
@@ -3224,21 +3343,41 @@
                 [else unit])))]
         [_ (cli_option.cli-args-fail! args "build: invalid worker header")])]))
 
+(define (source-tool-deps-have-alias?
+  [deps : (& load.CompilerPkgDeps)]
+  [alias : (& str)]) : bool
+  (for [index
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+      (when (string.eq dep.alias alias) (return true))))
+  false)
+
+;; Only manifests of the worker's active dependencies travel. A rejected input
+;; for an inactive dependency, such as another target's missing directory, is
+;; dropped instead of failing the worker.
 (define (source-tool-command-with-manifest-inputs
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
   [start : i64]
   [prefix-bytes : byte_buf.ByteBuf]
-  [machine? : bool]) : ResultSourceToolWorkerCommand
+  [machine? : bool]
+  [active : (& load.CompilerPkgDeps)]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
       (SourceToolWorkerPayload (process.args-empty) prefix-bytes)]
     (for [index (iterator.range start (array-length state.manifests))]
-      (match (source-tool-worker-append-input
-        payload
-        (& (array-ref state.manifests index)))
-        [(Ok next) (set! payload next)]
-        [(Err failure) (return (Err failure))]))
+      (unless
+        (match (& (array-ref state.manifests index).value)
+          [(Rejected alias _ _ _)
+            (not (source-tool-deps-have-alias? active alias))]
+          [(Admitted _) false])
+        (match (source-tool-worker-append-input
+          payload
+          (& (array-ref state.manifests index)))
+          [(Ok next) (set! payload next)]
+          [(Err failure) (return (Err failure))])))
     (Ok
       (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)
@@ -3268,12 +3407,20 @@
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
+  [context : package_dep_core.PackageDepContext]
   [options : (& cli_option.CliCompileOptions)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultSourceToolDependencyWorker
   (when
     (or
-      (= (load.compiler-pkg-dep-list-count (& manifest.deps.ordered)) 0)
+      (=
+        (load.compiler-pkg-deps-count
+          (&
+            (source-tool-package-deps-view
+              (& manifest.deps)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg (& target)))))
+        0)
       options.paths.force-dependency-source)
     (return (Ok)))
   (let
@@ -3294,8 +3441,12 @@
         manifest-path)]
     [a3 : process.ProcessStringList
       (source-tool-args-append
-        (source-tool-args-append a2 "--target")
-        (& (cli_option.cli-option-target-name target)))]
+        (source-tool-args-append
+          (source-tool-args-append
+            (source-tool-args-append a2 "--target")
+            (& (cli_option.cli-option-target-name target)))
+          "--dependency-context")
+        (& (package_dep_core.package-dep-context-name context)))]
     [tools : native_tools.SourceToolBindings
       (native_tools.bindings
         (& options.paths.native-tools)
@@ -3387,7 +3538,12 @@
               (byte_buf.new)
               (byte_buf.str-as-bytes (& manifest.source-text)))
             (byte_buf.str-as-bytes (& lock-file.source)))
-          (events.machine?))
+          (events.machine?)
+          (&
+            (source-tool-package-deps-view
+              (& manifest.deps)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg (& target)))))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]
       (match (process.output command)

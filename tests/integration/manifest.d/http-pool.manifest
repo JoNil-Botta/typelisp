@@ -1,0 +1,4 @@
+# Bounded HTTP/1.1 connection pool and phase-deadline exchange driver over fake clock/adapter.
+http_pool|all|0,1,2|tests/integration/http_pool.tl|42|-|-|net_resolver.tl stdlib/net/http_pool.tl stdlib/net/http_connector.tl stdlib/net/http_exchange.tl|stage-stdlib
+# Hermetic Linux+Windows loopback TCP HTTP/1.1 connection pool and exchange driver tests.
+http_pool_loopback|all|0,1,2|tests/integration/http_pool_loopback.tl|42|-|-|stdlib/net/http_pool.tl stdlib/net/http_connector.tl stdlib/net/http_exchange.tl|stage-stdlib

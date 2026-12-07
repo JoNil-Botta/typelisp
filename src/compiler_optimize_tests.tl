@@ -20298,6 +20298,14 @@
         (test.assert-true
           (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret))
           "1-block callee with local Alloc/AddrOf is single-block-alloc eligible")])
+    (test.assert-true
+      (not (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999))
+      "1-block local-alloc callee stays refused by opt-inline-callee-ok? at scale<4")
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-true
+      (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999)
+      "1-block local-alloc callee is admitted by opt-inline-callee-ok? at scale>=4")
+    (opt.opt-inline-callee-summaries-reset!)
     (match (& param-addrof-fn)
       [(Function _ _ ret _ blocks _ _)
         (test.assert-true

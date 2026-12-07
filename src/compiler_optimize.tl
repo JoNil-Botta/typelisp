@@ -109478,7 +109478,7 @@
           false)])))
 
 ;; Single-block callees with body-local `Alloc`/`AddrOf` (`dst >= np`,
-;; `src >= np`) and `<= opt-inline-max-body` instructions: closes the dead
+;; `src >= np`) on large programs (`icache-scale >= 4`): closes the dead
 ;; zone between `opt-inline-single-block-ok?` (which refuses `Alloc`/`AddrOf`)
 ;; and `opt-inline-multiblock-callee-shape-reason` (which leaves `<= 12`-instr
 ;; 1-block bodies to the single-block tier). `opt-inline-clone-instr-with-prefix`
@@ -109497,11 +109497,7 @@
   (let
     [n : i64 (ir.compiler-ir-instr-seq-count seq)]
     [last : i64 (- n 1)]
-    [cap : i64
-      (if (>= (opt-inline-static-icache-scale) 4)
-        28
-        (opt-inline-max-body))]
-    (if (or (< n 1) (> last cap))
+    (if (or (< n 1) (> last 28))
       false
       (begin
         (for [index (iterator.range 0 last)]
@@ -110577,11 +110573,13 @@
               (or
                 (opt-inline-single-block-ok? cblocks np)
                 (opt-inline-bounds-leaf-ok? cblocks np (& cret))
-                (opt-inline-single-block-alloc-ok?
-                  (>= (opt-exclusive-sret-index callee) 0)
-                  cblocks
-                  np
-                  (& cret)))
+                (and
+                  (>= (opt-inline-static-icache-scale) 4)
+                  (opt-inline-single-block-alloc-ok?
+                    (>= (opt-exclusive-sret-index callee) 0)
+                    cblocks
+                    np
+                    (& cret))))
               false)
             false)))]))
 
@@ -117042,16 +117040,16 @@
                 (opt-inline-bounds-loop-site-in-loop?))]
             [tail-only-callee? : bool
               (and (<= summary.return-count 0) summary.has-tail-call?)]
-            [large-single-inplace? : bool
+            [one-block-band-excluded? : bool
               (and
-                large-scale?
                 (<= summary.block-count 1)
-                (<= summary.instr-count 28)
-                (= summary.call-count 0))]
+                (or
+                  (not large-scale?)
+                  (and (<= summary.instr-count 28) (= summary.call-count 0))))]
             [band-admits? : bool
               (and
                 (not tail-site?)
-                (not large-single-inplace?)
+                (not one-block-band-excluded?)
                 (not tail-only-callee?)
                 bounds-ok?
                 (or bounds-loop-ok? converted-leaf-ok?)

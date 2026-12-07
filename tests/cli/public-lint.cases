@@ -1547,12 +1547,8 @@ file covered_match_arm_ext.tl
 
 (define (make-ext) : Ext (Baz))
 end-file
-step lint-covered-match-arm-off-by-default
-run lint "{{dir}}/covered_match_arm.tl" --format flat
-exit 0
-stdout not-contains covered match arm
 step lint-covered-match-arm
-run lint "{{dir}}/covered_match_arm.tl" --covered-match-arm --format flat
+run lint "{{dir}}/covered_match_arm.tl" --format flat
 exit 0
 stdout contains covered_match_arm.tl:16:6: covered match arm: arms 1 to 3 (lines 13 to 15) together already match every value this arm matches
 stdout contains covered_match_arm.tl:22:6: covered match arm: arms 1 to 2 (lines 20 to 21) together already match every value this arm matches
@@ -1562,7 +1558,7 @@ stdout contains covered_match_arm.tl:77:6: covered match arm: arms 1 to 2 (lines
 stdout count = 5 covered match arm
 stdout contains lint: 5 finding(s)
 step lint-covered-match-arm-check
-run lint "{{dir}}/covered_match_arm.tl" --covered-match-arm --format flat --check
+run lint "{{dir}}/covered_match_arm.tl" --format flat --check
 exit nonzero
 stdout contains covered_match_arm.tl:16:6: covered match arm
 

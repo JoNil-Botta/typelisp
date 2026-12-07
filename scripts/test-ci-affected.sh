@@ -363,6 +363,49 @@ cmp "$work/primary-inputs.tsv" "$work/primary-crlf.tsv" || fail 'Windows checkou
 ) > "$work/ownership.out" 2> "$work/ownership.err" &
 ownership_pid=$!
 
+# Independently of benchmark metadata, scan each gate's command scripts, and the
+# libraries they source, for benchmark sources they read by name: a literal
+# benchmarks/<name>/bench.tl, or benchmarks/$v/bench.tl in a `for v in <names>`
+# loop. Every such source must select that gate.
+scan_benchmark_readers() {
+    for gate_tsv in scripts/ci-gates.d/*.tsv; do
+        sed '1d; /^#/d' "$gate_tsv" | while IFS=$TAB read -r gate _ _ _ _ _ _ _ gate_run _; do
+            case "$gate_run" in
+                gate_*) gate_text=$(awk -v head="${gate_run%% *}() {" '$0 == head { body = 1; next } body && /^}/ { exit } body' scripts/ci-verify.sh) ;;
+                *) gate_text=$gate_run ;;
+            esac
+            [ -n "$gate_text" ] || printf 'unresolved\t%s\n' "$gate"
+            pending=$(printf '%s\n' "$gate_text" | grep -o 'scripts/[A-Za-z0-9_.-]*\.sh' || :)
+            seen=
+            while [ -n "$pending" ]; do
+                sourced=
+                for script in $pending; do
+                    case " $seen " in *" $script "*) continue ;; esac
+                    [ -f "$script" ] || continue
+                    seen="$seen $script"
+                    for lib in $(sed -n 's/^[[:space:]]*\.[[:space:]].*[/"]\([A-Za-z0-9_.-]*\.sh\)"\{0,1\}[[:space:]]*$/\1/p' "$script"); do
+                        sourced="$sourced scripts/$lib"
+                    done
+                done
+                pending=$sourced
+            done
+            for script in $seen; do
+                names=$(grep -v '>[[:space:]]*"\{0,1\}[$A-Za-z0-9_{}/]*benchmarks/' "$script" |
+                    sed -n 's|.*benchmarks/\([a-z0-9_]*\)/bench\.tl.*|\1|p')
+                for var in $(sed -n 's|.*benchmarks/\${\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)}\{0,1\}/bench\.tl.*|\1|p' "$script" | sort -u); do
+                    names="$names $(sed -n "s/^[[:space:]]*for[[:space:]][[:space:]]*$var[[:space:]][[:space:]]*in[[:space:]]\\([a-z0-9_ ]*\\)\\(;.*\\)\\{0,1\\}\$/\\1/p" "$script")"
+                done
+                for name in $names; do
+                    [ ! -f "benchmarks/$name/bench.tl" ] || printf 'benchmarks/%s/bench.tl\t%s\n' "$name" "$gate"
+                done
+            done
+        done
+    done | sort -u
+}
+scan_benchmark_readers > "$work/bench-readers.tsv"
+! grep -n '^unresolved' "$work/bench-readers.tsv" >&2 || fail 'gate command not found'
+grep -q '^benchmarks/' "$work/bench-readers.tsv" || fail 'gate scripts read no benchmark source by name'
+
 verify_host_plans() {
     host=$1
     "$ROOT/scripts/ci-verify.sh" --list-gates "$host" > "$work/$host.table"
@@ -456,6 +499,33 @@ verify_host_plans() {
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done
 
+    # Each benchmark source alone selects, without the full table, every gate
+    # its metadata routes it to: its perf/benchmarks suites, its C pair, its
+    # optimization corpus row and the case files that compile it.
+    bench_idx=0
+    : > "$work/$host-bench.rows"
+    for bench_tl in benchmarks/*/bench.tl; do
+        bench_dir=${bench_tl%/bench.tl}
+        bench_suites=$(awk -F '\t' '$1 == "suites" { print $2; exit }' "perf/benchmarks/${bench_dir#benchmarks/}.tsv" 2>/dev/null) || bench_suites=
+        bench_gates=
+        case ",$bench_suites," in *,instruction-main,*) bench_gates="$bench_gates linux-instruction-count-baseline" ;; esac
+        case ",$bench_suites," in *,instruction-heavy,*) bench_gates="$bench_gates linux-heavy-instruction-count-baseline" ;; esac
+        [ ! -f "$bench_dir/baseline.c" ] || bench_gates="$bench_gates stage2-benchmark-comparison-correctness"
+        [ ! -f "$bench_dir/optimization.tsv" ] ||
+            bench_gates="$bench_gates stage2-optimization-corpus-correctness stage2-optimization-corpus-opt2-runtime-correctness"
+        ! grep -qF "$bench_tl" tests/codegen/asm-shape.d/*.cases || bench_gates="$bench_gates stage2-regalloc-backend-asm-shape-gates"
+        ! grep -qF "$bench_tl" tests/spmd/simd.d/*.cases || bench_gates="$bench_gates stage2-spmd-simd-comparison stage2-sde-fallback-spmd-simd"
+        bench_gates="$bench_gates $(awk -F '\t' -v source="$bench_tl" '$1 == source { print $2 }' "$work/bench-readers.tsv")"
+        bench_idx=$((bench_idx + 1))
+        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-bench-$bench_idx.ids" "$bench_tl" >> "$work/$host-replay.batch"
+        printf '%s\t%s\t-\n' "$bench_idx" "$bench_tl" >> "$work/$host-bench.rows"
+        for gate in $bench_gates; do
+            grep -Fx "$gate" "$work/$host.full" >/dev/null || continue
+            printf '%s\t%s\t%s\n' "$bench_idx" "$bench_tl" "$gate" >> "$work/$host-bench.rows"
+        done
+    done
+    [ "$bench_idx" -gt 0 ] || fail 'no benchmark sources found'
+
     # Batch advisory parity, dependency-closure, union, unmapped, advisory-only,
     # harness, docs and large-source probes alongside the replay records above.
     printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-batch-advisory.ids" docs/testing-guide.md >> "$work/$host-replay.batch"
@@ -539,6 +609,14 @@ verify_host_plans() {
         }
     ' "$work/$host-replay.rows")
     [ -z "$missing" ] || fail "$missing"
+    while IFS=$TAB read -r bench_idx bench_tl gate; do
+        if [ "$gate" = - ]; then
+            [ "$(wc -l < "$work/$host-bench-$bench_idx.ids")" -lt "$(wc -l < "$work/$host.full")" ] ||
+                fail "benchmark source selected the full table: $bench_tl"
+        else
+            has_gate "$work/$host-bench-$bench_idx.ids" "$gate" "$bench_tl"
+        fi
+    done < "$work/$host-bench.rows"
     # A batched record must match its single-query replay, in both tiers.
     IFS=$TAB read -r batched path gate < "$work/$host-replay.rows"
     printf '%s\n' "$path" > "$work/$host-paths"
@@ -943,7 +1021,7 @@ grep -F 'touches no src/ or stdlib/ source' "$work/shared-view.out" > /dev/null 
 # A scoped lint run over a non-src .tl file must succeed even when zero src/ files match.
 lint_repo="$work/lint-scope-repo"
 mkdir -p "$lint_repo/scripts" "$lint_repo/tests/integration"
-cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" \
+cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-lint-baseline.sh" \
     "$ROOT/scripts/lib-gate.sh" "$ROOT/scripts/lib-bounded-pool.sh" "$lint_repo/scripts/"
 printf '(define (main) : i64 0)\n' > "$lint_repo/tests/integration/unique_scoped_lint.tl"
 git -C "$lint_repo" init -q

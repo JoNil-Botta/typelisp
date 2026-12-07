@@ -129,7 +129,7 @@ record_measure() {
         done
         total_allocated=$((total_allocated + allocated))
         [ "$total_allocated" -le "$allocation_limit" ] ||
-            die "production tool allocation cap exceeded after $phase: $total_allocated bytes"
+            die "${allocation_cap:-production tool allocation cap} exceeded after $phase: $total_allocated bytes"
         printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$work" "$allocated" "$peak" "$elapsed" >> "${cost_log:-$w/costs}"
     else
         cat "$sample_file" >&2
@@ -140,8 +140,8 @@ record_measure() {
 measure() {
     phase=$1; shift
     status=0
-    "$w/$phase$suffix" "$@" 2>"$w/sample" || status=$?
-    record_measure "$phase" "$w/sample" "$status"
+    "$w/$phase$suffix" "$@" 2>"${measure_sample:-$w/sample}" || status=$?
+    record_measure "$phase" "${measure_sample:-$w/sample}" "$status"
 }
 
 build_tools_worker() {

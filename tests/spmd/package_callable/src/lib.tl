@@ -128,6 +128,23 @@
     [(comptime.Expr.Call (comptime.Expr.Var f) args) `(+ 1 2)]
     [_ `(+ 3 4)]))
 
+(define package-cleanup-total : i64
+  0)
+
+(define (package-cleanup-add [value : i64]) : unit
+  (set! package-cleanup-total (+ package-cleanup-total value)))
+
+;; The output declares a type-level cleanup function beside its struct; the
+;; consumer sees both. The field hook names a definition-site global, which
+;; lowering must still root (#10508).
+(defmacro (package-cleanup-decls) : Decls
+  `(begin
+    (defstruct PackageCleanup
+      (:cleanup close-package-cleanup)
+      (value i64 (:cleanup package-cleanup-add)))
+    (define (drop-package-cleanup [owned : PackageCleanup]) : unit
+      (close-package-cleanup owned))))
+
 (define (helper [x : i64] [scale : i64])
   (:spmd-callable
     (specialization

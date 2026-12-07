@@ -1,5 +1,6 @@
-# Staged noncanonical-boolean-expression and identical-if-branches lints
-# (gate stage2-public-tool-cli-transcripts-4). Both rules default to allow.
+# Default-on noncanonical-boolean-expression and identical-if-branches lints
+# (gate stage2-public-tool-cli-transcripts-4). Both rules warn by default and
+# are suppressible with a local lint-allow directive or project policy.
 do none
 target -
 opt -
@@ -13,28 +14,59 @@ file lint_boolean_if.tl
   (if c
     (+ x 1)
     (+ x 1)))
+
+(define (count-check [count : i64] [name : String]) : bool (and (not (= count 32)) (not (= name "ab c"))))
+end-file
+file lint_boolean_if_allowed.tl
+(define (canonical [a : i64] [b : i64] [c : bool]) : bool
+  ;; lint-allow: noncanonical-boolean-expression
+  (and (not (= a b)) (if c false true)))
+
+(define (same [c : bool] [x : i64]) : i64
+  ;; lint-allow: identical-if-branches
+  (if c
+    (+ x 1)
+    (+ x 1)))
+end-file
+file pkg/typelisp.pkg
+(package
+  (name "boolif")
+  (version "1")
+  (lint
+    (rule noncanonical-boolean-expression allow)
+    (rule identical-if-branches allow)))
+end-file
+file pkg/src/main.tl
+(define (same [x : i64]) : i64
+  (if (not (= x 0))
+    (+ x 1)
+    (+ x 1)))
+
+(define (main) : i64 (same 1))
 end-file
 step lint-boolean-if-default
-run lint "{{dir}}/lint_boolean_if.tl" --check
-stderr empty
-stdout contains lint: 0 finding(s)
-step lint-boolean-if-noncanonical
-run lint "{{dir}}/lint_boolean_if.tl" --format flat --noncanonical-boolean-expression
+run lint "{{dir}}/lint_boolean_if.tl" --format flat
 stderr empty
 stdout contains lint_boolean_if.tl:2:8: noncanonical boolean expression: replace with (!= a b)
 stdout contains lint_boolean_if.tl:2:22: noncanonical boolean expression: replace with (not c)
-stdout not-contains identical if branches
-stdout contains lint: 2 finding(s)
-step lint-boolean-if-identical
-run lint "{{dir}}/lint_boolean_if.tl" --format flat --identical-if-branches
-stderr empty
 stdout contains lint_boolean_if.tl:5:3: identical if branches: both branches are identical; the condition is still evaluated
-stdout not-contains noncanonical
-stdout contains lint: 1 finding(s)
+stdout contains lint_boolean_if.tl:9:65: noncanonical boolean expression: replace with (!= count 32)
+stdout contains lint_boolean_if.tl:9:84: noncanonical boolean expression: replace with (!= name "ab c")
+stdout contains lint: 5 finding(s)
 step lint-boolean-if-check
-run lint "{{dir}}/lint_boolean_if.tl" --noncanonical-boolean-expression --identical-if-branches --check
+run lint "{{dir}}/lint_boolean_if.tl" --check
 exit nonzero
 stderr empty
 stdout contains [noncanonical-boolean-expression]
 stdout contains [identical-if-branches]
-stdout contains lint: 3 finding(s)
+stdout contains lint: 5 finding(s)
+step lint-boolean-if-local-allow
+run lint "{{dir}}/lint_boolean_if_allowed.tl" --check
+stderr empty
+stdout contains lint: 0 finding(s)
+step lint-boolean-if-project-allow
+cwd pkg
+exec "{{compiler}}" lint --check
+stderr empty
+stdout not-contains noncanonical
+stdout not-contains identical if branches

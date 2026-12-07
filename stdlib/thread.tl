@@ -1330,11 +1330,11 @@
 ;: Typed handles wrap this token in `(:opaque)` fields, while unsafe callers
 ;: can still pass raw tokens here; the registry decides what a token names.
 ;: The token is checked by table lookup (slot, generation, family, kind) under
-;: before any native handle, futex cell or result cell is used, and those
-;: come only from the registry row. Join leases the row while it waits for
-;: the task, then marks it closing under the lock and detaches it once the
-;: leases taken before the mark have drained: exactly one join of a task
-;: succeeds, and every other copy, and every stale, forged or other-kind
+;: the registry lock before any native handle, futex cell or result cell is
+;: used, and those come only from the registry row. Join leases the row while
+;: it waits for the task, then marks it closing under the lock and detaches it
+;: once the leases taken before the mark have drained: exactly one join of a
+;: task succeeds, and every other copy, and every stale, forged or other-kind
 ;: token, fails with "thread: invalid task handle". A copy waited on in a loop
 ;: cannot starve the join, because no lease starts after the mark.
 (unsafe

@@ -323,6 +323,18 @@ these compact records. Every unresolved failure stays listed.
 - If the artifact chain is lost, a reviewed
   `perf/self-compile-ledger-checkpoint.tsv` (a copy of an account) restores
   continuity.
+- A merge whose push runs can no longer produce its ledger entry (its runs
+  cannot measure it again, such as a re-run that bootstraps with a newer
+  stage0) is named by a reviewed `gap<TAB>commit<TAB>reference` row in the
+  checkpoint file. The ledger rebuilds the entry of each listed merge without
+  one: M(m) is m's own verified reference, else the parent record its child's
+  entry measured, else measured on the ledger runner seeded with
+  `fetch-stage0.sh --at-commit`; M(m^1) is the previous merge's record, else its
+  reference, else measured. Attribution, comparability and the step are those
+  of an ordinary entry. A run measures at most 6 listed merges and starts none
+  after 140 minutes; it uploads the entries it has and stays pending, and the
+  next run carries them and continues. An unlisted merge is never measured
+  beyond the one-gap backfill.
 - Records produced before the repository moved to JoNil/typelisp name
   `JoNil-Botta/typelisp`; PR attribution and reference provenance accept that
   one old slug as this repository, and no other.

@@ -770,7 +770,7 @@
                         5))])])])])))
 
 (define (manual-result-finding [span : (& ast.AstSourceSpan)]) : lint_core.LintFinding
-  (lint_core.LintFinding
+  (lint_core.lint-finding-new
     ""
     (lint_core.lint-rule-manual-result-propagation-message)
     (lint_core.lint-rule-manual-result-propagation-id)

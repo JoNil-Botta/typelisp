@@ -1,5 +1,6 @@
 ;; A capture inside a nested lambda in the task body is still checked.
 (import stdlib.thread)
+(import stdlib.io)
 (import stdlib.iterator)
 (import (thread.handle i64) as ti)
 
@@ -9,7 +10,7 @@
 (define (ok [r : ti.SpawnResult]) : ti.Handle
   (match r
     [(ti.I64SpawnOk h) h]
-    [(ti.I64SpawnErr _) (ti.Handle 0 "")]))
+    [(ti.I64SpawnErr _) (io.panic "spawn failed")]))
 
 (import stdlib.string)
 

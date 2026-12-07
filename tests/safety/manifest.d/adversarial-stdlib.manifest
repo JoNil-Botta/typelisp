@@ -52,8 +52,8 @@ adversarial_stdlib_tb_append_char_bad|run-trap|tests/safety/adversarial_stdlib_t
 adversarial_stdlib_tb_dense_clone_twin|run-exit|tests/safety/adversarial_stdlib_tb_dense_clone_twin.tl|42|-
 adversarial_stdlib_ar_phase_ok|run-exit|tests/safety/adversarial_stdlib_ar_phase_ok.tl|42|-
 adversarial_stdlib_ar_phase_swap_mark|run-trap|tests/safety/adversarial_stdlib_ar_phase_swap_mark.tl|134|tl: invalid region mark
-adversarial_stdlib_th_forged_wrong_kind|run-exit|tests/safety/adversarial_stdlib_th_forged_wrong_kind.tl|42|-
-adversarial_stdlib_th_string_dup_join|run-exit|tests/safety/adversarial_stdlib_th_string_dup_join.tl|42|-
+adversarial_stdlib_th_forged_wrong_kind|check-fail|tests/safety/adversarial_stdlib_th_forged_wrong_kind.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread/ThreadString with an opaque field outside its module family
+adversarial_stdlib_th_string_dup_join|check-fail|tests/safety/adversarial_stdlib_th_string_dup_join.tl|-|error[E0221]: typecheck: cannot access a private field of stdlib.thread/ThreadString with an opaque field outside its module family
 adversarial_stdlib_ch_share_close_use|run-exit|tests/safety/adversarial_stdlib_ch_share_close_use.tl|42|-
 adversarial_stdlib_ar_forge_mark_reject|check-fail|tests/safety/adversarial_stdlib_ar_forge_mark_reject.tl|-|cannot construct stdlib.arena/ArenaMark with an opaque field outside its module family
 adversarial_stdlib_ar_destroy_current|check-fail|tests/safety/adversarial_stdlib_ar_destroy_current.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place

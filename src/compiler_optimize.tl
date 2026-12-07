@@ -125291,7 +125291,9 @@
       (= name cbi.compiler-builtin-id-tl-memcpy)
       (= name cbi.compiler-builtin-id-tl-memcpy-fresh)
       (cbi.compiler-builtin-backend-fixed-fault-id? name)
-      (cbi.compiler-builtin-backend-runtime-core-id? name)
+      (and
+        (cbi.compiler-builtin-backend-runtime-core-id? name)
+        (!= name cbi.compiler-builtin-id-tl-linux-clone))
       (and
         (cbi.compiler-builtin-backend-runtime-stdlib-type-lisp-id? name)
         (not (cbi.compiler-builtin-backend-runtime-atomic-id? name))))))

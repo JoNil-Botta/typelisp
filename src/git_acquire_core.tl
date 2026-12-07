@@ -118,6 +118,7 @@
   (allow-tag bool (:opaque)))
 
 (defenum ResultSelection
+  (:must-use)
   (Ok Selection)
   (Err Error))
 
@@ -127,14 +128,17 @@
   (negotiated Negotiated (:opaque)))
 
 (defenum ResultVerified
+  (:must-use)
   (Ok Verified)
   (Err Error))
 
 (defenum Status
+  (:must-use)
   (Ok)
   (Err Error))
 
 (defenum ResultNegotiated
+  (:must-use)
   (Ok Negotiated)
   (Err Error))
 
@@ -659,6 +663,7 @@
 
 ;; --- checkout and publication ------------------------------------------------
 (defenum ResultCheckout
+  (:must-use)
   (Ok String)
   (Err Error))
 

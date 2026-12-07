@@ -12,11 +12,13 @@
   (facts surface_facts.SurfaceTypecheckFacts))
 
 (defenum ResultCompilerSurfaceKey
+  (:must-use)
   (Missing)
   (Ok surface_identity.SurfaceIdentityKey)
   (Err String))
 
 (defenum ResultCompilerSurfaceHydration
+  (:must-use)
   (Missing)
   (KeyMismatch String)
   (Ok CompilerSurfaceHydration)

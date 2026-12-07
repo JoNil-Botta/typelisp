@@ -1,0 +1,9 @@
+path	required	advisory	reason
+src/compiler_embedded_stdlib_tlci_codec.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_embedded_stdlib_tlci_frames.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_embedded_stdlib_tlci_frames_encoder.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_surface_ast.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_surface_facts.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_surface_hydrate.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+src/compiler_surface_identity.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.
+tools/embedded-stdlib-tlci/prelude_surface_producer.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked surface or embedded codec must-use results.

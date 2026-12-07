@@ -2197,7 +2197,7 @@
 
 (define (compiler-backend-remap-group-vars
   [groups : compiler_liveness.CompilerLiveI64Set]
-  [remap : (__tl_dyn-array i64)]) : compiler_liveness.CompilerLiveI64Set
+  [remap : (& (__tl_dyn-array i64))]) : compiler_liveness.CompilerLiveI64Set
   (let
     [out : compiler_liveness.CompilerLiveI64Set
       (compiler_liveness.compiler-live-set-empty)]
@@ -3764,151 +3764,18 @@
                 (set! unproven true))]))
         unproven)]))
 
-(define (compiler-backend-addr-of-remat-spilled-home?
-  [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (match (be_operand.compiler-backend-emit-assignment-lookup
-    backend-state
-    assignments
-    var)
-    [(Some location)
-      (match location
-        [(Spill _) true]
-        [_ false])]
-    [(No) true]))
-
-;; Rematerialize single-def spilled AddrOf results (`leaq slot(%rsp), %r`) at
-;; every use instead of spilling the address to a stack slot. Multi-use
-;; register-homed AddrOfs keep their register home; address-taken or multi-def
-;; results stay spilled.
-(define (compiler-backend-addr-of-remat-record-spilled!
-  [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [items : (&mut items (__tl_dyn-array i64))]) : unit
-  (when (<= vars 0) (return unit))
-  (let
-    [has-candidate? : bool false]
-    (match blocks
-      [(Array seq)
-        (for [b
-          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
-          (when has-candidate? (break))
-          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-            [(Block _ instrs)
-              (let
-                [len : i64
-                  (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-                (for [i (iterator.range 0 len)]
-                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                    instrs
-                    i)
-                    [(AddrOf dst src _)
-                      (when
-                        (and
-                          (>= dst 0)
-                          (< dst vars)
-                          (>= src 0)
-                          (< src vars)
-                          (or
-                            (= (array-length items) 0)
-                            (= (array-ref items dst) -1))
-                          (compiler-backend-addr-of-remat-spilled-home?
-                            backend-state
-                            assignments
-                            dst))
-                        (set! has-candidate? true)
-                        (break))]
-                    [_ unit])))]))])
-    (when (not has-candidate?) (return unit))
-    (let
-      [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-      [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-      (compiler_regalloc.compiler-reg-param-count-defs! params (&mut defs))
-      (compiler_regalloc.compiler-reg-count-block-defs! blocks (&mut defs))
-      (match blocks
-        [(Array seq)
-          (for [b
-            (iterator.range
-              0
-              (compiler_ir_types.compiler-ir-block-seq-count seq))]
-            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-              [(Block _ instrs)
-                (let
-                  [len : i64
-                    (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-                  (for [i (iterator.range 0 len)]
-                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                      instrs
-                      i)
-                      [(AddrOf _ src storage-words)
-                        (let
-                          [words : i64
-                            (if (> storage-words 0)
-                              storage-words
-                              1)]
-                          [first : i64 (+ (- src words) 1)]
-                          (for [k (iterator.range 0 words)]
-                            (let
-                              [slot : i64 (+ first k)]
-                              (when
-                                (and (>= slot 0) (< slot vars))
-                                (set! (array-ref addr-taken slot) true)))))]
-                      [_ unit])))]))])
-      (match blocks
-        [(Array seq)
-          (for [b
-            (iterator.range
-              0
-              (compiler_ir_types.compiler-ir-block-seq-count seq))]
-            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-              [(Block _ instrs)
-                (let
-                  [len : i64
-                    (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-                  (for [i (iterator.range 0 len)]
-                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-                      instrs
-                      i)
-                      [(AddrOf dst src _)
-                        (when
-                          (and
-                            (>= dst 0)
-                            (< dst vars)
-                            (>= src 0)
-                            (< src vars)
-                            (= (array-ref defs dst) 1)
-                            (not (array-ref addr-taken dst))
-                            (or
-                              (= (array-length items) 0)
-                              (= (array-ref items dst) -1))
-                            (compiler-backend-addr-of-remat-spilled-home?
-                              backend-state
-                              assignments
-                              dst))
-                          (when
-                            (= (array-length items) 0)
-                            (set! (deref items) (__tl_make-array i64 vars))
-                            (compiler-backend-addr-of-forwarding-fill! items 0))
-                          (set! (array-ref items dst) src))]
-                      [_ unit])))]))])
-      unit)))
-
 ;; Retain globally unique recipes for nonadjacent and cross-block uses. Most
 ;; functions need no such proof, so defer the complete definition walk until
-;; the local pass leaves a candidate unproven. When `allow-spilled-remat?` is
-;; true, also rematerialize multi-use single-def spilled AddrOfs at every use.
-(define (compiler-backend-addr-of-forwarding-enable-with-assignments!
+;; the local pass leaves a candidate unproven. Explicit spilled AddrOf remat
+;; targets from slot coloring (`remat-addr-of-src`, indexed by remapped var id)
+;; are merged directly so regalloc and backend share one authoritative set.
+(define (compiler-backend-addr-of-forwarding-enable-with-remat!
   [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [use-counts : (& (__tl_dyn-array i64))]
-  [allow-spilled-remat? : bool]) : unit
+  [remat-addr-of-src : (& (__tl_dyn-array i64))]) : unit
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [probe : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -3940,15 +3807,22 @@
             vars
             false)]
         unit))
-    (when
-      allow-spilled-remat?
-      (compiler-backend-addr-of-remat-record-spilled!
-        backend-state
-        assignments
-        vars
-        params
-        blocks
-        (&mut items)))
+    (let
+      [remat-len : i64 (array-length remat-addr-of-src)]
+      [limit : i64
+        (if (< remat-len vars)
+          remat-len
+          vars)]
+      (for [dst (iterator.range 0 limit)]
+        (let
+          [src : i64 (array-ref remat-addr-of-src dst)]
+          (when
+            (and (>= src 0) (< src vars))
+            (when
+              (= (array-length items) 0)
+              (set! items (__tl_make-array i64 vars))
+              (compiler-backend-addr-of-forwarding-fill! (&mut items) 0))
+            (set! (array-ref items dst) src)))))
     (if (= (array-length items) 0)
       (compiler-backend-addr-of-forwarding-disable! backend-state)
       (begin
@@ -3967,14 +3841,13 @@
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [use-counts : (& (__tl_dyn-array i64))]) : unit
-  (compiler-backend-addr-of-forwarding-enable-with-assignments!
+  (compiler-backend-addr-of-forwarding-enable-with-remat!
     backend-state
-    (compiler_regalloc.compiler-reg-assignment-table-empty)
     vars
     params
     blocks
     use-counts
-    false))
+    (& compiler-backend-empty-i64-array)))
 
 (define (compiler-backend-addr-of-forwarding-disable!
   [backend-state : be_state.CompilerBackendState]) : unit
@@ -15855,7 +15728,7 @@
       assignments
       (match coloring
         [(None) assignments]
-        [(Remap remap _ _ _)
+        [(Remap remap _ _ _ _)
           (let
             [out : compiler_regalloc.CompilerRegAssignmentTable assignments]
             (for [v (iterator.range 0 n)]
@@ -24484,7 +24357,7 @@
   [emit-vars : i64]) : compiler_regalloc.CompilerRegAssignmentTable
   (match coloring
     [(None) (compiler_regalloc.compiler-reg-plan-assignments plan)]
-    [(Remap remap _ group-off0 group-off1)
+    [(Remap remap _ group-off0 group-off1 _)
       (compiler_regalloc.compiler-reg-color-rebuild-assignments
         remap
         group-off0
@@ -25095,16 +24968,18 @@
             ;; the real rewritten var count so scratch ids cannot grow the
             ;; frame merely by numbering temporary register intervals.
             [(None) rewritten-vars]
-            [(Remap _ slots _ _) slots])]
-        ;; Wide stack ranges can place remapped ids beyond the original plan.
-        ;; Register-only ids can remain beyond the compacted frame. Every
-        ;; final-IR side table must contain both domains.
+            [(Remap _ slots _ _ _) slots])]
+        ;; Wide stack ranges and high non-slot ids (remat AddrOf, direct stack
+        ;; params, register groups) can place remapped ids beyond the original
+        ;; plan. Every final-IR side table must contain all domains.
         [emit-vars : i64
-          (compiler_regalloc.compiler-reg-max scratch-vars slot-vars)]
+          (compiler_regalloc.compiler-reg-coloring-var-count
+            (& coloring)
+            scratch-vars)]
         [emit-spans : compiler_ir_types.CompilerSourceSpans
           (match (& coloring)
             [(None) coloring-spans]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (if (>
                 (compiler_liveness.compiler-live-set-word-count
                   source-span-pinned-vars)
@@ -25183,7 +25058,7 @@
         [colored-blocks : compiler_ir_types.CompilerIrBlockList
           (match (& coloring)
             [(None) rewritten-blocks]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-blocks
                 remap
                 (& rewritten-blocks))])]
@@ -25264,7 +25139,7 @@
         [emit-params : compiler_ir_types.CompilerIrParamSeq
           (match (& coloring)
             [(None) params]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-params remap (& params))])]
         ;; RG-1: the registers the FINAL body can name (see
         ;; compiler-backend-plan-body-reg-mask). Computed on the emitted IR and
@@ -25348,16 +25223,20 @@
         [types : compiler_regalloc.CompilerRegVarTypes
           (match (& coloring)
             [(None) plan-types]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-color-rebuild-types
                 remap
                 emit-vars
                 plan-types)])]
         [emit-group-vars : compiler_liveness.CompilerLiveI64Set
-          (match coloring
+          (match (& coloring)
             [(None) fn-group-vars]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler-backend-remap-group-vars fn-group-vars remap)])]
+        [remat-addr-of-src : (__tl_dyn-array i64)
+          (match coloring
+            [(None) (__tl_make-array i64 0)]
+            [(Remap _ _ _ _ remat-src) remat-src])]
         [addressable-group-vars : compiler_liveness.CompilerLiveI64Set
           (if (> (compiler_liveness.compiler-live-set-count emit-group-vars) 0)
             (be_calls.compiler-backend-addressable-group-vars-blocks
@@ -25819,14 +25698,13 @@
                     backend-state)]
                 [else "    .tl_dwarf_home\n"])]
             [_addr-forward : unit
-              (compiler-backend-addr-of-forwarding-enable-with-assignments!
+              (compiler-backend-addr-of-forwarding-enable-with-remat!
                 program-index.backend-state
-                assignments
                 emit-vars
                 (& emit-params)
-                emit-blocks-list
-                use-counts
-                true)]
+                (& emit-blocks-list)
+                (& use-counts)
+                (& remat-addr-of-src))]
             [_fuse-need : unit
               (compiler-backend-fuse-need-enable!
                 program-index.backend-state

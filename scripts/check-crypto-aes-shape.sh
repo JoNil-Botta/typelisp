@@ -541,7 +541,7 @@ verify_shape() {
         }
         return 1
     }
-    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, previous_instruction) {
+    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, previous_instruction, hreg, gcm_old, gcm_remat) {
         path = work "/" sym ".body"
         n = 0
         while ((getline line < path) > 0) {
@@ -551,7 +551,7 @@ verify_shape() {
                 previous_instruction = line
             }
         }
-        while (n < 11 && (getline line < path) > 0) {
+        while (n < 12 && (getline line < path) > 0) {
             sub(/^[[:space:]]+/, "", line)
             gsub(/\( +/, "(", line)
             code[++n] = line
@@ -564,21 +564,36 @@ verify_shape() {
             fail(sym ": missing storage allocation on the ticket path")
         }
         if (family == "aes") {
-            if (code[1] != "movq %rax, %rbx" || code[2] != "movq %r15, " size ||
-                code[3] != "movq %rbx, " arg || code[5] != "movq %rax, 8(%r12)" ||
-                code[6] != "movq %rbx, 16(%r12)" || code[7] != "movq $0, (%r12)" ||
+            hreg = ""
+            if (code[5] ~ /^movq %rax, 8\((%r12|%r13|%r14|%rbp)\)$/) {
+                hreg = code[5]
+                sub(/^movq %rax, 8\(/, "", hreg)
+                sub(/\)$/, "", hreg)
+            }
+            if (hreg == "" || code[1] != "movq %rax, %rbx" || code[2] != "movq %r15, " size ||
+                code[3] != "movq %rbx, " arg || code[5] != "movq %rax, 8(" hreg ")" ||
+                code[6] != "movq %rbx, 16(" hreg ")" || code[7] != "movq $0, (" hreg ")" ||
                 code[8] !~ /^jmp \.L[^[:space:]]+\.cont$/) {
                 fail(sym ": generation ticket does not reach storage and the retained handle")
             }
         } else {
-            # The ticket at rsp+32 must survive the storage-pointer store at rbp+8.
-            if (previous_instruction != "leaq 512(%rsp), %rbp" ||
-                code[1] != "movq %rax, 32(%rsp)" ||
-                code[2] != "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") ||
-                code[3] != "movq %rax, " arg || code[5] != "movq %rax, " storage ||
-                code[6] != "leaq 8(%rbp), %rax" || code[7] != "movq " storage ", (%rax)" ||
-                code[8] != "movq 32(%rsp), %r8" || code[9] != "movq %r8, 16(%rbp)" ||
-                code[10] != "movq $0, (%rbp)" || code[11] !~ /^\.L[^[:space:]]+\.cont:$/) {
+            # The ticket spill slot must survive the storage-pointer store and stay
+            # strictly disjoint from the retained handle storage.
+            gcm_old = (previous_instruction == "leaq 512(%rsp), %rbp" &&
+                code[1] == "movq %rax, 32(%rsp)" &&
+                code[2] == "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") &&
+                code[3] == "movq %rax, " arg && code[5] == "movq %rax, " storage &&
+                code[6] == "leaq 8(%rbp), %rax" && code[7] == "movq " storage ", (%rax)" &&
+                code[8] == "movq 32(%rsp), %r8" && code[9] == "movq %r8, 16(%rbp)" &&
+                code[10] == "movq $0, (%rbp)" && code[11] ~ /^\.L[^[:space:]]+\.cont:$/)
+            gcm_remat = (code[1] == "movq %rax, 24(%rsp)" &&
+                code[2] == "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") &&
+                code[3] == "movq %rax, " arg && code[5] == "movq %rax, " storage &&
+                code[6] == "leaq 376(%rsp), %r8" && code[7] == "leaq 8(%r8), %rax" &&
+                code[8] == "movq " storage ", (%rax)" && code[9] == "movq 24(%rsp), %r9" &&
+                code[10] == "movq %r9, 16(%r8)" && code[11] == "movq $0, (%r8)" &&
+                code[12] ~ /^\.L[^[:space:]]+\.cont:$/)
+            if (!gcm_old && !gcm_remat) {
                 fail(sym ": generation ticket does not reach storage and the retained handle")
             }
         }

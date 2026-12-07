@@ -24461,29 +24461,54 @@
         (reg_i64_i64_map.get-value-or (& compiler-reg-nocapture-masks) name 0)
         0))))
 
-;; Runtime memory helpers that only read/write through their pointer operands
-;; and never retain, store as values, or return those pointers.
-(define (compiler-reg-color-nocapture-runtime-helper? [name : i64]) : bool
+;; Per-argument nocapture bitmask for exact runtime memory helpers that only
+;; read/write through their pointer operands and never retain, store as values,
+;; or return those pointers. Non-pointer operands written to memory (e.g.
+;; `tl_mem_fill8` arg 2 `value : u64`) are NOT in the mask so an address cast
+;; to `u64` and filled into memory is conservatively treated as captured.
+(define (compiler-reg-color-nocapture-arg? [mask : i64] [index : i64]) : bool
+  (and (>= index 0) (< index 62) (!= (bit-and mask (shl 1 index)) 0)))
+
+(define (compiler-reg-color-nocapture-runtime-helper-mask [name : i64]) : i64
   (let
     [text : String (ir.compiler-ir-symbol-text name)]
-    (or
-      (string.eq (& text) "tl_memcpy")
-      (string.eq (& text) "tl_memcpy_fresh")
-      (string.eq (& text) "tl_array_zero")
-      (string.eq (& text) "tl_memchr")
-      (string.eq (& text) "tl_memcmp")
-      (string.is-string-prefix-at (& text) "tl_mem_fill" 0)
-      (string.is-string-prefix-at (& text) "tl_copy_chunks_" 0))))
+    (cond
+      [(or
+          (string.eq (& text) "tl_memcpy")
+          (string.eq (& text) "tl_memcpy_fresh")
+          (string.eq (& text) "tl_memcmp"))
+        3]
+      [(or
+          (string.eq (& text) "tl_mem_fill8")
+          (string.eq (& text) "tl_array_zero")
+          (string.eq (& text) "tl_memchr"))
+        1]
+      [else 0])))
 
-(define (compiler-reg-nocapture-param-mask-bits [param-count : i64]) : i64
+(define (compiler-reg-nocapture-param-candidate-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (ast.AstType.I64) (ast.AstType.I32) (ast.AstType.I16) (ast.AstType.I8)
+         (ast.AstType.U32) (ast.AstType.U16) (ast.AstType.U8) (ast.AstType.F64)
+         (ast.AstType.F32) (ast.AstType.Bool) (ast.AstType.Char)
+         (ast.AstType.Unit) (ast.AstType.Never) (ast.AstType.Func _ _)
+         (ast.AstType.CFunc _ _))
+      false]
+    [_ true]))
+
+(define (compiler-reg-nocapture-param-mask-bits
+  [params : (& ir.CompilerIrParamSeq)]) : i64
   (let
     [limit : i64
-      (if (> param-count 62)
+      (if (> params.len 62)
         62
-        param-count)]
+        params.len)]
     [mask : i64 0]
     (for [k (iterator.range 0 limit)]
-      (set! mask (bit-or mask (shl 1 k))))
+      (match (ir.compiler-ir-param-seq-borrow params k)
+        [(Param _ ty _)
+          (when
+            (compiler-reg-nocapture-param-candidate-type? (& ty))
+            (set! mask (bit-or mask (shl 1 k))))]))
     mask))
 
 (define (compiler-reg-nocapture-var-origin
@@ -24607,71 +24632,101 @@
   [edge-bits : (&mut reg_ids.Vec)]
   [edge-callee : (&mut reg_ids.Vec)]
   [edge-arg : (&mut reg_ids.Vec)]) : i64
-  (if (compiler-reg-color-nocapture-runtime-helper? callee)
-    0
-    (let
-      [arg-count : i64 (ir.compiler-ir-call-args-count args)]
-      [raw-idx : i64
-        (reg_i64_i64_map.get-value-or fn-index-by-name callee (- 0 1))]
-      [callee-idx : i64
-        (if (and
-          (>= raw-idx 0)
-          (< raw-idx (array-length fn-param-counts))
-          (= (array-ref fn-param-counts raw-idx) arg-count))
-          raw-idx
-          (- 0 1))]
+  (let
+    [runtime-mask : i64
+      (compiler-reg-color-nocapture-runtime-helper-mask callee)]
+    (if (!= runtime-mask 0)
       (match args
         [(Nil) 0]
         [(One v0)
-          (compiler-reg-nocapture-capture-call-arg!
-            caller-idx
-            callee-idx
+          (if (compiler-reg-color-nocapture-arg? runtime-mask 0)
             0
-            (compiler-reg-nocapture-value-origin origin v0)
-            edge-caller
-            edge-bits
-            edge-callee
-            edge-arg)]
+            (compiler-reg-nocapture-value-origin origin v0))]
         [(Two pair)
           (bit-or
-            (compiler-reg-nocapture-capture-call-arg!
-              caller-idx
-              callee-idx
+            (if (compiler-reg-color-nocapture-arg? runtime-mask 0)
               0
-              (compiler-reg-nocapture-value-origin origin (& pair.first))
-              edge-caller
-              edge-bits
-              edge-callee
-              edge-arg)
-            (compiler-reg-nocapture-capture-call-arg!
-              caller-idx
-              callee-idx
-              1
-              (compiler-reg-nocapture-value-origin origin (& pair.second))
-              edge-caller
-              edge-bits
-              edge-callee
-              edge-arg))]
+              (compiler-reg-nocapture-value-origin origin (& pair.first)))
+            (if (compiler-reg-color-nocapture-arg? runtime-mask 1)
+              0
+              (compiler-reg-nocapture-value-origin origin (& pair.second))))]
         [(or (Array items) (Sret items _))
           (let
             [captured : i64 0]
             (for [i (iterator.range 0 (array-length items))]
-              (set!
-                captured
-                (bit-or
+              (unless
+                (compiler-reg-color-nocapture-arg? runtime-mask i)
+                (set!
                   captured
-                  (compiler-reg-nocapture-capture-call-arg!
-                    caller-idx
-                    callee-idx
-                    i
+                  (bit-or
+                    captured
                     (compiler-reg-nocapture-value-origin
                       origin
-                      (& (array-ref items i)))
-                    edge-caller
-                    edge-bits
-                    edge-callee
-                    edge-arg))))
-            captured)]))))
+                      (& (array-ref items i)))))))
+            captured)])
+      (let
+        [arg-count : i64 (ir.compiler-ir-call-args-count args)]
+        [raw-idx : i64
+          (reg_i64_i64_map.get-value-or fn-index-by-name callee (- 0 1))]
+        [callee-idx : i64
+          (if (and
+            (>= raw-idx 0)
+            (< raw-idx (array-length fn-param-counts))
+            (= (array-ref fn-param-counts raw-idx) arg-count))
+            raw-idx
+            (- 0 1))]
+        (match args
+          [(Nil) 0]
+          [(One v0)
+            (compiler-reg-nocapture-capture-call-arg!
+              caller-idx
+              callee-idx
+              0
+              (compiler-reg-nocapture-value-origin origin v0)
+              edge-caller
+              edge-bits
+              edge-callee
+              edge-arg)]
+          [(Two pair)
+            (bit-or
+              (compiler-reg-nocapture-capture-call-arg!
+                caller-idx
+                callee-idx
+                0
+                (compiler-reg-nocapture-value-origin origin (& pair.first))
+                edge-caller
+                edge-bits
+                edge-callee
+                edge-arg)
+              (compiler-reg-nocapture-capture-call-arg!
+                caller-idx
+                callee-idx
+                1
+                (compiler-reg-nocapture-value-origin origin (& pair.second))
+                edge-caller
+                edge-bits
+                edge-callee
+                edge-arg))]
+          [(or (Array items) (Sret items _))
+            (let
+              [captured : i64 0]
+              (for [i (iterator.range 0 (array-length items))]
+                (set!
+                  captured
+                  (bit-or
+                    captured
+                    (compiler-reg-nocapture-capture-call-arg!
+                      caller-idx
+                      callee-idx
+                      i
+                      (compiler-reg-nocapture-value-origin
+                        origin
+                        (& (array-ref items i)))
+                      edge-caller
+                      edge-bits
+                      edge-callee
+                      edge-arg))))
+              captured)])))))
 
 (define (compiler-reg-nocapture-scan-instr!
   [caller-idx : i64]
@@ -24806,7 +24861,7 @@
                       idx)
                     (set!
                       (array-ref masks idx)
-                      (compiler-reg-nocapture-param-mask-bits params.len)))
+                      (compiler-reg-nocapture-param-mask-bits (& params))))
                   (begin
                     (reg_i64_i64_map.insert-ref!
                       (&mut fn-index-by-name)
@@ -24822,6 +24877,7 @@
                 (if (<= vars 0)
                   (set! (array-ref masks idx) 0)
                   (let
+                    [seed-mask : i64 (array-ref masks idx)]
                     [origin : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                     [captured : i64 0]
                     [limit : i64
@@ -24829,99 +24885,166 @@
                         62
                         params.len)]
                     (for [k (iterator.range 0 limit)]
-                      (match (ir.compiler-ir-param-seq-borrow params k)
-                        [(Param _ _ var-id)
-                          (if (and (>= var-id 0) (< var-id vars))
-                            (set!
-                              (array-ref origin var-id)
-                              (bit-or (array-ref origin var-id) (shl 1 k)))
-                            (set! captured (bit-or captured (shl 1 k))))]))
+                      (when
+                        (!= (bit-and seed-mask (shl 1 k)) 0)
+                        (match (ir.compiler-ir-param-seq-borrow params k)
+                          [(Param _ _ var-id)
+                            (if (and (>= var-id 0) (< var-id vars))
+                              (set!
+                                (array-ref origin var-id)
+                                (bit-or (array-ref origin var-id) (shl 1 k)))
+                              (set! captured (bit-or captured (shl 1 k))))])))
                     (match blocks
                       [(Array seq)
                         (let
                           [block-count : i64
                             (ir.compiler-ir-block-seq-count seq)]
-                          [prop-cap : i64
-                            (if (> vars 64)
-                              vars
-                              64)]
-                          [prop-rounds : i64 0]
-                          [prop-changed : bool true]
-                          (while (and prop-changed (< prop-rounds prop-cap))
-                            (set! prop-changed false)
-                            (for [b (iterator.range 0 block-count)]
-                              (match (ir.compiler-ir-block-seq-borrow seq b)
-                                [(Block _ instrs)
-                                  (let
-                                    [len : i64
-                                      (ir.compiler-ir-instr-seq-count instrs)]
-                                    (for [i (iterator.range 0 len)]
-                                      (when
-                                        (compiler-reg-nocapture-propagate-instr!
-                                          (ir.compiler-ir-instr-seq-borrow
-                                            instrs
-                                            i)
-                                          (&mut origin))
-                                        (set! prop-changed true))))]))
-                            (+= prop-rounds 1))
-                          (if prop-changed
+                          (if (<= block-count 0)
                             (set! (array-ref masks idx) 0)
-                            (begin
-                              (for [b (iterator.range 0 block-count)]
-                                (match (ir.compiler-ir-block-seq-borrow seq b)
-                                  [(Block _ instrs)
-                                    (let
-                                      [len : i64
-                                        (ir.compiler-ir-instr-seq-count instrs)]
-                                      (for [i (iterator.range 0 len)]
-                                        (set!
-                                          captured
-                                          (bit-or
-                                            captured
-                                            (compiler-reg-nocapture-scan-instr!
-                                              idx
+                            (let
+                              [prop-cap : i64
+                                (if (> vars 64)
+                                  vars
+                                  64)]
+                              [prop-rounds : i64 0]
+                              [prop-changed : bool true]
+                              (while (and prop-changed (< prop-rounds prop-cap))
+                                (set! prop-changed false)
+                                (for [b (iterator.range 0 block-count)]
+                                  (match (ir.compiler-ir-block-seq-borrow seq b)
+                                    [(Block _ instrs)
+                                      (let
+                                        [len : i64
+                                          (ir.compiler-ir-instr-seq-count
+                                            instrs)]
+                                        (for [i (iterator.range 0 len)]
+                                          (when
+                                            (compiler-reg-nocapture-propagate-instr!
                                               (ir.compiler-ir-instr-seq-borrow
                                                 instrs
                                                 i)
-                                              (& origin)
-                                              (&mut uses)
-                                              (& fn-index-by-name)
-                                              (& fn-param-counts)
-                                              (&mut edge-caller)
-                                              (&mut edge-bits)
-                                              (&mut edge-callee)
-                                              (&mut edge-arg))))))]))
-                              (set!
-                                (array-ref masks idx)
-                                (bit-and
-                                  (array-ref masks idx)
-                                  (bit-not captured))))))])))])))
+                                              (&mut origin))
+                                            (set! prop-changed true))))]))
+                                (+= prop-rounds 1))
+                              (if prop-changed
+                                (set! (array-ref masks idx) 0)
+                                (begin
+                                  (for [b (iterator.range 0 block-count)]
+                                    (match (ir.compiler-ir-block-seq-borrow
+                                      seq
+                                      b)
+                                      [(Block _ instrs)
+                                        (let
+                                          [len : i64
+                                            (ir.compiler-ir-instr-seq-count
+                                              instrs)]
+                                          (for [i (iterator.range 0 len)]
+                                            (set!
+                                              captured
+                                              (bit-or
+                                                captured
+                                                (compiler-reg-nocapture-scan-instr!
+                                                  idx
+                                                  (ir.compiler-ir-instr-seq-borrow
+                                                    instrs
+                                                    i)
+                                                  (& origin)
+                                                  (&mut uses)
+                                                  (& fn-index-by-name)
+                                                  (& fn-param-counts)
+                                                  (&mut edge-caller)
+                                                  (&mut edge-bits)
+                                                  (&mut edge-callee)
+                                                  (&mut edge-arg))))))]))
+                                  (set!
+                                    (array-ref masks idx)
+                                    (bit-and
+                                      (array-ref masks idx)
+                                      (bit-not captured))))))))])))])))
         (let
           [edge-count : i64 (reg_ids.len (& edge-caller))]
-          [rounds : i64 0]
-          [changed : bool (> edge-count 0)]
-          (while (and changed (< rounds 128))
-            (set! changed false)
-            (for [e (iterator.range 0 edge-count)]
-              (let
-                [callee-idx : i64 (array-ref edge-callee.slots e)]
-                [arg-idx : i64 (array-ref edge-arg.slots e)]
-                (when
-                  (= (bit-and (array-ref masks callee-idx) (shl 1 arg-idx)) 0)
-                  (let
-                    [caller-idx : i64 (array-ref edge-caller.slots e)]
-                    [old : i64 (array-ref masks caller-idx)]
-                    [next : i64
-                      (bit-and old (bit-not (array-ref edge-bits.slots e)))]
-                    (when
-                      (!= next old)
-                      (set! (array-ref masks caller-idx) next)
-                      (set! changed true))))))
-            (+= rounds 1))
           (when
-            changed
-            (for [idx (iterator.range 0 fn-count)]
-              (set! (array-ref masks idx) 0))))
+            (> edge-count 0)
+            (let
+              [offsets : (__tl_dyn-array i64)
+                (__tl_make-array i64 (+ fn-count 1))]
+              [cursor : (__tl_dyn-array i64) (__tl_make-array i64 fn-count)]
+              [rev-edges : (__tl_dyn-array i64)
+                (__tl_make-array i64 edge-count)]
+              [worklist : reg_ids.Vec (reg_ids.new)]
+              [queued : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
+              [wl-head : i64 0]
+              [step-cap : i64 (+ (* fn-count 64) 64)]
+              [steps : i64 0]
+              (for [e (iterator.range 0 edge-count)]
+                (let
+                  [callee-idx : i64 (array-ref edge-callee.slots e)]
+                  (+= (array-ref offsets (+ callee-idx 1)) 1)))
+              (for [f (iterator.range 0 fn-count)]
+                (let
+                  [next-off : i64
+                    (+ (array-ref offsets f) (array-ref offsets (+ f 1)))]
+                  (set! (array-ref offsets (+ f 1)) next-off)
+                  (set! (array-ref cursor f) (array-ref offsets f))))
+              (for [e (iterator.range 0 edge-count)]
+                (let
+                  [callee-idx : i64 (array-ref edge-callee.slots e)]
+                  [pos : i64 (array-ref cursor callee-idx)]
+                  (set! (array-ref rev-edges pos) e)
+                  (set! (array-ref cursor callee-idx) (+ pos 1))))
+              (for [e (iterator.range 0 edge-count)]
+                (let
+                  [callee-idx : i64 (array-ref edge-callee.slots e)]
+                  [arg-idx : i64 (array-ref edge-arg.slots e)]
+                  (when
+                    (= (bit-and (array-ref masks callee-idx) (shl 1 arg-idx)) 0)
+                    (let
+                      [caller-idx : i64 (array-ref edge-caller.slots e)]
+                      [old : i64 (array-ref masks caller-idx)]
+                      [next : i64
+                        (bit-and old (bit-not (array-ref edge-bits.slots e)))]
+                      (when
+                        (!= next old)
+                        (set! (array-ref masks caller-idx) next)
+                        (when
+                          (not (array-ref queued caller-idx))
+                          (set! (array-ref queued caller-idx) true)
+                          (reg_ids.push-ref! (&mut worklist) caller-idx)))))))
+              (while (and
+                (< wl-head (reg_ids.len (& worklist)))
+                (< steps step-cap))
+                (let
+                  [callee-idx : i64 (array-ref worklist.slots wl-head)]
+                  [lo : i64 (array-ref offsets callee-idx)]
+                  [hi : i64 (array-ref offsets (+ callee-idx 1))]
+                  [callee-mask : i64 (array-ref masks callee-idx)]
+                  (+= wl-head 1)
+                  (+= steps 1)
+                  (set! (array-ref queued callee-idx) false)
+                  (for [k (iterator.range lo hi)]
+                    (let
+                      [e : i64 (array-ref rev-edges k)]
+                      [arg-idx : i64 (array-ref edge-arg.slots e)]
+                      (when
+                        (= (bit-and callee-mask (shl 1 arg-idx)) 0)
+                        (let
+                          [caller-idx : i64 (array-ref edge-caller.slots e)]
+                          [old : i64 (array-ref masks caller-idx)]
+                          [next : i64
+                            (bit-and
+                              old
+                              (bit-not (array-ref edge-bits.slots e)))]
+                          (when
+                            (!= next old)
+                            (set! (array-ref masks caller-idx) next)
+                            (when
+                              (not (array-ref queued caller-idx))
+                              (set! (array-ref queued caller-idx) true)
+                              (reg_ids.push-ref! (&mut worklist) caller-idx)))))))))
+              (when
+                (< wl-head (reg_ids.len (& worklist)))
+                (for [idx (iterator.range 0 fn-count)]
+                  (set! (array-ref masks idx) 0))))))
         (for [idx (iterator.range 0 fn-count)]
           (let
             [name : i64 (array-ref fn-names idx)]
@@ -32478,7 +32601,12 @@
 ;; var count in the backend's frame layout.
 (defenum CompilerRegColoring
   (None)
-  (Remap (__tl_dyn-array i64) i64 (__tl_dyn-array i64) (__tl_dyn-array i64)))
+  (Remap
+    (__tl_dyn-array i64)
+    i64
+    (__tl_dyn-array i64)
+    (__tl_dyn-array i64)
+    (__tl_dyn-array i64)))
 
 (define (clone-compiler-reg-i64-array [src : (& src (__tl_dyn-array i64))]) : (__tl_dyn-array
     i64)
@@ -32492,12 +32620,30 @@
 (define (clone-compiler-reg-coloring [value : (& value CompilerRegColoring)]) : CompilerRegColoring
   (match value
     [(None) (None)]
-    [(Remap slots count group-off0 group-off1)
+    [(Remap slots count group-off0 group-off1 remat-addr-of)
       (Remap
         (clone-compiler-reg-i64-array (& slots))
         count
         (clone-compiler-reg-i64-array (& group-off0))
-        (clone-compiler-reg-i64-array (& group-off1)))]))
+        (clone-compiler-reg-i64-array (& group-off1))
+        (clone-compiler-reg-i64-array (& remat-addr-of)))]))
+
+(define (compiler-reg-coloring-var-count
+  [coloring : (& CompilerRegColoring)]
+  [min-vars : i64]) : i64
+  (match coloring
+    [(None) min-vars]
+    [(Remap remap slots _ _ remat-addr-of)
+      (let
+        [out : i64
+          (compiler-reg-max
+            (compiler-reg-max min-vars slots)
+            (array-length remat-addr-of))]
+        (for [i (iterator.range 0 (array-length remap))]
+          (let
+            [id : i64 (array-ref remap i)]
+            (when (>= id out) (set! out (+ id 1)))))
+        out)]))
 
 ;; Per-var slot-colorability flags: only values the register allocator could
 ;; legally home in one 64-bit register (scalars and 8-byte handles) are known
@@ -33827,9 +33973,6 @@
     invalid
     (compiler-reg-color-value-root roots value)))
 
-(define (compiler-reg-color-nocapture-arg? [mask : i64] [index : i64]) : bool
-  (and (>= index 0) (< index 62) (!= (bit-and mask (shl 1 index)) 0)))
-
 (define (compiler-reg-color-invalidate-call-args-with-nocapture!
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (&mut (__tl_dyn-array bool))]
@@ -33959,16 +34102,21 @@
     [(or (Syscall _ args) (TailCall _ args _))
       (compiler-reg-color-invalidate-call-args! roots invalid (& args) false)]
     [(Call _ name args _)
-      (if (compiler-reg-color-nocapture-runtime-helper? name)
-        unit
+      (let
+        [runtime-mask : i64
+          (compiler-reg-color-nocapture-runtime-helper-mask name)]
+        [nocapture-mask : i64
+          (if (!= runtime-mask 0)
+            runtime-mask
+            (compiler-reg-nocapture-mask-for-call
+              name
+              (ir.compiler-ir-call-args-count (& args))))]
         (compiler-reg-color-invalidate-call-args-with-nocapture!
           roots
           invalid
           (& args)
           allow-sret?
-          (compiler-reg-nocapture-mask-for-call
-            name
-            (ir.compiler-ir-call-args-count (& args)))))]
+          nocapture-mask))]
     [(CallIndirect (box (fields callee args)))
       (compiler-reg-color-invalidate-value! roots invalid callee)
       (compiler-reg-color-invalidate-call-args!
@@ -34141,7 +34289,7 @@
                   (when (>= r 0) (set! (array-ref invalid r) true))))))))]))
 
 (define (compiler-reg-color-validate-storage-ranges!
-  [params : (& ir.CompilerIrParamSeq)]
+  [defs : (& (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]
   [range-of-var : (& (__tl_dyn-array i64))]
   [range-base : (& (__tl_dyn-array i64))]
@@ -34151,10 +34299,7 @@
   [range-addr-of-count : (&mut range-addr-of-count (__tl_dyn-array i64))]
   [invalid : (&mut invalid (__tl_dyn-array bool))]) : unit
   (let
-    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-    (compiler-reg-param-count-defs! params (&mut defs))
-    (compiler-reg-count-block-defs! blocks (&mut defs))
     (for [r (iterator.range 0 range-count)]
       (let
         [base : i64 (array-ref range-base r)]
@@ -34164,7 +34309,11 @@
           (let
             [slot : i64 (+ first i)]
             (when
-              (or (< slot 0) (>= slot vars) (!= (array-ref defs slot) 1))
+              (or
+                (< slot 0)
+                (>= slot vars)
+                (>= slot (array-length defs))
+                (!= (array-ref defs slot) 1))
               (set! (array-ref invalid r) true))))))
     (match blocks
       [(Array seq)
@@ -34270,14 +34419,32 @@
                                   (array-ref
                                     bounds
                                     (+ (array-ref back-u.slots e) 1))]
+                                [cur-start : i64 (array-ref range-starts r)]
+                                [cur-end : i64 (array-ref range-ends r)]
                                 (when
                                   (and
-                                    (< (array-ref range-starts r) hdr-start)
-                                    (>= (array-ref range-ends r) hdr-start)
-                                    (> tail-end (array-ref range-ends r)))
-                                  (set! (array-ref range-ends r) tail-end)
-                                  (set! changed true))))
-                            (+= rounds 1))))))))))]))))
+                                    (< cur-start tail-end)
+                                    (>= cur-end hdr-start))
+                                  (let
+                                    [next-start : i64
+                                      (if (< hdr-start cur-start)
+                                        hdr-start
+                                        cur-start)]
+                                    [next-end : i64
+                                      (if (> tail-end cur-end)
+                                        tail-end
+                                        cur-end)]
+                                    (when
+                                      (or
+                                        (!= next-start cur-start)
+                                        (!= next-end cur-end))
+                                      (set!
+                                        (array-ref range-starts r)
+                                        next-start)
+                                      (set! (array-ref range-ends r) next-end)
+                                      (set! changed true))))))
+                            (+= rounds 1))
+                          (when changed (set! (array-ref invalid r) true))))))))))]))))
 
 ;; The ordinary escape scan above handles every alias, including uses after
 ;; the call. Its Sret exemption is conditional on this separate proof scan:
@@ -34520,9 +34687,16 @@
         [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [max-start : i64 9223372036854775807]
+        [storage-facts : return_storage.StorageFacts
+          (return_storage.facts
+            type-segment-bases
+            params
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            (owned_view.compiler-owned-reference-shared-view blocks)
+            vars)]
         [_validated : unit
           (compiler-reg-color-validate-storage-ranges!
-            (& params)
+            (& storage-facts.definition-count)
             blocks
             (& range-of-var)
             (& range-base)
@@ -34531,13 +34705,6 @@
             vars
             (&mut range-addr-of-count)
             (&mut invalid))]
-        [storage-facts : return_storage.StorageFacts
-          (return_storage.facts
-            type-segment-bases
-            params
-            (ir.CompilerIrFunctionAbi.Ordinary)
-            (owned_view.compiler-owned-reference-shared-view blocks)
-            vars)]
         [_seeded : unit
           (for [i (iterator.range 0 vars)]
             (set! (array-ref range-starts i) max-start)
@@ -35215,12 +35382,12 @@
 ;; True when `var` is a single-def spilled AddrOf that will be rematerialized
 ;; at every use (`leaq slot(%rsp), %r`) rather than spilled to a stack slot.
 (define (compiler-reg-remat-addr-of?
-  [remat-addr-of : (& (__tl_dyn-array bool))]
+  [remat-addr-of : (& (__tl_dyn-array i64))]
   [var : i64]) : bool
   (and
     (>= var 0)
     (< var (array-length remat-addr-of))
-    (array-ref remat-addr-of var)))
+    (>= (array-ref remat-addr-of var) 0)))
 
 (define (compiler-reg-color-remat-addr-of-scan-instr!
   [instr : (& ir.CompilerIrInstr)]
@@ -35274,7 +35441,7 @@
                 (array-ref var-uses use.id)
                 (+ (array-ref var-uses use.id) 1)))))))))
 
-(define (compiler-reg-color-remat-addr-of-flags
+(define (compiler-reg-color-remat-addr-of-srcs
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [vars : i64]
@@ -35285,8 +35452,8 @@
   [identity-pinned : (& live.CompilerLiveI64Set)]
   [group-vars : (& live.CompilerLiveI64Set)]
   [vector-stack-words : (& (__tl_dyn-array i64))]
-  [direct-stack-params : (& (__tl_dyn-array i64))]) : (__tl_dyn-array bool)
-  (when (or (not share-slots?) (<= vars 0)) (return (__tl_make-array bool 0)))
+  [direct-stack-params : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (when (or (not share-slots?) (<= vars 0)) (return (__tl_make-array i64 0)))
   (let
     [has-addr-of? : bool false]
     (match blocks
@@ -35303,9 +35470,9 @@
                       (set! has-addr-of? true)
                       (break)]
                     [_ unit])))]))])
-    (when (not has-addr-of?) (return (__tl_make-array bool 0)))
+    (when (not has-addr-of?) (return (__tl_make-array i64 0)))
     (let
-      [out : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       [var-uses : (__tl_dyn-array i64)
@@ -35314,6 +35481,7 @@
           (__tl_make-array i64 0))]
       [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
       [any-set? : bool false]
+      (compiler-reg-fill-i64-array (&mut out) (- 0 1))
       (compiler-reg-param-count-defs! params (&mut defs))
       (compiler-reg-count-block-defs! blocks (&mut defs))
       (match blocks
@@ -35375,12 +35543,12 @@
                                     [(Spill _) true]
                                     [_ false])]
                                 [(No) true])))
-                          (set! (array-ref out dst) true)
+                          (set! (array-ref out dst) src)
                           (set! any-set? true))]
                       [_ unit])))]))])
       (if any-set?
         out
-        (__tl_make-array bool 0)))))
+        (__tl_make-array i64 0)))))
 
 (define (compiler-reg-color-slot-eligible!
   [slot-eligible : (&mut slot-eligible (__tl_dyn-array bool))]
@@ -35391,7 +35559,7 @@
   [colorable : (& colorable (__tl_dyn-array bool))]
   [vector-stack-words : (& vector-stack-words (__tl_dyn-array i64))]
   [direct-stack-params : (& (__tl_dyn-array i64))]
-  [remat-addr-of : (& (__tl_dyn-array bool))]
+  [remat-addr-of : (& (__tl_dyn-array i64))]
   [remap : (& remap (__tl_dyn-array i64))]) : unit
   (for [i (iterator.range 0 vars)]
     (set!
@@ -36884,8 +37052,8 @@
               color-groups?))]
         ;; Single-def spilled AddrOf results rematerialise at every use instead
         ;; of consuming a frame slot.
-        [remat-addr-of : (__tl_dyn-array bool)
-          (compiler-reg-color-remat-addr-of-flags
+        [remat-addr-of : (__tl_dyn-array i64)
+          (compiler-reg-color-remat-addr-of-srcs
             params
             blocks
             vars
@@ -37254,13 +37422,38 @@
         [frame-slots : i64 (compiler-reg-max slot-count param-floor)]
         [_renumbered : unit
           (let
-            [taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+            [taken-len : i64 (compiler-reg-max vars frame-slots)]
+            [taken : (__tl_dyn-array bool) (__tl_make-array bool taken-len)]
             [free : i64 0]
             [free-high : i64 frame-slots]
             (for [i (iterator.range 0 vars)]
-              (if (and (>= (array-ref remap i) 0) (< (array-ref remap i) vars))
-                (set! (array-ref taken (array-ref remap i)) true)
-                unit))
+              (let
+                [r : i64 (array-ref remap i)]
+                (when
+                  (>= r 0)
+                  (let
+                    [words : i64
+                      (compiler-reg-vector-stack-words-for-var
+                        (& vector-stack-words)
+                        i)]
+                    [first : i64 (+ (- r words) 1)]
+                    (for [k (iterator.range 0 words)]
+                      (let
+                        [s : i64 (+ first k)]
+                        (when
+                          (and (>= s 0) (< s taken-len))
+                          (set! (array-ref taken s) true)))))))
+              (when
+                color-groups?
+                (let
+                  [s0 : i64 (array-ref group-slot0 i)]
+                  [s1 : i64 (array-ref group-slot1 i)]
+                  (when
+                    (and (>= s0 0) (< s0 taken-len))
+                    (set! (array-ref taken s0) true))
+                  (when
+                    (and (>= s1 0) (< s1 taken-len))
+                    (set! (array-ref taken s1) true)))))
             (when
               (or
                 (> (array-length direct-stack-params) 0)
@@ -37276,24 +37469,29 @@
                       (and
                         color-groups?
                         (live.compiler-live-set-contains? group-vars i))))
-                  (while (if (< free-high vars)
-                    (array-ref taken free-high)
-                    false)
+                  (while (and
+                    (< free-high taken-len)
+                    (array-ref taken free-high))
                     (+= free-high 1))
+                  (set! (array-ref remap i) free-high)
                   (when
-                    (< free-high vars)
-                    (set! (array-ref remap i) free-high)
-                    (set! (array-ref taken free-high) true)
-                    (+= free-high 1)))))
+                    (< free-high taken-len)
+                    (set! (array-ref taken free-high) true))
+                  (+= free-high 1))))
             (for [i (iterator.range 0 vars)]
               (when
                 (< (array-ref remap i) 0)
-                (while (if (< free vars)
-                  (array-ref taken free)
-                  false)
+                (while (and (< free taken-len) (array-ref taken free))
                   (+= free 1))
-                (set! (array-ref remap i) free)
-                (+= free 1))))]
+                (if (< free taken-len)
+                  (begin
+                    (set! (array-ref remap i) free)
+                    (set! (array-ref taken free) true)
+                    (+= free 1))
+                  (begin
+                    (when (< free-high taken-len) (set! free-high taken-len))
+                    (set! (array-ref remap i) free-high)
+                    (+= free-high 1))))))]
         [_slot-order : unit
           (if (<= frame-slots 16)
             unit
@@ -37342,7 +37540,36 @@
                   (set!
                     (array-ref group-off1 i)
                     (- 0 (* 8 (+ (array-ref group-slot1 i) 1))))))))]
-        (Remap remap frame-slots group-off0 group-off1)))))
+        [remat-addr-of-out : (__tl_dyn-array i64)
+          (if (= (array-length remat-addr-of) 0)
+            (__tl_make-array i64 0)
+            (let
+              [max-var : i64 (compiler-reg-max vars frame-slots)]
+              (for [i (iterator.range 0 vars)]
+                (let
+                  [id : i64 (array-ref remap i)]
+                  (when (>= id max-var) (set! max-var (+ id 1)))))
+              (let
+                [remapped : (__tl_dyn-array i64) (__tl_make-array i64 max-var)]
+                (compiler-reg-fill-i64-array (&mut remapped) (- 0 1))
+                (for [i (iterator.range 0 vars)]
+                  (let
+                    [old-src : i64 (array-ref remat-addr-of i)]
+                    (when
+                      (>= old-src 0)
+                      (let
+                        [new-dst : i64 (compiler-reg-remap-id (& remap) i)]
+                        [new-src : i64
+                          (compiler-reg-remap-id (& remap) old-src)]
+                        (when
+                          (and
+                            (>= new-dst 0)
+                            (< new-dst max-var)
+                            (>= new-src 0)
+                            (< new-src max-var))
+                          (set! (array-ref remapped new-dst) new-src))))))
+                remapped)))]
+        (Remap remap frame-slots group-off0 group-off1 remat-addr-of-out)))))
 
 ;; --- frame order: the hottest scalar slots closest to %rsp ------------------
 ;;
@@ -37454,7 +37681,7 @@
   [vector-stack-words : (& vector-stack-words (__tl_dyn-array i64))]
   [assignment-index : CompilerRegAssignmentTable]
   [direct-stack-params : (& (__tl_dyn-array i64))]
-  [remat-addr-of : (& (__tl_dyn-array bool))]
+  [remat-addr-of : (& (__tl_dyn-array i64))]
   [addressed : (& addressed (__tl_dyn-array i64))]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [has-assignments : bool]

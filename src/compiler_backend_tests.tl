@@ -4877,25 +4877,25 @@
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Linux)
-      1224
+      1208
       2440)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Windows)
-      1256
+      1240
       2472)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Linux)
-      264
+      248
       520)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Windows)
-      296
+      280
       552)))
 
 (define (compiler-backend-stack-only-frame-color-ok?) : bool
@@ -53406,7 +53406,88 @@ entry:
         [(Err _)
           (test.assert-true
             false
-            "expected multi-use AddrOf IR emission to succeed")]))))
+            "expected multi-use AddrOf IR emission to succeed")])))
+  ;; Regression: multi-use spilled AddrOf of a 4-word vector where
+  ;; frame-slots >= vars must rematerialize cleanly via regalloc's explicit
+  ;; remat set without colliding with vector sub-slots.
+  (for [abi (iterator.range 0 2)]
+    (let
+      [ir-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "stdlib_crypto_v")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          4
+          (irt.blocks
+            "entry:
+             %0 = vector_load 0, 0 lanes 4 : i64
+             %1 = addr_of %0
+             store_ptr %1, 10 : i64
+             %2 = load %1 : i64
+             %3 = load %1 : i64
+             return %2")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [main-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          0
+          (irt.blocks "entry:
+          return 0")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [program : ir.CompilerIrProgram
+        (ir.CompilerIrProgram.Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-function-seq-prepend
+            (& ir-fn)
+            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))]
+      [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [backend-state : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        backend-state
+        false)
+      (match (compiler-backend-test-emit-program-with-state
+        backend-state
+        target
+        program
+        spans
+        true)
+        [(Ok asm)
+          (let
+            [body : String
+              (compiler-backend-asm-function-body asm "_tl_stdlib_crypto_v")]
+            (test.assert-true
+              (if (= abi 0)
+                (and
+                  (asm-has? body "    vmovdqu %ymm14, -48(%rsp)\n")
+                  (asm-has? body "    leaq -48(%rsp), %r10\n")
+                  (asm-lacks? body "    movq %r8, -48(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -40(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -32(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -24(%rsp)\n"))
+                (and
+                  (asm-has? body "    vmovdqu %ymm14, 0(%rsp)\n")
+                  (asm-has? body "    leaq 0(%rsp), %r10\n")
+                  (asm-lacks? body "    movq %r8, 0(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 8(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 16(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 24(%rsp)\n")))
+              "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
+        [(Err _)
+          (test.assert-true
+            false
+            "expected vector remat AddrOf IR emission to succeed")]))))
 
 (test
   backend-direct-stack-param-over-16-uses-linux-and-windows

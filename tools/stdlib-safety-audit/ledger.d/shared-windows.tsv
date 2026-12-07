@@ -5468,7 +5468,7 @@ decl	enum:stdlib.comptime/TypeInfo	enum	stdlib/comptime.tl	123	1	ordinary	-	-	-
 decl	enum:stdlib.concurrency_registry/ConcurrencyShareResult	enum	stdlib/concurrency_registry.tl	20	1	ordinary	-	-	-
 decl	enum:stdlib.concurrency_registry/ConcurrencyTokenResult	enum	stdlib/concurrency_registry.tl	29	1	ordinary	-	-	-
 decl	enum:stdlib.crypto_random/CryptoRandomError	enum	stdlib/crypto_random.tl	33	1	ordinary	-	-	-
-decl	enum:stdlib.crypto_random/CryptoRandomHostStep	enum	stdlib/crypto_random.tl	54	1	ordinary	-	-	-
+decl	enum:stdlib.crypto_random/CryptoRandomHostStep	enum	stdlib/crypto_random.tl	55	1	ordinary	-	-	-
 decl	enum:stdlib.crypto_random/ResultFillRandom	enum	stdlib/crypto_random.tl	46	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeString	enum	stdlib/env.tl	683	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringList	enum	stdlib/env.tl	697	1	ordinary	-	-	-
@@ -5686,13 +5686,13 @@ decl	extern:stdlib.atomic/atomic-i64-load	extern	stdlib/atomic.tl	47	1	ordinary	
 decl	extern:stdlib.atomic/atomic-i64-store!	extern	stdlib/atomic.tl	50	1	ordinary	-	-	-
 decl	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	extern	stdlib/byte_buf.tl	48	3	unsafe	-	-	-
 decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
-decl	extern:stdlib.crypto_random/windows-compare-paths	extern	stdlib/crypto_random.tl	202	5	unsafe	-	-	-
-decl	extern:stdlib.crypto_random/windows-free-library	extern	stdlib/crypto_random.tl	222	5	unsafe	-	-	-
-decl	extern:stdlib.crypto_random/windows-get-last-error	extern	stdlib/crypto_random.tl	225	14	ordinary	-	-	-
-decl	extern:stdlib.crypto_random/windows-get-module-path	extern	stdlib/crypto_random.tl	194	5	unsafe	-	-	-
-decl	extern:stdlib.crypto_random/windows-get-proc-address-function	extern	stdlib/crypto_random.tl	214	5	unsafe	-	-	-
-decl	extern:stdlib.crypto_random/windows-get-system-directory	extern	stdlib/crypto_random.tl	179	5	unsafe	-	-	-
-decl	extern:stdlib.crypto_random/windows-load-system-library	extern	stdlib/crypto_random.tl	186	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-compare-paths	extern	stdlib/crypto_random.tl	204	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-free-library	extern	stdlib/crypto_random.tl	224	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-get-last-error	extern	stdlib/crypto_random.tl	227	14	ordinary	-	-	-
+decl	extern:stdlib.crypto_random/windows-get-module-path	extern	stdlib/crypto_random.tl	196	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-get-proc-address-function	extern	stdlib/crypto_random.tl	216	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-get-system-directory	extern	stdlib/crypto_random.tl	181	5	unsafe	-	-	-
+decl	extern:stdlib.crypto_random/windows-load-system-library	extern	stdlib/crypto_random.tl	188	5	unsafe	-	-	-
 decl	extern:stdlib.env/env-arena-current	extern	stdlib/env.tl	47	1	ordinary	-	-	-
 decl	extern:stdlib.env/env-arena-make	extern	stdlib/env.tl	44	1	ordinary	-	-	-
 decl	extern:stdlib.env/env-arena-set	extern	stdlib/env.tl	51	3	unsafe	-	-	-
@@ -6058,17 +6058,17 @@ decl	function:stdlib.concurrency_registry/concurrency-unlock!	function	stdlib/co
 decl	function:stdlib.concurrency_registry/concurrency-unreserve-resource	function	stdlib/concurrency_registry.tl	778	5	unsafe	-	-	-
 decl	function:stdlib.concurrency_registry/concurrency-validated-resource	function	stdlib/concurrency_registry.tl	392	5	unsafe	-	-	-
 decl	function:stdlib.crypto_random/fill-failure!	function	stdlib/crypto_random.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.crypto_random/fill-random!	function	stdlib/crypto_random.tl	458	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/fill-random-with!	function	stdlib/crypto_random.tl	103	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_random.tl	61	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	80	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/windows-bcrypt-fill	function	stdlib/crypto_random.tl	321	7	unsafe	-	-	-
-decl	function:stdlib.crypto_random/windows-bcrypt-library-name	function	stdlib/crypto_random.tl	231	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/windows-bcrypt-symbol-name	function	stdlib/crypto_random.tl	248	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/windows-check-bcrypt-path	function	stdlib/crypto_random.tl	282	7	unsafe	-	-	-
-decl	function:stdlib.crypto_random/windows-random-step	function	stdlib/crypto_random.tl	379	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/windows-request-limit	function	stdlib/crypto_random.tl	270	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/fill-random!	function	stdlib/crypto_random.tl	460	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/fill-random-with!	function	stdlib/crypto_random.tl	105	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_random.tl	63	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	82	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/windows-bcrypt-fill	function	stdlib/crypto_random.tl	323	7	unsafe	-	-	-
+decl	function:stdlib.crypto_random/windows-bcrypt-library-name	function	stdlib/crypto_random.tl	233	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/windows-bcrypt-symbol-name	function	stdlib/crypto_random.tl	250	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/windows-check-bcrypt-path	function	stdlib/crypto_random.tl	284	7	unsafe	-	-	-
+decl	function:stdlib.crypto_random/windows-random-step	function	stdlib/crypto_random.tl	381	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/windows-request-limit	function	stdlib/crypto_random.tl	272	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	67	3	ordinary	-	-	-
 decl	function:stdlib.env/array-u64-addr	function	stdlib/env.tl	463	5	unsafe	-	-	-
 decl	function:stdlib.env/array-u8-ptr	function	stdlib/env.tl	457	5	unsafe	-	-	-
 decl	function:stdlib.env/ascii-fold	function	stdlib/env.tl	264	3	ordinary	-	-	-
@@ -51407,8 +51407,8 @@ unresolved-call	function:stdlib.byte_buf/bytes-length	function:stdlib.string/str
 unresolved-call	function:stdlib.byte_buf/bytes-mut-length	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/from-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/str-as-bytes	function:stdlib.string/string-length
-unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@125:25
-unresolved-call	function:stdlib.crypto_random/windows-bcrypt-fill	unknown@366:18
+unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
+unresolved-call	function:stdlib.crypto_random/windows-bcrypt-fill	unknown@368:18
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/contains-char?	function:stdlib.string/string-length

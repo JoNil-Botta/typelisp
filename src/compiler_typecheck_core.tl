@@ -11518,20 +11518,15 @@
     lease
     intern
     bind)
-  (let
-    [saved : TcTypeEnvScopedRuntimeSave
-      (tc-type-env-scoped-runtime-enter-env! env)]
-    [result : (TcSelectedResult store lease intern bind)
-      (tc-infer-selected-begin
-        ctx
-        (tc-push-region env (tc-scratch-body-region body))
-        body
-        typed.TypedSyntax.Generated
-        expected
-        source
-        sink)]
-    (tc-type-env-scoped-runtime-restore! saved)
-    result))
+  (tc-infer-selected-with-region-body
+    ctx
+    env
+    (tc-scratch-body-region body)
+    body
+    typed.TypedSyntax.Generated
+    expected
+    source
+    sink))
 
 ;; `with-scratch` and `with-escape` (SPEC 5.16, #8223): the body is checked in
 ;; a scratch region, and `tc-clone-out-type` checks its clone-out step (or
@@ -83311,19 +83306,7 @@
   [module : String]
   [module-id : i64]
   [name : i64]) : ctfe_support.CtfeLayoutInfoList
-  (let
-    [name-str : String (tc-env-key-name-text name)]
-    [key : String
-      (csym.compiler-symbol-module-key
-        (tc-global-shared-view module)
-        (tc-global-shared-view name-str))]
-    [key-id : i64
-      (if (= (string.string-length module) 0)
-        name
-        (tc-module-name-id-by-id module-id name))]
-    [info : ctfe_support.CtfeLayoutInfo
-      (tc-ctfe-type-layout-info ctx key key-id)]
-    (tc-ctfe-layout-add-names layouts info key-id name-str name module)))
+  (tc-ctfe-layouts-add-struct ctx layouts module module-id name))
 
 (define (tc-ctfe-layouts-from-decls
   [ctx : TcContext]

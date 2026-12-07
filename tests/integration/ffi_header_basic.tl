@@ -67,6 +67,32 @@
   (:export-symbol "fh_answer") : i64
   42)
 
+;; Seven integer and three float arguments: the seventh integer goes on the
+;; stack on System V, and every argument after the fourth on Win64.
+(define (spill
+  [a : i64]
+  [b : f64]
+  [c : i32]
+  [d : f32]
+  [e : u8]
+  [f : i64]
+  [g : f64]
+  [h : i16]
+  [i : i64]
+  [j : u32])
+  (:export-symbol "fh_spill") : f64
+  (+
+    (cast a : f64)
+    (* b 2.0)
+    (* (cast c : f64) 3.0)
+    (* (cast d : f64) 4.0)
+    (* (cast e : f64) 5.0)
+    (* (cast f : f64) 6.0)
+    (* g 7.0)
+    (* (cast h : f64) 8.0)
+    (* (cast i : f64) 9.0)
+    (* (cast j : f64) 10.0)))
+
 ;; A raw link symbol with a non-C signature: never in the header.
 (define (raw-hidden [_s : String])
   (:export-symbol "fh_raw_hidden") : i64

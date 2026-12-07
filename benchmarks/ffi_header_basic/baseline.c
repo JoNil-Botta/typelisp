@@ -27,5 +27,8 @@ int64_t ffi_header_basic_drive(void) {
     if (!fh_is_positive(5) || fh_is_positive(-5)) failures |= 32;
     if (fh_counter_bump(counter) != 41 || fh_counter_bump(counter) != 42) failures |= 64;
     if (fh_answer() != 42) failures |= 128;
+    if (fh_spill(1, 0.5, -3, 0.25f, 200, -7, 1.125, -300, 1000000, 4000000000u) !=
+        40008998559.875)
+        failures |= 256;
     return failures == 0 ? 42 : 100 + failures;
 }

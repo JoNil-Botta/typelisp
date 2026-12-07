@@ -70,6 +70,7 @@ int64_t fh_counter_bump(Counter *);
 bool fh_is_positive(int64_t);
 double fh_mix(float, double, uint8_t);
 void fh_rec_fill(sample_rec *, int32_t);
+double fh_spill(int64_t, double, int32_t, float, uint8_t, int64_t, double, int16_t, int64_t, uint32_t);
 int64_t fh_vec_dot(const Vec3 *, const Vec3 *);
 int64_t fh_widen(int8_t, uint16_t, uint32_t, int64_t);
 

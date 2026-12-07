@@ -8,12 +8,12 @@
 #   1. regenerate the header and the canonical ABI table for linux-x86_64 and
 #      windows-x86_64 and diff them with the committed goldens. The Windows
 #      header must equal the Linux golden except for its target ABI line;
-#   2. when `cc` exists, compile the golden header and the fixture's C driver
-#      with -std=c11 -Wall -Wextra -Werror -pedantic (the header carries a
-#      _Static_assert per struct size, alignment and field offset); when `c++`
-#      exists, include the header from a C++11 translation unit too.
-# Step 1 never depends on a C compiler. A missing `cc`/`c++` is reported as
-# such, never as a pass of that step.
+#   2. compile the golden header and the fixture's C driver with -std=c11
+#      -Wall -Wextra -Werror -pedantic (the header carries a static assertion
+#      per struct size, alignment and field offset in both dialects); when
+#      `c++` exists, include the header from a C++11 translation unit too.
+# Step 1 never depends on a C compiler. A missing `cc` fails the gate; a
+# missing `c++` is reported as such, never as a pass of that step.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -37,7 +37,7 @@ fail() {
 }
 
 # case|exports
-CASES='basic|fh_add fh_widen fh_mix fh_vec_dot fh_rec_fill fh_is_positive fh_counter_bump fh_answer
+CASES='basic|fh_add fh_widen fh_mix fh_vec_dot fh_rec_fill fh_is_positive fh_counter_bump fh_answer fh_spill
 opaque|fo_session_init fo_session_hit fo_session_id'
 
 while IFS='|' read -r case exports; do
@@ -101,7 +101,7 @@ if command -v cc > /dev/null 2>&1; then
     done
     echo "cc: strict C11 consumers compiled"
 else
-    echo "cc unavailable: strict C11 consumer compile not run"
+    fail "cc unavailable: the strict C11 consumer compile cannot run"
 fi
 
 if command -v c++ > /dev/null 2>&1; then

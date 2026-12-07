@@ -47,6 +47,20 @@ ret void
 param mutptr struct sample_rec
 param i32
 end
+export fh_spill fh_spill
+at 72 1 94 30 tests/integration/ffi_header_basic.tl
+ret f64
+param i64
+param f64
+param i32
+param f32
+param u8
+param i64
+param f64
+param i16
+param i64
+param u32
+end
 export fh_vec_dot fh_vec_dot
 at 37 1 43 63 tests/integration/ffi_header_basic.tl
 ret i64

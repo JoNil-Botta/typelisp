@@ -89,7 +89,8 @@ exit nonzero
 stderr contains unsupported compile-time call test.assert-true
 
 # A --stdlib-root whose files match the embedded stdlib (inline tests aside)
-# keeps the prebuilt stdlib; a root that modifies one falls back to source.
+# keeps the prebuilt stdlib; a root that modifies one falls back to source,
+# even when the edit keeps the file's length.
 case prebuilt-stdlib-root-override
 step pristine-root
 run compile "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" --target {{host-target}} --opt-level 1 --stdlib-root "{{root}}/stdlib" -o "{{dir}}/pristine.s"
@@ -114,6 +115,20 @@ in file {{dir}}/modified-nested.s
 contains _tl_stdlib_io_stdlib_io_platform_write:
 not-contains .extern _tl_stdlib_io_stdlib_io_
 not-contains _tl___tl_mod_init_stdlib
+sh mkdir -p "{{dir}}/same-length-root" && sed 's/tl: read-file failed/tl: read-file FAILED/' "{{root}}/stdlib/io.tl" > "{{dir}}/same-length-root/io.tl" && test "$(wc -c < "{{root}}/stdlib/io.tl")" = "$(wc -c < "{{dir}}/same-length-root/io.tl")" && ! cmp -s "{{root}}/stdlib/io.tl" "{{dir}}/same-length-root/io.tl"
+step same-length-modified-root
+run compile "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" --target {{host-target}} --opt-level 1 --stdlib-root "{{dir}}/same-length-root" -o "{{dir}}/same-length.s"
+stderr empty
+in file {{dir}}/same-length.s
+contains _tl_stdlib_io_stdlib_io_platform_write:
+not-contains .extern _tl_stdlib_io_stdlib_io_
+sh mkdir -p "{{dir}}/test-edit-root" && sed 's/^  io-core-macros-prelude$/  io-core-macros-prelude-renamed/' "{{root}}/stdlib/io.tl" > "{{dir}}/test-edit-root/io.tl" && ! cmp -s "{{root}}/stdlib/io.tl" "{{dir}}/test-edit-root/io.tl"
+step inline-test-edited-root
+run compile "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" --target {{host-target}} --opt-level 1 --stdlib-root "{{dir}}/test-edit-root" -o "{{dir}}/test-edit.s"
+stderr empty
+in file {{dir}}/test-edit.s
+contains .extern _tl_stdlib_io_stdlib_io_
+not-contains _tl_stdlib_io_stdlib_io_platform_write:
 
 # An explicit sysroot without the archive is a clean error at every level.
 case prebuilt-stdlib-missing-sysroot

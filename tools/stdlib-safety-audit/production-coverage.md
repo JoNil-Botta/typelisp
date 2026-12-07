@@ -4,14 +4,19 @@
 v2 ledger and the supplemental production source graphs. Use
 `--verify-coverage` for the supplemental check alone, `--regenerate-coverage`
 to update its reviewed snapshots, or `--emit-coverage` to verify and write the
-index and complete supplemental graphs to stdout. `--emit-ledger` retains
-the v2 format consumed by the trusted-boundary report.
+snapshot files and complete supplemental graphs to stdout. `--emit-ledger`
+retains the v2 format consumed by the trusted-boundary report.
 
 The supplemental check builds one batch plan for both targets from the sorted
 recursive census. A path's stem ends at its first underscore or at the `.tl`
-suffix. An adjacent run of five or more paths with the same stem gets its own
-batches of up to six files. Shorter runs are packed together in census order
-between those runs. Grouping related modules lets them share their eager
+suffix, and the paths sharing a stem form a family. A family of five or more
+paths gets its own batches, named after the family. Smaller families share
+the batches named after the pair of letters (a-b, c-d and so on) that holds
+their stdlib-relative initial. Each name is cut into batches of up to six
+files in census order, so a group is named, for example,
+`linux-family-crypto-2` or `windows-letters-st-0`. A new module can
+only move files between the batches of its own name, and the other names
+keep their members. Grouping related modules lets them share their eager
 dependencies and stay within the observer's existing work cap. The observer
 uses the compiler's canonical path-to-module mapping, disables lazy imports,
 and checks each group with the compiler semantic observer. Both target
@@ -25,10 +30,30 @@ mutation that retains the file in the census and drops its declaration
 observations.
 
 Each program keeps its own direct edges, SCCs, reachable operation sets and
-unresolved-call facts. The verifier checks a digest of those exact sorted
-bytes and independently checks the derived boundary-policy digest for
-each program. Its source file counts deduplicate declaration owners across
-programs within each target. Generated declarations retain their compiler
+unresolved-call facts, and derives its own boundary-policy rows. Every graph
+and policy row belongs to the file that declares its first checked ID. A
+generated declaration belongs to the file whose import produced it in that
+program. The policy's authority rows stay together. A row without a declaring
+census file fails the check, and the gate exercises that rejection for a graph
+row and a policy row. Its source file counts deduplicate declaration owners
+across programs within each target.
+
+The reviewed snapshot is the directory `coverage.d/`. Each census file has a
+shard at its stdlib-relative path with `.tsv` appended, as in `census.d/`. The
+shard holds the file's `module` row, then one `group` row for each program
+whose graph contains rows that belong to the file. A `group` row records the
+SHA-256 digests of the file's exact sorted graph rows and policy rows in
+that program, with `-` when it has no policy rows. `authority.tsv` records one
+digest of the authority rows for each program. `coverage-templates.tsv` holds
+the template program's specializations and its own rows. `index.tsv` holds the
+fixed header. Together the digests fix the bytes of every program's graph and
+policy, and an edit to one module changes only the shards of files whose
+own facts change. A caller's shard changes when the set of operations it can
+reach changes. The verifier regenerates the whole directory and requires
+exactly the same file set and bytes. A missing, extra or stale shard fails,
+and the gate exercises each of those rejections. After a reviewed change,
+run `--regenerate-coverage` and commit the changed shards. If two changes
+conflict in a shard, regenerate after the merge instead of merging the rows. Generated declarations retain their compiler
 generator, item and specialization metadata in the graph. The separate
 template program demonstrates concrete `eq`, `hash`, `option`, `queue`,
 `result`, `set`, `sort` and `vector` specializations. Ordinary source groups
@@ -53,17 +78,18 @@ import and build routes.
 
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in
-`coverage.tsv`. Each check uses the existing per-process observer, graph
+`coverage.d/coverage-templates.tsv`. Each check uses the existing per-process observer, graph
 and policy bounds. The baseline observes and the groups run in parallel
 under `TYPELISP_PROOF_LEDGER_JOBS`, and their outputs merge in plan order.
 Each group (a baseline observe, or one batch or the template program on one
-target) has a 768 MiB allocation budget, checked in its worker. The largest
-measured group allocates 602 MiB on Linux, and hosted Windows allocates
-about 1.3% more. The budget also covers one observer at its 640 MiB process
-cap plus the graph and policy processes. The merged cost log, and then the
-census coverage process, must stay within a mean budget of 400 MiB per group
-times the group count. The 80 groups allocate 26.03 GB locally and 25.48 to
-25.82 GB on hosted CI, a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
+target) has a 1,106 MiB allocation budget, checked in its worker. The budget
+covers one observer at a process cap of up to 1 GiB, plus the graph and
+policy processes. Their largest measured sum in one group is 65.4 MiB, and
+25% headroom rounds it to 82 MiB. The largest measured group allocates
+602 MiB in total. The merged cost log, and then the census coverage process,
+must stay within a mean budget of 400 MiB per group times the group count.
+The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on hosted CI,
+a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
 the observer's existing work cap on both targets.
 
 ## Remaining #7463 requirements

@@ -342,7 +342,7 @@
     (check.CompilerSemanticCheckInput.Source "stdlib-coverage.tl" source)))
 
 (define (main) : i64
-  (cost.start! 524288)
+  (cost.start! 1048576)
   (unless
     (>= (io.arg-count) 3)
     (io.panic

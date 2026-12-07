@@ -2900,41 +2900,28 @@
         (Enum alias module name canonical-id cleanup variants markers)
         alias-id)]))
 
-(define (ctfe-reflect-cleanup-function
-  [module : (& str)]
-  [module-id : i64]
-  [name-id : i64]) : CtfeReflectCleanup
+(define (ctfe-reflect-cleanup-function [module : (& str)] [name-id : i64]) : CtfeReflectCleanup
   (Fn
     (ctfe-symbol-module-key
       (string.copy module)
       (ci.intern-syntax-name-text-or name-id "<structural-name>"))
-    (if (= (string.string-length module) 0)
-      name-id
-      (ctfe-qualified-name-key-id module-id name-id))))
+    name-id))
 
 (define (ctfe-reflect-struct-cleanup
   [module : (& str)]
-  [module-id : i64]
   [cleanup : ast.AstStructCleanup]) : CtfeReflectCleanup
   (match cleanup
     [(No) No]
     [(Fn name)
-      (ctfe-reflect-cleanup-function
-        module
-        module-id
-        (ci.intern-syntax-id-value name))]))
+      (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
 (define (ctfe-reflect-enum-cleanup
   [module : (& str)]
-  [module-id : i64]
   [cleanup : ast.AstEnumCleanup]) : CtfeReflectCleanup
   (match cleanup
     [(No) No]
     [(Fn name)
-      (ctfe-reflect-cleanup-function
-        module
-        module-id
-        (ci.intern-syntax-id-value name))]))
+      (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
 (define (ctfe-reflect-info-add-names
   [infos : CtfeReflectInfoList]
@@ -2982,7 +2969,7 @@
         (string.copy module)
         (string.copy name-str)
         key-id
-        (ctfe-reflect-struct-cleanup (& (string.copy module)) module-id cleanup)
+        (ctfe-reflect-struct-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-field-list-from-fields fields)
         markers)]
     [with-aligns : CtfeReflectInfoList
@@ -3027,7 +3014,7 @@
         (string.copy module)
         (string.copy name-str)
         key-id
-        (ctfe-reflect-enum-cleanup (& (string.copy module)) module-id cleanup)
+        (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-variant-list-from-variants variants)
         markers)]
     (ctfe-reflect-info-add-names infos (& info) key-id name-str name module)))
@@ -5549,7 +5536,14 @@
                   (Name
                     cleanup-name
                     (ctfe-reflected-root-reference-id session cleanup-name-id))
-                  (String cleanup-name cleanup-name-id)))]
+                  (Name
+                    cleanup-name
+                    (cis.intern-macro-global-identity-raw
+                      (cis.intern-structural-session-macro-global-identity
+                        session
+                        cis.InternMacroGlobalRole.Context
+                        (ctfe-reflect-info-nominal-module-id info)
+                        cleanup-name-id)))))]
             [(No) (ctfe-reflection-requires name "cleanup-owning type")])]
         [(string.eq name "type-nominal-module")
           (Ok

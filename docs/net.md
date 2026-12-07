@@ -6,13 +6,15 @@ Linux and Windows host implementations are separate platform leaves. The
 `stdlib.net_fake` adapter and `stdlib.tests.net_conformance` fixture interface
 exercise the contract without network access, sleeps or external programs.
 
-On Windows x64, pass `(net_windows.adapter)` to `net.tcp-stream-connect`,
-`net.tcp-listener-bind` or `net.udp-bind`. The UDP entry point
+On Linux x86-64, import `stdlib.net_linux` and pass `(net_linux.adapter)`
+to `net.tcp-stream-connect`, `net.tcp-listener-bind` or `net.udp-bind`.
+On Windows x86-64, use `stdlib.net_windows` and `(net_windows.adapter)`
+with the same calls. The Windows UDP entry point
 `net_windows_udp.adapter` also remains available. Each IPv4 or IPv6 owner holds a
-non-inheritable, nonblocking socket and an independent Winsock startup lease.
-The adapter supports up to 256 simultaneous owners, including duplicates.
-Each duplicate holds a reference to the original socket. The last owner closes
-that socket before releasing its lease.
+non-inheritable, nonblocking socket and, on Windows, an independent Winsock
+startup lease. The Windows adapter supports up to 256 simultaneous owners,
+including duplicates. Each Windows duplicate holds a reference to the original
+socket. The last owner closes that socket before releasing its lease.
 
 On Windows Server build 26100, the `WSADuplicateSocketW` / `WSASocketW`
 sequence proposed in [#7379](https://github.com/JoNil-Botta/typelisp/issues/7379)
@@ -48,15 +50,49 @@ there is no portable preservation guarantee and no v1 disconnect operation.
 
 ## Endpoints and errors
 
-`socket-addr-v4` and `socket-addr-v6` return a checked `SocketAddrResult`.
-Endpoints retain the canonical `net.ip` address bytes, a port in `0..65535` and,
-for IPv6, a scope ID in `0..4294967295`. Constructors accept wide integers to
-reject narrowing. Records are revalidated before dispatch, including records a
-caller built directly. Accessors return the IP, port and scope without text
-conversion. Endpoint text codecs, public IPv6 flowinfo and name resolution are
-omitted. Adapters encode flowinfo as zero and reject decoded nonzero flowinfo.
-IPv6 constructors set v6-only before bind/connect. Listener construction requests
-backlog 128; port zero is valid and local-address returns the assigned endpoint.
+### Address values
+
+`stdlib.net.ip` provides `Ipv4Addr`, `Ipv6Addr` and the tagged `IpAddr`
+(`V4` or `V6`). Construct IPv4 from four `u8` octets with `ip.ipv4`
+and IPv6 from eight `u16` segments with `ip.ipv6` or
+`ip.ipv6-from-segments`. The family-specific `*-from-bytes` functions
+check for exactly 4 or 16 network-order bytes, and `ip.ip-from-bytes` uses
+the length to select the family. Match the result from `ip.parse-ipv4`,
+`ip.parse-ipv6` or `ip.parse-ip` to handle malformed text. IPv4 uses
+dotted decimal without leading zeroes. IPv6 accepts compressed and
+embedded-IPv4 forms and formats as canonical lowercase hexadecimal.
+Use `ip.ipv4-to-string`, `ip.ipv6-to-string` or `ip.ip-to-string`.
+
+`ip.ipv4-octets` and `ip.ipv6-octets` return copies in network byte
+order. Use indices `0..3` with `ip.ipv4-octet` and `0..7` with
+`ip.ipv6-segment` to read individual octets or segments. The
+family-specific `*-compare` functions compare unsigned network-order
+bytes lexicographically. `ip.ip-compare`
+orders IPv4 before IPv6, then uses the same byte order. The family tag is
+preserved even for IPv4-mapped IPv6 addresses.
+
+`net.SocketAddr` wraps a `SocketAddrV4` or `SocketAddrV6`. Use
+`net.socket-addr-v4` and `net.socket-addr-v6` and match `Address` or
+`AddressError` in the checked `SocketAddrResult`. Both accept an `i64`
+port in `0..65535`, and the IPv6 constructor accepts an `i64` scope ID
+in `0..4294967295`. Socket operations revalidate these widths before
+dispatch, including for directly constructed records. On a validated
+endpoint, use `net.socket-addr-ip`, `net.socket-addr-port`,
+`net.socket-addr-scope-id` (zero for IPv4) and `net.address-family`
+(4 or 6). These accessors simply read the value. Use `net.validate-address`
+when checking a directly constructed endpoint before reading it.
+
+The public text grammar covers bare IP literals. For endpoint input such
+as `127.0.0.1:8080` or `[fe80::1%3]:8080`, applications split the
+address, decimal port and numeric scope according to their own grammar,
+parse the bare IP, then use a checked socket-address constructor. Output
+formatting likewise assembles the endpoint from its parts. IPv6 flowinfo
+has no public field. Adapters encode it as zero and reject decoded
+nonzero flowinfo. Native adapters set v6-only before an IPv6 bind or
+connect. Listener construction requests backlog 128. Binding port zero
+asks the host to assign a port, which the local-address query returns.
+
+### Errors
 
 `NetError` has a portable `NetErrorKind` and optional raw code tagged
 `LinuxErrno`, `WindowsWsa` or `WindowsKernel`. Code values outside the unsigned
@@ -183,12 +219,36 @@ adapters inside the arena that allocated them, as with local IPC.
 
 ## Resolving and connecting to a host
 
-Both native resolver factories expose `resolve-and-connect!`. Pass the open
-resolver, host, port, a `connect.Request`, and the cancellation probe. The
-request supplies the family policy, absolute deadline in monotonic milliseconds,
-work allowance, and maximum number of addresses to try. A literal skips DNS.
-Host syntax is checked first, followed by cancellation and the deadline.
-Names use the resolver's hosts configuration and cache before a network lookup.
+Use `stdlib.net.resolver_linux` or `stdlib.net.resolver_windows` with the
+source stdlib for the corresponding x86-64 target. Call `open-system` to
+load the native configuration snapshot or call `open` with the result of
+`resolver_config.from-explicit` to supply nameservers, search suffixes and
+hosts bytes. Keep the resolver in its creating arena. A bare IP literal
+skips DNS. Names use the resolver's hosts configuration and cache before a
+network lookup.
+
+`resolve!` takes the open resolver by mutable borrow, a host, a
+`resolver.Request` and a cancellation probe.
+On `Resolved`, the result contains unique IPs in the order selected by
+`V4ThenV6`, `V6ThenV4`, `OnlyV4` or `OnlyV6`. Each family is ordered
+lexicographically by unsigned network bytes. Iterate indices below
+`addresses.len` using `resolver_policy.address-ref`. For each address,
+match `V4` or `V6`, apply the caller's port with the corresponding
+checked socket-address constructor, and choose the IPv6 scope explicitly
+(zero for an unscoped address). Use the resulting endpoint with a socket
+operation such as `net.udp-send-to!` or `net.tcp-stream-connect`.
+
+For sequential TCP dialing, call `resolve-and-connect!` on the same
+native resolver. Pass the host, a separate `u16` port, a
+`connect.Request`, and the cancellation probe. Validate a wider port
+before casting it. The helper applies the port to each result and uses
+scope zero for IPv6. The request supplies the family policy, absolute
+deadline in monotonic milliseconds, work allowance, and maximum number
+of addresses to try. After validating the request and host syntax, the
+helper checks cancellation and the deadline. The runnable example binds
+a loopback listener on an assigned port, looks up a name from explicit
+hosts bytes and dials it on either target.
+[Checked native example](../stdlib/net/connect.tl)
 
 DNS retries and each destination connection share the deadline. Each fresh DNS
 exchange consumes one work unit. Socket construction and peer lookup consume
@@ -209,12 +269,18 @@ The issue selects Rust 1.98's stable socket surface as a usability reference
 [UDP](https://doc.rust-lang.org/1.98.0/std/net/struct.UdpSocket.html)). The shared
 `net_conformance.run` signature/runtime witness exercises the selected
 operations; `net_owner_api` checks options, endpoint bounds and token reuse.
-Platform leaves supply the same `Fixture` script/trace hooks over their injected
-host boundary, then add loopback integration. These host-free tests do not claim
-that either production platform adapter is implemented.
+The native integration corpus separately exercises the Linux and Windows
+adapters on loopback.
 
 | Reference type/surface | TypeLisp selection or explicit omission |
 | --- | --- |
+| Ipv4Addr | `ip.Ipv4Addr`, four network-order octets, checked byte and text input. |
+| Ipv6Addr | `ip.Ipv6Addr`, eight segments or sixteen network-order octets, checked byte and text input. |
+| IpAddr | `ip.IpAddr`, tagged IPv4 or IPv6, with bare IP parsing, formatting and ordering. |
+| SocketAddrV4 | `net.SocketAddrV4`, IPv4 plus port, checked through `net.socket-addr-v4`. |
+| SocketAddrV6 | `net.SocketAddrV6`, IPv6 plus port and scope ID, checked through `net.socket-addr-v6`. Public flowinfo is omitted. |
+| SocketAddr | `net.SocketAddr`, one concrete IPv4 or IPv6 endpoint with IP, port, scope and family accessors. Whole-endpoint text codecs are omitted. |
+| ToSocketAddrs | Explicit `resolve!` then apply a port to each IP, or use `resolve-and-connect!` for bounded sequential TCP attempts. Socket operations take a concrete endpoint. |
 | TcpStream connect/connect_timeout | `tcp-stream-connect`, one concrete endpoint and per-call `NetLimits`; no one-shot try-connect or public half-connected value. |
 | TcpStream local_addr/peer_addr | `tcp-stream-local-address!` / `tcp-stream-peer-address!`. |
 | Read, Write, peek, read_exact, write_all | `tcp-stream-{read,write,peek}!`, corresponding `try-*`, `tcp-stream-read-exact!`, `tcp-stream-write-all!`; byte views only. |
@@ -231,11 +297,11 @@ that either production platform adapter is implemented.
 | only_v6/set_only_v6 | Omitted; fixed v6-only construction policy. |
 | incoming/into_incoming | Omitted; bounded explicit accept operations replace iterator traits. |
 | Raw/borrowed native-handle conversions | Omitted; no safe descriptor escape or adoption surface. |
-| Address-list/string conversion traits | Omitted; canonical concrete endpoints, caller-owned resolution. |
 | Vectored I/O, keepalive tuning, linger, OOB, reuse address/port | Explicit v1 omissions; no common required consumer in the selected integration. |
 | UDP multicast membership/loop/hops | Explicit v1 omission; outside the accepted TCP/UDP/DNS integration. |
 | Platform extension options, Debug/blanket traits | Omitted; no trait/impl system or platform-specific public policy. |
 
-DNS, TLS, HTTP, async runtime design, public readiness sets, Unix sockets and
-named pipes remain outside this API. Private bounded readiness waiting belongs
-to the adapter contract for synchronous operations.
+The native resolver modules provide DNS separately from the socket contract.
+TLS, HTTP, async runtime design, public readiness sets, Unix sockets and named
+pipes remain outside this API. Private bounded readiness waiting belongs to
+the adapter contract for synchronous operations.

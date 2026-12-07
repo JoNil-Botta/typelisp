@@ -1982,10 +1982,13 @@ can be created inside a region scope:
 - `ByteBuf` - owned mutable byte buffers
 - `(Box T)` - arena-owned boxed storage
 - `(__tl_dyn-array T)` - private runtime-sized dynamic buffer storage
-- Enum and struct values returned from functions inside the region
-- Tuple values
+- Enum and struct values returned from functions inside the region, unless
+  their type has only scalar leaves (see below)
+- Tuple values, except a call result whose type has only scalar leaves (see
+  below)
 - Fixed-size arrays whose element type is region-taggable: the array holds its
-  elements inline, so it carries their allocations
+  elements inline, so it carries their allocations; a call result whose type
+  has only scalar leaves is the exception below
 - Function values: a capturing closure's environment is allocated in the active
   region, so a lambda that captures, a function value read out of a tagged
   aggregate, and a function-typed call result inside the region carry its tag
@@ -1999,6 +2002,13 @@ means for any other `T`. A plain scalar name or non-literal expression converts
 to `(in r T)` where that type is expected; an integer literal at a call argument
 is currently rejected (#8806).
 
+Nor does a struct or enum constructor, or a call result, inside the region tag
+a Copy value whose type holds no reference, pointer, function value or owned
+value, at any size (#10788). Such a value has only scalar leaves and its storage
+is in the caller's frame, so it allocates nothing in the region: it carries the
+regions of its operands (constructor fields or call arguments) and any region
+its declared type names, but not the active region by allocation.
+
 A region-tagged type `(in r T)` is a **subtype** of the plain type `T` for
 operations that do not escape the region: field access, `array-ref`, array
 element place assignment, `match` arms, arithmetic and comparison,
@@ -2011,7 +2021,9 @@ outer `let` or global, captured by an escaping closure, or returned from an
 enclosing function.
 
 An expression whose static type is `(in r T)` escapes at a return of plain type,
-a by-value parameter of plain type (by default; section 5.16), a store into a
+a by-value parameter of plain type (by default: section 5.16 admits a non-Copy
+value of only the active region that holds no function value or pointer), a
+store into a
 plain place, a constructor field, a tuple or array element (other than one of an
 aggregate built inside the active region, whose own escape is then checked), and
 a closure capture, whether or not `T` is Copy. Copying a value whose type holds
@@ -5833,8 +5845,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 
 | Operator | Signature | Description |
 |----------|-----------|-------------|
-| `=` | integer integer → bool | Equality |
-| `!=` | integer integer → bool | Inequality |
+| `=` | T T → bool | Equality for supported operands |
+| `!=` | T T → bool | Inequality for supported operands |
 | `<` | integer integer → bool | Less than |
 | `<=` | integer integer → bool | Less than or equal |
 | `>` | integer integer → bool | Greater than |
@@ -5849,7 +5861,28 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   equal; infinities follow their numeric ordering. Each operand is evaluated
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
+- Both equality operators require matching operand types. For aggregates,
+  built-in equality is available only in the following two cases.
+- Cleanup-free structs, tuples, fixed arrays and enums with visible
+  representation compare by value when their leaves are integers, `bool`,
+  `char`, `unit`, `f32` or `f64`. Both operators evaluate the left operand once
+  before the right operand and compare the values at those points. Equality
+  compares corresponding fields or elements recursively. Enum tags must match,
+  and only the active variant's payload participates. Padding is ignored.
+  Floating-point leaves follow the rules above. `!=` negates the equality result.
+- For a cleanup-owning struct or enum with nonzero storage, `=` and `!=`
+  compare storage identity. Each operand must be a named local or parameter,
+  or a dereference of a named local or parameter holding a checked reference.
+  Two places compare equal exactly when they designate the same live owner.
+  Comparison reads no fields and transfers no cleanup obligation. These
+  operators grant no additional access to opaque names or representations.
+- Other struct, enum, tuple and array types have no built-in value equality.
+  This includes composites containing cleanup owners and aggregates with
+  unsupported leaves. Use a module's explicit equality operation for content
+  comparison, including the owner-side hooks described in §7.6.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
+- The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
+  referents, including through region wrappers or when obtained by dereference.
 
 ### 5.6 `(if cond then else)` — conditional
 
@@ -7369,7 +7402,14 @@ whether or not it is used afterwards:
 - Returned from an enclosing function.
 - Passed by value to a parameter of plain type, by default. A borrow parameter
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
-  confinement rule; any other exemption in the checker is not a guarantee.
+  confinement rule. A value whose every region is the active one (this
+  `with-arena`'s region, or the brand of an enclosing `in-arena`) is admitted
+  as a scratch body's allocation is, under the callee-store rule below: the
+  call's result carries that region (#10616). Still rejected: a value of an
+  enclosing arena, a Copy value (whose stores that rule does not track), a
+  value holding a function value or pointer (a closure's environment may be
+  an allocation), and a `spawn` argument. Any other
+  exemption in the checker is not a guarantee.
 
 **Ends and types, the division of the checks:** Every arena end except a phase
 rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
@@ -7390,8 +7430,9 @@ name rule below. Each is kept because the identity rule does not decide it:
   function's own atomic owner returned is caught only here;
 - stores into an outer place, and constructor fields: an escape that is never
   read, a bare arena parameter (#8173), a scratch body's store into a global;
-- lambda captures and lambda results, and by-value plain parameters: the type
-  of the closure or argument outlives the region whatever is later called;
+- lambda captures and lambda results, and by-value plain parameters other than
+  the active-region values admitted above: the type of the closure or argument
+  outlives the region whatever is later called;
 - the clone-out result of a scratch form: a type-level rule on the result;
 - the declared-result flow at every exit (#9442): an arena brand activated or
   left untied in the body cannot reach the declared result type;
@@ -7500,9 +7541,10 @@ returned with `return`, or carried by a `try` error exit whose error payload is
 heap data. A `try` Ok value keeps its operand's region, as a `match` binding
 does. `in-arena` inside the body keeps the body region unless its arena names
 an owner region, as inside `with-arena`. The region is never a branded or
-owned scratch arena's own region, which outlives the rewind. Unlike a
-`with-arena` body, a body allocation may be passed by value to an ordinary
-function; the callee-store rule below covers what that callee does with it.
+owned scratch arena's own region, which outlives the rewind. A body allocation
+may be passed by value to an ordinary function, as an allocation of the active
+`with-arena` region may; the callee-store rule below covers what that callee
+does with it.
 The form's result is its clone-out, which allocates in the arena active around
 the form, so it names that region, and no region when no scoped arena is
 active.
@@ -9884,7 +9926,10 @@ errors. Invalid receive metadata can leave a committed payload prefix, reported
 with its count/truncation and no partially decoded peer. Construction and accept
 publish complete ownership/metadata together or clean up the unpublished owner.
 
-DNS, TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
+Native DNS resolution lives in separate modules. See
+[resolving and connecting to a host](docs/net.md#resolving-and-connecting-to-a-host)
+for address ordering, port application and sequential TCP connection attempts.
+TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
 named pipes and platform host-call implementations are separate modules.
 
 ## 7. Memory model
@@ -10047,10 +10092,13 @@ Allocation sites inside a `with-arena` scope target the active region:
 - String operations that create fresh storage (`substring`, `str-cat`,
   low-level concat primitives, `read-file`, `int->string`, `arg`), buffer and
   collection constructors (private `__tl_make-array`, `box`), `ByteBuf`
-  construction/growth/copy-result helpers, and returned aggregate storage
-  from calls inside the region.
-- The body result must be region-free (scalars, or aggregates allocated
-  *before* the `with-arena`).
+  construction/growth/copy-result helpers, and the owned contents of
+  aggregates returned from calls inside the region (a plain Copy aggregate
+  owns none; section 3.9).
+- The body result must be region-free: scalars, aggregates allocated
+  *before* the `with-arena`, or Copy aggregates with only scalar leaves
+  constructed or returned by calls inside it whose operands carry no region tag
+  (section 3.9).
 
 The arena-model terminology calls the default allocation target the
 program-lifetime arena and calls each nested `with-arena` body a scoped

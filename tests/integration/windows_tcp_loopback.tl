@@ -1,4 +1,4 @@
-;# One listening owner on a kernel-assigned port and one joined echo client.
+;# Real Windows TCP echo, backpressure and readiness ownership on loopback.
 (import stdlib.net)
 (import stdlib.net_windows as windows)
 (cfg windows (import stdlib.net_windows_winsock as ws))
@@ -6,6 +6,7 @@
 (cfg windows (import stdlib.net_windows_tcp as tcp))
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
+(cfg windows (import stdlib.iterator))
 (import stdlib.thread)
 (import stdlib.test)
 (import stdlib.io)
@@ -404,7 +405,583 @@
               42
               "join echo client")])))))
 
+;; The observers forward to the real provider. Install them before creating
+;; owners and restore the immutable table after the only worker has joined.
+(cfg
+  windows
+  (define native-table : ws.WinsockTableResult
+    (ws.WinsockTableErr (ws.WinsockLeaseInvalid))))
+
+(cfg
+  windows
+  (define (native) : ws.WinsockTable
+    (match (& native-table)
+      [(WinsockTableOk table) table]
+      [_ (io.panic "native Winsock table")])))
+
+(cfg
+  windows
+  (define select-calls : i64
+    0))
+(cfg
+  windows
+  (define close-calls : i64
+    0))
+(cfg
+  windows
+  (define cleanup-calls : i64
+    0))
+(cfg
+  windows
+  (define send-calls : i64
+    0))
+(cfg
+  windows
+  (define sent-bytes : i64
+    0))
+(cfg
+  windows
+  (define send-blocked? : bool
+    false))
+(cfg
+  windows
+  (define inject-short-send? : bool
+    false))
+(cfg
+  windows
+  (define cancel-in-select? : bool
+    false))
+(cfg
+  windows
+  (define stream-cancel-at : i64
+    0))
+(cfg
+  windows
+  (define race-deadline : i64
+    0))
+(cfg
+  windows
+  (define race-stage : i64
+    0))
+
+(cfg
+  windows
+  (define (await-stage [expected : i64]) : unit
+    (while (!=
+      (unsafe
+        (atomic-load (ptr-addr-of race-stage)))
+      expected)
+      (test.assert-true
+        (< (windows.now-ms 0) race-deadline)
+        "readiness lease handshake deadline"))))
+
+(cfg
+  windows
+  (define (read-canceled?) : bool
+    (>= (windows.now-ms 0) stream-cancel-at)))
+
+(cfg
+  windows
+  (define (observe-select
+    [nfds : i32]
+    [reads : (MutPtr ws.WinsockFdSet)]
+    [writes : (MutPtr ws.WinsockFdSet)]
+    [excepts : (MutPtr ws.WinsockFdSet)]
+    [timeout : (Ptr ws.WinsockTimeval)])
+    (:export-symbol "tcp_loopback_observe_select") : i32
+    (let
+      [table (native)]
+      (when
+        (> race-deadline 0)
+        ;; Pause under dispatch's claim so close must defer cleanup. Forward
+        ;; after revocation to prove the native descriptor is still usable.
+        (unsafe
+          (atomic-store! (ptr-addr-of race-stage) 1))
+        (await-stage 2))
+      (unsafe
+        (test.assert-true
+          (and
+            (= (deref timeout).seconds 0)
+            (> (deref timeout).microseconds 0)
+            (<= (deref timeout).microseconds 100000))
+          "native select slice is positive and bounded")
+        (when
+          (> race-deadline 0)
+          (test.assert-true
+            (>=
+              (- race-deadline (windows.now-ms 0))
+              (/ (+ (cast (deref timeout).microseconds : i64) 999) 1000))
+            "native select fits the original race deadline")))
+      ;; Arm the clock probe within this readiness dispatch so it becomes
+      ;; true while the native select is waiting on the empty stream.
+      (when
+        cancel-in-select?
+        (let
+          [entered (windows.now-ms 0)]
+          [micros
+            (cast
+              (unsafe
+                (deref timeout).microseconds)
+              : i64)]
+          (set! stream-cancel-at (+ entered (/ (+ micros 1999) 2000)))
+          (test.assert-true
+            (< entered stream-cancel-at)
+            "uncanceled at readiness entry")))
+      (+= select-calls 1)
+      (let
+        [rc
+          (unsafe
+            (table.select nfds reads writes excepts timeout))]
+        (when
+          cancel-in-select?
+          (test.assert-i64-eq (cast rc : i64) 0 "empty stream select times out")
+          (test.assert-true
+            (read-canceled?)
+            "cancellation became due during native select"))
+        rc))))
+
+(cfg
+  windows
+  (define (observe-close [socket : u64])
+    (:export-symbol "tcp_loopback_observe_close") : i32
+    (let
+      [table (native)]
+      (unsafe
+        (atomic-add! (ptr-addr-of close-calls) 1))
+      (let
+        [rc
+          (unsafe
+            (table.close socket))]
+        (when
+          (> race-deadline 0)
+          (test.assert-i64-eq (cast rc : i64) 0 "close retained descriptor"))
+        rc))))
+
+(cfg
+  windows
+  (define (observe-cleanup)
+    (:export-symbol "tcp_loopback_observe_cleanup") : i32
+    (let
+      [table (native)]
+      (unsafe
+        (atomic-add! (ptr-addr-of cleanup-calls) 1))
+      (let
+        [rc
+          (unsafe
+            (table.cleanup))]
+        (when
+          (> race-deadline 0)
+          (test.assert-i64-eq (cast rc : i64) 0 "release retained startup"))
+        rc))))
+
+(cfg
+  windows
+  (define (observe-send
+    [socket : u64]
+    [bytes : (Ptr u8)]
+    [count : i32]
+    [flags : i32])
+    (:export-symbol "tcp_loopback_observe_send") : i32
+    (when
+      inject-short-send?
+      (test.assert-i64-eq (cast count : i64) 8 "injected send request")
+      (return 3))
+    (let
+      [table (native)]
+      (test.assert-true
+        (and (> count 0) (<= (cast count : i64) net.stream-transfer-max))
+        "native send stays within the public chunk cap")
+      (when
+        (= send-calls 0)
+        (let
+          [size : i32 4096]
+          (test.assert-i64-eq
+            (cast
+              (unsafe
+                (table.set-option
+                  socket
+                  65535
+                  4097
+                  (ptr-cast (ptr-addr-of size) : (Ptr u8))
+                  4))
+              : i64)
+            0
+            "set SO_SNDBUF")))
+      (+= send-calls 1)
+      (let
+        [rc
+          (unsafe
+            (table.send socket bytes count flags))]
+        (cond
+          [(> rc 0) (+= sent-bytes (cast rc : i64))]
+          [(and
+              (= rc -1)
+              (=
+                (unsafe
+                  (table.last-error))
+                10035))
+            (set! send-blocked? true)]
+          [else unit])
+        rc))))
+
+;; Address-only COFF relocations to these exact local C-ABI entry points.
+;; Reading the address words as the corresponding table field types keeps the
+;; observer setup independent of PE exports and additional import symbols.
+(cfg windows (extern select-code (:symbol "tcp_loopback_observe_select") : u8))
+(cfg windows (extern send-code (:symbol "tcp_loopback_observe_send") : u8))
+(cfg windows (extern close-code (:symbol "tcp_loopback_observe_close") : u8))
+(cfg
+  windows
+  (extern cleanup-code (:symbol "tcp_loopback_observe_cleanup") : u8))
+
+(cfg
+  windows
+  (define (install-observers!) : unit
+    (unsafe
+      (let
+        [table (ws.winsock-read-published-table)]
+        [select-address (ptr-addr-of select-code)]
+        [close-address (ptr-addr-of close-code)]
+        [send-address (ptr-addr-of send-code)]
+        [cleanup-address (ptr-addr-of cleanup-code)]
+        (set! native-table (ws.WinsockTableOk table))
+        (set!
+          table.select
+          (ptr-read
+            (ptr-cast
+              (ptr-addr-of select-address)
+              : (Ptr
+                (CFunc
+                  unsafe-non-null
+                  (->
+                    i32
+                    (MutPtr ws.WinsockFdSet)
+                    (MutPtr ws.WinsockFdSet)
+                    (MutPtr ws.WinsockFdSet)
+                    (Ptr ws.WinsockTimeval)
+                    i32))))))
+        (set!
+          table.close
+          (ptr-read
+            (ptr-cast
+              (ptr-addr-of close-address)
+              : (Ptr (CFunc unsafe-non-null (-> u64 i32))))))
+        (set!
+          table.cleanup
+          (ptr-read
+            (ptr-cast
+              (ptr-addr-of cleanup-address)
+              : (Ptr (CFunc unsafe-non-null (-> i32))))))
+        (set!
+          table.send
+          (ptr-read
+            (ptr-cast
+              (ptr-addr-of send-address)
+              : (Ptr (CFunc unsafe-non-null (-> u64 (Ptr u8) i32 i32 i32))))))
+        (ws.winsock-write-published-table! table)))))
+
+(cfg
+  windows
+  (define (read-byte!
+    [stream : (&mut net.TcpStream)]
+    [bytes : (&mut byte_buf.ByteBuf)]
+    [budget : net.NetLimits]) : net.NetIoResult
+    (net.tcp-stream-read! stream (byte_buf.as-mut-bytes bytes) 0 1 budget)))
+
+(cfg
+  windows
+  (define (blocked-stream! [stream : (&mut net.TcpStream)]) : unit
+    (let
+      [bytes (byte_buf.with-capacity 1)]
+      [deadline (+ (windows.now-ms 0) 250)]
+      [before select-calls]
+      (set! bytes.len 1)
+      (let
+        [r
+          (read-byte!
+            stream
+            (&mut bytes)
+            (net.NetLimits (net.Deadline deadline) net.never-canceled 1024))]
+        (test.assert-true
+          (and
+            (= r.count 0)
+            (not r.eof?)
+            (match r.status
+              [(Err e)
+                (match e.kind
+                  [(TimedOut) true]
+                  [_ false])]
+              [_ false])
+            (>= (windows.now-ms 0) deadline)
+            (> select-calls before))
+          "blocked stream read reaches native select and its deadline"))
+      (let
+        [cancel-deadline (+ (windows.now-ms 0) 5000)]
+        [budget
+          (net.NetLimits (net.Deadline cancel-deadline) read-canceled? 1024)]
+        [before-cancel select-calls]
+        (set! stream-cancel-at 0)
+        (let
+          [r (read-byte! stream (&mut bytes) budget)]
+          (test.assert-true
+            (and (canceled-read? r) (= select-calls before-cancel))
+            "pre-canceled read skips native select"))
+        (set! stream-cancel-at cancel-deadline)
+        (set! cancel-in-select? true)
+        (let
+          [r (read-byte! stream (&mut bytes) budget)]
+          (test.assert-true
+            (and (canceled-read? r) (= select-calls (+ before-cancel 1)))
+            "blocked stream cancels after one bounded native select"))
+        (set! cancel-in-select? false)))))
+
+(cfg
+  windows
+  (define (canceled-read? [r : net.NetIoResult]) : bool
+    (and
+      (= r.count 0)
+      (not r.eof?)
+      (match r.status
+        [(Err e)
+          (match e.kind
+            [(Canceled) true]
+            [_ false])]
+        [_ false]))))
+
+(cfg
+  windows
+  (define (check-injected-short-send! [token : i64]) : unit
+    (let
+      [bytes (byte_buf.with-capacity 8)]
+      [req (net.request (net.Write) (net.Stream) token)]
+      (set! req.limits (limits 5000))
+      (set! bytes.len 8)
+      (set! inject-short-send? true)
+      (let
+        [reply (windows.dispatch 0 req bytes)]
+        (set! inject-short-send? false)
+        (test.assert-i64-eq reply.calls 1 "one injected send attempt")
+        (match reply.step
+          [(Data 3 false) unit]
+          [_ (io.panic "Winsock positive short return normalizes to Data(3)")])))))
+
+(cfg
+  windows
+  (define (backpressure!
+    [sender : (&mut net.TcpStream)]
+    [peer : (&mut net.TcpStream)]) : unit
+    (let
+      [size : i64 1048576]
+      [bytes (byte_buf.with-capacity size)]
+      (set! bytes.len size)
+      (for [i (iterator.range 0 size)]
+        (set! (array-ref bytes.slots i) (cast (% i 251) : u8)))
+      (set! send-calls 0)
+      (set! sent-bytes 0)
+      (set! send-blocked? false)
+      ;; Leave the peer undrained until write-all returns its committed prefix.
+      (let
+        [before select-calls]
+        [deadline (+ (windows.now-ms 0) 500)]
+        [budget (net.NetLimits (net.Deadline deadline) net.never-canceled 1024)]
+        [result
+          (net.tcp-stream-write-all!
+            sender
+            (byte_buf.as-bytes (& bytes))
+            0
+            size
+            budget)]
+        (test.assert-true
+          (and
+            (>= (windows.now-ms 0) deadline)
+            (> result.count 0)
+            (< result.count size)
+            (= result.count sent-bytes)
+            (> send-calls 1)
+            send-blocked?
+            (> select-calls before)
+            (match result.status
+              [(Err e)
+                (match e.kind
+                  [(TimedOut) true]
+                  [_ false])]
+              [_ false]))
+          "public write-all times out after committed native sends and backpressure")
+        (test.assert-true
+          (net.status-ok? (net.tcp-stream-shutdown! sender (net.ShutdownWrite)))
+          "finish the committed prefix")
+        (let
+          [drain-budget (limits 5000)]
+          ;; Clear the source pattern so missing receive writes cannot pass.
+          (for [i (iterator.range 0 result.count)]
+            (set! (array-ref bytes.slots i) (cast 255 : u8)))
+          (check-transfer
+            (net.tcp-stream-read-exact!
+              peer
+              (byte_buf.as-mut-bytes (&mut bytes))
+              0
+              result.count
+              drain-budget)
+            result.count)
+          (for [i (iterator.range 0 result.count)]
+            (test.assert-i64-eq
+              (cast (array-ref bytes.slots i) : i64)
+              (% i 251)
+              "committed prefix byte"))
+          (let
+            [tail (read-byte! peer (&mut bytes) drain-budget)]
+            (test.assert-true
+              (and (net.status-ok? tail.status) (= tail.count 0) tail.eof?)
+              "EOF immediately after the committed prefix")))))))
+
+(cfg
+  windows
+  (define (wait-worker [token : i64]) : i64
+    (let
+      [req (net.request (net.WaitRead) (net.Stream) token)]
+      (set! req.value 100)
+      (set!
+        req.limits
+        (net.NetLimits (net.Deadline race-deadline) net.never-canceled 16))
+      (let
+        [reply (windows.dispatch 0 req (byte_buf.new))]
+        (if (and
+          (= reply.calls 1)
+          (match reply.step
+            [(Blocked) true]
+            [_ false]))
+          42
+          -1)))))
+
+(cfg
+  windows
+  (define (expect-revoked [reply : net.NetReply]) : unit
+    (test.assert-true
+      (and
+        (= reply.calls 0)
+        (match reply.step
+          [(Failed e)
+            (match e.kind
+              [(Closed) true]
+              [_ false])]
+          [_ false]))
+      "revoked token cannot dispatch or close again")))
+
+(cfg
+  windows
+  (define (check-cleanup-counts [expected-close : i64] [expected-cleanup : i64]) : unit
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-load (ptr-addr-of close-calls)))
+      expected-close
+      "native closesocket count")
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-load (ptr-addr-of cleanup-calls)))
+      expected-cleanup
+      "native WSACleanup count")))
+
+(cfg
+  windows
+  (define (close-during-wait! [token : i64]) : unit
+    (let
+      [close (net.request (net.Close) (net.Stream) token)]
+      [probe (net.request (net.PeerAddress) (net.Stream) token)]
+      [closed
+        (unsafe
+          (atomic-load (ptr-addr-of close-calls)))]
+      [cleaned
+        (unsafe
+          (atomic-load (ptr-addr-of cleanup-calls)))]
+      (set! race-deadline (+ (windows.now-ms 0) 5000))
+      (unsafe
+        (atomic-store! (ptr-addr-of race-stage) 0))
+      (match (unsafe
+        (thread.spawn wait-worker token))
+        [(ThreadSpawnErr _) (io.panic "spawn readiness waiter")]
+        [(ThreadSpawnOk worker)
+          (await-stage 1)
+          (let
+            [reply (windows.dispatch 0 close (byte_buf.new))]
+            (test.assert-true
+              (and
+                (= reply.calls 0)
+                (net.status-ok? (net.step-status reply.step)))
+              "close revokes token and defers native cleanup"))
+          (expect-revoked (windows.dispatch 0 probe (byte_buf.new)))
+          (expect-revoked (windows.dispatch 0 close (byte_buf.new)))
+          (check-cleanup-counts closed cleaned)
+          (unsafe
+            (atomic-store! (ptr-addr-of race-stage) 2))
+          (match (unsafe
+            (thread.wait-for (& worker) (- race-deadline (windows.now-ms 0))))
+            [(ThreadWaitReady) unit]
+            [_ (io.panic "readiness worker completion deadline")])
+          (test.assert-i64-eq
+            (thread.join-result-value-or
+              (unsafe
+                (thread.join worker))
+              -1)
+            42
+            "native select times out on the retained descriptor")])
+      (set! race-deadline 0)
+      (expect-revoked (windows.dispatch 0 probe (byte_buf.new)))
+      (expect-revoked (windows.dispatch 0 close (byte_buf.new)))
+      (check-cleanup-counts (+ closed 1) (+ cleaned 1)))))
+
+(cfg
+  windows
+  (define (blocked-exchange [family : i64]) : unit
+    (let
+      [api (windows.adapter)]
+      [budget (limits 5000)]
+      (install-observers!)
+      (with
+        ([listener
+            (match (net.tcp-listener-bind api (loopback family 0) budget)
+              [(ListenerOk l) l]
+              [_ (io.panic "listen for blocked stream")])
+            net.cleanup-tcp-listener])
+        (let
+          [connect (net.request (net.Create) (net.Stream) -1)]
+          (set!
+            connect.address
+            (checked (net.tcp-listener-local-address! (&mut listener))))
+          (set! connect.limits budget)
+          (with
+            ([sender
+                (match (net.tcp-stream-connect api connect.address budget)
+                  [(StreamOk s) s]
+                  [_ (io.panic "connect backpressure sender")])
+                net.cleanup-tcp-stream]
+              [receiver
+                (match (net.tcp-listener-accept! (&mut listener) budget)
+                  [(AcceptOk s _) s]
+                  [_ (io.panic "accept backpressure receiver")])
+                net.cleanup-tcp-stream])
+            (backpressure! (&mut sender) (&mut receiver)))
+          ;; The client is only a token. The readiness worker never aliases a
+          ;; public stream owner or competes for its mutable borrow.
+          (let
+            [token
+              (match (windows.dispatch 0 connect (byte_buf.new)).step
+                [(Created t) t]
+                [_ (io.panic "connect native wait client")])]
+            (with
+              ([peer
+                  (match (net.tcp-listener-accept! (&mut listener) budget)
+                    [(AcceptOk stream _) stream]
+                    [_ (io.panic "accept blocked stream")])
+                  net.cleanup-tcp-stream])
+              (blocked-stream! (&mut peer))
+              (check-injected-short-send! token)
+              (close-during-wait! token)))))
+      (unsafe
+        (ws.winsock-write-published-table! (native))))))
+
 (define (main) : i64
   (exchange 4)
   (exchange 6)
+  (cfg windows (blocked-exchange 4) unit)
+  (cfg windows (blocked-exchange 6) unit)
   42)

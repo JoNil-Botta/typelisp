@@ -1,0 +1,3 @@
+conditional_array_store|check-ok|tests/integration/conditional_array_store.tl|-|-
+conditional_array_store_loan_reject|check-fail|tests/safety/conditional_array_store_loan_reject.tl|tests/safety/conditional_array_store_loan_reject.tl:9:11|cannot assign to borrowed place `items[0]`
+conditional_array_store_maybe_moved_reject|check-fail|tests/safety/conditional_array_store_maybe_moved_reject.tl|tests/safety/conditional_array_store_maybe_moved_reject.tl:15:40|use of moved value `source`

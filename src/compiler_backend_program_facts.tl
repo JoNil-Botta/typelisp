@@ -389,13 +389,13 @@
       symbols)))
 
 (define (compiler-backend-global-type-lookup
-  [types : be_state.CompilerBackendGlobalTypeTable]
+  [types : (& be_state.CompilerBackendGlobalTypeTable)]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
   (match types
     [(Empty) (No)]
     [(Dense ids values)
       (match (backend_i64_i64_map.get
-        (& ids)
+        ids
         (compiler_ir_types.compiler-ir-symbol-id name))
         [(LookupFound index)
           (Some (owned_view.compiler-owned-element-view values index))]
@@ -441,8 +441,8 @@
 
 (define (compiler-backend-value-type
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
-  [value : compiler_ir_types.CompilerIrValue]) : compiler_regalloc.CompilerRegMaybeType
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [value : (& compiler_ir_types.CompilerIrValue)]) : compiler_regalloc.CompilerRegMaybeType
   (match value
     [(Var id) (compiler_regalloc.compiler-reg-var-types-lookup types id)]
     [(Global name) (compiler-backend-global-type-lookup global-types name)]
@@ -480,7 +480,7 @@
 (define (compiler-backend-addr-scavenge-exclude) : (__tl_dyn-array String)
   (__tl_make-array String 0))
 
-(define (compiler-backend-copy-address [disp : i64] [reg : String]) : String
+(define (compiler-backend-copy-address [disp : i64] [reg : (& str)]) : String
   (be_operand.compiler-backend-mem-base-address disp reg))
 
 (define (compiler-backend-call-args-count
@@ -1638,7 +1638,7 @@
 
 (define (compiler-backend-value-group-var?
   [backend-state : be_state.CompilerBackendState]
-  [value : compiler_ir_types.CompilerIrValue]) : bool
+  [value : (& compiler_ir_types.CompilerIrValue)]) : bool
   (match value
     [(Var var) (compiler-backend-group-var? backend-state var)]
     [_ false]))
@@ -1650,9 +1650,9 @@
 (define (compiler-backend-copy-group?
   [type-segment-bases : i64]
   [index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [dst : i64]
-  [src : compiler_ir_types.CompilerIrValue]) : bool
+  [src : (& compiler_ir_types.CompilerIrValue)]) : bool
   (or
     (compiler-backend-group-type? type-segment-bases index ty)
     (compiler-backend-group-var? index.backend-state dst)

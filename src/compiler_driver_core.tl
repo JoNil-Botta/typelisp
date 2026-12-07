@@ -1160,10 +1160,6 @@
 
 ;; Release only the arenas named by this job's own cells.
 (define (compiler-driver-state-release-lower-arenas!
-  [state : CompilerDriverState]) : unit
-  (compiler-driver-state-release-lower-arenas-ref! (& state)))
-
-(define (compiler-driver-state-release-lower-arenas-ref!
   [state : (& CompilerDriverState)]) : unit
   (compiler_lower.compiler-lower-state-release-arenas!
     (compiler-driver-state-owned-lower-state state)))
@@ -1666,10 +1662,7 @@
       (owned_view.compiler-owned-reference-shared-view (& state.load-session))
       (&mut (array-ref cells 0)))))
 
-(define (compiler-driver-state-reset-file-state! [state : CompilerDriverState]) : unit
-  (compiler-driver-state-reset-file-state-ref! (& state)))
-
-(define (compiler-driver-state-reset-file-state-ref!
+(define (compiler-driver-state-reset-file-state!
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
@@ -1699,7 +1692,7 @@
     (compiler-driver-state-reset-lower! state)
     ;; Drop the previous entry's lowerer arenas. At opt level 0
     ;; the escaped IR stays alive until the next file reset.
-    (compiler-driver-state-release-lower-arenas-ref! state)))
+    (compiler-driver-state-release-lower-arenas! state)))
 
 ;; Post-emission batch cleanup. This runs while the caller-owned entry scratch
 ;; arena is still live, so it performs the same cache/intern/lower teardown as a
@@ -1707,10 +1700,6 @@
 ;; entry's normal reset grows a fresh load pool after the old scratch chain is
 ;; gone instead of keeping a full-size replacement live between entries.
 (define (compiler-driver-state-release-file-state!
-  [state : CompilerDriverState]) : unit
-  (compiler-driver-state-release-file-state-ref! (& state)))
-
-(define (compiler-driver-state-release-file-state-ref!
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
@@ -1732,7 +1721,7 @@
     (compiler_typecheck_core.tc-entry-hidden-names-release!)
     (compiler_lower.lower-reset-file-state!)
     (compiler-driver-state-reset-lower! state)
-    (compiler-driver-state-release-lower-arenas-ref! state)))
+    (compiler-driver-state-release-lower-arenas! state)))
 
 (cfg
   compile-profile
@@ -1769,7 +1758,7 @@
         "intern-session-cleanup")
       (compiler_lower.lower-reset-file-state!)
       (compiler-driver-state-reset-lower! (& state))
-      (compiler-driver-state-release-lower-arenas-ref! (& state))
+      (compiler-driver-state-release-lower-arenas! (& state))
       (compiler-driver-batch-profile-mark!
         (compiler-driver-state-profile state)
         ordinal
@@ -4383,7 +4372,8 @@
 (defstruct CompilerDriverCheckedLowerHandoff
   (dest-pools compiler_ast_types.AstNodePoolContext)
   (entry-arena i64)
-  (source-pools-arena i64))
+  (source-pools-arena i64)
+  (frontend-arena i64))
 
 (defstruct CompilerDriverCheckedLowerResult
   (lowered compiler_lower.ResultCompilerLower)
@@ -4445,7 +4435,8 @@
       (CompilerDriverCheckedLowerHandoff
         dest-pools
         entry-arena
-        source-pools-arena))))
+        source-pools-arena
+        frontend-arena))))
 
 (define (compiler-driver-state-finish-checked-lower!
   [state : (& CompilerDriverState)]
@@ -4469,6 +4460,11 @@
     [frontend-released? : bool
       (compiler_lower.compiler-lower-checked-frontend-released?
         (compiler-driver-state-owned-lower-state state))]
+    ;; Lowering reports the frontend released after any macro rollover, even
+    ;; when the driver installed none (opt0). Only an installed frontend has a
+    ;; separate return owner; otherwise the entry arena is the caller's (#9171).
+    [return-to-frontend-owner? : bool
+      (and frontend-released? (not (= handoff.frontend-arena 0)))]
     [result-pools : compiler_ast_types.AstNodePoolContext
       (if dest-committed?
         (compiler_lower.compiler-lower-checked-dest-pools-current
@@ -4488,7 +4484,7 @@
       (if release-source-pools?
         (unsafe
           (arena.tl_arena_set
-            (if frontend-released?
+            (if return-to-frontend-owner?
               compiler-driver-pending-frontend-return-arena
               (if (and dest-committed? (= entry-arena source-pools-arena))
                 (compiler_ast_types.ast-node-pool-context-base-arena
@@ -5323,7 +5319,7 @@
   [state : (& CompilerDriverState)]) : unit
   (compiler-driver-retire-lowered-source-arena!)
   (compiler-driver-retire-frontend-arena!)
-  (compiler-driver-state-release-file-state-ref! state))
+  (compiler-driver-state-release-file-state! state))
 
 ;; Call while the package-job carrier arena is current, after every escaped
 ;; output has been copied to home and before native export compilation begins.

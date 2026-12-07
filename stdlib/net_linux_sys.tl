@@ -2,9 +2,166 @@
 ;# addressable scratch. Only a validated NetStep leaves an operation.
 (import stdlib.net)
 (import stdlib.net.ip)
-(import stdlib.local_ipc_linux as linux)
+(import stdlib.local_ipc_slots as slots)
+(import stdlib.net_linux_core)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.LinuxPollFd)
+(import stdlib.net_linux_core.LinuxSockLen)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.UnixAddress)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.Syscalls)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.Kernel)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.Injected)
+(import stdlib.net_linux_core.Host)
+(import stdlib.net_linux_core.SocketCall)
+
+;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
+(import stdlib.net_linux_core.Fcntl)
+(import stdlib.net_linux_core.PollResult)
 (import stdlib.byte_buf)
 (cfg (not windows) (import stdlib.crypto_random))
+
+;: Shared Linux socket constants forwarded from `stdlib.net_linux_core`.
+(define af-unix : i64
+  net_linux_core.af-unix)
+
+;: See `af-unix`.
+(define sock-stream : i64
+  net_linux_core.sock-stream)
+
+;: See `af-unix`.
+(define sock-dgram : i64
+  net_linux_core.sock-dgram)
+
+;: See `af-unix`.
+(define pollin : i64
+  net_linux_core.pollin)
+
+;: See `af-unix`.
+(define pollout : i64
+  net_linux_core.pollout)
+
+;: See `af-unix`.
+(define sol-socket : i64
+  net_linux_core.sol-socket)
+
+;: See `af-unix`.
+(define msg-nosignal : i64
+  net_linux_core.msg-nosignal)
+
+;: See `af-unix`.
+(define ebadf : i64
+  net_linux_core.ebadf)
+
+;: See `af-unix`.
+(define eintr : i64
+  net_linux_core.eintr)
+
+;: See `af-unix`.
+(define einprogress : i64
+  net_linux_core.einprogress)
+
+;: See `af-unix`.
+(define ealready : i64
+  net_linux_core.ealready)
+
+;: See `af-unix`.
+(define socket-flags : i64
+  net_linux_core.socket-flags)
+
+;: See `af-unix`.
+(define word-fd : i64
+  net_linux_core.word-fd)
+
+;: Forwarded from `stdlib.net_linux_core`.
+(define (host-errno [result : i64]) : i64
+  (net_linux_core.host-errno result))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(define (valid-fd? [fd : i64]) : bool
+  (net_linux_core.valid-fd? fd))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(define (syscall-number [op : SocketCall]) : i64
+  (net_linux_core.syscall-number op))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (host-raw
+    [number : i64]
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [f : i64]) : i64
+    (unsafe
+      (net_linux_core.host-raw number a b c d e f))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (host
+    [backend : Host]
+    [op : SocketCall]
+    [a : i64]
+    [b : i64]
+    [c : i64]
+    [d : i64]
+    [e : i64]
+    [f : i64]) : i64
+    (unsafe
+      (net_linux_core.host backend op a b c d e f))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (create-fd [backend : Host] [domain : i64] [kind : i64]) : i64
+    (unsafe
+      (net_linux_core.create-fd backend domain kind))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (dup-fd [backend : Host] [fd : i64]) : i64
+    (unsafe
+      (net_linux_core.dup-fd backend fd))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (close-fd [backend : Host] [fd : i64]) : i64
+    (unsafe
+      (net_linux_core.close-fd backend fd))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (close-slot!
+    [backend : Host]
+    [table : (& slots.SlotTable)]
+    [slot : i64]) : i64
+    (unsafe
+      (net_linux_core.close-slot! backend table slot))))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(define (poll-result
+  [raw : i64]
+  [fd : i64]
+  [events : i64]
+  [seen-fd : i64]
+  [seen-events : i64]
+  [flags : i64]) : PollResult
+  (net_linux_core.poll-result raw fd events seen-fd seen-events flags))
+
+;: Forwarded from `stdlib.net_linux_core`.
+(unsafe
+  (define (poll-slice [backend : Host] [fd : i64] [events : i64] [ms : i64]) : PollResult
+    (unsafe
+      (net_linux_core.poll-slice backend fd events ms))))
 
 ;: Linux x86-64 getrandom with GRND_NONBLOCK. An unseeded kernel reports
 ;: EAGAIN. Only EINTR can retry through the bounded checked fill driver.
@@ -14,9 +171,9 @@
     (let
       [status : i64
         (unsafe
-          (linux.host-raw
-            318
-            (linux.ptr-arg (byte_buf.bytes-mut-data chunk))
+          (host-raw
+            (syscall-number (net_linux_core.GetRandom))
+            (cast (ptr->int (byte_buf.bytes-mut-data chunk)) : i64)
             (byte_buf.bytes-mut-length chunk)
             1
             0
@@ -40,9 +197,29 @@
   (v6 (Array u8 16))
   (scope u32))
 
-;: Linux UAPI SOCK_NONBLOCK | SOCK_CLOEXEC, used at descriptor creation.
-(define socket-flags : i64
-  (bit-or 2048 524288))
+;: Linux IPv4 socket family.
+(define af-inet : u16
+  2)
+
+;: Linux IPv6 socket family.
+(define af-inet6 : u16
+  10)
+
+;: IPv4 and SOL_SOCKET option selectors.
+(define ipproto-ip : i64
+  0)
+
+;: IPv4 unicast time-to-live option.
+(define ip-ttl : i64
+  2)
+
+;: IPv6 unicast hop limit option.
+(define ipv6-unicast-hops : i64
+  16)
+
+;: SOL_SOCKET option for sending broadcast datagrams.
+(define so-broadcast : i64
+  6)
 
 ;: Linux option ABI used when setting up a v6-only endpoint.
 (define ipproto-ipv6 : i64
@@ -98,10 +275,10 @@
     [hi (cast (shr port 8) : u8)]
     [lo (cast port : u8)]
     (match value
-      [(V4 a) (Address 2 hi lo a.address.octets (make-array u8 16) 0)]
+      [(V4 a) (Address af-inet hi lo a.address.octets (make-array u8 16) 0)]
       [(V6 a)
         (Address
-          10
+          af-inet6
           hi
           lo
           (make-array u8 4)
@@ -119,17 +296,17 @@
   (let
     [port (+ (* (cast a.port-high : i64) 256) (cast a.port-low : i64))]
     (cond
-      [(and (= family 4) (= a.family 2) (= size 16))
+      [(and (= family 4) (= a.family af-inet) (= size 16))
         (net.socket-addr-v4 (ip.Ipv4Addr a.v4-or-flow) port)]
       [(and
           (= family 6)
-          (= a.family 10)
+          (= a.family af-inet6)
           (= size 28)
           (ip.ipv4-eq? (& (ip.Ipv4Addr a.v4-or-flow)) (& (ip.ipv4 0 0 0 0))))
         (net.socket-addr-v6 (ip.Ipv6Addr a.v6) port (cast a.scope : i64))]
       [else (AddressError (net.error (AdapterCorrupt)))])))
 
-;: Map a bounded Linux errno into the existing portable domain. EMSGSIZE uses InvalidRange.
+;: Map a bounded Linux errno into the existing portable domain.
 (define (errno-error [code : i64]) : net.NetError
   (if (or (< code 1) (> code 4095))
     (net.error (AdapterCorrupt))
@@ -145,7 +322,7 @@
         [(= code 32) (BrokenPipe)]
         [(= code 38) (Unavailable)]
         [(or (= code 89) (= code 107)) (NotConnected)]
-        [(= code 90) (InvalidRange)]
+        [(= code 90) (MessageTooLarge)]
         [(= code 97) (UnsupportedAddressFamily)]
         [(= code 98) (AddressInUse)]
         [(= code 99) (AddressNotAvailable)]
@@ -161,16 +338,16 @@
 ;: Check the result of the initial connect before entering the wait state.
 (define (connect-pending-result? [raw : i64]) : bool
   (let
-    [code (linux.host-errno raw)]
-    (or (= code linux.eintr) (pending-connect? code))))
+    [code (host-errno raw)]
+    (or (= code eintr) (pending-connect? code))))
 
 ;: Pending connect results are valid only in the nonblocking connect state machine.
 (define (pending-connect? [code : i64]) : bool
-  (or (= code linux.einprogress) (= code linux.ealready)))
+  (or (= code einprogress) (= code ealready)))
 
 ;: A terminal native failure keeps only a bounded errno.
 (define (failed-result [raw : i64]) : net.NetStep
-  (Failed (errno-error (linux.host-errno raw))))
+  (Failed (errno-error (host-errno raw))))
 
 ;: A malformed native result has no trusted host code.
 (define (corrupt) : net.NetStep
@@ -190,126 +367,39 @@
     (Failed (net.NetError (Unavailable) (LinuxErrno) (- 0 result)))
     (result-step result)))
 
-;: Production enters the kernel directly. The injected branch belongs to an
-;: unsafe adapter factory because it receives stack scratch addresses.
-(defenum Syscalls
-  (Kernel)
-  (Injected (-> i64 i64 i64 i64 i64 i64 i64 i64)))
-
-;: Socket syscall and monotonic clock capabilities belonging to one adapter.
-(defstruct Host
-  (calls Syscalls)
-  (clock (-> i64 i64)))
-
-;: The closed socket syscall set used by this leaf. Numeric selectors are
-;: fixed by the Linux x86-64 ABI and cannot be changed by an importer.
-(defenum SocketCall
-  (Close)
-  (Poll)
-  (Socket)
-  (Connect)
-  (SendTo)
-  (RecvFrom)
-  (RecvMsg)
-  (ShutDownSocket)
-  (Listen)
-  (Accept4)
-  (Bind)
-  (GetSockName)
-  (GetPeerName)
-  (SetSockOpt)
-  (GetSockOpt)
-  (Fcntl))
-
-;: Resolve a socket operation to its Linux x86-64 __NR value.
-(define (syscall-number [op : SocketCall]) : i64
-  (match op
-    [(Close) 3]
-    [(Poll) 7]
-    [(Socket) 41]
-    [(Connect) 42]
-    [(SendTo) 44]
-    [(RecvFrom) 45]
-    [(RecvMsg) 47]
-    [(ShutDownSocket) 48]
-    [(Listen) 50]
-    [(Accept4) 288]
-    [(Bind) 49]
-    [(GetSockName) 51]
-    [(GetPeerName) 52]
-    [(SetSockOpt) 54]
-    [(GetSockOpt) 55]
-    [(Fcntl) 72]))
-
-;: Only the Kernel branch can issue a real syscall. Injected hosts receive per-call scratch.
-(unsafe
-  (define (host
-    [backend : Host]
-    [op : SocketCall]
-    [a : i64]
-    [b : i64]
-    [c : i64]
-    [d : i64]
-    [e : i64]
-    [f : i64]) : i64
-    (match backend.calls
-      [(Kernel)
-        (unsafe
-          (linux.host-raw (syscall-number op) a b c d e f))]
-      [(Injected invoke) (invoke (syscall-number op) a b c d e f)])))
-
-;: Both socket kinds require atomic nonblocking and close-on-exec flags.
+;: Open an Internet stream or datagram.
 (unsafe
   (define (open-socket [backend : Host] [family : i64] [kind : net.SocketKind]) : i64
     (unsafe
-      (host
+      (create-fd
         backend
-        (Socket)
         (if (= family 4)
-          2
-          10)
-        (bit-or
-          socket-flags
-          (if (= (net.kind-code kind) 3)
-            2
-            1))
-        0
-        0
-        0
-        0))))
+          (cast af-inet : i64)
+          (cast af-inet6 : i64))
+        (if (= (net.kind-code kind) 3)
+          sock-dgram
+          sock-stream)))))
 
 ;: The portable backlog is fixed at 128; the host may cap it.
 (unsafe
   (define (listen [backend : Host] [fd : i64]) : net.NetStep
     (result-step
       (unsafe
-        (host backend (Listen) fd net.listener-backlog 0 0 0 0)))))
-
-;: fcntl(F_DUPFD_CLOEXEC, 0) inherits the socket's permanent O_NONBLOCK.
-(unsafe
-  (define (dup-fd [backend : Host] [fd : i64]) : i64
-    (unsafe
-      (host backend (Fcntl) fd 1030 0 0 0 0))))
-
-;: Close once. Linux can recycle the descriptor even on an interrupted close.
-(unsafe
-  (define (close-fd [backend : Host] [fd : i64]) : i64
-    (unsafe
-      (host backend (Close) fd 0 0 0 0 0))))
+        (host backend (net_linux_core.Listen) fd net.listener-backlog 0 0 0 0)))))
 
 ;: Query the local or peer address using a fresh socklen_t and checked scratch.
 (unsafe
   (define (query [backend : Host] [fd : i64] [family : i64] [peer? : bool]) : net.NetStep
     (let
       [a (empty-native-address)]
-      [size (linux.LinuxSockLen 28)]
+      [size (LinuxSockLen 28)]
       [result
         (unsafe
           (host
             backend
             (if peer?
-              (GetPeerName)
-              (GetSockName))
+              (net_linux_core.GetPeerName)
+              (net_linux_core.GetSockName))
             fd
             (cast (ptr->int (ptr-addr-of a)) : i64)
             (cast (ptr->int (ptr-addr-of size)) : i64)
@@ -335,8 +425,8 @@
         (host
           backend
           (if bind?
-            (Bind)
-            (Connect))
+            (net_linux_core.Bind)
+            (net_linux_core.Connect))
           fd
           (cast (ptr->int (ptr-addr-of a)) : i64)
           (address-size (net.address-family address))
@@ -353,12 +443,12 @@
     [name : i64]
     [n : i64]) : net.NetStep
     (let
-      [value (linux.LinuxSockLen (cast n : u32))]
+      [value (LinuxSockLen (cast n : u32))]
       (result-step
         (unsafe
           (host
             backend
-            (SetSockOpt)
+            (net_linux_core.SetSockOpt)
             fd
             level
             name
@@ -384,30 +474,30 @@
               [(NoDelay) ipproto-tcp]
               [(UnicastHopLimit)
                 (if (= family 4)
-                  0
+                  ipproto-ip
                   ipproto-ipv6)]
-              [_ linux.sol-socket])]
+              [_ sol-socket])]
           ;; SO_BROADCAST, IP_TTL/IPV6_UNICAST_HOPS, and SO_ERROR.
           [name : i64
             (match req.option
               [(NoDelay) tcp-nodelay]
-              [(Broadcast) 6]
+              [(Broadcast) so-broadcast]
               [(UnicastHopLimit)
                 (if (= family 4)
-                  2
-                  16)]
+                  ip-ttl
+                  ipv6-unicast-hops)]
               [(TakeError) so-error])]
           (if set?
             (unsafe
               (set-int backend fd level name req.value))
             (let
-              [value (linux.LinuxSockLen 0)]
-              [size (linux.LinuxSockLen 4)]
+              [value (LinuxSockLen 0)]
+              [size (LinuxSockLen 4)]
               [result
                 (unsafe
                   (host
                     backend
-                    (GetSockOpt)
+                    (net_linux_core.GetSockOpt)
                     fd
                     level
                     name
@@ -431,49 +521,24 @@
                         (OptionValue n)
                         (corrupt))])]))))])))
 
-;: A single finite poll. net.wait-ready recomputes the original absolute
-;: deadline and cancellation slice after timeouts, EINTR and EAGAIN.
+;: Map the bounded wait to the network contract.
 (unsafe
   (define (wait-one [backend : Host] [fd : i64] [ms : i64] [read? : bool]) : net.NetStep
     (if (or (< ms 1) (> ms 100))
       (Failed (net.error (InvalidRange)))
-      (let
-        [interest : i64
+      (match (unsafe
+        (poll-slice
+          backend
+          fd
           (if read?
-            linux.pollin
-            linux.pollout)]
-        [p (linux.LinuxPollFd (cast fd : i32) (cast interest : i16) 0)]
-        [result
-          (unsafe
-            (host
-              backend
-              (Poll)
-              (cast (ptr->int (ptr-addr-of p)) : i64)
-              1
-              ms
-              0
-              0
-              0))]
-        [flags (cast p.revents : i64)]
-        (cond
-          [(< result 0) (result-step result)]
-          [(and (= result 0) (= flags 0)) (Blocked)]
-          [(or
-              (!= result 1)
-              (= flags 0)
-              (!=
-                (bit-and
-                  flags
-                  (bit-not
-                    (bit-or
-                      interest
-                      (bit-or
-                        linux.pollerr
-                        (bit-or linux.pollhup linux.pollnval)))))
-                0))
-            (corrupt)]
-          [(!= (bit-and flags linux.pollnval) 0) (Failed (errno-error 9))]
-          [else (Complete)])))))
+            pollin
+            pollout)
+          ms))
+        [(Wake) (Complete)]
+        [(Idle) (Blocked)]
+        [(Lost) (Failed (errno-error ebadf))]
+        [(Malformed) (corrupt)]
+        [(PollError code) (result-step (- 0 code))]))))
 
 ;: Make one sendto or recvmsg attempt. Only the MSG_TRUNC output bit indicates truncation.
 (unsafe
@@ -529,7 +594,7 @@
                 (unsafe
                   (host
                     backend
-                    (RecvMsg)
+                    (net_linux_core.RecvMsg)
                     fd
                     (cast (ptr->int (ptr-addr-of msg)) : i64)
                     (if peek?
@@ -541,8 +606,9 @@
               ;; MSG_TRUNC is output-only. Passing it on input changes the count ABI.
               [truncated? (!= (bit-and msg.flags 32) 0)]
               (cond
-                [(< count 0) (result-step count)]
-                [(> count n) (corrupt)]
+                [(< count 0) (failed-result count)]
+                ;; The datagram operation may have committed, but no prefix is trusted.
+                [(> count n) (MetadataFailure 0 false)]
                 [(or
                     (!= (bit-and msg.flags (bit-not (cast 32 : u32))) 0)
                     (!= msg.control-len 0)
@@ -562,7 +628,7 @@
                 (unsafe
                   (host
                     backend
-                    (SendTo)
+                    (net_linux_core.SendTo)
                     fd
                     data
                     n
@@ -574,7 +640,7 @@
                       (address-size family)
                       0)))]
               (cond
-                [(< count 0) (result-step count)]
+                [(< count 0) (failed-result count)]
                 [(> count n) (corrupt)]
                 [else (Data count false)]))))))))
 
@@ -606,12 +672,12 @@
   (define (accept-child [backend : Host] [fd : i64] [family : i64]) : net.NetStep
     (let
       [a (empty-native-address)]
-      [size (linux.LinuxSockLen 28)]
+      [size (LinuxSockLen 28)]
       [child
         (unsafe
           (host
             backend
-            (Accept4)
+            (net_linux_core.Accept4)
             fd
             (cast (ptr->int (ptr-addr-of a)) : i64)
             (cast (ptr->int (ptr-addr-of size)) : i64)
@@ -620,7 +686,7 @@
             0))]
       (cond
         [(< child 0) (accept-error child)]
-        [(or (= child fd) (> child linux.fd-max)) (corrupt)]
+        [(or (= child fd) (not (valid-fd? child))) (corrupt)]
         [else
           (match (decode a size.value family)
             [(Address peer) (Accepted child peer)]
@@ -642,11 +708,11 @@
           (cast (ptr->int (__tl_array-data buf.slots)) : i64))]
       [call
         (if (net.reading? op)
-          (RecvFrom)
-          (SendTo))]
+          (net_linux_core.RecvFrom)
+          (net_linux_core.SendTo))]
       [flags : i64
         (match op
-          [(Write) linux.msg-nosignal]
+          [(Write) msg-nosignal]
           [(Peek) msg-peek]
           [_ 0])]
       [n
@@ -668,7 +734,7 @@
           [(ShutdownBoth) 2])]
       [raw
         (unsafe
-          (host backend (ShutDownSocket) fd direction 0 0 0 0))]
+          (host backend (net_linux_core.ShutDownSocket) fd direction 0 0 0 0))]
       (if (= raw -107)
         (Complete)
         (result-step raw)))))

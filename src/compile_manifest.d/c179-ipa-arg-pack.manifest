@@ -1,0 +1,5 @@
+# Selfhost compile manifest fragment for C179 IPA invariant-arg context packing pass.
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_opt_ipa_pack|src/compiler_opt_ipa_pack.tl|assembly|none|direct
+end

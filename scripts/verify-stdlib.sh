@@ -198,9 +198,11 @@ net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_body_source.tl
 net/http_collect.tl
+net/http_connector.tl
 net/http_exchange.tl
 net/http_head_codec.tl
 net/http_origin_auth.tl
+net/http_pool.tl
 net/http_redirect.tl
 net/http_redirect_chain.tl
 net/http_trailer.tl
@@ -225,6 +227,10 @@ net/resolver_policy.tl
 net/resolver_query.tl
 net/resolver_socket.tl
 net/resolver_windows.tl
+net/tls_client.tl
+net/tls_client_hello.tl
+net/tls_client_keys.tl
+net/tls_client_verify.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl
@@ -271,6 +277,7 @@ local_ipc_windows.tl
 net.tl
 net_fake.tl
 net_linux.tl
+net_linux_core.tl
 net_linux_sys.tl
 math.tl
 msvc.tl
@@ -809,6 +816,123 @@ materialize_stream() {
     cp "$_source" "$_output"
 }
 
+# Every fixture executable runs in the process-tree containment of
+# scripts/run-memory-bounded.sh, so a hang fails that fixture after
+# STDLIB_FIXTURE_TIMEOUT_SECONDS and ends every process it started instead of
+# holding the job until its own timeout. The capture script keeps the
+# wrapper's diagnostics out of the compared streams and records the
+# executable's exit status; no status means the containment ended the run.
+STDLIB_FIXTURE_TIMEOUT_SECONDS=${TYPELISP_STDLIB_FIXTURE_TIMEOUT_SECONDS:-300}
+STDLIB_FIXTURE_LIMIT_MIB=${TYPELISP_STDLIB_FIXTURE_LIMIT_MIB:-4096}
+for _bound in "$STDLIB_FIXTURE_TIMEOUT_SECONDS" "$STDLIB_FIXTURE_LIMIT_MIB"; do
+    case "$_bound" in
+        '' | *[!0-9]* | 0*)
+            echo "invalid TYPELISP_STDLIB_FIXTURE_TIMEOUT_SECONDS/TYPELISP_STDLIB_FIXTURE_LIMIT_MIB: $_bound (expected a positive integer)" >&2
+            exit 2
+            ;;
+    esac
+done
+STDLIB_FIXTURE_CAPTURE="$WORKDIR/fixture-capture.sh"
+cat > "$STDLIB_FIXTURE_CAPTURE" <<'EOF'
+# fixture-capture.sh EXE STDIN STDOUT STDERR STATUS [pipe]
+# With `pipe` EXE reads STDIN through a pipe instead of the file itself.
+status=0
+if [ "${6:-}" = pipe ]; then
+    cat "$2" | "$1" > "$3" 2> "$4" || status=$?
+else
+    "$1" < "$2" > "$3" 2> "$4" || status=$?
+fi
+echo "$status" > "$5"
+EOF
+
+# A Windows runnable shard sends all of its fixtures through one
+# run-bounded-batch.ps1 request, one single-phase unit per fixture, instead of
+# starting PowerShell and compiling its Job Object helper once per fixture.
+if [ "$HOST_OS" = windows ]; then
+    if command -v powershell.exe >/dev/null 2>&1; then
+        STDLIB_WIN_PS=powershell.exe
+    elif command -v pwsh >/dev/null 2>&1; then
+        STDLIB_WIN_PS=pwsh
+    else
+        echo "stdlib fixture Job Object batch runner requires PowerShell" >&2
+        exit 2
+    fi
+    _stdlib_sh=$(command -v sh)
+    case "$_stdlib_sh" in
+        *.exe) ;;
+        *) _stdlib_sh=$_stdlib_sh.exe ;;
+    esac
+    STDLIB_WIN_SH=$(stdlib_host_path "$_stdlib_sh")
+    STDLIB_WIN_BATCH_PS1=$(stdlib_host_path "$ROOT/scripts/run-bounded-batch.ps1")
+    STDLIB_FIXTURE_CAPTURE_HOST=$(stdlib_host_path "$STDLIB_FIXTURE_CAPTURE")
+fi
+
+# stdlib_fixture_completed LABEL STEM STDOUT STDERR
+# Succeeds when the bounded run of STEM's executable recorded its exit status
+# in STEM.status. Otherwise reports, from the STEM.bounded report, the timeout
+# or containment failure, then the captured streams.
+stdlib_fixture_completed() {
+    [ -s "$2.status" ] && return 0
+    _bounded_reason=
+    [ ! -f "$2.bounded" ] || _bounded_reason=$(sed -n 's/^reason=//p' "$2.bounded")
+    if [ "$_bounded_reason" = timeout ]; then
+        echo "FAIL: $1 timed out after ${STDLIB_FIXTURE_TIMEOUT_SECONDS}s; terminated its process tree" >&2
+    else
+        echo "FAIL: $1 did not complete under its bounded run (reason ${_bounded_reason:-unreported}, cap $STDLIB_FIXTURE_LIMIT_MIB MiB)" >&2
+        [ ! -s "$2.bounded.err" ] || sed 's/^/  /' "$2.bounded.err" >&2
+    fi
+    show_streams "$3" "$4"
+    return 1
+}
+
+# stdlib_run_fixture_bounded LABEL EXE STDIN STDOUT STDERR STEM [pipe]
+# Runs EXE under run-memory-bounded.sh and leaves its exit status in
+# STEM.status; fails as stdlib_fixture_completed does when EXE did not
+# complete. The capture script opens STDIN itself (through a pipe with
+# `pipe`): the wrapper's sampler starts its workload as an asynchronous list,
+# which a POSIX sh such as dash gives /dev/null as stdin.
+stdlib_run_fixture_bounded() {
+    rm -f "$6.status"
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$STDLIB_FIXTURE_LIMIT_MIB" \
+        --timeout-seconds "$STDLIB_FIXTURE_TIMEOUT_SECONDS" --report "$6.bounded" -- \
+        sh "$STDLIB_FIXTURE_CAPTURE" "$2" "$3" "$4" "$5" "$6.status" ${7:+"$7"} \
+        < /dev/null 2> "$6.bounded.err" || true
+    stdlib_fixture_completed "$1" "$6" "$4" "$5"
+}
+
+# stdlib_run_fixtures_windows_batch SHARD READY
+# Runs every job of READY (runnable shard rows) in one run-bounded-batch.ps1
+# request, each job in its own Job Object with the fixture cap and timeout.
+# Leaves RUN_ROOT/JOB.status and the JOB.bounded report for each job.
+stdlib_run_fixtures_windows_batch() {
+    _wb_request="$POOL_JOBS_DIR/$1.bounded-batch"
+    _wb_units=0
+    while IFS='|' read -r _wb_job _wb_rest; do
+        rm -f "$RUN_ROOT/$_wb_job.status" "$RUN_ROOT/$_wb_job.bounded"
+        _wb_units=$((_wb_units + 1))
+    done < "$2"
+    {
+        printf 'tlbb1\0%s\0' "$_wb_units"
+        while IFS='|' read -r _wb_job _wb_rest; do
+            _wb_stem="$RUN_ROOT_HOST/$_wb_job"
+            printf '1\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
+                "$_wb_job" "$STDLIB_FIXTURE_LIMIT_MIB" "$STDLIB_FIXTURE_TIMEOUT_SECONDS" 0 "" \
+                "$_wb_stem.bounded.out" "$_wb_stem.bounded.err" "$_wb_stem.bounded" \
+                "$STDLIB_ROOT_HOST" "$STDLIB_WIN_SH" 6
+            printf '%s\0%s\0%s\0%s\0%s\0%s\0' \
+                "$STDLIB_FIXTURE_CAPTURE_HOST" "$_wb_stem$NL_BIN_EXT" "$_wb_stem.stdin" \
+                "$_wb_stem.stdout" "$_wb_stem.stderr" "$_wb_stem.status"
+        done < "$2"
+    } > "$_wb_request" || return 1
+    if ! "$STDLIB_WIN_PS" -NoProfile -ExecutionPolicy Bypass -File "$STDLIB_WIN_BATCH_PS1" \
+        -RequestPath "$(stdlib_host_path "$_wb_request")" -Workers 1 \
+        > "$_wb_request.stdout" 2> "$_wb_request.stderr"; then
+        echo "FAIL: stdlib bounded batch $1 failed" >&2
+        sed 's/^/  /' "$_wb_request.stderr" >&2 || true
+        return 1
+    fi
+}
+
 RUN_ROOT="$WORKDIR/run"
 POOL_DIR="$WORKDIR/pool"
 POOL_JOBS_DIR="$WORKDIR/pool-jobs"
@@ -1083,12 +1207,9 @@ fi
 
 # Link and run each fixture in its own process, with the same native toolchain
 # and byte comparisons used for a standalone compile.
-run_stdlib_runnable_fixture() {
+stdlib_prepare_runnable_fixture() {
     stem="$RUN_ROOT/$job"
-    stdout="$stem.stdout"
-    stderr="$stem.stderr"
-    stdin="$stem.stdin"
-    if ! materialize_stream "$fixture" stdin "$stdin_spec" "$stdin"; then
+    if ! materialize_stream "$fixture" stdin "$stdin_spec" "$stem.stdin"; then
         return 1
     fi
     if ! stdlib_link_fixture "$fixture" "$job" "$entry" "$archive" > "$stem.build.out" 2> "$stem.build.err"; then
@@ -1096,9 +1217,15 @@ run_stdlib_runnable_fixture() {
         sed 's/^/  /' "$stem.build.err" >&2 || true
         return 1
     fi
+}
 
-    got=0
-    "$stem$NL_BIN_EXT" < "$stdin" > "$stdout" 2> "$stderr" || got=$?
+# Compare a completed bounded run (stdlib_fixture_completed) of the current
+# row's executable against the row's exit code and streams.
+stdlib_check_runnable_fixture() {
+    stem="$RUN_ROOT/$job"
+    stdout="$stem.stdout"
+    stderr="$stem.stderr"
+    read -r got < "$stem.status"
 
     if [ "$got" -ne "$want" ]; then
         echo "FAIL: $fixture expected exit $want, got $got" >&2
@@ -1209,18 +1336,40 @@ run_stdlib_runnable_batch() {
 
     _run_passed=0
     _run_failed=0
+    _run_ready="$POOL_JOBS_DIR/$_run_batch.ready"
+    : > "$_run_ready"
     while IFS='|' read -r job fixture want stdout_spec stderr_spec stdin_spec runtime_gap_host runtime_gap_issue; do
         IFS='|' read -r _link_row entry use_archive <&3 || return 1
         [ "$_link_row" = "$job" ] || return 1
         archive=
         [ "$use_archive" = 0 ] || archive=$STDLIB_LINK_ARCHIVE
         echo "[stdlib] building+running $fixture (--stdlib-root${*:+ $*})"
-        if run_stdlib_runnable_fixture; then
+        if ! stdlib_prepare_runnable_fixture; then
+            _run_failed=1
+        elif [ "$HOST_OS" = windows ]; then
+            printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+                "$job" "$fixture" "$want" "$stdout_spec" "$stderr_spec" "$stdin_spec" \
+                "$runtime_gap_host" "$runtime_gap_issue" >> "$_run_ready"
+        elif stdlib_run_fixture_bounded "$fixture" "$stem$NL_BIN_EXT" "$stem.stdin" \
+            "$stem.stdout" "$stem.stderr" "$stem" &&
+            stdlib_check_runnable_fixture; then
             _run_passed=$((_run_passed + 1))
         else
             _run_failed=1
         fi
     done < "$_run_rows" 3< "$_run_links"
+    if [ -s "$_run_ready" ]; then
+        stdlib_run_fixtures_windows_batch "$_run_batch" "$_run_ready" || return 1
+        while IFS='|' read -r job fixture want stdout_spec stderr_spec stdin_spec runtime_gap_host runtime_gap_issue; do
+            stem="$RUN_ROOT/$job"
+            if stdlib_fixture_completed "$fixture" "$stem" "$stem.stdout" "$stem.stderr" &&
+                stdlib_check_runnable_fixture; then
+                _run_passed=$((_run_passed + 1))
+            else
+                _run_failed=1
+            fi
+        done < "$_run_ready"
+    fi
     printf '%s\n' "$_run_passed" > "$POOL_JOBS_DIR/$_run_batch.passed" || return 1
     return "$_run_failed"
 }
@@ -1252,12 +1401,12 @@ run_stdlib_pipe_job() {
         return 1
     fi
 
-    set +e
-    dd if=/dev/zero bs=4096 count=512 2>/dev/null |
-        tr '\000' x |
-        "$stem$NL_BIN_EXT" > "$stdout" 2> "$stderr"
-    got=$?
-    set -e
+    dd if=/dev/zero bs=4096 count=512 2>/dev/null | tr '\000' x > "$stem.stdin"
+    if ! stdlib_run_fixture_bounded "$fixture pipe regression" "$stem$NL_BIN_EXT" \
+        "$stem.stdin" "$stdout" "$stderr" "$stem" pipe 2>> "$_job_err"; then
+        return 1
+    fi
+    read -r got < "$stem.status"
 
     if [ "$got" -ne 42 ]; then
         {

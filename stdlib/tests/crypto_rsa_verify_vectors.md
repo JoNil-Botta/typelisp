@@ -45,3 +45,11 @@ rejected through the public verifier.
 The source primes/private exponent and temporary OpenSSL key files are not
 checked in. The published vectors and independent encoded-message fixture
 guard the TypeLisp implementation without a fixture-generation dependency.
+
+The 2048-bit SHA-512 fixture signs the 13 bytes `session\0exact` (one NUL).
+The verifier and agent use the same public key and signature. The SHA-256
+and SHA-512 agent vectors were generated with Python cryptography using
+RSASSA-PKCS1-v1_5 and independently verified with its public-key API before
+embedding. For each shortened response, a decimal suffix was appended until
+the full-width signature began with exactly one zero octet. The SHA-512
+wrong-key signature uses the same message and a second 2048-bit key.

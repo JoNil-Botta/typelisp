@@ -20172,6 +20172,12 @@
   (let
     [index : i64 0]
     [param-count : i64 (ast.ast-type-list-len params)]
+    ;; A plain call result took no allocation tag (`tc-tag-result-region`), so
+    ;; it carries its arguments' arena regions instead, as a constructor does.
+    [join-operands? : bool
+      (and
+        (not constructor?)
+        (tc-plain-result-under-region? ctx env (& (deref constructed))))]
     (while (and (< index args.len) (< index param-count))
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
@@ -20363,6 +20369,7 @@
                     env
                     (tc-global-shared-view got)))
                 (not (tc-type-regions-all-scratch? (tc-global-shared-view got)))
+                (not (tc-active-region-by-value-arg? ctx env spawn? (& got)))
                 (not (tc-type-contains-reference? (& got)))
                 (not
                   (tc-tagged-arena-handle-borrow?
@@ -20391,6 +20398,9 @@
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))]
                 [_ unit])
+              (tc-type-join-regions-into! env constructed (& got)))
+            (when
+              join-operands?
               (tc-type-join-regions-into! env constructed (& got)))
             (when
               (and
@@ -20683,6 +20693,153 @@
               (ast.clone-ast-type want))
             (ResultTcNameId.Ok name))])]))
 
+(define (tc-select-temporary-call!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [args : (& args ast.AstExprList)]
+  [info : (&mut info TcCallBuiltinName)]) : ResultTcUnit
+  ;; Only a callable supplies the contract for a borrowed temporary. Leave
+  ;; intrinsic-only calls on their usual operand and diagnostic path.
+  (unless
+    (and
+      (or
+        (= info.arm 2)
+        (= info.arm 7)
+        (= info.arm 15)
+        (= info.arm 16)
+        (and
+          (= info.arm 5)
+          (not (cbi.compiler-builtin-typecheck-array-length-id? info.name-id))))
+      (tc-call-args-borrow-temporary? ctx env args))
+    (return ResultTcUnit.Ok))
+  (let
+    [declared : i64
+      (tc-temporary-stdlib-string-declared
+        ctx
+        env
+        raw-name
+        (tc-selected-call-declared-function ctx env raw-name)
+        info.name-id)]
+    (when
+      (and (< declared 0) (not (tc-name-lexically-bound-id? env raw-name)))
+      (return ResultTcUnit.Ok))
+    ;; Bare length still claims an array receiver before any visible callable.
+    (when
+      (= info.name-id cbi.compiler-builtin-id-length)
+      (let
+        [operand : i64
+          (tc-call-temporary-borrow-operand-id-at
+            ctx
+            env
+            (ast.ast-expr-list-get args 0 0))]
+        ;; A context-dependent receiver (for example an empty array literal)
+        ;; could match the ordinary call only at the type of its parameter.
+        [receiver : ast.AstType
+          (match (tc-expr-id ctx env operand)
+            [(Ok ty) ty]
+            [(Err _)
+              (match (tc-type-strip-region
+                (try (tc-call-target-expr-id ctx env func-id)))
+                [(Func params _)
+                  (tc-type-strip-invalidate
+                    (tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& (deref params))
+                        0
+                        (ast.ast-type-id-fallback))))]
+                [_ (Unit)])])]
+        (match (tc-array-length-receiver ctx receiver)
+          [(Ok _) (return ResultTcUnit.Ok)]
+          [_ unit])))
+    (set! info.arm 0)
+    (set! info.declared declared)
+    (when
+      (and
+        (>= declared 0)
+        (tc-stdlib-string-exported-helper-base-id? info.name-id))
+      (tc-bind-temporary-string-callee! ctx func-id declared info.name-id))
+    ResultTcUnit.Ok))
+
+;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
+;; which `stdlib.runtime` also defines under the same bare alias key when the
+;; runtime prelude is loaded) must resolve to `stdlib.string`'s declaration.
+(define (tc-temporary-stdlib-string-declared
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [raw-name : i64]
+  [declared : i64]
+  [base : i64]) : i64
+  (if (and
+    (tc-stdlib-string-exported-helper-base-id? base)
+    (not (tc-name-lexically-bound-id? env raw-name))
+    (or
+      (tc-context-is-stdlib-string? ctx)
+      (tc-context-imports-stdlib-string? ctx))
+    (or
+      (< declared 0)
+      (and
+        (not (tc-source-value-bound-id? ctx env raw-name))
+        (=
+          (tc-qualified-name-module-id
+            (tc-tli-hydrated-decl-canonical-id ctx declared))
+          cbi.compiler-builtin-id-runtime-module))))
+    (let
+      [stdlib-key : i64
+        (csym.compiler-symbol-module-key-id-by-id
+          cbi.compiler-builtin-id-fix-stdlib_dot_string
+          base)]
+      [stdlib-declared : i64
+        (tc-declared-symbol-index ctx stdlib-key stdlib-key)]
+      (if (>= stdlib-declared 0)
+        stdlib-declared
+        declared))
+    declared))
+
+;; Importing the module permits a bare helper call, but the function value
+;; lives under its module key. Rewriting the head to that plain Var hygiene
+;; global keeps direct-call resolution, global-effect tracking, and repeat
+;; typechecks intact, even when a local shadows the module name.
+(define (tc-bind-temporary-string-callee!
+  [ctx : TcContext]
+  [func-id : i64]
+  [declared : i64]
+  [base : i64]) : unit
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
+    (when
+      (tc-stdlib-string-qualified-helper-id?
+        session
+        key
+        base
+        (ci.intern-str base))
+      (let
+        [head : i64 (tc-call-head-var-id ctx func-id)]
+        [identity : i64
+          (macro-hygiene-global-id
+            session
+            (tc-qualified-name-module-id key)
+            base
+            false)]
+        (when
+          (and
+            (>= head 0)
+            (not
+              (=
+                (tc-expr-var-name-id
+                  (tc-context-expr-segment-bases ctx)
+                  (tc-context-expr-get ctx head))
+                identity)))
+          (tc-dotted-macro-journal-record!
+            (tc-context-macro-state ctx)
+            head
+            (tc-context-expr-get ctx head))
+          (ast.ast-node-set! head (Var identity)))))))
+
 (define (tc-infer-selected-call-resolved
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -20697,7 +20854,6 @@
     intern
     bind)
   (let
-    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     [raw-name : i64
       (macro-expression-probe-name-id
         ctx
@@ -20716,6 +20872,17 @@
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
+    [_ : unit
+      (match (tc-select-temporary-call!
+        ctx
+        env
+        func-id
+        raw-name
+        (& args)
+        (&mut info))
+        [(Err message) (return (TcSelectedResult.Err message sink))]
+        [(Ok) unit])]
+    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     (match (tc-selected-call-target
       ctx
       env
@@ -21293,7 +21460,7 @@
             env
             (tc-global-shared-view params)
             (ast.clone-ast-type (& ret)))
-          (tc-tag-active-region env (ast.clone-ast-type (& ret))))]
+          (tc-tag-result-region ctx env (ast.clone-ast-type (& ret))))]
       [capture? : bool
         (match (& sink)
           [(TcSelectedSink.Query) false]
@@ -44889,23 +45056,29 @@
       (tc-name-id-list-head lifetimes)
       (tc-tag-reference-lifetimes (tc-name-id-list-rest lifetimes) ty))))
 
-;; A direct constructor needs no backing storage for a register-resident,
-;; plain Copy value. Keep declared lifetimes and check each actual field below.
-(define (tc-tag-constructor-region
+;; An aggregate whose type has only scalar leaves (`tc-clone-out-copy-value?`)
+;; allocates nothing in the active region: its storage is in the caller's frame
+;; at any size. Such a constructor or call result takes no allocation tag; it
+;; carries only its operands' regions, which the caller joins argument by
+;; argument (`tc-infer-selected-call-args`), and any region declared in TY.
+(define (tc-plain-result-under-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (match (tc-active-region env)
+    [(No) false]
+    [(Some _)
+      (and
+        (tc-region-taggable-type? (ast.clone-ast-type ty))
+        (tc-clone-out-copy-value? ctx (ast.clone-ast-type ty)))]))
+
+(define (tc-tag-result-region
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (match (tc-active-region env)
-    [(No) ty]
-    [(Some region)
-      (match (& ty)
-        [(or (Struct name) (Enum name))
-          (if (and
-            (tc-name-register-resident-id? ctx name)
-            (tc-clone-out-copy-value? ctx (ast.clone-ast-type (& ty))))
-            ty
-            (tc-tag-region region ty))]
-        [_ (tc-tag-region region ty)])]))
+  (if (tc-plain-result-under-region? ctx env (& ty))
+    ty
+    (tc-tag-active-region env ty)))
 
 ;; The reserved `program` lifetime confines no value (it outlives every
 ;; region), so a field's `program` reference tags nothing. Nor does a lifetime
@@ -44927,7 +45100,7 @@
           lifetimes
           (tc-type-list-collect-unbound-regions-at (& params) Nil Nil 0)
           true))]
-    (tc-tag-constructor-region
+    (tc-tag-result-region
       ctx
       env
       (tc-tag-reference-lifetimes
@@ -60477,6 +60650,8 @@
                 ctx
                 env
                 op
+                -1
+                -1
                 right
                 right-syntax
                 source
@@ -60544,6 +60719,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [op : ast.AstBinOp]
+  [left-root : i64]
+  [right-root : i64]
   [right : ast.AstExpr]
   [right-syntax : typed.TypedSyntax]
   [source : ownership.OwnershipSource]
@@ -60578,8 +60755,12 @@
         [(TcSelectedResult.Err message ready)
           (TcSelectedBinOpResult.Err message ready)]
         [(TcSelectedResult.Ok right-ty right-child ready)
-          (match (tc-binop-type
+          (match (tc-scoped-binop-type
+            ctx
+            env
             op
+            left-root
+            right-root
             (tc-global-shared-view left-ty)
             (tc-global-shared-view right-ty))
             [(ResultTcType.Err message)
@@ -60622,6 +60803,8 @@
       ctx
       env
       op
+      (tc-owner-equality-root ctx op (& left))
+      (tc-owner-equality-root ctx op (& right))
       right
       right-syntax
       (tc-global-shared-view source)
@@ -61115,6 +61298,8 @@
               false
               next)
               [(TcSelectedResult.Ok right-ty right-occurrence ready)
+                ;; Only arithmetic, shifts and boolean connectives select an
+                ;; operand type from their result. Equality uses the plain route.
                 (match (tc-binop-type
                   op
                   (tc-global-shared-view left-ty)
@@ -62533,6 +62718,14 @@
   [expected : ast.AstType]) : ResultTcType
   (tc-expr-with-expected-or-actual-core-id ctx env expr-id expected false))
 
+;; A dereference can expose an unsized place despite the ban on declaring
+;; standalone values of these types. The reference itself carries the view.
+(define (tc-equality-bare-referent? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Str) (Bytes) (Slice _)) true]
+    [(Region _ inner) (tc-equality-bare-referent? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (tc-binop-type
   [op : ast.AstBinOp]
   [left : ast.AstType]
@@ -62543,9 +62736,16 @@
         (Ok (Bool))
         (Err "typecheck: boolean operator expects bool operands"))]
     [(or (Eq) (Ne))
-      (if (tc-type-eq left right)
-        (Ok (Bool))
-        (Err "typecheck: equality operands must match"))]
+      (cond
+        [(or
+            (tc-equality-bare-referent? (& left))
+            (tc-equality-bare-referent? (& right)))
+          (Err
+            (tc-kind-message
+              (TypeMismatch)
+              "typecheck: equality cannot compare bare str, bytes, or Slice operands"))]
+        [(tc-type-eq left right) (Ok (Bool))]
+        [else (Err "typecheck: equality operands must match")])]
     [(or (Lt) (Le) (Gt) (Ge)) (tc-compare-binop-type left right)]
     [(or (Add) (Sub) (Mul) (Div)) (tc-arithmetic-binop-type left right)]
     [(or (Shl) (Shr)) (tc-shift-binop-type left right)]
@@ -62567,6 +62767,193 @@
     (tc-type-eq (tc-global-shared-view left) (tc-global-shared-view right)))
     (Ok left)
     (tc-integer-binop-type left right)))
+
+;; Payload layouts retain the declaration's type syntax. Resolve its names
+;; in the enum's module, then check visibility in the caller's context.
+(define (tc-equality-payload-type
+  [ctx : TcContext]
+  [enum-id : i64]
+  [ty : ast.AstType]) : ast.AstType
+  (tc-resolve-type (tc-context-with-nominal-owner-module-id ctx enum-id) ty))
+
+;; Decide whether every leaf has built-in value equality and report the
+;; nominal whose representation needs authority in the caller.
+(define (tc-plain-equality?
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [hidden : (&mut i64)]) : bool
+  (let
+    [resolved (tc-type-strip-region (tc-resolve-type ctx ty))]
+    (match (& resolved)
+      [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F32) (F64) (Unit)
+           (Bool) (Char))
+        true]
+      [(Array elem _)
+        (tc-plain-equality? ctx (tc-context-type-get ctx elem) hidden)]
+      [(Tuple boxed)
+        (let
+          [types (& (deref boxed))]
+          (for [i (iterator.range 0 types.len)]
+            (unless
+              (tc-plain-equality?
+                ctx
+                (tc-context-type-get ctx (ast.ast-type-list-get types i -1))
+                hidden)
+              (return false)))
+          true)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (when
+          (tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& resolved)))
+          (return false))
+        (when
+          (or
+            (>= (tc-opaque-foreign-type-name ctx (& resolved)) 0)
+            (tc-foreign-field-construction? ctx name))
+          (set! (deref hidden) name))
+        (match (tc-inline-aggregate-layout-for-id ctx name)
+          [(Ok (Struct _ _ fields))
+            (for [i
+              (iterator.range 0 (tc-inline-field-layout-list-count (& fields)))]
+              (match (tc-inline-field-layout-list-ref (& fields) i)
+                [(Field _ child _)
+                  (unless (tc-plain-equality? ctx child hidden) (return false))]))
+            true]
+          [(Ok (Enum _ _ variants))
+            (for [i
+              (iterator.range
+                0
+                (tc-inline-variant-layout-list-count (& variants)))]
+              (match (tc-inline-variant-layout-list-ref (& variants) i)
+                [(Variant _ _ _ payloads)
+                  (for [j
+                    (iterator.range
+                      0
+                      (tc-inline-payload-layout-list-count (& payloads)))]
+                    (match (tc-inline-payload-layout-list-ref (& payloads) j)
+                      [(Payload _ child _)
+                        (unless
+                          (tc-plain-equality?
+                            ctx
+                            (tc-equality-payload-type ctx name child)
+                            hidden)
+                          (return false))]))]))
+            true]
+          [(Err _) false])]
+      [_ false])))
+
+;; Save only the root name across inference of the two operands. A named
+;; dereference may have a Box, raw pointer or checked reference as its root.
+(define (tc-owner-equality-root
+  [ctx : TcContext]
+  [op : ast.AstBinOp]
+  [expr : (& ast.AstExpr)]) : i64
+  (match op
+    [(or (Eq) (Ne))
+      (match (ast.ast-expr-unspan-with-segment-bases
+        (tc-context-expr-bases ctx)
+        expr)
+        [(Var name) name]
+        [(or (BoxGet id) (BoxTake id))
+          (tc-expr-var-name-id
+            (tc-context-expr-bases ctx)
+            (tc-context-expr-get ctx id))]
+        [_ -1])]
+    [_ -1]))
+
+(define (tc-owner-equality-place?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]) : bool
+  (and
+    (>= name 0)
+    (tc-name-lexically-bound-id? env name)
+    (match (tc-lookup-visible-id ctx env name)
+      [(Ok ty)
+        (match (tc-type-strip-region (tc-resolve-type ctx ty))
+          [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Ref _ _)
+               (MutRef _ _))
+            true]
+          [_ false])]
+      [_ false])))
+
+;; Check representation authority in the source provider, before lowering.
+(define (tc-scoped-binop-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [op : ast.AstBinOp]
+  [left-root : i64]
+  [right-root : i64]
+  [left : ast.AstType]
+  [right : ast.AstType]) : ResultTcType
+  (unless
+    (and
+      (match op
+        [(or (Eq) (Ne)) true]
+        [_ false])
+      (match (& left)
+        [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
+             (Array _ _) (DynArray _) (Region _ _) (Invalidate _ _) (Var _)
+             (VarArgs _ _))
+          true]
+        [_ false]))
+    (return (tc-binop-type op left right)))
+  (let
+    [result (try (tc-binop-type op (ast.clone-ast-type (& left)) right))]
+    [resolved (tc-type-strip-region (tc-resolve-type ctx left))]
+    [hidden : i64 -1]
+    (match (& resolved)
+      [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Array _ _)
+           (DynArray _) (Tuple _))
+        (cond
+          [(tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& resolved)))
+            (when
+              (match (& resolved)
+                [(or (Struct name) (StructArgs name _) (Enum name)
+                     (EnumArgs name _))
+                  (<= (tc-inline-aggregate-size-cached ctx name 0) 0)]
+                [_ false])
+              (return
+                (Err
+                  (tc-kind-message
+                    (TypeMismatch)
+                    "typecheck: owner identity requires nonempty storage; use an explicit equality hook"))))
+            (if (and
+              (tc-owner-equality-place? ctx env left-root)
+              (tc-owner-equality-place? ctx env right-root))
+              (Ok result)
+              (Err
+                (tc-kind-message
+                  (TypeMismatch)
+                  "typecheck: owner identity requires named owner places or dereferences of named borrows; use an explicit equality hook")))]
+          [(let
+              [plain
+                (tc-plain-equality?
+                  ctx
+                  (ast.clone-ast-type (& resolved))
+                  (&mut hidden))]
+              (and plain (< hidden 0)))
+            (Ok result)]
+          [(>= hidden 0)
+            (Err
+              (tc-kind-message
+                (OpaqueRepresentation)
+                (str_cat.str-cat
+                  "typecheck: cannot compare the representation of "
+                  (tc-nominal-name-id-display hidden)
+                  " outside its module family; use an explicit equality hook")))]
+          [else
+            (Err
+              (tc-kind-message
+                (TypeMismatch)
+                (str_cat.str-cat
+                  "typecheck: no built-in value equality for "
+                  (tc-type-render resolved)
+                  "; use an explicit equality hook")))])]
+      [_ (Ok result)])))
 
 (define (tc-shift-binop-type [left : ast.AstType] [right : ast.AstType]) : ResultTcType
   (if (tc-integer-type? (tc-global-shared-view left))
@@ -64118,7 +64505,7 @@
                   (let
                     [ty (tc-nullary-variant-at-expected ctx env expected ret)]
                     (if constructor?
-                      (tc-tag-constructor-region ctx env ty)
+                      (tc-tag-result-region ctx env ty)
                       (tc-tag-active-region env ty))))
                 (Err
                   (tc-call-arity-count-message
@@ -87280,6 +87667,19 @@
   [id : i64]) : bool
   (>= (tc-call-temporary-borrow-operand-id-at ctx env id) 0))
 
+(define (tc-call-args-borrow-temporary?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [args : (& args ast.AstExprList)]) : bool
+  (for [index (iterator.range 0 args.len)]
+    (when
+      (tc-call-temporary-borrow-arg-id?
+        ctx
+        env
+        (ast.ast-expr-list-get args index 0))
+      (return true)))
+  false)
+
 ;; A call argument that failed to type as an ordinary expression: a borrowed
 ;; temporary types here instead (section 3.10). Ordinary typing rejects every
 ;; borrow of a non-place, so no argument pays for this test unless it failed.
@@ -94817,6 +95217,44 @@
         (set! all-scratch false))
       (set! cursor (tc-name-id-list-rest cursor)))
     all-scratch))
+
+;; A by-value argument whose every region is the active scoped region (a
+;; `with-arena` region or an `in-arena` brand) may reach a plain parameter, as
+;; a scratch body allocation may (SPEC 3.9, 5.16): the callee-store summary
+;; (`tc-call-arena-store-note!`) rejects a callee that stores it outside the
+;; arena, and a call result that can hold it already carries the active region
+;; (`tc-tag-result-region`) or joins its operands' (#10803). Not admitted: a
+;; spawn argument, whose task may outlive the arena, a Copy value, whose
+;; stores that summary does not track, and a value holding a function value
+;; or pointer, which it takes as Copy data although a closure environment may
+;; be an allocation.
+(define (tc-active-region-by-value-arg?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [spawn? : bool]
+  [got : (& got ast.AstType)]) : bool
+  (if (or
+    spawn?
+    (tc-type-copyable? ctx (ast.clone-ast-type got))
+    (tc-type-reaches-writable-storage?
+      ctx
+      (ast.clone-ast-type got)
+      -1
+      false
+      Nil))
+    false
+    (match (tc-active-region env)
+      [(No) false]
+      [(Some active)
+        (let
+          [cursor : TcNameIdList (tc-type-collect-regions got)]
+          [all-active : bool true]
+          (while (and all-active (not (tc-name-id-list-empty? cursor)))
+            (when
+              (!= (tc-name-id-list-head cursor) active)
+              (set! all-active false))
+            (set! cursor (tc-name-id-list-rest cursor)))
+          all-active)])))
 
 (define (tc-clone-out-copy-value-type-list?
   [ctx : TcContext]
@@ -102371,10 +102809,10 @@
   (- -2 head))
 
 ;; The source node of a call head, through span and expansion wrappers, or -1.
-(define (tc-arena-store-head-node [ctx : TcContext] [id : i64]) : i64
+(define (tc-call-head-var-id [ctx : TcContext] [id : i64]) : i64
   (match (tc-context-expr-get ctx id)
     [(or (Spanned inner _) (MacroExpansion inner _ _))
-      (tc-arena-store-head-node ctx inner)]
+      (tc-call-head-var-id ctx inner)]
     [(Var _) id]
     [_ -1]))
 
@@ -102385,7 +102823,7 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [func : i64]) : unit
   (let
-    [head : i64 (tc-arena-store-head-node ctx func)]
+    [head : i64 (tc-call-head-var-id ctx func)]
     [name : i64
       (if (>= head 0)
         (tc-expr-var-name-id

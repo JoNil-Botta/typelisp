@@ -739,7 +739,7 @@
           (if (= inline-test-status 0)
             (begin
               (compiler_driver_core.compiler-driver-state-reset-file-state!
-                (owned_view.compiler-owned-shared-view state))
+                (& (owned_view.compiler-owned-shared-view state)))
               (lower.compiler-lower-state-debug-verify-set!
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   (& state))
@@ -1006,7 +1006,7 @@
             (startup_profile.compiler-startup-profile-mark-preflight-end!)
             unit)
           (compiler_driver_core.compiler-driver-state-reset-file-state!
-            (owned_view.compiler-owned-shared-view state))
+            (& (owned_view.compiler-owned-shared-view state)))
           (lower.compiler-lower-state-debug-verify-set!
             (compiler_driver_core.compiler-driver-state-owned-lower-state
               (& state))
@@ -1654,10 +1654,11 @@
             (& (cli_svec.get entries (+ index 1) ""))
             (& object-path))
           compile-status)]
-      ;; The compile grew `scratch` past its first 64 MiB segment; the arena's
-      ;; live chain is reachable only from its newest segment (the active arena
-      ;; right after the balanced compile), not the make() root handle.
-      [scratch-end : i64 (arena.tl_arena_current)]
+      ;; Arena handles are stable roots across growth (#6285). Retire exactly
+      ;; the scratch this entry created, never whichever owner the compile left
+      ;; current: that may be a caller or process root holding retained driver
+      ;; state (#9171).
+      [scratch-end : i64 (arena.raw-handle scratch)]
       (begin
         (allocation_profile.compiler-allocation-profile-control!
           2
@@ -1679,7 +1680,7 @@
             (owned_view.compiler-owned-shared-view state)
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state!
-            (owned_view.compiler-owned-shared-view state)))
+            (& (owned_view.compiler-owned-shared-view state))))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"
@@ -1897,7 +1898,8 @@
             ordinal
             "emit-complete")
           unit)]
-      [scratch-end : i64 (arena.tl_arena_current)]
+      ;; Retire the exact scratch handle, as the Linux batch loop does (#9171).
+      [scratch-end : i64 (arena.raw-handle scratch)]
       ;; Read the arena-backed result while `scratch` is still mapped. The
       ;; selected paths come from the outer parsed plan and the kind/category
       ;; strings are stable literals, so pushing them after restoring `home`
@@ -1943,7 +1945,7 @@
             (owned_view.compiler-owned-shared-view state)
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state!
-            (owned_view.compiler-owned-shared-view state)))
+            (& (owned_view.compiler-owned-shared-view state))))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"

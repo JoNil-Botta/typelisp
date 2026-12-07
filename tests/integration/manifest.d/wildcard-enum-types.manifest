@@ -1,0 +1,2 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+wildcard_enum_types|all|-,0,2|tests/integration/wildcard_enum_types.tl|49|-|-|wildcard_enum_types_def.tl wildcard_enum_types_factory.tl|-

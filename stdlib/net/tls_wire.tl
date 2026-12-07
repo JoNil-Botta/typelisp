@@ -1211,28 +1211,46 @@
     (set! reader.checked (- reader.checked shift))
     (set! reader.start 0)))
 
-;: Check every complete message header not yet checked, so an oversized
-;: message fails as soon as its header arrives rather than after its body.
+;: Check complete headers across the pending fragment and incoming record
+;: before growing the reassembly buffer or copying the incoming bytes.
+(define (handshake-reader-check-input!
+  [reader : (&mut reader TlsHandshakeReader)]
+  [content : (& bytes)]) : TlsWireCheck
+  (let
+    [pending (byte_buf.len (& reader.pending))]
+    [end (+ pending (byte_buf.bytes-length content))]
+    (while (<= (+ reader.checked handshake-header-length) end)
+      (let
+        [pos (+ reader.checked 1)]
+        [body : i64 0]
+        (while (< pos (+ reader.checked handshake-header-length))
+          (set!
+            body
+            (+
+              (* 256 body)
+              (if (< pos pending)
+                (read-be (byte_buf.as-bytes (& reader.pending)) pos 1)
+                (read-be content (- pos pending) 1))))
+          (set! pos (+ pos 1)))
+        (when
+          (> body reader.limits.max-handshake-body)
+          (return
+            (TlsWireErr
+              (handshake-reader-fail!
+                reader
+                (TlsWireError
+                  error-message-too-large
+                  (+ (+ reader.base reader.checked) 1)
+                  alert-decode-error)))))
+        (set!
+          reader.checked
+          (+ (+ reader.checked handshake-header-length) body)))))
+  (TlsWireOk))
+
+;: Validate the headers already in the reader.
 (define (handshake-reader-check-headers!
   [reader : (&mut reader TlsHandshakeReader)]) : TlsWireCheck
-  (while (<=
-    (+ reader.checked handshake-header-length)
-    (byte_buf.len (& reader.pending)))
-    (let
-      [body : i64
-        (read-be (byte_buf.as-bytes (& reader.pending)) (+ reader.checked 1) 3)]
-      (when
-        (> body reader.limits.max-handshake-body)
-        (return
-          (TlsWireErr
-            (handshake-reader-fail!
-              reader
-              (TlsWireError
-                error-message-too-large
-                (+ (+ reader.base reader.checked) 1)
-                alert-decode-error)))))
-      (set! reader.checked (+ (+ reader.checked handshake-header-length) body))))
-  (TlsWireOk))
+  (handshake-reader-check-input! reader (byte_buf.str-as-bytes "")))
 
 ;: Add the content of one handshake record (the fragment of a plaintext
 ;: record or the content of a decrypted one). This releases the message
@@ -1254,12 +1272,15 @@
     [else
       (handshake-reader-release! reader)
       (when (> reader.start 0) (handshake-reader-compact! reader))
+      (match (handshake-reader-check-input! reader content)
+        [(TlsWireErr error) (return (TlsWireErr error))]
+        [_ unit])
       (buffer-append!
         (&mut reader.pending)
         content
         0
         (byte_buf.bytes-length content))
-      (handshake-reader-check-headers! reader)]))
+      (TlsWireOk)]))
 
 ;: Return the next complete message, releasing the one returned before, or
 ;: `TlsHandshakeNeedMore` when the buffered bytes end inside a message.

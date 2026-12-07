@@ -115,11 +115,11 @@
     "ymm"))
 
 (define (compiler-backend-xmm-spelling-family-register
-  [reg : String]
-  [width : String]) : String
+  [reg : (& str)]
+  [width : (& str)]) : String
   (compiler-backend-xmm-family-register
     (compiler_abi.compiler-abi-register-id-from-spelling reg)
-    (& width)))
+    width))
 
 (define (compiler-backend-vector-home-to-zmm [home : i64]) : String
   (compiler-backend-xmm-family-register home "zmm"))
@@ -135,7 +135,7 @@
 (define (compiler-backend-vector-home-unavailable [role : String]) : String
   (compiler-backend-home-unavailable "vector" (& role)))
 
-(define (compiler-backend-vector-home-to-reg [home : i64] [width : String]) : String
+(define (compiler-backend-vector-home-to-reg [home : i64] [width : (& str)]) : String
   (if (string.eq width "xmm")
     (compiler-backend-vector-home-to-xmm home)
     (if (string.eq width "zmm")
@@ -239,7 +239,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]
   [role : String]
-  [width : String]) : be_state.ResultBackendReg
+  [width : (& str)]) : be_state.ResultBackendReg
   (let
     [home
       (try
@@ -454,14 +454,14 @@
         "%ymm14"
         "%ymm15")]))
 
-(define (compiler-backend-vector-reg-lower-ymm [reg : String]) : String
+(define (compiler-backend-vector-reg-lower-ymm [reg : (& str)]) : String
   (compiler-backend-xmm-spelling-family-register reg "ymm"))
 
-(define (compiler-backend-vector-reg-lower-xmm [reg : String]) : String
+(define (compiler-backend-vector-reg-lower-xmm [reg : (& str)]) : String
   (compiler-backend-xmm-spelling-family-register reg "xmm"))
 
 (define (compiler-backend-vector-unsupported-message
-  [width : String]
+  [width : (& str)]
   [role : String]) : String
   (let
     [prefix : String
@@ -496,9 +496,9 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
   [role : String]
-  [width : String]
+  [width : (& str)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [scratch : String]
+  [scratch : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultBackendVectorUse
   (match value
     [(Var var)
@@ -514,14 +514,14 @@
               (or (string.eq scratch "%xmm14") (string.eq scratch "%xmm15")))
             (compiler-backend-emergency-add!
               (be_state.compiler-backend-state-function-state backend-state)
-              (string.copy (& scratch))))
+              (string.copy scratch)))
           (Ok
             (Use
               (compiler-backend-vector-load-stack-asm
                 (compiler-backend-vector-move-for-width width elem-ty)
                 operand
                 scratch)
-              scratch))]
+              (be_state.compiler-backend-string-shared-view scratch)))]
         [(No)
           (let
             [reg
@@ -580,7 +580,7 @@
   (compiler-backend-avx2-gather-mnemonic elem-ty))
 
 (define (compiler-backend-gather-dword-element?
-  [elem-ty : compiler_ast_types.AstType]) : bool
+  [elem-ty : (& compiler_ast_types.AstType)]) : bool
   (match elem-ty
     [(or (I32) (U32) (F32)) true]
     [_ false]))
@@ -588,7 +588,7 @@
 (define (compiler-backend-load-value-asm
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match (compiler-backend-emit-load-value assignments value reg backend-state)
     [(Ok asm) asm]
@@ -847,10 +847,11 @@
           [else (+ vars 4)])
         vars))))
 
-(define (compiler-backend-asm-label [function : String] [label : i64]) : String
+(define (compiler-backend-asm-label [function : (& str)] [label : i64]) : String
   (str_cat.str-cat
     ".L"
-    (compiler-backend-asm-safe-symbol function)
+    (compiler-backend-asm-safe-symbol
+      (be_state.compiler-backend-string-shared-view function))
     "_"
     (compiler_ir_types.compiler-ir-label-text label)))
 
@@ -1084,7 +1085,7 @@
 (define (compiler-backend-emit-store-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [line : be_state.CompilerBackendAsmBuf
@@ -1094,7 +1095,7 @@
       (&mut line)
       assignments
       var-id
-      reg
+      (be_state.compiler-backend-string-shared-view reg)
       backend-state)
     (be_state.compiler-backend-asm-buf-finish (& line))))
 
@@ -1215,14 +1216,14 @@
 (define (compiler-backend-emit-store-float-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : String
   (compiler-backend-emit-float-var-transfer
     false
     assignments
     var-id
-    reg
+    (be_state.compiler-backend-string-shared-view reg)
     ty
     backend-state))
 
@@ -1565,7 +1566,7 @@
       parts.destination
       "\n")))
 
-(define (compiler-backend-machine-register [spelling : String]) : i64
+(define (compiler-backend-machine-register [spelling : (& str)]) : i64
   (compiler_abi.compiler-abi-register-id-from-spelling spelling))
 
 (define (compiler-backend-state-slot-frame-cache-storage-ensure!
@@ -2204,7 +2205,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mov : String (compiler-backend-float-move ty)]
@@ -2215,7 +2216,7 @@
             true
             assignments
             id
-            reg
+            (be_state.compiler-backend-string-shared-view reg)
             ty
             backend-state))]
       [(Global name)
@@ -2460,7 +2461,7 @@
 (define (compiler-backend-emit-load-value
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [line : be_state.CompilerBackendAsmBuf
@@ -2472,7 +2473,7 @@
           (&mut line)
           assignments
           value
-          reg
+          (be_state.compiler-backend-string-shared-view reg)
           backend-state))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& line)))))
 
@@ -2530,10 +2531,10 @@
     [else
       (io.panic (str_cat.str-cat "backend: unsupported register part " reg))]))
 
-(define (compiler-backend-reg-part [reg : String] [size : i64]) : String
+(define (compiler-backend-reg-part [reg : (& str)] [size : i64]) : String
   (if (= size 8)
-    reg
-    (compiler-backend-reg-part-ref (& reg) size)))
+    (be_state.compiler-backend-string-shared-view reg)
+    (compiler-backend-reg-part-ref reg size)))
 
 (define (compiler-backend-vector-reduce-move-scalar
   [sse2? : bool]
@@ -3338,7 +3339,7 @@
 (define (compiler-backend-emit-store-typed-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : String
   (if (compiler-backend-float-type? ty)
@@ -3487,15 +3488,15 @@
 
 (define (compiler-backend-int-instruction-suffix
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : String
+  [ty : (& compiler_ast_types.AstType)]) : String
   (let
     [size : i64 (compiler-backend-type-size type-segment-bases ty)]
     (cond [(= size 1) "b"] [(= size 2) "w"] [(= size 4) "l"] [else "q"])))
 
 (define (compiler-backend-sized-reg
   [type-segment-bases : i64]
-  [reg : String]
-  [ty : compiler_ast_types.AstType]) : String
+  [reg : (& str)]
+  [ty : (& compiler_ast_types.AstType)]) : String
   (compiler-backend-reg-part
     reg
     (compiler-backend-type-size type-segment-bases ty)))
@@ -3508,7 +3509,7 @@
 
 (define (compiler-backend-binop-cmp-reg-asm
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [rhs : String]
   [lhs : String]) : String
   (let
@@ -3576,7 +3577,7 @@
 ;; back to the ordinary load path.
 (define (compiler-backend-value-stack-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
@@ -3689,7 +3690,7 @@
 ;; base, which is the one thing rip-relative cannot be.
 (define (compiler-backend-value-read-memory-operand
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
@@ -3776,7 +3777,7 @@
 (define (compiler-backend-compare-cmov
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
-  [ty : compiler_ast_types.AstType]) : String
+  [ty : (& compiler_ast_types.AstType)]) : String
   (match op
     [(Eq) "cmove"]
     [(Ne) "cmovne"]
@@ -3862,7 +3863,7 @@
     "( "
     "("))
 
-(define (compiler-backend-mem-base-address [disp : i64] [base : String]) : String
+(define (compiler-backend-mem-base-address [disp : i64] [base : (& str)]) : String
   (str_cat.str-cat
     (if (= disp 0)
       ""
@@ -3873,36 +3874,45 @@
 
 ;; Exclude an already-chosen register R (so a second scavenge at the same point
 ;; cannot collide with it).
-(define (compiler-backend-one-exclude [r : String]) : (__tl_dyn-array String)
-  (__tl_make-array r))
+(define (compiler-backend-one-exclude [r : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array (be_state.compiler-backend-string-shared-view r)))
 
 ;; Exclude two already-chosen registers without excluding unrelated pool
 ;; registers. Used for address operands that must survive a load temp.
-(define (compiler-backend-two-exclude [r1 : String] [r2 : String]) : (__tl_dyn-array
+(define (compiler-backend-two-exclude [r1 : (& str)] [r2 : (& str)]) : (__tl_dyn-array
     String)
   (let
+    [first : String (be_state.compiler-backend-string-shared-view r1)]
+    [second : String (be_state.compiler-backend-string-shared-view r2)]
     [a : (__tl_dyn-array String) (__tl_make-array String 2)]
-    (set! (array-ref a 0) r1)
-    (set! (array-ref a 1) r2)
+    (set! (array-ref a 0) first)
+    (set! (array-ref a 1) second)
     a))
 
 ;; Exclude three already-chosen or live-through registers without excluding
 ;; unrelated pool registers.
 (define (compiler-backend-three-exclude
-  [r1 : String]
-  [r2 : String]
-  [r3 : String]) : (__tl_dyn-array String)
-  (__tl_make-array r1 r2 r3))
+  [r1 : (& str)]
+  [r2 : (& str)]
+  [r3 : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array
+    (be_state.compiler-backend-string-shared-view r1)
+    (be_state.compiler-backend-string-shared-view r2)
+    (be_state.compiler-backend-string-shared-view r3)))
 
 ;; Four live-through registers to keep a scavenge off. The select-on-flags path
 ;; needs both select operand homes AND both compare operand homes excluded at
 ;; once; "" entries are inert (no register spells as the empty string).
 (define (compiler-backend-four-exclude
-  [r1 : String]
-  [r2 : String]
-  [r3 : String]
-  [r4 : String]) : (__tl_dyn-array String)
-  (__tl_make-array r1 r2 r3 r4))
+  [r1 : (& str)]
+  [r2 : (& str)]
+  [r3 : (& str)]
+  [r4 : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array
+    (be_state.compiler-backend-string-shared-view r1)
+    (be_state.compiler-backend-string-shared-view r2)
+    (be_state.compiler-backend-string-shared-view r3)
+    (be_state.compiler-backend-string-shared-view r4)))
 
 (define (compiler-backend-emit-call-space-sub [space : i64]) : String
   (if (= space 0)
@@ -4204,10 +4214,7 @@
             (and (or (= c1 'x') (= c1 'y') (= c1 'z')) (= c2 'm') (= c3 'm'))
             (and (= c1 'v') (= c2 'e') (= c3 'c')))
             (compiler-backend-scavenge-vector-family-bit
-              (compiler_abi.compiler-abi-register-decimal-suffix
-                (string.copy reg)
-                4
-                15))
+              (compiler_abi.compiler-abi-register-decimal-suffix reg 4 15))
             0))])))
 
 (define (compiler-backend-scavenge-emergency-reg-supported? [reg : (& reg str)]) : bool
@@ -4342,12 +4349,12 @@
 (define (compiler-backend-scavenge-exclude-append
   [exclude : (__tl_dyn-array String)]
   [n : i64]
-  [extra : String]) : (__tl_dyn-array String)
+  [extra : (& str)]) : (__tl_dyn-array String)
   (let
     [a : (__tl_dyn-array String) (__tl_make-array String (+ n 1))]
     (for [i (iterator.range 0 n)]
       (set! (array-ref a i) (owned_view.compiler-owned-element-view exclude i)))
-    (set! (array-ref a n) extra)
+    (set! (array-ref a n) (be_state.compiler-backend-string-shared-view extra))
     a))
 
 ;; Exclude set = the HW-fixed regs PLUS the home registers of two source operands.
@@ -4359,7 +4366,7 @@
 (define (compiler-backend-scavenge-exclude-ops2
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [v1 : compiler_ir_types.CompilerIrValue]
+  [v1 : (& compiler_ir_types.CompilerIrValue)]
   [v2 : (& compiler_ir_types.CompilerIrValue)]) : (__tl_dyn-array String)
   (let
     [h1 : String

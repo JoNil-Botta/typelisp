@@ -28,6 +28,7 @@
 (import linker_elf_static as static_elf)
 (import linker_pe_static as static_pe)
 (import linker_pe_pair as pe_pair)
+(import linker_static_graph as link_graph)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -1088,33 +1089,103 @@
         (source-tool-forward-output output)
         (if (process.success? output)
           Ok
-          (Err
-            (str_cat.str-cat
-              "Error: "
-              failure-name
-              " '"
-              tool
-              "' failed for target "
-              (source-tool-target-name target)
-              " with status "
-              (string.int->string (process.output-status output))
+          (let
+            [status : String
+              (string.int->string (process.output-status output))]
+            [notes : String
               (if (events.machine?)
                 ""
                 (let
                   [stderr : String (process.output-stderr output)]
-                  (source-tool-link-failure-notes (& stderr) (& link-inputs)))))))]
+                  (source-tool-link-failure-notes (& stderr) (& link-inputs))))]
+            (Err
+              (match role
+                [(Linker)
+                  (str_cat.str-cat
+                    (source-tool-host-link-error
+                      (LinkHostFailed)
+                      target
+                      (str_cat.str-cat "'" tool "' exited with status " status))
+                    notes)]
+                [(Archiver)
+                  (str_cat.str-cat
+                    "Error: "
+                    failure-name
+                    " '"
+                    tool
+                    "' failed for target "
+                    (source-tool-target-name target)
+                    " with status "
+                    status
+                    notes)]))))]
       [(ErrProcessOutput error)
         (source-tool-native-event! (& role-name) target (& tool) -1)
         (Err
-          (str_cat.str-cat
-            "Error: failed to run "
-            failure-name
-            " '"
-            tool
-            "' for target "
-            (source-tool-target-name target)
-            ": "
-            (process.error-message error)))])))
+          (match role
+            [(Linker)
+              (source-tool-host-link-error
+                (LinkHostUnavailable)
+                target
+                (str_cat.str-cat "'" tool "': " (process.error-message error)))]
+            [(Archiver)
+              (str_cat.str-cat
+                "Error: failed to run "
+                failure-name
+                " '"
+                tool
+                "' for target "
+                (source-tool-target-name target)
+                ": "
+                (process.error-message error))]))])))
+
+;; The host tool's name, status and error text stay in the note.
+(define (source-tool-host-link-error
+  [kind : cdiag.CompilerLinkKind]
+  [target : be_state.CompilerBackendTarget]
+  [detail : String])
+  (:cold) : String
+  (cdiag.compiler-diagnostic-link
+    kind
+    (&
+      (str_cat.str-cat
+        (match kind
+          [(LinkHostUnavailable) "cannot start the host linker for target "]
+          [_ "host linker failed for target "])
+        (source-tool-target-name target)))
+    (& detail)))
+
+;; A pure linker failure as a coded diagnostic. Capacity and the other
+;; invariant kinds keep their uncoded text: they are not fixable in the source.
+(define (source-tool-static-link-error
+  [linker : (& str)]
+  [failure : (& link_graph.Failure)])
+  (:cold) : String
+  (match (& failure.kind)
+    [(UndefinedSymbol)
+      (cdiag.compiler-diagnostic-link
+        (LinkUndefinedSymbol)
+        (& failure.message)
+        "")]
+    [(DuplicateSymbol)
+      (cdiag.compiler-diagnostic-link
+        (LinkDuplicateSymbol)
+        (& failure.message)
+        "")]
+    [(OutputWrite)
+      (source-tool-output-write-error (string.copy (& failure.message)))]
+    [_
+      (str_cat.str-cat
+        "Error: "
+        (string.copy linker)
+        ": "
+        (string.copy (& failure.message)))]))
+
+(define (source-tool-output-write-error [detail : String])
+  (:cold) : String
+  (cdiag.compiler-diagnostic-link
+    (LinkOutputWrite)
+    "cannot write the linked output"
+    (& detail)))
 
 (define (source-tool-command-for-target
   [_target : be_state.CompilerBackendTarget]
@@ -1617,11 +1688,13 @@
   (:cold) : SourceToolCommandStatus
   (let
     [pdb-path : String (source-tool-pdb-path bin-path)]
-    (try (static_elf.publish (& pdb-path) (byte_buf.as-bytes pdb)))
+    (match (static_elf.publish (& pdb-path) (byte_buf.as-bytes pdb))
+      [(Err why) (return (Err (source-tool-output-write-error why)))]
+      [(Ok) unit])
     (match (static_elf.publish bin-path (byte_buf.as-bytes image))
       [(Err why)
         (fs.remove-file-status (& pdb-path))
-        (return (Err why))]
+        (return (Err (source-tool-output-write-error why)))]
       [(Ok) unit])
     (match (pe_pair.check-written bin-path (& pdb-path) pdb-name image pdb)
       [(Ok) (Ok)]
@@ -1677,17 +1750,15 @@
                   "typelisp-static-elf-v1"
                   0)
                 (return (Ok))]
-              [(Failed message)
-                (source-tool-native-event!
-                  "linker"
-                  target
-                  "typelisp-static-elf-v1"
-                  1)
-                (return
-                  (Err (str_cat.str-cat "Error: static ELF link: " message)))]
-              [(Capacity reason)
+              [(Failed failure)
+                ;; Past its capacity the static linker yields to the host
+                ;; linker, except for a debug link.
                 (when
-                  debug?
+                  (or
+                    debug?
+                    (match (& failure.kind)
+                      [(Capacity) false]
+                      [_ true]))
                   (source-tool-native-event!
                     "linker"
                     target
@@ -1695,10 +1766,10 @@
                     1)
                   (return
                     (Err
-                      (str_cat.str-cat
-                        "Error: static ELF link capacity: "
-                        reason))))
-                (set! capacity reason)
+                      (source-tool-static-link-error
+                        "static ELF link"
+                        (& failure)))))
+                (set! capacity failure.message)
                 (set! (deref external-fallback) true)])))
         (match (source-tool-run-command-for
           tools
@@ -1711,10 +1782,9 @@
             (if (deref external-fallback)
               (Err
                 (str_cat.str-cat
-                  "Error: static ELF link capacity: "
-                  capacity
-                  "; external link: "
-                  message))
+                  message
+                  "\nnote: host linker selected after static ELF link capacity: "
+                  capacity))
               (Err message))]))]
     [(Windows)
       (let
@@ -1732,8 +1802,11 @@
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
-                    [(Failed why)
-                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Failed failure)
+                      (Err
+                        (source-tool-static-link-error
+                          "static PE link"
+                          (& failure)))]
                     [(Linked pair)
                       (source-tool-publish-pe-pair
                         (& bin-path)
@@ -1744,14 +1817,17 @@
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
-                    [(Failed why)
-                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Failed failure)
+                      (Err
+                        (source-tool-static-link-error
+                          "static PE link"
+                          (& failure)))]
                     [(Linked image)
                       (match (static_elf.publish
                         (& bin-path)
                         (byte_buf.as-bytes (& image.bytes)))
                         [(Ok) (Ok)]
-                        [(Err why) (Err why)])])))]
+                        [(Err why) (Err (source-tool-output-write-error why))])])))]
             (unless
               (deref external-fallback)
               (source-tool-link-plan! target (& link-inputs.origins) "")
@@ -2318,11 +2394,12 @@
     [(OkIoUnit) (Ok)]
     [(ErrIoUnit error)
       (Err
-        (str_cat.str-cat
-          "build: failed to replace "
-          (string.copy destination)
-          ": "
-          (io.error-message error)))]))
+        (source-tool-output-write-error
+          (str_cat.str-cat
+            "failed to replace "
+            (string.copy destination)
+            ": "
+            (io.error-message error))))]))
 
 ;; The PDB replaces its destination before the image does. If the image
 ;; cannot follow, the previous PDB returns beside the previous image.
@@ -2343,11 +2420,12 @@
             [(ErrIoUnit error)
               (return
                 (Err
-                  (str_cat.str-cat
-                    "build: failed to set aside "
-                    pdb-destination
-                    ": "
-                    (io.error-message error))))])])]
+                  (source-tool-output-write-error
+                    (str_cat.str-cat
+                      "failed to set aside "
+                      pdb-destination
+                      ": "
+                      (io.error-message error)))))])])]
     (match (source-tool-replace-linked (& pdb) (& pdb-destination))
       [(Ok) unit]
       [(Err message)
@@ -2823,11 +2901,7 @@
     [out : process.ProcessStringList
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
-      (set!
-        out
-        (source-tool-args-append
-          out
-          (& (string.copy (& (array-ref values index)))))))
+      (set! out (source-tool-args-append out (& (array-ref values index)))))
     (set!
       out
       (source-tool-worker-append-option
@@ -2941,11 +3015,7 @@
         (string.copy (& tools.origins.crt-linker))
         (string.copy (& tools.origins.archiver)))]
     (for [i (iterator.range 0 (array-length origins))]
-      (set!
-        args
-        (source-tool-args-append
-          args
-          (& (string.copy (& (array-ref origins i))))))))
+      (set! args (source-tool-args-append args (& (array-ref origins i))))))
   (set!
     args
     (source-tool-worker-append-env args "inherited" (& tools.inherited-env)))

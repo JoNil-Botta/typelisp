@@ -554,6 +554,8 @@ SRC
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
     --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
 grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RUN/failure" >/dev/null
+# The unresolved import selects the host linker; the denied one cannot start.
+grep -F 'error[E0805]: cannot start the host linker for target windows-x86_64' "$RUN/failure" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
 # The second generation must retain a working public build command.
 if [ "$windows" = 1 ]; then

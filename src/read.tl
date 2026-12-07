@@ -652,10 +652,17 @@
     [builder-start : i64 builder.start]
     [len : i64 (- sp-builder-count builder-start)]
     [start : i64 (sp-node-pool-list-start! len)]
-    (for [i (iterator.range 0 len)]
-      (sp-node-pool-fill!
-        (+ start i)
-        (sp-builder-shared-view (+ builder-start i))))
+    ;; `sp-node-pool-list-start!` placed every row in one array: resolve it
+    ;; once and copy the Copy rows straight across.
+    (when
+      (> len 0)
+      (let
+        [dst : (MutPtr SpannedSexpr) (sp-node-row-ptr start)]
+        (for [i (iterator.range 0 len)]
+          (unsafe
+            (ptr-write!
+              (ptr-offset dst i)
+              (sp-builder-shared-view (+ builder-start i)))))))
     (set! sp-node-pool-count (+ start len))
     (set! sp-builder-count builder-start)
     (List start len span)))
@@ -788,50 +795,41 @@
 ;; between phases, never during a traversal. A view therefore outlives the
 ;; traversal that holds it, but it must not be kept across a handoff. It is
 ;; typed `program` because no shorter owner can be named for the global pool.
-;; The (data address, length) header that `sp-node-items` reads as a slice. An
-;; empty list points at a static empty array.
-(define sp-node-items-header : (__tl_dyn-array i64)
-  (__tl_make-array i64 2))
+;; An empty list's slice points at a static empty array.
 (define sp-node-items-empty : (__tl_dyn-array SpannedSexpr)
   (__tl_make-array SpannedSexpr 0))
 
-(define (sp-node-items-header! [start : i64] [length : i64]) : unit
-  (if (> length 0)
-    (begin
-      (set!
-        (array-ref sp-node-items-header 0)
-        (cast
-          (unsafe
-            (ptr->int
-              (ptr-offset
-                (int->ptr
-                  (array-ref
-                    sp-node-pool-segment-bases
-                    (shr start sp-node-segment-bits))
-                  : (Ptr SpannedSexpr))
-                start)))
-          : i64))
-      (set! (array-ref sp-node-items-header 1) length))
-    (begin
-      (set!
-        (array-ref sp-node-items-header 0)
-        (cast
-          (unsafe
-            (ptr->int
-              (ptr-cast (__tl_array-data sp-node-items-empty) : (Ptr u8))))
-          : i64))
-      (set! (array-ref sp-node-items-header 1) 0))))
+;; The first of the rows from `start`, which one list's rows share in one array.
+(define (sp-node-row-ptr [start : i64]) : (MutPtr SpannedSexpr)
+  (unsafe
+    (ptr-offset
+      (int->ptr
+        (array-ref sp-node-pool-segment-bases (shr start sp-node-segment-bits))
+        : (MutPtr SpannedSexpr))
+      start)))
 
-;; The `length` rows from `start` as one slice, read back from the header.
+;; The `length` rows from `start` as one slice, read from a local (data
+;; address, length) header.
 (define (sp-node-items [start : i64] [length : i64]) : (&
     program
     (Slice SpannedSexpr))
-  (sp-node-items-header! start length)
-  (unsafe
-    (ptr-read
-      (ptr-cast
-        (__tl_array-data sp-node-items-header)
-        : (Ptr (& program (Slice SpannedSexpr)))))))
+  (let
+    [header : (Array i64 2)
+      (array
+        (if (> length 0)
+          (cast
+            (unsafe
+              (ptr->int (ptr-cast (sp-node-row-ptr start) : (Ptr u8))))
+            : i64)
+          (cast
+            (unsafe
+              (ptr->int
+                (ptr-cast (__tl_array-data sp-node-items-empty) : (Ptr u8))))
+            : i64))
+        length)]
+    (unsafe
+      (ptr-read
+        (ptr-cast (ptr-addr-of header) : (Ptr (& program (Slice SpannedSexpr))))))))
 
 ;; A node as consumers match on it: a list is one `List` of its children.
 (define (spanned-sexpr-view [s : SpannedSexpr]) : SpannedSexprView
@@ -1177,38 +1175,49 @@
   [open-span : token.SourceSpan]
   [close-tag : i64]
   [builder : SpannedSexprBuilder]) : ResultSpannedSexpr
+  ;; One iteration per item: recursing per item copied the list's result back
+  ;; through a frame for every child.
   (let
-    [st : (& toks token.SpannedToken) (& (array-ref toks (cur-pos cur)))]
-    [span : token.SourceSpan (token.spanned-token-span st)]
-    [t : i64 (token.tag-ref (token.spanned-token-token-ref st))]
-    (cond
-      [(= t close-tag)
-        (advance cur)
-        (Ok
-          (spanned-sexpr-list-from-builder
-            builder
-            (token.merge-spans open-span span)))]
-      [(= t (token.tag-end))
-        (Err
-          (token.SourceError
-            (unterminated-list-message close-tag)
-            open-span
-            DelimiterError))]
-      [(and (opposite-close-delimiter? t close-tag) (not sp-reader-data-mode?))
-        (Err
-          (token.SourceError
-            (mismatched-close-message close-tag t span)
-            span
-            DelimiterError))]
-      [else
-        (let
-          [head (try (form-spanned-result toks cur))]
-          (list-spanned-items-result
-            toks
-            cur
-            open-span
-            close-tag
-            (spanned-sexpr-builder-push builder head)))])))
+    [items : SpannedSexprBuilder builder]
+    (while true
+      (let
+        [st : (& toks token.SpannedToken) (& (array-ref toks (cur-pos cur)))]
+        [t : i64 (token.tag-ref (token.spanned-token-token-ref st))]
+        (cond
+          [(= t close-tag)
+            (advance cur)
+            (return
+              (Ok
+                (spanned-sexpr-list-from-builder
+                  items
+                  (token.merge-spans open-span (token.spanned-token-span st)))))]
+          [(= t (token.tag-end))
+            (return
+              (Err
+                (token.SourceError
+                  (unterminated-list-message close-tag)
+                  open-span
+                  DelimiterError)))]
+          [(and
+              (opposite-close-delimiter? t close-tag)
+              (not sp-reader-data-mode?))
+            (let
+              [span : token.SourceSpan (token.spanned-token-span st)]
+              (return
+                (Err
+                  (token.SourceError
+                    (mismatched-close-message close-tag t span)
+                    span
+                    DelimiterError))))]
+          [else
+            (let
+              [head (try (form-spanned-result toks cur))]
+              (set! items (spanned-sexpr-builder-push items head)))])))
+    (Err
+      (token.SourceError
+        (unterminated-list-message close-tag)
+        open-span
+        DelimiterError))))
 
 (define (list-spanned-result
   [toks : (& toks (__tl_dyn-array token.SpannedToken))]

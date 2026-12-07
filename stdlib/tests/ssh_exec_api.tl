@@ -317,7 +317,6 @@
   (match r
     [(Complete) 0]
     [(OpenRefused code _ _) (+ 100 code)]
-    [(EnvRefused) 2]
     [(ExecRefused) 3]
     [(Cancelled) 4]
     [(Disconnected) 5]

@@ -27,46 +27,55 @@
       [(= c '"') "&quot;"]
       [else (string.substring text idx 1)])))
 
+;; Shared byte-buffer escaper: mode 0 = HTML, mode 1 = HTML text (<br>),
+;; mode 2 = quoted JSON string (with `<`/`>`/`&` escaped for inline scripts).
+(define (doc-html-escape-mode [text : (& text str)] [mode : i64])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length text)]
+    [json? : bool (= mode 2)]
+    [out : byte_buf.ByteBufBuilder
+      (byte_buf.byte-buf-builder-with-capacity
+        (if json?
+          (+ n 2)
+          n))]
+    (when json? (byte_buf.byte-buf-builder-append-string (&mut out) "\""))
+    (for [i (iterator.range 0 n)]
+      (let
+        [c : char (string.string-ref text i)]
+        (byte_buf.byte-buf-builder-append-string
+          (&mut out)
+          (cond
+            [(= mode 0) (doc-html-escape-one text i)]
+            [(= mode 1)
+              (cond
+                [(= c '\n') "<br>\n"]
+                [(= c '\r') ""]
+                [else (doc-html-escape-one text i)])]
+            [else
+              (cond
+                [(= c '"') "\\\""]
+                [(= c '\\') "\\\\"]
+                [(= c '\n') "\\n"]
+                [(= c '\r') "\\r"]
+                [(= c '\t') "\\t"]
+                [(= c '<') "\\u003c"]
+                [(= c '>') "\\u003e"]
+                [(= c '&') "\\u0026"]
+                [else (string.substring text i 1)])]))))
+    (when json? (byte_buf.byte-buf-builder-append-string (&mut out) "\""))
+    (byte_buf.byte-buf-builder-finish-string (& out))))
+
 (define (doc-html-escape [text : (& text str)])
   (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [out : byte_buf.ByteBufBuilder (byte_buf.byte-buf-builder-with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (byte_buf.byte-buf-builder-append-string
-        (&mut out)
-        (doc-html-escape-one text i)))
-    (byte_buf.byte-buf-builder-finish-string (& out))))
-
-(define (doc-html-escape-text-one [text : (& text str)] [idx : i64])
-  (:cold) : String
-  (let
-    [c : char (string.string-ref text idx)]
-    (if (= c '\n')
-      "<br>\n"
-      (if (= c '\r')
-        ""
-        (doc-html-escape-one text idx)))))
-
-(define (doc-html-escape-text [text : (& text str)])
-  (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [out : byte_buf.ByteBufBuilder (byte_buf.byte-buf-builder-with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (byte_buf.byte-buf-builder-append-string
-        (&mut out)
-        (doc-html-escape-text-one text i)))
-    (byte_buf.byte-buf-builder-finish-string (& out))))
+  (doc-html-escape-mode text 0))
 
 (define (doc-html-page-open [title : String])
   (:cold) : String
   (str_cat.str-cat
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>"
     (doc-html-escape title)
-    "</title>\n<link rel=\"stylesheet\" href=\"typelisp-docs.css\">\n</head>\n<body class=\"tl-docs\">\n"
-    ""
-    ""))
+    "</title>\n<link rel=\"stylesheet\" href=\"typelisp-docs.css\">\n</head>\n<body class=\"tl-docs\">\n"))
 
 (define (doc-html-page-open-with-metadata
   [title : String]
@@ -83,9 +92,7 @@
     (doc-html-escape source-identity)
     "\">\n<meta name=\"typelisp-package-identity\" content=\""
     (doc-html-escape package-identity)
-    "\">\n<link rel=\"stylesheet\" href=\"typelisp-docs.css\">\n<script defer src=\"typelisp-docs-search-index.js\"></script>\n<script defer src=\"typelisp-docs.js\"></script>\n</head>\n<body class=\"tl-docs\">\n"
-    ""
-    ""))
+    "\">\n<link rel=\"stylesheet\" href=\"typelisp-docs.css\">\n<script defer src=\"typelisp-docs-search-index.js\"></script>\n<script defer src=\"typelisp-docs.js\"></script>\n</head>\n<body class=\"tl-docs\">\n"))
 
 (define (doc-html-page-close)
   (:cold) : String
@@ -114,7 +121,7 @@
       "<div class=\""
       class-name
       "\"><p>"
-      (doc-html-escape-text doc-text)
+      (doc-html-escape-mode doc-text 1)
       "</p></div>\n")))
 
 (define (doc-html-code-block-meta-attr [meta : (& str)])
@@ -132,38 +139,26 @@
     (doc-html-escape text)
     "</span>"))
 
-(define (doc-html-syntax-space? [c : char])
-  (:cold) : bool
-  (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
-
-(define (doc-html-syntax-alpha? [c : char])
-  (:cold) : bool
-  (or (and (>= c 'A') (<= c 'Z')) (and (>= c 'a') (<= c 'z'))))
-
 (define (doc-html-syntax-upper? [c : char])
   (:cold) : bool
   (and (>= c 'A') (<= c 'Z')))
 
-(define (doc-html-syntax-digit? [c : char])
-  (:cold) : bool
-  (and (>= c '0') (<= c '9')))
-
 (define (doc-html-syntax-hex-digit? [c : char])
   (:cold) : bool
   (or
-    (doc-html-syntax-digit? c)
+    (doc_render.doc-render-digit? c)
     (and (>= c 'A') (<= c 'F'))
     (and (>= c 'a') (<= c 'f'))))
 
 (define (doc-html-syntax-ident-start? [c : char])
   (:cold) : bool
-  (or (doc-html-syntax-alpha? c) (= c '_')))
+  (or (doc_render.doc-render-alpha? c) (= c '_')))
 
 (define (doc-html-syntax-ident-part? [c : char])
   (:cold) : bool
   (or
     (doc-html-syntax-ident-start? c)
-    (doc-html-syntax-digit? c)
+    (doc_render.doc-render-digit? c)
     (= c '!')
     (= c '?')
     (= c '*')
@@ -176,7 +171,11 @@
 
 (define (doc-html-syntax-wordish? [c : char])
   (:cold) : bool
-  (or (doc-html-syntax-alpha? c) (doc-html-syntax-digit? c) (= c '_') (= c '-')))
+  (or
+    (doc_render.doc-render-alpha? c)
+    (doc_render.doc-render-digit? c)
+    (= c '_')
+    (= c '-')))
 
 (define (doc-html-syntax-operator-start? [c : char])
   (:cold) : bool
@@ -199,7 +198,7 @@
 (define (doc-html-syntax-token-delim? [c : char])
   (:cold) : bool
   (or
-    (doc-html-syntax-space? c)
+    (source_text.source-text-space? c)
     (= c '(')
     (= c ')')
     (= c '[')
@@ -236,29 +235,12 @@
         (and
           prev-ok
           (or
-            (doc-html-syntax-digit? c)
+            (doc_render.doc-render-digit? c)
             (and
               (= c '-')
               (< (+ start 1) n)
-              (doc-html-syntax-digit? (string.string-ref source (+ start 1))))))))))
-
-(define (doc-html-syntax-string-end [source : (& source str)] [start : i64])
-  (:cold) : i64
-  (let
-    [i : i64 (+ start 1)]
-    [n : i64 (string.string-length source)]
-    [done : bool false]
-    (while (and (< i n) (not done))
-      (let
-        [c : char (string.string-ref source i)]
-        (if (= c '\\')
-          (+= i 2)
-          (if (= c '"')
-            (begin
-              (set! done true)
-              (+= i 1))
-            (+= i 1)))))
-    i))
+              (doc_render.doc-render-digit?
+                (string.string-ref source (+ start 1))))))))))
 
 (define (doc-html-syntax-valid-escape-end
   [source : (& source str)]
@@ -327,35 +309,18 @@
     (byte_buf.byte-buf-builder-append-string (&mut out) "</span>")
     (byte_buf.byte-buf-builder-finish-string (& out))))
 
-(define (doc-html-syntax-char-escape? [c : char])
-  (:cold) : bool
-  (or (= c 'n') (= c 't') (= c 'r') (= c '0') (= c '\\') (= c '\'')))
-
 (define (doc-html-syntax-char-literal-end
   [source : (& source str)]
   [start : i64])
   (:cold) : i64
   (let
-    [n : i64 (string.string-length source)]
-    (if (< (+ start 1) n)
-      (let
-        [payload : char (string.string-ref source (+ start 1))]
-        (cond
-          [(= payload '\\')
-            (if (and
-              (< (+ start 3) n)
-              (doc-html-syntax-char-escape?
-                (string.string-ref source (+ start 2)))
-              (= (string.string-ref source (+ start 3)) '\''))
-              (+ start 4)
-              start)]
-          [(or (= payload '\'') (= payload '\n') (= payload '\r')) start]
-          [else
-            (if (and
-              (< (+ start 2) n)
-              (= (string.string-ref source (+ start 2)) '\''))
-              (+ start 3)
-              start)]))
+    [next : i64
+      (source_text.source-text-skip-char-literal
+        source
+        start
+        (string.string-length source))]
+    (if (> next (+ start 1))
+      next
       start)))
 
 (define (doc-html-syntax-list-member? [items : (& str)] [token : (& str)])
@@ -402,7 +367,7 @@
     [i : i64 pos]
     [done : bool false]
     (while (and (not done) (>= i 0))
-      (if (doc-html-syntax-space? (string.string-ref source i))
+      (if (source_text.source-text-space? (string.string-ref source i))
         (-= i 1)
         (set! done true)))
     i))
@@ -502,7 +467,7 @@
               (set! i end))]
           [(= c '"')
             (let
-              [end : i64 (doc-html-syntax-string-end source i)]
+              [end : i64 (source_text.source-text-skip-string source i n)]
               (byte_buf.byte-buf-builder-append-string
                 (&mut out)
                 (doc-html-syntax-render-string source i end))
@@ -701,36 +666,9 @@
           (doc-html-item path source-url item show-representation?)))
       (text_buf.render out))))
 
-(define (doc-html-json-escape-one [text : (& text str)] [idx : i64])
-  (:cold) : String
-  (let
-    [c : char (string.string-ref text idx)]
-    (cond
-      [(= c '"') "\\\""]
-      [(= c '\\') "\\\\"]
-      [(= c '\n') "\\n"]
-      [(= c '\r') "\\r"]
-      [(= c '\t') "\\t"]
-      ;; Avoid closing an inline script if a future consumer embeds the same
-      ;; deterministic JSON payload instead of loading it as an asset.
-      [(= c '<') "\\u003c"]
-      [(= c '>') "\\u003e"]
-      [(= c '&') "\\u0026"]
-      [else (string.substring text idx 1)])))
-
 (define (doc-html-json-string [text : (& text str)])
   (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [out : byte_buf.ByteBufBuilder
-      (byte_buf.byte-buf-builder-with-capacity (+ n 2))]
-    (byte_buf.byte-buf-builder-append-string (&mut out) "\"")
-    (for [i (iterator.range 0 n)]
-      (byte_buf.byte-buf-builder-append-string
-        (&mut out)
-        (doc-html-json-escape-one text i)))
-    (byte_buf.byte-buf-builder-append-string (&mut out) "\"")
-    (byte_buf.byte-buf-builder-finish-string (& out))))
+  (doc-html-escape-mode text 2))
 
 (define (doc-html-search-record
   [identity : (& str)]

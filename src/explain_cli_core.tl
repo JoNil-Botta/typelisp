@@ -1267,230 +1267,103 @@ See also:
     E0103 (malformed form).
 ")
 
+(defstruct ExplainRow
+  (code String)
+  (render (-> String)))
+
 (define (diagnostic-explain-lookup [code : String])
   (:cold) : DiagnosticExplainLookup
-  (cond
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-parse))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0100))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0200))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-unbound-name))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0201))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-arity-mismatch))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0202))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-non-exhaustive-match))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0203))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-unknown-struct-field))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0204))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-region-escape))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0205))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-type-mismatch))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0206))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-borrow-violation))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0207))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-move-violation))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0208))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-unsafe-context))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0209))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-lifetime-mismatch))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0210))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-resource-ownership))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0211))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-arena-ownership))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0212))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-pattern))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0213))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-spmd))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0214))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-place))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0215))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-control-flow))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0216))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-thread-safety))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0217))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-comptime-constraint))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0218))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-unsafe-callable-effect))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0219))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-foreign-global-write))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0220))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-opaque-representation))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0221))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-typecheck-global-borrow-call))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0222))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-parse-unbalanced-delimiter))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0101))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-parse-malformed-token))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0102))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-parse-malformed-form))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0103))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-parse-invalid-pattern))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0104))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-source-read))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0301))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-include-read))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0302))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-import-resolution))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0303))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-selected-item))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0304))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-ambiguous-import))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0305))]
-    [(diagnostic-explain-ascii-case-eq
-        code
-        (cdiag.compiler-diagnostic-code-load-duplicate-module))
-      (DiagnosticExplainDetailed (diagnostic-explain-e0307))]
-    [(diagnostic-explain-ascii-case-eq code "E0401")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0401))]
-    [(diagnostic-explain-ascii-case-eq code "E0402")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0402))]
-    [(diagnostic-explain-ascii-case-eq code "E0403")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0403))]
-    [(diagnostic-explain-ascii-case-eq code "E0404")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0404))]
-    [(diagnostic-explain-ascii-case-eq code "E0405")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0405))]
-    [(diagnostic-explain-ascii-case-eq code "E0406")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0406))]
-    [(diagnostic-explain-ascii-case-eq code "E0407")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0407))]
-    [(diagnostic-explain-ascii-case-eq code "E0408")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0408))]
-    [(diagnostic-explain-ascii-case-eq code "E0409")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0409))]
-    [(diagnostic-explain-ascii-case-eq code "E0410")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0410))]
-    [(diagnostic-explain-ascii-case-eq code "E0501")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0501))]
-    [(diagnostic-explain-ascii-case-eq code "E0502")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0502))]
-    [(diagnostic-explain-ascii-case-eq code "E0503")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0503))]
-    [(diagnostic-explain-ascii-case-eq code "E0504")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0504))]
-    [(diagnostic-explain-ascii-case-eq code "E0505")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0505))]
-    [(diagnostic-explain-ascii-case-eq code "E0506")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0506))]
-    [(diagnostic-explain-ascii-case-eq code "E0507")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0507))]
-    [(diagnostic-explain-ascii-case-eq code "E0601")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0601))]
-    [(diagnostic-explain-ascii-case-eq code "E0602")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0602))]
-    [(diagnostic-explain-ascii-case-eq code "E0603")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0603))]
-    [(diagnostic-explain-ascii-case-eq code "E0604")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0604))]
-    [(diagnostic-explain-ascii-case-eq code "E0605")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0605))]
-    [(diagnostic-explain-ascii-case-eq code "E0606")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0606))]
-    [(diagnostic-explain-ascii-case-eq code "E0607")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0607))]
-    [(diagnostic-explain-ascii-case-eq code "E0608")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0608))]
-    [(diagnostic-explain-ascii-case-eq code "E0609")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0609))]
-    [(diagnostic-explain-ascii-case-eq code "E0610")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0610))]
-    [(diagnostic-explain-ascii-case-eq code "E0701")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0701))]
-    [(diagnostic-explain-ascii-case-eq code "E0702")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0702))]
-    [(diagnostic-explain-ascii-case-eq code "E0703")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0703))]
-    [(diagnostic-explain-ascii-case-eq code "E0710")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0710))]
-    [(diagnostic-explain-ascii-case-eq code "E0711")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0711))]
-    [(diagnostic-explain-ascii-case-eq code "E0712")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0712))]
-    [(diagnostic-explain-ascii-case-eq code "E0713")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0713))]
-    [(diagnostic-explain-ascii-case-eq code "E0720")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0720))]
-    [(diagnostic-explain-ascii-case-eq code "E0721")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0721))]
-    [(diagnostic-explain-ascii-case-eq code "E0722")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0722))]
-    [(diagnostic-explain-ascii-case-eq code "E0723")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0723))]
-    [(diagnostic-explain-ascii-case-eq code "E0724")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0724))]
-    [(diagnostic-explain-ascii-case-eq code "E0725")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0725))]
-    [(diagnostic-explain-ascii-case-eq code "E0730")
-      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0730))]
-    [(diagnostic-explain-ascii-case-eq code "E0900")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0900))]
-    [else DiagnosticExplainUnknown]))
+  (let
+    [rows : (Array ExplainRow 81)
+      (array
+        (ExplainRow "E0100" diagnostic-explain-e0100)
+        (ExplainRow "E0200" diagnostic-explain-e0200)
+        (ExplainRow "E0201" diagnostic-explain-e0201)
+        (ExplainRow "E0202" diagnostic-explain-e0202)
+        (ExplainRow "E0203" diagnostic-explain-e0203)
+        (ExplainRow "E0204" diagnostic-explain-e0204)
+        (ExplainRow "E0205" diagnostic-explain-e0205)
+        (ExplainRow "E0206" diagnostic-explain-e0206)
+        (ExplainRow "E0207" diagnostic-explain-e0207)
+        (ExplainRow "E0208" diagnostic-explain-e0208)
+        (ExplainRow "E0209" diagnostic-explain-e0209)
+        (ExplainRow "E0210" diagnostic-explain-e0210)
+        (ExplainRow "E0211" diagnostic-explain-e0211)
+        (ExplainRow "E0212" diagnostic-explain-e0212)
+        (ExplainRow "E0213" diagnostic-explain-e0213)
+        (ExplainRow "E0214" diagnostic-explain-e0214)
+        (ExplainRow "E0215" diagnostic-explain-e0215)
+        (ExplainRow "E0216" diagnostic-explain-e0216)
+        (ExplainRow "E0217" diagnostic-explain-e0217)
+        (ExplainRow "E0218" diagnostic-explain-e0218)
+        (ExplainRow "E0219" diagnostic-explain-e0219)
+        (ExplainRow "E0220" diagnostic-explain-e0220)
+        (ExplainRow "E0221" diagnostic-explain-e0221)
+        (ExplainRow "E0222" diagnostic-explain-e0222)
+        (ExplainRow "E0101" diagnostic-explain-e0101)
+        (ExplainRow "E0102" diagnostic-explain-e0102)
+        (ExplainRow "E0103" diagnostic-explain-e0103)
+        (ExplainRow "E0104" diagnostic-explain-e0104)
+        (ExplainRow "E0301" diagnostic-explain-e0301)
+        (ExplainRow "E0302" diagnostic-explain-e0302)
+        (ExplainRow "E0303" diagnostic-explain-e0303)
+        (ExplainRow "E0304" diagnostic-explain-e0304)
+        (ExplainRow "E0305" diagnostic-explain-e0305)
+        (ExplainRow "E0307" diagnostic-explain-e0307)
+        (ExplainRow "E0401" workflows.diagnostic-explain-e0401)
+        (ExplainRow "E0402" workflows.diagnostic-explain-e0402)
+        (ExplainRow "E0403" workflows.diagnostic-explain-e0403)
+        (ExplainRow "E0404" workflows.diagnostic-explain-e0404)
+        (ExplainRow "E0405" workflows.diagnostic-explain-e0405)
+        (ExplainRow "E0406" workflows.diagnostic-explain-e0406)
+        (ExplainRow "E0407" workflows.diagnostic-explain-e0407)
+        (ExplainRow "E0408" workflows.diagnostic-explain-e0408)
+        (ExplainRow "E0409" workflows.diagnostic-explain-e0409)
+        (ExplainRow "E0410" workflows.diagnostic-explain-e0410)
+        (ExplainRow "E0501" diagnostic-explain-e0501)
+        (ExplainRow "E0502" diagnostic-explain-e0502)
+        (ExplainRow "E0503" diagnostic-explain-e0503)
+        (ExplainRow "E0504" diagnostic-explain-e0504)
+        (ExplainRow "E0505" diagnostic-explain-e0505)
+        (ExplainRow "E0506" diagnostic-explain-e0506)
+        (ExplainRow "E0507" diagnostic-explain-e0507)
+        (ExplainRow "E0601" workflows.diagnostic-explain-e0601)
+        (ExplainRow "E0602" workflows.diagnostic-explain-e0602)
+        (ExplainRow "E0603" workflows.diagnostic-explain-e0603)
+        (ExplainRow "E0604" workflows.diagnostic-explain-e0604)
+        (ExplainRow "E0605" workflows.diagnostic-explain-e0605)
+        (ExplainRow "E0606" workflows.diagnostic-explain-e0606)
+        (ExplainRow "E0607" workflows.diagnostic-explain-e0607)
+        (ExplainRow "E0608" workflows.diagnostic-explain-e0608)
+        (ExplainRow "E0609" workflows.diagnostic-explain-e0609)
+        (ExplainRow "E0610" workflows.diagnostic-explain-e0610)
+        (ExplainRow "E0701" workflows.diagnostic-explain-e0701)
+        (ExplainRow "E0702" workflows.diagnostic-explain-e0702)
+        (ExplainRow "E0703" workflows.diagnostic-explain-e0703)
+        (ExplainRow "E0710" workflows.diagnostic-explain-e0710)
+        (ExplainRow "E0711" workflows.diagnostic-explain-e0711)
+        (ExplainRow "E0712" workflows.diagnostic-explain-e0712)
+        (ExplainRow "E0713" workflows.diagnostic-explain-e0713)
+        (ExplainRow "E0720" workflows.diagnostic-explain-e0720)
+        (ExplainRow "E0721" workflows.diagnostic-explain-e0721)
+        (ExplainRow "E0722" workflows.diagnostic-explain-e0722)
+        (ExplainRow "E0723" workflows.diagnostic-explain-e0723)
+        (ExplainRow "E0724" workflows.diagnostic-explain-e0724)
+        (ExplainRow "E0725" workflows.diagnostic-explain-e0725)
+        (ExplainRow "E0730" workflows.diagnostic-explain-e0730)
+        (ExplainRow "E0801" workflows.diagnostic-explain-e0801)
+        (ExplainRow "E0802" workflows.diagnostic-explain-e0802)
+        (ExplainRow "E0803" workflows.diagnostic-explain-e0803)
+        (ExplainRow "E0804" workflows.diagnostic-explain-e0804)
+        (ExplainRow "E0805" workflows.diagnostic-explain-e0805)
+        (ExplainRow "E0900" diagnostic-explain-e0900))]
+    (for [row (& rows)]
+      (when
+        (diagnostic-explain-ascii-case-eq (& code) (& row.code))
+        (let
+          [render : (-> String) row.render]
+          (return (DiagnosticExplainDetailed (render))))))
+    DiagnosticExplainUnknown))
 
 (define (diagnostic-explain-print-registry-row [index : i64])
   (:cold) : unit

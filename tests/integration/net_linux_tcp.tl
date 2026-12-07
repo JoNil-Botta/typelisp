@@ -328,7 +328,7 @@
   (let
     [raw
       (unsafe
-        (ipc.host-raw nr a b c d e f))]
+        (sys.host-raw nr a b c d e f))]
     (when
       (and (= nr 41) (>= raw 0))
       (unsafe
@@ -543,7 +543,7 @@
     (let
       [raw
         (unsafe
-          (ipc.host-raw nr a b c d e f))]
+          (sys.host-raw nr a b c d e f))]
       (when poll? (set! wait-ready (= raw 1)))
       (when
         (= nr 3)

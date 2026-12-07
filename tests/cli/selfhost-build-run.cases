@@ -226,7 +226,8 @@ end-file
 sh mkdir -p "{{dir}}/occupied/inner"
 run build "{{dir}}/main.tl" -o "{{dir}}/occupied"
 exit nonzero
-stderr contains build: failed to replace
+stderr contains error[E0803]: cannot write the linked output
+stderr contains failed to replace
 test -d "{{dir}}/occupied/inner"
 test "$(ls -A "{{dir}}" | grep -c '^[.]typelisp-link')" = 0
 

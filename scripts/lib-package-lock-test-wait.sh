@@ -37,8 +37,32 @@ wait_for_package_lock_text() {
     package_lock_wait_failure "$_wait_label did not publish $_wait_text within 60s"
 }
 
+# Terminate a paused native writer and set package_lock_killed_status to the
+# status `wait` then reports. Under MSYS2 `$!` names the Cygwin exec stub of
+# the native child, and `kill -9` is emulated by a signal packet that Cygwin
+# routes through that stub's pinfo (sig_send: OpenProcess of the stored
+# Windows pid, then DuplicateHandle of its signal pipe). CI lane windows-1
+# saw the lane's own bash end with Windows status 2304, which pinfo::exit
+# produces for SIGKILL of a natively started MSYS process: the packet reached
+# a process other than the writer. TerminateProcess on the writer's own
+# Windows pid involves no Cygwin signal and no other process; the stub then
+# reports the native exit code 1.
+package_lock_kill_writer() {
+    if [ -r "/proc/$1/winpid" ]; then
+        _kill_winpid=$(tr -cd '0-9' <"/proc/$1/winpid") && [ -n "$_kill_winpid" ] || return 1
+        taskkill //F //PID "$_kill_winpid" >/dev/null || return 1
+        package_lock_killed_status=1
+    else
+        kill -9 "$1" || return 1
+        package_lock_killed_status=137
+    fi
+}
+
 # Kill the native writer while it still holds the OS guard. Probe readiness
-# lives outside the package and every invocation uses a fresh marker.
+# lives outside the package and every invocation uses a fresh marker. The
+# writer blocks while the release file exists, so it is still running when
+# terminated; its status and empty stderr prove it neither finished nor
+# failed on its own (a pause timeout or I/O error reports on stderr).
 interrupt_package_edit() {
     phase=$1
     rm -f "$edit_release.ready"
@@ -47,8 +71,11 @@ interrupt_package_edit() {
         "$edit_writer" "$edit_root" "$edit_new" "$edit_lock" >"$WORKDIR/edit.out" 2>"$WORKDIR/edit.err" &
     edit_pid=$!
     wait_for_package_lock_text "$edit_release.ready" ready "$edit_pid" edit
-    kill -9 "$edit_pid" || fail "could not terminate edit writer at $phase"
-    if wait "$edit_pid"; then fail "edit writer unexpectedly finished at $phase"; fi
+    package_lock_kill_writer "$edit_pid" || package_lock_wait_failure "could not terminate edit writer at $phase"
+    edit_status=0
+    wait "$edit_pid" || edit_status=$?
+    [ "$edit_status" = "$package_lock_killed_status" ] && [ ! -s "$WORKDIR/edit.err" ] ||
+        package_lock_wait_failure "edit writer was not interrupted at $phase (status $edit_status)"
 }
 
 verify_package_edit_interruptions() {

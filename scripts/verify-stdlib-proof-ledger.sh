@@ -70,7 +70,8 @@ write_shared_rows() (
 # Commit one profile's sorted, unique policy rows by declaring source.
 # Print a row for each shard under profiles.d/ that this profile reaches,
 # with the SHA-256 of that source's exact slice (or of the authority rows).
-# Usage: write_policy_slices GRAPH ROWS PROFILE WORKDIR
+# DECLS holds the decl rows that assign each ID its declaring source.
+# Usage: write_policy_slices DECLS ROWS PROFILE WORKDIR
 write_policy_slices() {
     write_coverage_slices "$1" "$2" "$3" "$4" "$tool/roots.tl" > "$4.slices" || return 1
     awk -F '\t' -v OFS='\t' '
@@ -569,9 +570,11 @@ policy_worker() {
         if [ "$_pw_rc" -eq 0 ]; then
             sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows" || return 1
             rm -f "$_pw_work/$_pw_group.join" || return 1
-            write_policy_slices "$w/profiles/$_pw_group.graph" "$_pw_work/$_pw_group.rows" \
-                "$_pw_group" "$_pw_work/$_pw_group.split" > "$_pw_work/$_pw_group.shard-rows" || return 1
-            rm -rf "$_pw_work/$_pw_group.split" "$_pw_work/$_pw_group.split.slices" || return 1
+            if [ "$mode" != --policy ]; then
+                write_policy_slices "$w/owners" "$_pw_work/$_pw_group.rows" \
+                    "$_pw_group" "$_pw_work/$_pw_group.split" > "$_pw_work/$_pw_group.shard-rows" || return 1
+                rm -rf "$_pw_work/$_pw_group.split" "$_pw_work/$_pw_group.split.slices" || return 1
+            fi
         fi
         printf '%s\n' "$_pw_rc" > "$_pw_work/$_pw_group.rc" || return 1
     done < "$_pw_work/tasks"
@@ -710,6 +713,13 @@ check_profiles() (
 check_profiles "$w/ledger" "$w/matrix" "$w/profiles" "$w/union"
 [ -f "$policy" ] || die "missing public language policy: $policy"
 mkdir "$w/policy-rows" "$w/policy-commitments" "$w/policy-slices"
+if [ "$mode" != --policy ]; then
+    # Ownership needs only the decl rows, and every profile declares an ID in
+    # the same source.
+    awk -F '\t' '$1 == "decl"' "$w/union" > "$w/owners"
+    [ -z "$(cut -f2,4 "$w/owners" | uniq | cut -f1 | uniq -d)" ] ||
+        die 'checked ID declared in more than one source'
+fi
 _pol_work=$w/policy-work
 mkdir "$_pol_work"
 : > "$_pol_work/tasks"
@@ -725,7 +735,7 @@ while IFS= read -r group; do
     read -r _pol_rc < "$_pol_work/$group.rc"
     record_measure policy "$_pol_work/$group.sample" "$_pol_rc"
     mv "$_pol_work/$group.rows" "$w/policy-rows/$group.rows"
-    mv "$_pol_work/$group.shard-rows" "$w/policy-slices/$group.rows"
+    [ "$mode" = --policy ] || mv "$_pol_work/$group.shard-rows" "$w/policy-slices/$group.rows"
 done < "$_pol_work/tasks"
 rm -rf "$_pol_work"
 case "$mode" in

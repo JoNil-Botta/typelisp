@@ -74,11 +74,19 @@
     (bit-and (stdlib.math.f32-to-bits value) (cast 0x80000000 : u32))
     (cast 0 : u32)))
 
+;; Binary64 `finite?`, `infinite?` and `nan?` are float comparisons (joined by
+;; `if`, which a `foreach` can inline from the prebuilt stdlib), so a
+;; `foreach` runs them as packed compares instead of per-lane bit tests. They
+;; are exact for every input: comparisons do not round, the operands are the
+;; largest finite values (never subnormal, so denormals-are-zero cannot change
+;; the answer), and every comparison with a NaN of either sign or payload is
+;; false except `!=`. The binary32 forms stay bit tests: a masked binary32
+;; comparison stored as a lane `bool` has no AVX2 or AVX-512 lowering yet.
 ;: True when `value` is finite.
 (define (f64-finite? [value : f64]) : bool
-  (!=
-    (bit-and (stdlib.math.f64-to-bits value) 0x7ff0000000000000)
-    (cast 0x7ff0000000000000 : u64)))
+  (if (<= value 1.7976931348623157e+308)
+    (>= value -1.7976931348623157e+308)
+    false))
 
 ;: True when `value` is finite.
 (define (f32-finite? [value : f32]) : bool
@@ -88,9 +96,9 @@
 
 ;: True when `value` is either infinity.
 (define (f64-infinite? [value : f64]) : bool
-  (=
-    (bit-and (stdlib.math.f64-to-bits value) 0x7fffffffffffffff)
-    (cast 0x7ff0000000000000 : u64)))
+  (if (> value 1.7976931348623157e+308)
+    true
+    (< value -1.7976931348623157e+308)))
 
 ;: True when `value` is either infinity.
 (define (f32-infinite? [value : f32]) : bool
@@ -100,9 +108,7 @@
 
 ;: True when `value` is a NaN of either sign and any payload.
 (define (f64-nan? [value : f64]) : bool
-  (>
-    (bit-and (stdlib.math.f64-to-bits value) 0x7fffffffffffffff)
-    (cast 0x7ff0000000000000 : u64)))
+  (!= value value))
 
 ;: True when `value` is a NaN of either sign and any payload.
 (define (f32-nan? [value : f32]) : bool
@@ -3201,78 +3207,112 @@
 ;; Rounding to an integral value works on the IEEE bits so the scalar SSE2
 ;; baseline holds: no SSE4.1 `roundsd`, and no cast through an integer type,
 ;; which would lose the sign of zero and fail outside the `i64` range.
-;: Direction of `math-round-bits`: down, up, toward zero, or to nearest with
-;: halfway cases away from zero.
-(defenum MathRoundMode
-  (Floor)
-  (Ceil)
-  (Trunc)
-  (Round))
-
-;: Round a binary64 or binary32 value, given as `bits` with `fraction-bits`
-;: stored significand bits and `exponent-bits` exponent bits, to an integral
-;: value in `mode`. The sign bit is kept, so a result of zero has the sign of
-;: the input. NaN, infinities and values whose ulp is at least one return
-;: `bits` unchanged.
+;;
+;; The steps are small `if`/`let` helpers that call each other by their
+;; module-qualified names and take the rounding direction as plain `bool`s.
+;; That keeps each one inside the subset a `foreach` can inline from the
+;; prebuilt stdlib, so the public functions accept varying lanes.
+;: Round `bits`, a binary64 or binary32 value widened to `u64` with
+;: `fraction-bits` stored significand bits, exponent `bias` and `sign-mask`, to
+;: an integral value. `nearest?` rounds halfway cases away from zero;
+;: otherwise `away?` rounds away from zero and its absence toward zero. The
+;: sign bit is kept, so a result of zero has the sign of the input. NaN,
+;: infinities and values whose ulp is at least one return `bits` unchanged.
 (define (math-round-bits
   [bits : u64]
   [fraction-bits : i64]
-  [exponent-bits : i64]
-  [mode : MathRoundMode]) : u64
+  [bias : i64]
+  [sign-mask : u64]
+  [away? : bool]
+  [nearest? : bool]) : u64
   (let
-    [one : u64 1]
-    [bias : i64 (- (shl 1 (- exponent-bits 1)) 1)]
-    [sign-bit : u64 (shl one (+ fraction-bits exponent-bits))]
-    [sign : u64 (bit-and bits sign-bit)]
+    [sign : u64 (bit-and bits sign-mask)]
     [magnitude : u64 (bit-xor bits sign)]
     [exponent : i64 (cast (shr magnitude fraction-bits) : i64)]
-    [negative? : bool (!= sign (cast 0 : u64))]
     (cond
       ;; Integral, infinite or NaN.
       [(>= exponent (+ bias fraction-bits)) bits]
       ;; Signed zero.
       [(= magnitude (cast 0 : u64)) bits]
-      ;; 0 < |x| < 1: the result is a signed zero or a signed one.
       [(< exponent bias)
-        (if (match mode
-          [(Floor) negative?]
-          [(Ceil) (not negative?)]
-          [(Trunc) false]
-          [(Round) (= exponent (- bias 1))])
-          (bit-or sign (shl (cast bias : u64) fraction-bits))
-          sign)]
+        (stdlib.math.math-round-small
+          sign
+          exponent
+          bias
+          fraction-bits
+          away?
+          nearest?)]
       [else
-        (let
-          [mask : u64 (- (shl one (- (+ bias fraction-bits) exponent)) one)]
-          ;; Adding to the magnitude bits before clearing the fraction moves
-          ;; away from zero; a carry out of the significand correctly
-          ;; increments the exponent.
-          [increment : u64
-            (match mode
-              [(Floor)
-                (if negative?
-                  mask
-                  (cast 0 : u64))]
-              [(Ceil)
-                (if negative?
-                  (cast 0 : u64)
-                  mask)]
-              [(Trunc) (cast 0 : u64)]
-              [(Round) (- mask (shr mask 1))])]
-          (if (= (bit-and bits mask) (cast 0 : u64))
-            bits
-            (bit-and (+ bits increment) (bit-not mask))))])))
+        (stdlib.math.math-round-fraction
+          bits
+          exponent
+          (+ bias fraction-bits)
+          away?
+          nearest?)])))
 
-;: Round a binary64 `value` to an integral value in `mode`.
-(define (math-round-f64 [value : f64] [mode : MathRoundMode]) : f64
+;: `math-round-bits` for 0 < |x| < 1: the result is a signed zero or a signed
+;: one.
+(define (math-round-small
+  [sign : u64]
+  [exponent : i64]
+  [bias : i64]
+  [fraction-bits : i64]
+  [away? : bool]
+  [nearest? : bool]) : u64
+  (if (if nearest?
+    (= exponent (- bias 1))
+    away?)
+    (bit-or sign (shl (cast bias : u64) fraction-bits))
+    sign))
+
+;: `math-round-bits` for 1 <= |x| < 2^`fraction-bits`, whose fraction is the
+;: low `integral-exponent - exponent` bits.
+(define (math-round-fraction
+  [bits : u64]
+  [exponent : i64]
+  [integral-exponent : i64]
+  [away? : bool]
+  [nearest? : bool]) : u64
+  (let
+    [mask : u64
+      (- (shl (cast 1 : u64) (- integral-exponent exponent)) (cast 1 : u64))]
+    (if (= (bit-and bits mask) (cast 0 : u64))
+      bits
+      ;; Adding to the magnitude bits before clearing the fraction moves away
+      ;; from zero; a carry out of the significand correctly increments the
+      ;; exponent.
+      (bit-and
+        (+
+          bits
+          (if nearest?
+            (- mask (shr mask 1))
+            (if away?
+              mask
+              (cast 0 : u64))))
+        (bit-not mask)))))
+
+;: Round a binary64 `value` to an integral value (see `math-round-bits`).
+(define (math-round-f64 [value : f64] [away? : bool] [nearest? : bool]) : f64
   (stdlib.math.f64-from-bits
-    (math-round-bits (stdlib.math.f64-to-bits value) 52 11 mode)))
+    (stdlib.math.math-round-bits
+      (stdlib.math.f64-to-bits value)
+      52
+      1023
+      0x8000000000000000
+      away?
+      nearest?)))
 
-;: Round a binary32 `value` to an integral value in `mode`.
-(define (math-round-f32 [value : f32] [mode : MathRoundMode]) : f32
+;: Round a binary32 `value` to an integral value (see `math-round-bits`).
+(define (math-round-f32 [value : f32] [away? : bool] [nearest? : bool]) : f32
   (stdlib.math.f32-from-bits
     (cast
-      (math-round-bits (cast (stdlib.math.f32-to-bits value) : u64) 23 8 mode)
+      (stdlib.math.math-round-bits
+        (cast (stdlib.math.f32-to-bits value) : u64)
+        23
+        127
+        (cast 0x80000000 : u64)
+        away?
+        nearest?)
       : u32)))
 
 ;: Round an `f64` down to the largest integral value not greater than it.
@@ -3281,7 +3321,7 @@
 ;: inputs below 1 give +0.0. NaN (with its payload), infinities and values of
 ;: magnitude at least 2^52 are returned unchanged.
 (define (f64-floor [value : f64]) : f64
-  (math-round-f64 value (MathRoundMode.Floor)))
+  (stdlib.math.math-round-f64 value (stdlib.math.f64-sign-bit? value) false))
 
 ;: Round an `f64` up to the smallest integral value not less than it.
 ;:
@@ -3289,14 +3329,17 @@
 ;: inputs below 1 give 1.0. NaN (with its payload), infinities and values of
 ;: magnitude at least 2^52 are returned unchanged.
 (define (f64-ceil [value : f64]) : f64
-  (math-round-f64 value (MathRoundMode.Ceil)))
+  (stdlib.math.math-round-f64
+    value
+    (not (stdlib.math.f64-sign-bit? value))
+    false))
 
 ;: Round an `f64` toward zero to an integral value with the input's sign.
 ;:
 ;: NaN (with its payload), infinities and values of magnitude at least 2^52
 ;: are returned unchanged.
 (define (f64-trunc [value : f64]) : f64
-  (math-round-f64 value (MathRoundMode.Trunc)))
+  (stdlib.math.math-round-f64 value false false))
 
 ;: Round an `f64` to the nearest integral value, halfway cases away from zero
 ;: like C `round`, keeping the input's sign (so -0.4 gives -0.0).
@@ -3304,23 +3347,26 @@
 ;: NaN (with its payload), infinities and values of magnitude at least 2^52
 ;: are returned unchanged.
 (define (f64-round [value : f64]) : f64
-  (math-round-f64 value (MathRoundMode.Round)))
+  (stdlib.math.math-round-f64 value false true))
 
 ;: Binary32 `f64-floor`; values of magnitude at least 2^23 are unchanged.
 (define (f32-floor [value : f32]) : f32
-  (math-round-f32 value (MathRoundMode.Floor)))
+  (stdlib.math.math-round-f32 value (stdlib.math.f32-sign-bit? value) false))
 
 ;: Binary32 `f64-ceil`; values of magnitude at least 2^23 are unchanged.
 (define (f32-ceil [value : f32]) : f32
-  (math-round-f32 value (MathRoundMode.Ceil)))
+  (stdlib.math.math-round-f32
+    value
+    (not (stdlib.math.f32-sign-bit? value))
+    false))
 
 ;: Binary32 `f64-trunc`; values of magnitude at least 2^23 are unchanged.
 (define (f32-trunc [value : f32]) : f32
-  (math-round-f32 value (MathRoundMode.Trunc)))
+  (stdlib.math.math-round-f32 value false false))
 
 ;: Binary32 `f64-round`; values of magnitude at least 2^23 are unchanged.
 (define (f32-round [value : f32]) : f32
-  (math-round-f32 value (MathRoundMode.Round)))
+  (stdlib.math.math-round-f32 value false true))
 
 ;: Return the scalar SSE2 square root of an `f64`.
 ;:

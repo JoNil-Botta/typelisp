@@ -1,0 +1,6 @@
+path	required	advisory	reason
+src/git_ssh_transport_core.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures	@compiler	Git-over-SSH adapter over the SSH exec channel, scripted and against loopback sshd.
+src/git_ssh_transport_tests.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Scripted SSH peer with real upload-pack captures, shared with the native driver.
+tests/integration/git_ssh_transport_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Native Git-over-SSH fetch driver at each optimization level.
+tests/integration/manifest.d/git-ssh-transport.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Selects the Git-over-SSH adapter case on both hosts.
+tests/fixtures/git_ssh_upload_pack_loopback.tl	stage2-stdlib-modules-and-fixtures	@stdlib	Fetches refs and a pack from real git-upload-pack over loopback sshd, v2 and env-refused v0.

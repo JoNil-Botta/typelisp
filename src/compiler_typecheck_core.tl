@@ -1144,6 +1144,31 @@
 (define (tc-job-state-tli-facts-ptr [state : TcJobState]) : i64
   (tc-job-state-field state tli-facts-ptr i64))
 
+(defmacro (tc-with-tli-facts
+  [bindings : ExprBindingClause ...]
+  [rest : Expr ...]) : Expr
+  (let
+    [binding : comptime.ExprBindingClause
+      (comptime.expr-binding-clause-list-nth bindings 0)]
+    [name : String (comptime.expr-binding-clause-name binding)]
+    [ctx : comptime.Expr (comptime.expr-binding-clause-init binding)]
+    [default : comptime.Expr (comptime.expr-list-nth rest 0)]
+    [body : comptime.Expr (comptime.expr-list-nth rest 1)]
+    [ptr-var : comptime.Expr (comptime.expr-var "__tc_tli_facts_ptr")]
+    (comptime.expr-let-scope
+      "__tc_tli_facts_ptr"
+      `(tc-job-state-tli-facts-ptr (tc-context-job-state ,ctx))
+      `(if (= ,ptr-var 0)
+        ,default
+        ,(comptime.expr-let-scope
+          name
+          `(unsafe
+            (ptr-read
+              (int->ptr
+                (cast ,ptr-var : u64)
+                : (Ptr tli_hydrate.TliHydratedFacts))))
+          body)))))
+
 (define (tc-job-state-set-tli-facts-ptr! [state : TcJobState] [addr : i64]) : unit
   (unsafe
     (ptr-write!
@@ -83202,55 +83227,48 @@
   [struct-name : String]
   [name-id : i64]
   [handle : i64]) : TcMaybeHydratedLayout
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      TcMaybeHydratedLayout.None
-      (unsafe
+  (tc-with-tli-facts
+    [facts ctx]
+    TcMaybeHydratedLayout.None
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-type-layout-slot (& facts) name-id)]
+      (if (< slot 0)
+        TcMaybeHydratedLayout.None
         (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          [slot : i64
-            (tli_hydrate.tli-hydrated-facts-type-layout-slot (& facts) name-id)]
-          (if (< slot 0)
+          [row : (& facts tli_hydrate.TliHydratedTypeLayout)
+            (& (array-ref facts.type-layouts.slots slot))]
+          (if (not row.is-struct)
             TcMaybeHydratedLayout.None
-            (let
-              [row : (& facts tli_hydrate.TliHydratedTypeLayout)
-                (& (array-ref facts.type-layouts.slots slot))]
-              (if (not row.is-struct)
-                TcMaybeHydratedLayout.None
-                (match (tc-struct-decl-at-handle ctx handle name-id struct-name)
-                  [(Ok (TcStructDecl _ _ fields))
+            (match (tc-struct-decl-at-handle ctx handle name-id struct-name)
+              [(Ok (TcStructDecl _ _ fields))
+                (let
+                  [count : i64 (array-length row.field-names)]
+                  (if (!= (ast.ast-field-def-list-len (& fields)) count)
+                    TcMaybeHydratedLayout.None
                     (let
-                      [count : i64 (array-length row.field-names)]
-                      (if (!= (ast.ast-field-def-list-len (& fields)) count)
-                        TcMaybeHydratedLayout.None
+                      [field-list : TcInlineFieldLayoutList
+                        (tc-inline-field-layout-list-with-count-for-state
+                          (tc-job-state-agg-layout-cache
+                            (tc-context-job-state ctx))
+                          count)]
+                      (for [i (iterator.range 0 count)]
                         (let
-                          [field-list : TcInlineFieldLayoutList
-                            (tc-inline-field-layout-list-with-count-for-state
-                              (tc-job-state-agg-layout-cache
-                                (tc-context-job-state ctx))
-                              count)]
-                          (for [i (iterator.range 0 count)]
-                            (let
-                              [fname : i64 (array-ref row.field-names i)]
-                              [foff : i64 (array-ref row.field-offsets i)]
-                              [fty : ast.AstType
-                                (match (ast.ast-field-def-list-get
-                                  (& fields)
-                                  i
-                                  (ast.ast-field-def-fallback))
-                                  [(Def _ field-ty _ _)
-                                    (tc-resolve-type ctx field-ty)])]
-                              (set!
-                                (array-ref field-list.slots i)
-                                (Field fname fty foff))))
-                          (TcMaybeHydratedLayout.Found
-                            (Struct row.size row.align field-list)))))]
-                  [_ TcMaybeHydratedLayout.None])))))))))
+                          [fname : i64 (array-ref row.field-names i)]
+                          [foff : i64 (array-ref row.field-offsets i)]
+                          [fty : ast.AstType
+                            (match (ast.ast-field-def-list-get
+                              (& fields)
+                              i
+                              (ast.ast-field-def-fallback))
+                              [(Def _ field-ty _ _)
+                                (tc-resolve-type ctx field-ty)])]
+                          (set!
+                            (array-ref field-list.slots i)
+                            (Field fname fty foff))))
+                      (TcMaybeHydratedLayout.Found
+                        (Struct row.size row.align field-list)))))]
+              [_ TcMaybeHydratedLayout.None])))))))
 
 (define (tc-inline-aggregate-struct-layout-with-stack
   [ctx : TcContext]
@@ -103077,142 +103095,74 @@
         (csym.compiler-symbol-handle-index handle)))))
 
 (define (tc-tli-hydrated-module? [ctx : TcContext] [module-id : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          (tli_hydrate.tli-hydrated-facts-module-hydrated? (& facts) module-id))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    false
+    (tli_hydrate.tli-hydrated-facts-module-hydrated? (& facts) module-id)))
 
 (define (tc-tli-cleanup-link-symbol [ctx : TcContext] [ty : (& ast.AstType)]) : i64
   (match (ast.ast-aggregate-type-key (tc-context-type-bases ctx) ty)
     [(Some key)
-      (let
-        [facts-ptr : i64
-          (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-        (when (= facts-ptr 0) (return -1))
-        (unsafe
-          (let
-            [facts : tli_hydrate.TliHydratedFacts
-              (ptr-read
-                (int->ptr
-                  (cast facts-ptr : u64)
-                  : (Ptr tli_hydrate.TliHydratedFacts)))]
-            (tli_hydrate.tli-hydrated-cleanup-link-symbol (& facts) key))))]
+      (tc-with-tli-facts
+        [facts ctx]
+        -1
+        (tli_hydrate.tli-hydrated-cleanup-link-symbol (& facts) key))]
     [(None) -1]))
 
 (define (tc-tli-hydrated-fn-summary-flags [ctx : TcContext] [symbol-id : i64]) : i64
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      -1
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          [slot : i64
-            (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
-          (if (< slot 0)
-            -1
-            (array-ref facts.fn-summaries.slots slot).effect-flags))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    -1
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
+      (if (< slot 0)
+        -1
+        (array-ref facts.fn-summaries.slots slot).effect-flags))))
 
 (define (tc-tli-hydrated-any-fn-program-shadow? [ctx : TcContext]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          facts.any-fn-program-shadow)))))
+  (tc-with-tli-facts [facts ctx] false facts.any-fn-program-shadow))
 
 (define (tc-tli-hydrated-fn-program-shadow? [ctx : TcContext] [symbol-id : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          [slot : i64
-            (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
-          (if (< slot 0)
-            false
-            (array-ref facts.fn-summaries.slots slot).program-shadowed))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    false
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
+      (if (< slot 0)
+        false
+        (array-ref facts.fn-summaries.slots slot).program-shadowed))))
 
 (define (tc-tli-hydrated-fn-summary-arena-arg-store?
   [ctx : TcContext]
   [symbol-id : i64]
   [param-index : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          [slot : i64
-            (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
-          (if (< slot 0)
-            false
-            (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store?
-              (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)
-              param-index)))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    false
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
+      (if (< slot 0)
+        false
+        (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store?
+          (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)
+          param-index)))))
 
 (define (tc-tli-hydrated-macro-present? [ctx : TcContext] [identity-id : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          (>=
-            (tli_hydrate.tli-hydrated-facts-macro-slot (& facts) identity-id)
-            0))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    false
+    (>= (tli_hydrate.tli-hydrated-facts-macro-slot (& facts) identity-id) 0)))
 
 (define (tc-tli-hydrated-macro-uses-expr-type?
   [ctx : TcContext]
   [identity-id : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-    (if (= facts-ptr 0)
-      false
-      (unsafe
-        (let
-          [facts : tli_hydrate.TliHydratedFacts
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts)))]
-          (tli_hydrate.tli-hydrated-facts-macro-uses-expr-type?
-            (& facts)
-            identity-id))))))
+  (tc-with-tli-facts
+    [facts ctx]
+    false
+    (tli_hydrate.tli-hydrated-facts-macro-uses-expr-type? (& facts) identity-id)))
 
 (define (tc-tli-hydrated-decl-canonical-id [ctx : TcContext] [node : i64]) : i64
   (if (or
@@ -103401,82 +103351,73 @@
   [index : i64]
   [module-id : i64]
   [name : i64]) : bool
-  (let
-    [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state owner))]
-    (if (= facts-ptr 0)
-      false
-      (let
-        [canonical-id : i64
-          (if (= module-id cbi.compiler-builtin-id-fix-empty)
-            name
-            (tc-module-name-id-by-id module-id name))]
-        [facts : tli_hydrate.TliHydratedFacts
-          (unsafe
-            (ptr-read
-              (int->ptr
-                (cast facts-ptr : u64)
-                : (Ptr tli_hydrate.TliHydratedFacts))))]
-        [slot : i64
-          (tli_hydrate.tli-hydrated-facts-fn-summary-slot
-            (& facts)
-            canonical-id)]
-        (if (< slot 0)
-          false
-          (begin
-            (let
-              [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
-                (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+  (tc-with-tli-facts
+    [facts owner]
+    false
+    (let
+      [canonical-id : i64
+        (if (= module-id cbi.compiler-builtin-id-fix-empty)
+          name
+          (tc-module-name-id-by-id module-id name))]
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) canonical-id)]
+      (if (< slot 0)
+        false
+        (begin
+          (let
+            [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
+              (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+            (when
+              (!= (bit-and row.effect-flags 32) 0)
+              (tc-global-effect-add-call!
+                collector
+                index
+                collector.graph.indirect))
+            (for [wi (iterator.range 0 (array-length row.global-writes))]
+              (let
+                [w : tli_hydrate.TliHydratedGlobalWrite
+                  (array-ref row.global-writes wi)]
+                [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
+                (when
+                  (csym.compiler-symbols-handle-found? handle)
+                  (let
+                    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                    (when
+                      (or
+                        (= kind (csym.compiler-symbol-kind-value-define))
+                        (= kind (csym.compiler-symbol-kind-extern)))
+                      (let
+                        [global : i64
+                          (csym.compiler-symbol-handle-index handle)]
+                        (tc-global-effect-record! collector index 1 global)
+                        (unless
+                          collector.address-only
+                          (global_effects.add-write!
+                            (&mut collector.graph)
+                            index
+                            global))))))))
+            (when
+              collector.arena
               (when
-                (!= (bit-and row.effect-flags 32) 0)
-                (tc-global-effect-add-call!
-                  collector
+                (!= (bit-and row.effect-flags 16) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
                   index
-                  collector.graph.indirect))
-              (for [wi (iterator.range 0 (array-length row.global-writes))]
-                (let
-                  [w : tli_hydrate.TliHydratedGlobalWrite
-                    (array-ref row.global-writes wi)]
-                  [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
-                  (when
-                    (csym.compiler-symbols-handle-found? handle)
-                    (let
-                      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-                      (when
-                        (or
-                          (= kind (csym.compiler-symbol-kind-value-define))
-                          (= kind (csym.compiler-symbol-kind-extern)))
-                        (let
-                          [global : i64
-                            (csym.compiler-symbol-handle-index handle)]
-                          (tc-global-effect-record! collector index 1 global)
-                          (unless
-                            collector.address-only
-                            (global_effects.add-write!
-                              (&mut collector.graph)
-                              index
-                              global))))))))
+                  (tc-arena-store-global-key collector.graph.indirect)))
               (when
-                collector.arena
+                (!= (bit-and row.effect-flags 256) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  (tc-arena-store-argument-key collector.graph.indirect)))
+              (for [p (iterator.range 0 63)]
                 (when
-                  (!= (bit-and row.effect-flags 16) 0)
+                  (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row p)
                   (global_effects.add-write!
                     (&mut collector.graph)
                     index
-                    (tc-arena-store-global-key collector.graph.indirect)))
-                (when
-                  (!= (bit-and row.effect-flags 256) 0)
-                  (global_effects.add-write!
-                    (&mut collector.graph)
-                    index
-                    (tc-arena-store-argument-key collector.graph.indirect)))
-                (for [p (iterator.range 0 63)]
-                  (when
-                    (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row p)
-                    (global_effects.add-write!
-                      (&mut collector.graph)
-                      index
-                      (tc-arena-store-parameter-key collector.graph.indirect p))))))
-            true))))))
+                    (tc-arena-store-parameter-key collector.graph.indirect p))))))
+          true)))))
 
 (define (tc-global-effect-scan-declaration!
   [ctx : TcContext]
@@ -123909,27 +123850,20 @@
     [identity-id : i64]
     [actual-entry : i64]
     [digest : (& (Array u8 32))]) : bool
-    (let
-      [facts-ptr : i64 (tc-job-state-tli-facts-ptr (tc-context-job-state ctx))]
-      (if (= facts-ptr 0)
-        false
-        (unsafe
-          (let
-            [facts : tli_hydrate.TliHydratedFacts
-              (ptr-read
-                (int->ptr
-                  (cast facts-ptr : u64)
-                  : (Ptr tli_hydrate.TliHydratedFacts)))]
-            [slot : i64
-              (tli_hydrate.tli-hydrated-facts-macro-slot (& facts) identity-id)]
-            (if (< slot 0)
-              false
-              (match (tli_hydrate.tli-hydrated-macro-validate
-                (tli_hydrate.tli-hydrated-facts-macro-at (& facts) slot)
-                actual-entry
-                digest)
-                [(Native _ _ _) true]
-                [(Unavailable) false]))))))))
+    (tc-with-tli-facts
+      [facts ctx]
+      false
+      (let
+        [slot : i64
+          (tli_hydrate.tli-hydrated-facts-macro-slot (& facts) identity-id)]
+        (if (< slot 0)
+          false
+          (match (tli_hydrate.tli-hydrated-macro-validate
+            (tli_hydrate.tli-hydrated-facts-macro-at (& facts) slot)
+            actual-entry
+            digest)
+            [(Native _ _ _) true]
+            [(Unavailable) false]))))))
 
 (cfg
   embedded-stdlib-tlci
@@ -146327,6 +146261,36 @@
         (ast.ast-pool-selection-restore! saved-selection))
       phase-result)))
 
+(define (tc-reset-shared-macro-and-job-caches!
+  [job-state : TcJobState]
+  [macro-state : TcMacroState]) : unit
+  (tc-macro-helper-env-cache-reset! macro-state)
+  (tc-macro-module-env-cache-clear! macro-state)
+  (tc-spmd-inline-helper-stack-reset-for-job! job-state)
+  (tc-agg-caches-reset-for-job! job-state)
+  (tc-nominal-owner-cache-reset-for-job! job-state)
+  (tc-stdlib-comptime-macro-surface-ok-reset! macro-state)
+  (tc-unqualified-import-ambiguity-reset!)
+  (macro-alias-derived-cache-reset-for-state! macro-state)
+  (cload.compiler-load-surface-summaries-reset!)
+  (ctfe_support.ctfe-build-seen-reset!)
+  (tc-hygiene-clear-active-top-env! macro-state)
+  (tc-macro-walk-set! macro-state macro-expand-active-module "")
+  (macro-expand-set-macro-names! macro-state (Nil))
+  (macro-expand-set-expr-type-macro-names! macro-state (Nil))
+  (compiler-typecheck-ctfe-env-cache-clear! macro-state)
+  (macro-live-symbols-reset! macro-state)
+  (macro-live-prescan-reset! macro-state)
+  (tc-lazy-import-summary-macro-force-reset-for-state! macro-state)
+  (ctfe_support.ctfe-module-macro-export-reset-for-state!
+    (tc-macro-ctfe-state macro-state))
+  (ctfe_support.ctfe-module-value-reflection-enable-for-state!
+    (tc-macro-ctfe-state macro-state)
+    false)
+  (ctfe_support.ctfe-module-value-reset-for-state!
+    (tc-macro-ctfe-state macro-state))
+  (tc-macro-walk-set! macro-state ctfe-needs-metadata true))
+
 (define (compiler-typecheck-clear-macro-expanded-source-caches-for-job!
   [job-state : TcJobState]) : unit
   (let
@@ -146337,32 +146301,7 @@
     ;; into the id-only stub table while the summary strings are alive.
     (tc-lazy-import-surface-stubs-record-for-job! job-state)
     (tc-unbound-suggestion-snapshot-reset!)
-    (tc-macro-helper-env-cache-reset! macro-state)
-    (tc-macro-module-env-cache-clear! macro-state)
-    (tc-spmd-inline-helper-stack-reset-for-job! job-state)
-    (tc-agg-caches-reset-for-job! job-state)
-    (tc-nominal-owner-cache-reset-for-job! job-state)
-    (tc-stdlib-comptime-macro-surface-ok-reset! macro-state)
-    (tc-unqualified-import-ambiguity-reset!)
-    (macro-alias-derived-cache-reset-for-state! macro-state)
-    (cload.compiler-load-surface-summaries-reset!)
-    (ctfe_support.ctfe-build-seen-reset!)
-    (tc-macro-walk-set! macro-state macro-expand-active-module "")
-    (macro-expand-set-macro-names! macro-state (Nil))
-    (macro-expand-set-expr-type-macro-names! macro-state (Nil))
-    (compiler-typecheck-ctfe-env-cache-clear! macro-state)
-    (macro-live-symbols-reset! macro-state)
-    (macro-live-prescan-reset! macro-state)
-    (tc-hygiene-clear-active-top-env! macro-state)
-    (tc-lazy-import-summary-macro-force-reset-for-state! macro-state)
-    (ctfe_support.ctfe-module-macro-export-reset-for-state!
-      (tc-macro-ctfe-state macro-state))
-    (ctfe_support.ctfe-module-value-reflection-enable-for-state!
-      (tc-macro-ctfe-state macro-state)
-      false)
-    (ctfe_support.ctfe-module-value-reset-for-state!
-      (tc-macro-ctfe-state macro-state))
-    (tc-macro-walk-set! macro-state ctfe-needs-metadata true)
+    (tc-reset-shared-macro-and-job-caches! job-state macro-state)
     (macro-generated-module-memo-reset! macro-state)
     (macro-generated-decls-memo-reset! macro-state)))
 
@@ -146387,36 +146326,11 @@
       (tc-job-state-release-scratch-arenas! job-state)
       (tc-job-state-release-type-env-scoped-state! job-state)
       (ctfe_support.ctfe-builtin-reset!)
-      (tc-macro-helper-env-cache-reset! macro-state)
-      (tc-macro-module-env-cache-clear! macro-state)
-      (tc-spmd-inline-helper-stack-reset-for-job! job-state)
-      (tc-agg-caches-reset-for-job! job-state)
-      (tc-nominal-owner-cache-reset-for-job! job-state)
-      (tc-stdlib-comptime-macro-surface-ok-reset! macro-state)
-      (tc-unqualified-import-ambiguity-reset!)
-      (macro-alias-derived-cache-reset-for-state! macro-state)
       (tc-module-decl-index-release! macro-state)
       (if preserve-lazy-imports
         unit
         (tc-lazy-import-stubs-reset-for-job! job-state))
-      (cload.compiler-load-surface-summaries-reset!)
-      (ctfe_support.ctfe-build-seen-reset!)
-      (tc-hygiene-clear-active-top-env! macro-state)
-      (tc-macro-walk-set! macro-state macro-expand-active-module "")
-      (macro-expand-set-macro-names! macro-state (Nil))
-      (macro-expand-set-expr-type-macro-names! macro-state (Nil))
-      (compiler-typecheck-ctfe-env-cache-clear! macro-state)
-      (macro-live-symbols-reset! macro-state)
-      (macro-live-prescan-reset! macro-state)
-      (tc-lazy-import-summary-macro-force-reset-for-state! macro-state)
-      (ctfe_support.ctfe-module-macro-export-reset-for-state!
-        (tc-macro-ctfe-state macro-state))
-      (ctfe_support.ctfe-module-value-reflection-enable-for-state!
-        (tc-macro-ctfe-state macro-state)
-        false)
-      (ctfe_support.ctfe-module-value-reset-for-state!
-        (tc-macro-ctfe-state macro-state))
-      (tc-macro-walk-set! macro-state ctfe-needs-metadata true))))
+      (tc-reset-shared-macro-and-job-caches! job-state macro-state))))
 
 (define (compiler-typecheck-reset-file-state-for-job! [job-state : TcJobState]) : unit
   (compiler-typecheck-reset-file-state-for-job-with-lazy-import-policy!

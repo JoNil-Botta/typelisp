@@ -4283,14 +4283,16 @@
           [(Enum _ _ _ canonical-id _ _ _) (Some (Enum canonical-id))]))]
     [(LookupMissing) (No)]))
 
-;; The type beneath its region tags. A value made in an arena scope is typed
-;; `(in r T)`; reflection and layout queries describe `T` itself.
-(define (ctfe-type-beneath-regions
+;; The type beneath its outer lifetime qualifiers. A value made in an arena
+;; scope is typed `(in r T)` and an `(:invalidate r)` parameter is typed
+;; `(Invalidate r T)`; both lower exactly as `T`, so reflection and layout
+;; queries describe `T` itself. Qualifiers inside `T` are kept.
+(define (ctfe-type-beneath-qualifiers
   [pools : ast.AstNodePoolContext]
   [ty : (& ast.AstType)]) : ast.AstType
   (match ty
-    [(Region _ inner)
-      (ctfe-type-beneath-regions
+    [(or (Region _ inner) (Invalidate _ inner))
+      (ctfe-type-beneath-qualifiers
         pools
         (& (ast.ast-node-pool-context-type-get pools inner)))]
     [_ (ast.clone-ast-type ty)]))
@@ -4299,7 +4301,7 @@
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeReflectInfo
-  (match (ctfe-type-beneath-regions pools ty)
+  (match (ctfe-type-beneath-qualifiers pools ty)
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
          (Var name) (VarArgs name _))
       (ctfe-reflect-info-lookup-name-id infos name)]
@@ -5063,15 +5065,68 @@
 (define ctfe-array-size-out-of-range : i64
   -2)
 
+(define (ctfe-layout-add [offset : i64] [size : i64]) : i64
+  (if (> size (- ast.ast-inline-layout-max-size offset))
+    ctfe-array-size-out-of-range
+    (+ offset size)))
+
+;; Anonymous tuples lay out like the fields of a C aggregate, exactly as the
+;; typechecker's `tc-inline-aggregate-type-list-layout-at` that the backend
+;; uses: each element at its offset aligned up to the element's alignment, the
+;; total rounded up to the widest element alignment (an empty tuple is size 0,
+;; align 1). An unknown (-1) or oversized (-2) element or total propagates.
+(define (ctfe-tuple-layout
+  [alignment? : bool]
+  [pools : ast.AstNodePoolContext]
+  [layouts : (& CtfeLayoutInfoList)]
+  [elems : (& elems ast.AstTypeList)]
+  [index : i64]
+  [cursor : i64]
+  [max-align : i64]) : i64
+  (if (>= index (ast.ast-type-list-len elems))
+    (if alignment?
+      max-align
+      (ctfe-layout-add cursor (bit-and (- 0 cursor) (- max-align 1))))
+    (let
+      [elem : ast.AstType
+        (ast.ast-node-pool-context-type-get
+          pools
+          (ast.ast-type-list-get elems index (ast.ast-type-id-fallback)))]
+      [size : i64 (ctfe-type-layout false pools layouts (& elem))]
+      [align : i64 (ctfe-type-layout true pools layouts (& elem))]
+      (cond
+        [(< size 0) size]
+        [(< align 0) align]
+        [else
+          (let
+            [offset : i64
+              (ctfe-layout-add cursor (bit-and (- 0 cursor) (- align 1)))]
+            [next : i64
+              (if (< offset 0)
+                offset
+                (ctfe-layout-add offset size))]
+            (if (< next 0)
+              next
+              (ctfe-tuple-layout
+                alignment?
+                pools
+                layouts
+                elems
+                (+ index 1)
+                next
+                (if (> align max-align)
+                  align
+                  max-align))))]))))
+
 (define (ctfe-type-layout
   [alignment? : bool]
   [pools : ast.AstNodePoolContext]
   [layouts : (& CtfeLayoutInfoList)]
   [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64) (F64) (Func _ _) (Tuple _) (Box _) (Ptr _) (MutPtr _)
-         (CFunc _ _))
-      8]
+    [(or (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _) (CFunc _ _)) 8]
+    [(Tuple elems)
+      (ctfe-tuple-layout alignment? pools layouts (& (deref elems)) 0 0 1)]
     [(or (I32) (U32) (F32)) 4]
     [(or (I16) (U16)) 2]
     [(or (I8) (U8) (Bool) (Char)) 1]
@@ -5326,7 +5381,7 @@
   [pools : ast.AstNodePoolContext]
   [layouts : (& CtfeLayoutInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeLayoutInfo
-  (match (ctfe-type-beneath-regions pools ty)
+  (match (ctfe-type-beneath-qualifiers pools ty)
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
          (Var name))
       (ctfe-layout-info-lookup-name-id layouts name)]
@@ -5644,18 +5699,18 @@
         (ctfe-generated-string-value
           (ctfe-type-key-with-reflections-and-pools session pools infos ty)))]
     [else
-      (ctfe-type-reflection-beneath-regions
+      (ctfe-type-reflection-beneath-qualifiers
         name
         pools
         infos
         session
-        (& (ctfe-type-beneath-regions pools ty))
+        (& (ctfe-type-beneath-qualifiers pools ty))
         index
         second-index)]))
 
-;; The structural and nominal queries describe the type beneath its region
-;; tags, as struct field reflection always has.
-(define (ctfe-type-reflection-beneath-regions
+;; The structural and nominal queries describe the type beneath its outer
+;; lifetime qualifiers, as struct field reflection always has.
+(define (ctfe-type-reflection-beneath-qualifiers
   [name : String]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]

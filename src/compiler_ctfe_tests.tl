@@ -710,6 +710,65 @@
         env
         "comptime: non-finite f32 result is not supported"))))
 
+;; f32 values entering CTFE through an annotation, a typed binding or mixed
+;; arithmetic are binary32, and float -> integer casts truncate toward zero
+;; before the target range applies, matching runtime (#10942).
+(define (compiler-ctfe-f32-binary32-ok?) : bool
+  (let
+    [tenth : i64 (ast.ast-node-push (Literal (Float "0.1")))]
+    [tenth-f32 : i64 (ast.ast-expr-ann-id tenth (ast.ty-node-push (& (F32))))]
+    [square : i64 (ast.ast-node-push (Binary (Mul) tenth-f32 tenth-f32))]
+    [widened : i64 (ast.ast-expr-cast tenth-f32 (& (F64)))]
+    [mixed : i64
+      (ast.ast-node-push
+        (Binary (Add) tenth-f32 (ast.ast-node-push (Literal (Float "0.2")))))]
+    [big-f32 : i64
+      (ast.ast-expr-ann-id
+        (ast.ast-node-push (Literal (Float "1e20")))
+        (ast.ty-node-push (& (F32))))]
+    [overflow : i64 (ast.ast-node-push (Binary (Mul) big-f32 big-f32))]
+    [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x")]
+    [typed-let : i64
+      (ast.ast-expr-let
+        (ast.ast-let-binding-cons
+          (& (ast.ast-let-binding-id x-id (Some (F32)) tenth))
+          (& (ast.ast-let-binding-list-new)))
+        (ast.ast-expr-cast (ast.ast-node-push (Var x-id)) (& (F64))))]
+    [f32-to-i32 : i64
+      (ast.ast-expr-cast
+        (ast.ast-expr-ann-id
+          (ast.ast-node-push (Literal (Float "-3.7")))
+          (ast.ty-node-push (& (F32))))
+        (& (I32)))]
+    [f64-to-i32-low : i64
+      (ast.ast-expr-cast
+        (ast.ast-node-push (Literal (Float "-2147483648.5")))
+        (& (I32)))]
+    [f64-to-i32-below : i64
+      (ast.ast-expr-cast
+        (ast.ast-node-push (Literal (Float "-2147483649.0")))
+        (& (I32)))]
+    [f64-to-u8 : i64
+      (ast.ast-expr-cast (ast.ast-node-push (Literal (Float "-0.5"))) (& (U8)))]
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    (and
+      (compiler-ctfe-eval-f32-ok? tenth-f32 env 0.10000000149011612)
+      (compiler-ctfe-eval-f32-ok? square env 0.010000000707805157)
+      (compiler-ctfe-eval-f64-ok? widened env 0.10000000149011612)
+      (compiler-ctfe-eval-f32-ok? mixed env 0.30000001192092896)
+      (compiler-ctfe-eval-f64-ok? typed-let env 0.10000000149011612)
+      (compiler-ctfe-eval-i64-ok? f32-to-i32 env -3)
+      (compiler-ctfe-eval-i64-ok? f64-to-i32-low env -2147483648)
+      (compiler-ctfe-eval-i64-ok? f64-to-u8 env 0)
+      (compiler-ctfe-eval-error-ok?
+        f64-to-i32-below
+        env
+        "comptime: unsupported cast")
+      (compiler-ctfe-eval-error-ok?
+        overflow
+        env
+        "comptime: non-finite f32 result is not supported"))))
+
 (define (compiler-ctfe-layout-query-ok?) : bool
   (let
     [qualified-status-id : i64
@@ -5003,6 +5062,7 @@
     (unless (compiler-ctfe-dyn-array-type-head-ok?) (return 1))
     (unless (compiler-ctfe-slice-type-head-ok?) (return 1))
     (unless (compiler-ctfe-f64-ok?) (return 1))
+    (unless (compiler-ctfe-f32-binary32-ok?) (return 1))
     (unless (compiler-ctfe-layout-query-ok?) (return 1))
     (unless (compiler-ctfe-reflection-query-ok?) (return 1))
     (unless (compiler-ctfe-type-expr-foreign-pool-ok?) (return 1))

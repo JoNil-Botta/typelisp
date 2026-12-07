@@ -3371,6 +3371,20 @@
             "comptime: non-finite f32 result is not supported"
             "comptime: non-finite f64 result is not supported"))))))
 
+;; A float value entering an f32-typed position (annotation, typed binding,
+;; assignment) is binary32-rounded there, as the checker types the literal f32.
+(define (ctfe-coerce-to-type
+  [value : CompilerCtfeValue]
+  [ty : (& ast.AstType)]
+  [expr : (& ast.AstExpr)]
+  [fuel : i64]) : ResultCtfe
+  (match ty
+    [(F32)
+      (match (& value)
+        [(or (F64 n) (F32 n)) (ctfe-float-result n true expr fuel)]
+        [_ (Ok value fuel)])]
+    [_ (Ok value fuel)]))
+
 (define (ctfe-eval-bin-float
   [op : ast.AstBinOp]
   [single? : bool]
@@ -3520,10 +3534,26 @@
     [(F64 a)
       (match rv
         [(F64 b) (ctfe-eval-bin-float op false a b expr fuel)]
+        [(F32 b)
+          (ctfe-eval-bin-float
+            op
+            true
+            (cfloat.compiler-float-round-f32-as-f64 a)
+            b
+            expr
+            fuel)]
         [_ (ctfe-binop-type-mismatch expr)])]
     [(F32 a)
       (match rv
         [(F32 b) (ctfe-eval-bin-float op true a b expr fuel)]
+        [(F64 b)
+          (ctfe-eval-bin-float
+            op
+            true
+            a
+            (cfloat.compiler-float-round-f32-as-f64 b)
+            expr
+            fuel)]
         [_ (ctfe-binop-type-mismatch expr)])]
     [(Bool a)
       (match rv
@@ -3775,11 +3805,51 @@
         (ctfe-reflect-resolve-type (ctfe-env-pools env) reflections ty)]
       [(No) fallback])))
 
-(define (ctfe-finite-cast-input [value : (& CompilerCtfeValue)]) : cfloat.CompilerFiniteCastInput
+;; The cast's static source type decides the float width; an f32 source is
+;; binary32 before it is converted.
+(define (ctfe-float-cast-source-single?
+  [value : (& CompilerCtfeValue)]
+  [from-ty : (& ast.AstType)]) : bool
+  (match from-ty
+    [(F32) true]
+    [(F64) false]
+    [_
+      (match value
+        [(F32 _) true]
+        [_ false])]))
+
+(define (ctfe-float-cast-source
+  [n : f64]
+  [value : (& CompilerCtfeValue)]
+  [from-ty : (& ast.AstType)]) : f64
+  (if (ctfe-float-cast-source-single? value from-ty)
+    (cfloat.compiler-float-round-f32-as-f64 n)
+    n))
+
+;; Float -> integer conversion truncates toward zero before the target range
+;; applies, so -2147483648.5 -> i32 is in range as it is at runtime. Values of
+;; magnitude 2^52 and above are already integral.
+(define (ctfe-float-trunc [value : f64]) : f64
+  (if (and (< value 4503599627370496.0) (> value -4503599627370496.0))
+    (cast (cast value : i64) : f64)
+    value))
+
+(define (ctfe-finite-cast-input
+  [value : (& CompilerCtfeValue)]
+  [from-ty : (& ast.AstType)]
+  [to-ty : (& ast.AstType)]) : cfloat.CompilerFiniteCastInput
   (match value
     [(I64 n) (CompilerFiniteCastInputI64 n)]
-    [(F64 n) (CompilerFiniteCastInputF64 n)]
-    [(F32 n) (CompilerFiniteCastInputF32 n)]
+    [(or (F64 n) (F32 n))
+      (let
+        [source : f64 (ctfe-float-cast-source n value from-ty)]
+        [operand : f64
+          (match to-ty
+            [(or (F64) (F32)) source]
+            [_ (ctfe-float-trunc source)])]
+        (if (ctfe-float-cast-source-single? value from-ty)
+          (CompilerFiniteCastInputF32 operand)
+          (CompilerFiniteCastInputF64 operand)))]
     [(Char c) (CompilerFiniteCastInputChar c)]
     [_ (CompilerFiniteCastNoInput)]))
 
@@ -3804,7 +3874,13 @@
   (match ty
     [(F64)
       (match value
-        [(or (F64 n) (F32 n)) (return (ctfe-float-result n false expr fuel))]
+        [(or (F64 n) (F32 n))
+          (return
+            (ctfe-float-result
+              (ctfe-float-cast-source n value from-ty)
+              false
+              expr
+              fuel))]
         [_ unit])]
     [(F32)
       (match value
@@ -3813,7 +3889,7 @@
     [_ unit])
   (ctfe-finite-cast-result
     (cfloat.compiler-finite-cast-fold
-      (ctfe-finite-cast-input value)
+      (ctfe-finite-cast-input value from-ty ty)
       (ast.clone-ast-type from-ty)
       (ast.clone-ast-type ty))
     expr
@@ -4932,8 +5008,13 @@
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
   (match expr
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box) (Ann inner-box _))
+         (Comptime inner-box))
       (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)]
+    [(Ann inner-box ty-id)
+      (match (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)
+        [(Ok value next-fuel)
+          (ctfe-coerce-to-type value (& (ctfe-ty-get env ty-id)) expr next-fuel)]
+        [(Err diag) (Err diag)])]
     [(Literal lit)
       (ctfe-eval-literal lit expr (ctfe-env-structural-session env) fuel)]
     [(Var name)
@@ -5972,7 +6053,11 @@
             [start : i64 start-value.value]
             [len : i64 len-value.value]
             [text-len : i64 (string.string-length text)]
-            (if (or (< start 0) (< len 0) (> (+ start len) text-len))
+            (if (or
+              (< start 0)
+              (< len 0)
+              (> start text-len)
+              (> len (- text-len start)))
               (ctfe-eval-error expr "string-slice range out of bounds")
               (Ok
                 (ctfe-generated-string-value (string.substring text start len))
@@ -10479,19 +10564,27 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (match (compiler-ctfe-eval rhs env fuel)
-    [(Ok value rhs-fuel)
-      ;; Mutable macro locals can retain syntax assembled in a newer captured
-      ;; snapshot. Publish that cursor before the next sibling expression is
-      ;; evaluated, otherwise it can allocate the same node id and overwrite
-      ;; the value just stored.
-      (match (& value)
-        [(or (CapturedExpr _ _ pools) (CapturedExprList _ pools)
-             (CapturedExprClause _ pools) (CapturedExprClauseList _ pools))
-          (ctfe-env-adopt-captured-pools! (& env) pools)]
-        [_ unit])
-      (if (ctfe-env-set-local-id! env name-id value)
-        (Ok (Unit) rhs-fuel)
-        (ctfe-eval-error origin "comptime set! requires a local let binding"))]
+    [(Ok rhs-value rhs-fuel)
+      (let
+        [value : CompilerCtfeValue
+          (match (ctfe-env-lookup-type-id (& env) name-id)
+            [(Some ty)
+              (match (ctfe-coerce-to-type rhs-value (& ty) rhs rhs-fuel)
+                [(Ok coerced _) coerced]
+                [(Err diag) (return (Err diag))])]
+            [(No) rhs-value])]
+        ;; Mutable macro locals can retain syntax assembled in a newer captured
+        ;; snapshot. Publish that cursor before the next sibling expression is
+        ;; evaluated, otherwise it can allocate the same node id and overwrite
+        ;; the value just stored.
+        (match (& value)
+          [(or (CapturedExpr _ _ pools) (CapturedExprList _ pools)
+               (CapturedExprClause _ pools) (CapturedExprClauseList _ pools))
+            (ctfe-env-adopt-captured-pools! (& env) pools)]
+          [_ unit])
+        (if (ctfe-env-set-local-id! env name-id value)
+          (Ok (Unit) rhs-fuel)
+          (ctfe-eval-error origin "comptime set! requires a local let binding")))]
     [(Err diag) (Err diag)]))
 
 (define (ctfe-eval-replace
@@ -10545,19 +10638,25 @@
           [value-expr : ast.AstExpr (ctfe-ast-get env value-expr-box)]
           (match (compiler-ctfe-eval (& value-expr) env fuel)
             [(Ok value value-fuel)
-              (ctfe-eval-let-at
-                bindings
-                (+ index 1)
-                body
-                (ctfe-env-extend-local-typed-id
-                  env
-                  name
-                  (ctfe-value-owned-copy (& value))
+              (let
+                [ty : ast.AstType
                   (ctfe-binding-type
                     (& maybe-ty)
                     (ctfe-cast-source-type (& value-expr) (& value) env)
-                    env))
-                value-fuel)]
+                    env)]
+                (match (ctfe-coerce-to-type
+                  (ctfe-value-owned-copy (& value))
+                  (& ty)
+                  (& value-expr)
+                  value-fuel)
+                  [(Ok coerced coerced-fuel)
+                    (ctfe-eval-let-at
+                      bindings
+                      (+ index 1)
+                      body
+                      (ctfe-env-extend-local-typed-id env name coerced ty)
+                      coerced-fuel)]
+                  [(Err diag) (Err diag)]))]
             [(Err diag) (Err diag)]))])))
 
 ;; Evaluate a `begin` to the value of its last expression; an empty body is

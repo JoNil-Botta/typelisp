@@ -1084,7 +1084,7 @@ other_host=windows
 [ "$native_host" != windows ] || other_host=linux
 expect_rejected foreign-host "$fixture_selector" --base "$base" --host "$other_host" --run
 status=0
-CI_AFFECTED_TEST_EXIT=19 "$fixture_selector" --base "$base" --run --jobs 1 > "$work/exit.out" 2> "$work/exit.err" || status=$?
+local_run env CI_AFFECTED_TEST_EXIT=19 "$fixture_selector" --base "$base" --run --jobs 1 > "$work/exit.out" 2> "$work/exit.err" || status=$?
 [ "$status" = 19 ] || fail "ci-verify failure not propagated: $status"
 
 # Deletion must keep its old mapped path; renames must include both paths.
@@ -1097,10 +1097,10 @@ mv "$repo/tests/safety/manifest.d/sample.manifest" "$work/deleted-manifest.txt"
 "$fixture_selector" --base "$base" > "$work/deleted.ids" 2> "$work/deleted.log"
 has_gate "$work/deleted.ids" stage2-safety-corpus
 printf 'unknown\n' > "$repo/untracked file.txt"
-"$fixture_selector" --base "$base" --run --jobs 1 > "$work/untracked.ids" 2> "$work/untracked.log"
+local_run "$fixture_selector" --base "$base" --run --jobs 1 > "$work/untracked.ids" 2> "$work/untracked.log"
 cmp "$work/untracked.ids" "$work/$native_host.full" || fail 'untracked path did not select full table'
 [ "$(wc -l < "$work/run.call")" -eq 8 ] || fail 'full run added a subset flag'
-"$fixture_selector" --base "$base" --run --jobs 2 --memory-mib 16384 > /dev/null 2>&1
+local_run "$fixture_selector" --base "$base" --run --jobs 2 --memory-mib 16384 > /dev/null 2>&1
 sed '1,8d' "$work/run.call" > "$work/full-parallel.args"
 printf '%s\n' --jobs 2 --memory-mib 16384 > "$work/full-parallel.expected"
 cmp "$work/full-parallel.args" "$work/full-parallel.expected" || fail 'a parallel full run added a subset flag'

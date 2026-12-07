@@ -1021,7 +1021,7 @@ grep -F 'touches no src/ or stdlib/ source' "$work/shared-view.out" > /dev/null 
 # A scoped lint run over a non-src .tl file must succeed even when zero src/ files match.
 lint_repo="$work/lint-scope-repo"
 mkdir -p "$lint_repo/scripts" "$lint_repo/tests/integration"
-cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" \
+cp "$ROOT/scripts/check-tl-lint.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-lint-baseline.sh" \
     "$ROOT/scripts/lib-gate.sh" "$ROOT/scripts/lib-bounded-pool.sh" "$lint_repo/scripts/"
 printf '(define (main) : i64 0)\n' > "$lint_repo/tests/integration/unique_scoped_lint.tl"
 git -C "$lint_repo" init -q

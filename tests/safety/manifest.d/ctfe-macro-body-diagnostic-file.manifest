@@ -1,0 +1,2 @@
+# #10789: CTFE fuel exhaustion at a spanned node of an imported macro body is located in its file; the call site is the expansion frame.
+ctfe_macro_body_diag_file_spanned_fuel|check-fail|tests/safety/ctfe_macro_body_diag_file_reject.tl|tests/safety/ctfe_macro_body_diag_file_mod.tl:5:20|tests/safety/ctfe_macro_body_diag_file_reject.tl:6:4

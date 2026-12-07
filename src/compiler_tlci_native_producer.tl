@@ -1048,6 +1048,61 @@
       (tlci_core.tlci-host-callback-name expr-fixed-make-array)]
     [_ ""]))
 
+;; Append the `<flag>:<name>\n` payload record the host reads a template
+;; binder name from.
+(define (native-binder-record
+  [context : (& context TlciNativeSourceContext)]
+  [payload : (& payload str)]
+  [name-id : i64]
+  [flag : bool])
+  (:cold) : EmbeddedNativePayloadResult
+  (if (not (ci.intern-renderable-id? name-id))
+    EmbeddedNativePayloadUnrenderable
+    (EmbeddedNativePayloadOk
+      (str_cat.str-cat
+        (string.copy payload)
+        (if flag
+          "1:"
+          "0:")
+        (native-intern-str context name-id)
+        "\n"))))
+
+(define (native-reduce-op-ordinal [op : ast.AstReduceOp])
+  (:cold) : i64
+  (match op
+    [(Sum) 0]
+    [(Min) 1]
+    [(Max) 2]
+    [(All) 3]
+    [(Any) 4]))
+
+;; A binder-bearing node rebuilt by expr-binder-node from its children in
+;; payload order: form ordinal `form` (see `host-binder-skeleton`) with reduce
+;; operator ordinal `op`, and binder names `first`/`second` (-1 when absent),
+;; which the host marks as template source like the interpreted quote does.
+(define (native-binder-op-spec
+  [context : (& context TlciNativeSourceContext)]
+  [form : i64]
+  [op : i64]
+  [first : i64]
+  [second : i64])
+  (:cold) : EmbeddedNativeTemplateOpSpec
+  (match (if (< first 0)
+    (EmbeddedNativePayloadOk "")
+    (match (native-binder-record context "" first false)
+      [(EmbeddedNativePayloadOk one)
+        (if (< second 0)
+          (EmbeddedNativePayloadOk one)
+          (native-binder-record context (& one) second false))]
+      [(EmbeddedNativePayloadUnrenderable) EmbeddedNativePayloadUnrenderable]))
+    [(EmbeddedNativePayloadOk text)
+      (EmbeddedNativeTemplateOpSpec
+        (tlci_core.tlci-host-callback-name expr-binder-node)
+        (string.int->string (+ (* form 8) op))
+        (native-name-arg (embedded-native-escape-string (& text)))
+        (string.int->string (string.string-length (& text))))]
+    [(EmbeddedNativePayloadUnrenderable) (native-op-spec "" "0")]))
+
 ;; Map every uniform template expression (zero-immediate or scalar/name
 ;; immediate) to its callback descriptor; empty `op` marks unsupported nodes.
 (define (native-template-uniform-spec
@@ -1115,6 +1170,37 @@
                   mut-flag
                   (native-name-arg (& lname))
                   (string.int->string (string.string-length (& lname))))))]))]
+    [(Foreach payload)
+      (match payload
+        [(Foreach index _ _ _ _) (native-binder-op-spec context 0 0 index -1)]
+        [(Foreach2 outer _ _ _ inner _ _ _ _)
+          (native-binder-op-spec context 1 0 outer inner)])]
+    [(ForeachActive lane _) (native-binder-op-spec context 2 0 lane -1)]
+    [(LaneValue _) (native-binder-op-spec context 3 0 -1 -1)]
+    [(SpmdReduce payload)
+      (match payload
+        [(Reduce op index _ _ _ _ _)
+          (native-binder-op-spec
+            context
+            4
+            (native-reduce-op-ordinal op)
+            index
+            -1)])]
+    [(SpmdScan payload)
+      (match payload
+        [(Scan op index _ _ _ prefix _ _ _ _)
+          (native-binder-op-spec
+            context
+            5
+            (native-reduce-op-ordinal op)
+            index
+            prefix)])]
+    [(SpmdCompact payload)
+      (match payload
+        [(Compact index _ _ _ slot _ _ _ _)
+          (native-binder-op-spec context 6 0 index slot)])]
+    [(SpmdBroadcast _ _) (native-binder-op-spec context 7 0 -1 -1)]
+    [(SpmdShuffle _ _) (native-binder-op-spec context 8 0 -1 -1)]
     [_ (native-op-spec (native-template-uniform-callback expr) "0")]))
 
 ;; Walk every Expr and TypeId child of `expr` in payload order via
@@ -1148,6 +1234,9 @@
                 (ast.ast-node-pool-context-type-get context.pools type-id)
                 ops
                 ops-count)]
+            ;; A binder form's inline type, which the interpreted quote keeps.
+            [(Type ty)
+              (native-template-type-ops context params ty ops ops-count)]
             [_ -1])]
         (if (< child-opened 0)
           (set! ok false)
@@ -1166,8 +1255,51 @@
         (+ opened 1))
       -1)))
 
+;; The callback rebuilding a list-bearing template node, or an empty `op`
+;; when `expr` is not one. A `with-arena` region is a template binder.
+(define (native-template-list-spec
+  [context : (& context TlciNativeSourceContext)]
+  [expr : (& expr ast.AstExpr)])
+  (:cold) : EmbeddedNativeTemplateOpSpec
+  (match expr
+    [(Call _ _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-call) "0")]
+    [(While _ _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-while) "1")]
+    [(Begin _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-begin) "0")]
+    [(Tuple _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-tuple) "0")]
+    [(Array _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-array) "0")]
+    [(DynArray _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-array) "1")]
+    [(BracketClause _)
+      (native-op-spec
+        (tlci_core.tlci-host-callback-name expr-bracket-clause)
+        "0")]
+    [(Unsafe _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-unsafe) "0")]
+    [(InArena _ _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-scoped-list) "0")]
+    [(WithEscape _ _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-scoped-list) "1")]
+    [(WithScratch _)
+      (native-op-spec (tlci_core.tlci-host-callback-name expr-scoped-list) "2")]
+    [(WithRegion region _)
+      (match (native-binder-record context "" region false)
+        [(EmbeddedNativePayloadOk text)
+          (EmbeddedNativeTemplateOpSpec
+            (tlci_core.tlci-host-callback-name expr-scoped-list)
+            "3"
+            (native-name-arg (embedded-native-escape-string (& text)))
+            (string.int->string (string.string-length (& text))))]
+        [(EmbeddedNativePayloadUnrenderable) (native-op-spec "" "0")])]
+    [_ (native-op-spec "" "0")]))
+
 ;; Lower template nodes carrying a spliceable `AstExprList` (`Begin`, `Tuple`,
-;; `Array`, `DynArray`, `BracketClause`, `Unsafe`, `Call`, `While`).
+;; `Array`, `DynArray`, `BracketClause`, `Unsafe`, `Call`, `While`, and the
+;; scoped `in-arena`, `with-escape`, `with-scratch` and `with-arena` forms).
 ;; Returns -2 when `expr` is not one.
 (define (native-template-list-ops
   [context : (& context TlciNativeSourceContext)]
@@ -1177,24 +1309,16 @@
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [op : String
+    [spec : EmbeddedNativeTemplateOpSpec
+      (native-template-list-spec context expr)]
+    (if (= (string.string-length (& spec.op)) 0)
       (match expr
-        [(Call _ _) (tlci_core.tlci-host-callback-name expr-call)]
-        [(While _ _) (tlci_core.tlci-host-callback-name expr-while)]
-        [(Begin _) (tlci_core.tlci-host-callback-name expr-begin)]
-        [(Tuple _) (tlci_core.tlci-host-callback-name expr-tuple)]
-        [(or (Array _) (DynArray _))
-          (tlci_core.tlci-host-callback-name expr-array)]
-        [(BracketClause _)
-          (tlci_core.tlci-host-callback-name expr-bracket-clause)]
-        [(Unsafe _) (tlci_core.tlci-host-callback-name expr-unsafe)]
-        [_ ""])]
-    (if (= (string.string-length (& op)) 0)
-      -2
+        [(WithRegion _ _) (native-fallback-opened "template-node:with-arena")]
+        [_ -2])
       (let
         [head : i64
           (match expr
-            [(or (Call h _) (While h _)) h]
+            [(or (Call h _) (While h _) (InArena h _) (WithEscape h _)) h]
             [_ -1])]
         [head-opened : i64
           (if (< head 0)
@@ -1207,7 +1331,8 @@
               (match expr
                 [(or (Call _ items) (While _ items) (Begin items) (Tuple items)
                      (Array items) (DynArray items) (BracketClause items)
-                     (Unsafe items))
+                     (Unsafe items) (InArena _ items) (WithEscape _ items)
+                     (WithScratch items) (WithRegion _ items))
                   (native-template-args-ops context params items ops ops-count)]
                 [_ -1])]
             (if (< items-opened 0)
@@ -1216,12 +1341,10 @@
                 (native-template-push!
                   ops
                   ops-count
-                  op
-                  (match expr
-                    [(or (While _ _) (DynArray _)) "1"]
-                    [_ "0"])
-                  "0"
-                  "0")
+                  spec.op
+                  spec.arg-a
+                  spec.arg-b
+                  spec.arg-c)
                 (+ head-opened items-opened 1)))))))))
 
 ;; Emit the op chain that pushes exactly one session-stack value for one
@@ -1349,9 +1472,10 @@
       ,b
       ,c)))
 
-;; The resource callback builds one binding and one body expression. CTFE
-;; preserves the full binding list and splices the body, so only use the
-;; callback when it can reproduce the quoted node directly.
+;; A resource scope: each binding's init and cleanup in order, then the
+;; spliceable body list, rebuilt by expr-with-resource with the binder names
+;; and move-aware marks as payload records, matching the interpreted quote's
+;; binding list and body.
 (define (native-template-resource-ops
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
@@ -1361,59 +1485,40 @@
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [slot : i64 (array-ref embedded-native-local-len 0)]
-    [body-node : i64 (ast.ast-expr-list-get body 0 0)]
-    (if (or
-      (not (= (ast.ast-resource-binding-list-len bindings) 1))
-      (not (= (ast.ast-expr-list-len body) 1))
-      (>= slot native-locals-cap)
-      (match (embedded-stdlib-tlci-unwrap-expr context body-node)
-        [(UnquoteSplicing _) true]
-        [_ false]))
-      (native-fallback-opened "template-node:with")
+    [count : i64 (ast.ast-resource-binding-list-len bindings)]
+    [payload : String ""]
+    [opened : i64 0]
+    (for [index (iterator.range 0 count)]
       (match (ast.ast-resource-binding-list-get
         bindings
-        0
+        index
         (ast.ast-resource-binding-fallback))
         [(Binding name init cleanup move-aware?)
+          (match (native-binder-record context (& payload) name move-aware?)
+            [(EmbeddedNativePayloadOk next) (set! payload next)]
+            [(EmbeddedNativePayloadUnrenderable)
+              (return (native-fallback-opened "template-node:with"))])
           (let
-            [spec : EmbeddedNativeTemplateOpSpec
-              (native-name-op-spec
-                context
-                (tlci_core.tlci-host-callback-name expr-var)
-                name)]
-            [slot-text : String (string.int->string slot)]
-            (if (string.eq spec.op "")
-              (native-fallback-opened "template-node:with")
-              (begin
-                ;; Borrow the first free session slot only while extracting
-                ;; the template-marked Name, before emitting any child ops.
-                (native-template-push!
-                  ops
-                  ops-count
-                  spec.op
-                  spec.arg-a
-                  spec.arg-b
-                  spec.arg-c)
-                (native-push-op!
-                  ops
-                  ops-count
-                  local-set
-                  (string.copy (& slot-text)))
-                (native-push-op! ops ops-count local-expr-var-name slot-text)
-                (native-op-sequence
-                  (native-template-ops context params init ops ops-count)
-                  (native-template-ops context params cleanup ops ops-count)
-                  (native-template-ops context params body-node ops ops-count)
-                  (begin
-                    (native-push-op!
-                      ops
-                      ops-count
-                      expr-resource-scope
-                      (if move-aware?
-                        "1"
-                        "0"))
-                    4)))))]))))
+            [binding-opened : i64
+              (native-op-sequence
+                (native-template-ops context params init ops ops-count)
+                (native-template-ops context params cleanup ops ops-count))]
+            (when (< binding-opened 0) (return -1))
+            (+= opened binding-opened))]))
+    (let
+      [body-opened : i64
+        (native-template-args-ops context params body ops ops-count)]
+      (if (< body-opened 0)
+        -1
+        (begin
+          (native-push-op!
+            ops
+            ops-count
+            expr-with-resource
+            (string.int->string count)
+            (native-name-arg (embedded-native-escape-string (& payload)))
+            (string.int->string (string.string-length (& payload))))
+          (+ opened body-opened 1))))))
 
 (define (native-template-ops-inner
   [context : (& context TlciNativeSourceContext)]
@@ -2199,20 +2304,10 @@
     (for [index (iterator.range 0 (ast.ast-param-list-len params))]
       (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
         [(Param name _ comptime?)
-          (when
-            (not (ci.intern-renderable-id? name))
-            (return EmbeddedNativePayloadUnrenderable))
-          (set!
-            payload
-            (str_cat.str-cat
-              payload
-              (string.int->string
-                (if comptime?
-                  1
-                  0))
-              ":"
-              (native-intern-str context name)
-              "\n"))]))
+          (match (native-binder-record context (& payload) name comptime?)
+            [(EmbeddedNativePayloadOk next) (set! payload next)]
+            [(EmbeddedNativePayloadUnrenderable)
+              (return EmbeddedNativePayloadUnrenderable)])]))
     (EmbeddedNativePayloadOk payload)))
 
 (define (native-template-lambda-param-type-ops

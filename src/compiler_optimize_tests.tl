@@ -20231,8 +20231,35 @@
       (opt.opt-inline-static-site-budget-ok? (& s-guard) 64 1 128 0 20)
       "scale>=4 budget admits cold-tail grow-guard at depth>=1 freq>=128")
     (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 256 1 128 0 20)
+      "scale>=4 budget admits cold-tail grow-guard at refs<=256 depth>=1 freq>=128")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 128 0 20))
+      "scale>=4 budget refuses warm cold-tail grow-guard when refs>256")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 2048 0 20)
+      "scale>=4 budget admits hot cold-tail grow-guard even when refs>256")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 8192 0 20))
+      "scale>=4 budget refuses refs>256 grow-guard at depth-0 freq<65536")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 65536 0 20)
+      "scale>=4 budget admits refs>256 grow-guard at depth-0 freq>=65536")
+    (test.assert-true
       (opt.opt-inline-static-site-budget-ok? (& s-wrap) 64 1 8 0 13)
-      "scale>=4 budget admits tiny 1-call wrapper at depth>=1")
+      "scale>=4 budget admits tiny 1-call wrapper at refs<=80 depth>=1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 8 0 13))
+      "scale>=4 budget refuses cold tiny 1-call wrapper when refs>80")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 1024 0 13)
+      "scale>=4 budget admits hot tiny 1-call wrapper even when refs>80 (order-independent)")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 1024 0 13))
+      "scale>=4 budget refuses refs>80 tiny 1-call wrapper at depth-0 freq<8192")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 8192 0 13)
+      "scale>=4 budget admits refs>80 tiny 1-call wrapper at depth-0 freq>=8192")
     (test.assert-true
       (not (opt.opt-inline-static-site-budget-ok? (& s-loop) 10 1 64 0 24))
       "scale>=4 budget refuses multi-ref loop leaf at depth 1")
@@ -20292,6 +20319,44 @@
          slow:
            return %0
          }")]
+    [guard-uncond-2b : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_uncond_2b(n=%0:i64) -> i64 vars 3 {
+         entry:
+           jump slow
+         slow:
+           %1 = call ext_grow(%0) : i64
+           return %1
+         }")]
+    [guard-diamond-uncond : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_diamond_uncond(n=%0:i64) -> i64 vars 5 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, left, right
+         left:
+           jump merge
+         right:
+           jump merge
+         merge:
+           %2 = call ext_grow(%0) : i64
+           return %2
+         }")]
+    [guard-two-hop-fast : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_two_hop_fast(n=%0:i64) -> i64 vars 5 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, mid, slow
+         mid:
+           %2 = gt %0, 0 : bool
+           branch %2, fast, slow
+         fast:
+           return %0
+         slow:
+           %3 = call ext_grow(%0) : i64
+           return %3
+         }")]
     (opt.opt-inline-callee-summaries-reset!)
     (match (& local-alloc-fn)
       [(Function _ _ ret _ blocks _ _)
@@ -20316,12 +20381,27 @@
       [(Function _ _ _ _ blocks _ _)
         (test.assert-true
           (opt.opt-inline-cold-tail-guard-blocks? (& blocks))
-          "cold-tail grow-guard with call off entry block is admitted")])
+          "cold-tail grow-guard with call-free fast-path return is admitted")])
     (match (& guard-on-entry)
       [(Function _ _ _ _ blocks _ _)
         (test.assert-true
           (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
-          "helper with non-trap call in entry block is refused as cold-tail guard")])))
+          "helper with non-trap call in entry block is refused as cold-tail guard")])
+    (match (& guard-uncond-2b)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "2-block entry->slow unconditional-call helper is refused as cold-tail guard")])
+    (match (& guard-diamond-uncond)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "4-block diamond->merge unconditional-call helper is refused as cold-tail guard")])
+    (match (& guard-two-hop-fast)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-cold-tail-guard-blocks? (& blocks))
+          "multi-hop call-free fast-path return is admitted as cold-tail guard")])))
 
 (test
   inline-pre-cleanup-candidate-and-const-fold
@@ -20369,17 +20449,27 @@
               (ir.compiler-ir-function-seq-prepend
                 (& uncalled)
                 (& (ir.compiler-ir-function-seq-empty)))))))]
-    [called : opt_i64_i64_map.Map
-      (opt.opt-inline-pre-cleanup-called-map (& fns))]
+    [scan : opt.OptInlinePreCleanupScan
+      (opt.opt-inline-pre-cleanup-scan (& fns))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (test.assert-true
-      (opt.opt-inline-pre-cleanup-candidate? (& called) (& foldable))
-      "called constant-branch helper is a pre-cleanup candidate")
-    (test.assert-true
-      (not (opt.opt-inline-pre-cleanup-candidate? (& called) (& uncalled)))
-      "uncalled helper is skipped by pre-cleanup candidate filter")
-    (match (opt.opt-inline-pre-cleanup-function pools bases (& foldable))
+      (> scan.total-instrs 0)
+      "single-pass pre-cleanup scan counts program instructions")
+    (match (opt.opt-inline-pre-cleanup-function
+      pools
+      bases
+      (& scan.called)
+      (& uncalled))
+      [(opt.OptInlinePreCleanupResult.Unchanged)
+        (test.assert-true true "uncalled helper is skipped by pre-cleanup")]
+      [(opt.OptInlinePreCleanupResult.Cleaned _)
+        (test.assert-true false "expected uncalled helper to be skipped")])
+    (match (opt.opt-inline-pre-cleanup-function
+      pools
+      bases
+      (& scan.called)
+      (& foldable))
       [(opt.OptInlinePreCleanupResult.Cleaned cleaned)
         (match (& cleaned)
           [(Function _ _ _ _ blocks _ _)

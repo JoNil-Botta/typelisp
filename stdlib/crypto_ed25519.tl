@@ -43,6 +43,7 @@
 
 ;: A validated key or the stable rejection category.
 (defenum Ed25519KeyResult
+  (:must-use)
   (Ed25519KeyOk Ed25519PublicKey)
   (Ed25519KeyErr Ed25519KeyError))
 
@@ -57,6 +58,7 @@
 ;: Valid, invalid with a public category, or a hashing failure. Anything but
 ;: `Ed25519Valid` must never be treated as an authenticated message.
 (defenum Ed25519VerifyResult
+  (:must-use)
   (Ed25519Valid)
   (Ed25519Invalid Ed25519Rejection)
   (Ed25519HashFailure sha.Sha512Error))
@@ -805,9 +807,14 @@
         (Ed25519Invalid (Ed25519ScalarNotReduced))
         (let
           [state : sha.Sha512State (sha.new)]
-          (sha.update! (&mut state) (__tl_bytes-view job.r 0 32))
-          (sha.update! (&mut state) (__tl_bytes-view job.key 0 32))
-          (match (sha.update! (&mut state) message)
+          [hashed : sha.Sha512UpdateResult
+            (match (sha.update! (&mut state) (__tl_bytes-view job.r 0 32))
+              [(Sha512UpdateErr error) (sha.Sha512UpdateErr error)]
+              [(Sha512UpdateOk)
+                (match (sha.update! (&mut state) (__tl_bytes-view job.key 0 32))
+                  [(Sha512UpdateErr error) (sha.Sha512UpdateErr error)]
+                  [(Sha512UpdateOk) (sha.update! (&mut state) message)])])]
+          (match hashed
             [(Sha512UpdateErr error) (Ed25519HashFailure error)]
             [(Sha512UpdateOk)
               (match (sha.finalize! (&mut state))
@@ -861,6 +868,7 @@
 
 ;: The 64-byte `R || S` signature, or why none was released.
 (defenum Ed25519SignResult
+  (:must-use)
   (Ed25519Signed (Array u8 64))
   (Ed25519SignErr Ed25519SignError))
 
@@ -1075,6 +1083,7 @@
 ;: Encoding of [n]B for the 32 secret bytes already at the payload's scalar
 ;: offset, through the scratch owner whose payload starts at `payload`.
 (defenum PointResult
+  (:must-use)
   (PointOk (Array u8 32))
   (PointErr secret.SecretError))
 

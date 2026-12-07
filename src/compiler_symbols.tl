@@ -245,8 +245,8 @@
 
 (define (compiler-symbols-note-last-error-fallback!
   [decl : (& ast.AstDecl)]
-  [path : (& path str)]) : unit
-  (set! compiler-symbols-last-error-path (string.copy path))
+  [path : String]) : unit
+  (set! compiler-symbols-last-error-path path)
   (match (parser.compiler-parse-decl-body-span decl)
     [(Some span)
       (set! compiler-symbols-last-error-span span)
@@ -3262,9 +3262,11 @@
                     ;; Keep the cheap expression/member fallback current for
                     ;; later registry diagnostics. Cold declaration-origin
                     ;; lookup is deferred until this add actually fails.
+                    ;; The path moves into the side channel, which holds it
+                    ;; unchanged until this declaration's add returns.
                     (compiler-symbols-note-last-error-fallback!
                       (& (compiler-symbols-decl-shared-view decl-master))
-                      (& decl-path))
+                      decl-path)
                     (set!
                       cur-symbols
                       (compiler-symbols-index-decl
@@ -3315,7 +3317,7 @@
                             decl-origin-key
                             (+ decl-origin-offset cur-position)
                             (& decl-master)
-                            (string.copy (& decl-path))))
+                            (string.copy (& compiler-symbols-last-error-path))))
                         ;; The symbols moved into the failed step.
                         (return (Err message))])])]))]))
     result))

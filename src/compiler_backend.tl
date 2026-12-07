@@ -26755,8 +26755,9 @@
                                     (be_scalar.compiler-backend-function-symbol-map-comment
                                       program-index
                                       name)
-                                    (if (be_state.compiler-backend-state-library-object?
-                                      program-index.backend-state)
+                                    (if (be_state.compiler-backend-state-function-sections?
+                                      program-index.backend-state
+                                      target)
                                       (be_operand.compiler-backend-function-section
                                         target
                                         (& symbol))
@@ -27585,9 +27586,10 @@
         (be_state.compiler-backend-symbol-text-index program-index name))]
     (Ok
       (str_cat.str-cat
-        (if (be_state.compiler-backend-state-library-object?
-          program-index.backend-state)
-          (be_operand.compiler-backend-function-section target (& entry))
+        (if (be_state.compiler-backend-state-function-sections?
+          program-index.backend-state
+          target)
+          (be_operand.compiler-backend-shared-function-section target (& entry))
           "")
         (be_scalar.compiler-backend-emit-function-entry
           (be_state.compiler-backend-state-emission-target-policy
@@ -28015,8 +28017,9 @@ tl_shared_object_init:
                 debug?)
               (be_scalar.compiler-backend-abort-table-prefix
                 target
-                (be_state.compiler-backend-state-library-object?
-                  program-index.backend-state)
+                (be_state.compiler-backend-state-function-sections?
+                  program-index.backend-state
+                  target)
                 target-policy.shared-object)))]
         [function-input : text_buf.TextBuf
           (if (be_facts.compiler-backend-assembly-stream-active?
@@ -28378,6 +28381,10 @@ tl_shared_object_init:
                       (be_state.compiler-backend-global-shared-view externs)
                       profile-state)]
                   (begin
+                    (be_state.compiler-backend-state-set-function-sections!
+                      backend-state
+                      (compiler_ir_types.compiler-ir-function-seq-count
+                        (& functions)))
                     (when
                       (and
                         (not pic-emit?)

@@ -2657,7 +2657,7 @@
             (owned_view.compiler-owned-shared-view refresh-path)
             2))
         (if (and
-          (not (= owner state.owner-arena))
+          (!= owner state.owner-arena)
           (= (lsp-smoke-state-source-count (& state)) 3)
           (= (lsp_tests.lsp-server-state-declaration-count (& state)) 3)
           (=
@@ -2745,7 +2745,7 @@
 (define (main) : i64
   (let
     [base-result : i64 (lsp_tests.lsp-diagnostic-metadata-smoke)]
-    (if (not (= base-result 42))
+    (if (!= base-result 42)
       base-result
       (begin
         (unless (lsp-memory-reinstall-smoke-ok?) (return 51))

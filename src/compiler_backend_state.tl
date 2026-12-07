@@ -1226,6 +1226,7 @@
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
+  (function-sections bool)
   (test-harness-entry bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
@@ -1463,6 +1464,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1523,6 +1525,58 @@
 (define (compiler-backend-state-library-object? [state : CompilerBackendState]) : bool
   (unsafe
     (deref (compiler-backend-state-view state)).library-object))
+
+;; Whether each function gets its own section. A library object's members
+;; let the linker keep only what it reaches. A COFF object puts each function
+;; in a `one_only` COMDAT whose `.pdata`, abort rows, and backtrace rows are
+;; associative, so the PE linker's section GC drops unreached code.
+(define (compiler-backend-state-function-sections?
+  [state : CompilerBackendState]
+  [target : CompilerBackendTarget]) : bool
+  (unsafe
+    (or
+      (deref (compiler-backend-state-view state)).library-object
+      (and
+        (compiler-backend-target-coff? target)
+        (deref (compiler-backend-state-view state)).function-sections))))
+
+;; The sections one function of a COMDAT program can add: its code COMDAT
+;; (whose switch tables stay in it), one associative `.pdata` for all its
+;; rows, a `discard` `.xdata` record for each of its three unwind units (the
+;; body, the shrinkwrap save region, and the C export entry that follows the
+;; body in its COMDAT; compiler-backend-win64-unwind-close-text), and its
+;; associative abort rows (`.rdata$TLAS`) and backtrace rows (`.rdata$TLBTM`).
+(define compiler-backend-coff-sections-per-function : i64
+  7)
+
+;; The sections its closure entry adds: the `discard` code COMDAT, its `.pdata`
+;; and its `.xdata` record. The entry has no abort or backtrace rows.
+(define compiler-backend-coff-sections-per-closure-entry : i64
+  3)
+
+;; A regular COFF object numbers at most 32767 sections; 1024 stay for the
+;; shared sections and the runtime helper and abort thunk COMDATs. A program
+;; whose functions could need more keeps one `.text`.
+(define compiler-backend-coff-function-section-limit : i64
+  (/
+    (- 32767 1024)
+    (+
+      compiler-backend-coff-sections-per-function
+      compiler-backend-coff-sections-per-closure-entry)))
+
+;; A closed executable image also keeps one `.text`: there the compiler owns
+;; the whole text and folds identical functions into one body
+;; (runtime_prune.fold-identical-functions), which only ordinary `.text` can
+;; share.
+(define (compiler-backend-state-set-function-sections!
+  [state : CompilerBackendState]
+  [function-count : i64]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-backend-state-ptr state)).function-sections
+      (and
+        (not (compiler-backend-state-closed-executable? state))
+        (<= function-count compiler-backend-coff-function-section-limit)))))
 
 (define (compiler-backend-state-set-library-object!
   [state : CompilerBackendState]

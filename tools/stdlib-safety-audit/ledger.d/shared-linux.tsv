@@ -6897,124 +6897,124 @@ decl	function:stdlib.json/u64->number	function	stdlib/json.tl	738	3	ordinary	-	-
 decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	765	3	ordinary	-	-	-
 decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	171	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-abs	function	stdlib/math.tl	3204	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-ceil	function	stdlib/math.tl	3358	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-copy-sign	function	stdlib/math.tl	188	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-cos	function	stdlib/math.tl	3095	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-exp	function	stdlib/math.tl	637	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-finite?	function	stdlib/math.tl	93	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-floor	function	stdlib/math.tl	3354	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-abs	function	stdlib/math.tl	3206	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-ceil	function	stdlib/math.tl	3360	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-copy-sign	function	stdlib/math.tl	190	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-cos	function	stdlib/math.tl	3097	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-exp	function	stdlib/math.tl	639	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-finite?	function	stdlib/math.tl	95	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-floor	function	stdlib/math.tl	3356	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-from-bits	function	stdlib/math.tl	39	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-infinite?	function	stdlib/math.tl	105	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-log	function	stdlib/math.tl	1370	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-mul-add	function	stdlib/math.tl	3887	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-nan?	function	stdlib/math.tl	115	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-infinite?	function	stdlib/math.tl	107	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-log	function	stdlib/math.tl	1372	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-mul-add	function	stdlib/math.tl	3889	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-nan?	function	stdlib/math.tl	117	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-negative-infinity	function	stdlib/math.tl	59	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-negative-zero?	function	stdlib/math.tl	173	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-normal?	function	stdlib/math.tl	130	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-negative-zero?	function	stdlib/math.tl	175	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-normal?	function	stdlib/math.tl	132	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-positive-infinity	function	stdlib/math.tl	55	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-positive-zero?	function	stdlib/math.tl	177	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-pow	function	stdlib/math.tl	2242	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-positive-zero?	function	stdlib/math.tl	179	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-pow	function	stdlib/math.tl	2244	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-quiet-nan	function	stdlib/math.tl	63	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-round	function	stdlib/math.tl	3369	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-scalbn	function	stdlib/math.tl	229	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-round	function	stdlib/math.tl	3371	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-scalbn	function	stdlib/math.tl	231	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-sign-bit?	function	stdlib/math.tl	73	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-signed-zero?	function	stdlib/math.tl	159	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-sin	function	stdlib/math.tl	3073	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-sqrt	function	stdlib/math.tl	3387	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-subnormal?	function	stdlib/math.tl	146	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-tan	function	stdlib/math.tl	3118	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-signed-zero?	function	stdlib/math.tl	161	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-sin	function	stdlib/math.tl	3075	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-sqrt	function	stdlib/math.tl	3389	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-subnormal?	function	stdlib/math.tl	148	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-tan	function	stdlib/math.tl	3120	3	ordinary	-	-	-
 decl	function:stdlib.math/f32-to-bits	function	stdlib/math.tl	35	3	ordinary	-	-	-
-decl	function:stdlib.math/f32-trunc	function	stdlib/math.tl	3365	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-abs	function	stdlib/math.tl	3199	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-ceil	function	stdlib/math.tl	3332	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-clamp	function	stdlib/math.tl	3420	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-copy-sign	function	stdlib/math.tl	181	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-cos	function	stdlib/math.tl	3027	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-exp	function	stdlib/math.tl	575	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-finite?	function	stdlib/math.tl	87	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-floor	function	stdlib/math.tl	3324	3	ordinary	-	-	-
+decl	function:stdlib.math/f32-trunc	function	stdlib/math.tl	3367	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-abs	function	stdlib/math.tl	3201	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-ceil	function	stdlib/math.tl	3334	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-clamp	function	stdlib/math.tl	3422	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-copy-sign	function	stdlib/math.tl	183	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-cos	function	stdlib/math.tl	3029	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-exp	function	stdlib/math.tl	577	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-finite?	function	stdlib/math.tl	89	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-floor	function	stdlib/math.tl	3326	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-from-bits	function	stdlib/math.tl	31	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-infinite?	function	stdlib/math.tl	99	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-log	function	stdlib/math.tl	1320	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-max	function	stdlib/math.tl	3411	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-min	function	stdlib/math.tl	3405	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-mul-add	function	stdlib/math.tl	3875	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-nan?	function	stdlib/math.tl	111	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-infinite?	function	stdlib/math.tl	101	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-log	function	stdlib/math.tl	1322	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-max	function	stdlib/math.tl	3413	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-min	function	stdlib/math.tl	3407	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-mul-add	function	stdlib/math.tl	3877	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-nan?	function	stdlib/math.tl	113	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-negative-infinity	function	stdlib/math.tl	47	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-negative-zero?	function	stdlib/math.tl	165	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-negative?	function	stdlib/math.tl	3431	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-normal?	function	stdlib/math.tl	121	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-negative-zero?	function	stdlib/math.tl	167	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-negative?	function	stdlib/math.tl	3433	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-normal?	function	stdlib/math.tl	123	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-positive-infinity	function	stdlib/math.tl	43	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-positive-zero?	function	stdlib/math.tl	169	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-positive?	function	stdlib/math.tl	3439	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-pow	function	stdlib/math.tl	2013	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-positive-zero?	function	stdlib/math.tl	171	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-positive?	function	stdlib/math.tl	3441	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-pow	function	stdlib/math.tl	2015	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-quiet-nan	function	stdlib/math.tl	51	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-round	function	stdlib/math.tl	3350	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-scalbn	function	stdlib/math.tl	199	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-round	function	stdlib/math.tl	3352	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-scalbn	function	stdlib/math.tl	201	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-sign-bit?	function	stdlib/math.tl	67	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-signed-zero?	function	stdlib/math.tl	153	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-sin	function	stdlib/math.tl	3002	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-sqrt	function	stdlib/math.tl	3380	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-subnormal?	function	stdlib/math.tl	137	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-tan	function	stdlib/math.tl	3052	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-signed-zero?	function	stdlib/math.tl	155	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-sin	function	stdlib/math.tl	3004	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-sqrt	function	stdlib/math.tl	3382	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-subnormal?	function	stdlib/math.tl	139	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-tan	function	stdlib/math.tl	3054	3	ordinary	-	-	-
 decl	function:stdlib.math/f64-to-bits	function	stdlib/math.tl	27	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-trunc	function	stdlib/math.tl	3342	3	ordinary	-	-	-
-decl	function:stdlib.math/f64-zero?	function	stdlib/math.tl	3435	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-abs	function	stdlib/math.tl	3137	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-abs-or	function	stdlib/math.tl	3142	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-clamp	function	stdlib/math.tl	3176	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-max	function	stdlib/math.tl	3167	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-min	function	stdlib/math.tl	3161	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-negative?	function	stdlib/math.tl	3187	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-positive?	function	stdlib/math.tl	3195	3	ordinary	-	-	-
-decl	function:stdlib.math/i64-zero?	function	stdlib/math.tl	3191	3	ordinary	-	-	-
-decl	function:stdlib.math/math-exp-f32-finite	function	stdlib/math.tl	615	3	ordinary	-	-	-
-decl	function:stdlib.math/math-exp-f64-special	function	stdlib/math.tl	549	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-bits	function	stdlib/math.tl	3771	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-finite	function	stdlib/math.tl	3679	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-limb-low-bits-set?	function	stdlib/math.tl	3538	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-mul-u64	function	stdlib/math.tl	3460	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-round	function	stdlib/math.tl	3615	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-u64-bit-length	function	stdlib/math.tl	3450	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-add	function	stdlib/math.tl	3556	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-bit-length	function	stdlib/math.tl	3477	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-less?	function	stdlib/math.tl	3600	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-low-bits-set?	function	stdlib/math.tl	3549	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-shl	function	stdlib/math.tl	3486	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-shr-low	function	stdlib/math.tl	3515	3	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-sub	function	stdlib/math.tl	3578	3	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f32-finite	function	stdlib/math.tl	1337	3	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f64-finite	function	stdlib/math.tl	1271	3	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f64-near-one	function	stdlib/math.tl	1235	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-checkint	function	stdlib/math.tl	1958	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp	function	stdlib/math.tl	1934	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp-core	function	stdlib/math.tl	1905	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp-special	function	stdlib/math.tl	1868	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-log	function	stdlib/math.tl	1816	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-main	function	stdlib/math.tl	1981	3	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-zero-inf-nan?	function	stdlib/math.tl	1974	3	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-checkint	function	stdlib/math.tl	2187	3	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-exp2	function	stdlib/math.tl	2168	3	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-log2	function	stdlib/math.tl	2139	3	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-main	function	stdlib/math.tl	2210	3	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-zero-inf-nan?	function	stdlib/math.tl	2203	3	ordinary	-	-	-
-decl	function:stdlib.math/math-round-bits	function	stdlib/math.tl	3228	3	ordinary	-	-	-
-decl	function:stdlib.math/math-round-f32	function	stdlib/math.tl	3307	3	ordinary	-	-	-
-decl	function:stdlib.math/math-round-f64	function	stdlib/math.tl	3296	3	ordinary	-	-	-
-decl	function:stdlib.math/math-round-fraction	function	stdlib/math.tl	3276	3	ordinary	-	-	-
-decl	function:stdlib.math/math-round-small	function	stdlib/math.tl	3262	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-input-limb	function	stdlib/math.tl	2425	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-cos-f32	function	stdlib/math.tl	2971	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-cos-f64	function	stdlib/math.tl	2850	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-sin-f32	function	stdlib/math.tl	2958	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-sin-f64	function	stdlib/math.tl	2833	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-tan-f32	function	stdlib/math.tl	2983	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-tan-f64	function	stdlib/math.tl	2875	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-f32	function	stdlib/math.tl	2775	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-f64	function	stdlib/math.tl	2673	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-large	function	stdlib/math.tl	2443	3	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-truncate-low-word	function	stdlib/math.tl	2665	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-trunc	function	stdlib/math.tl	3344	3	ordinary	-	-	-
+decl	function:stdlib.math/f64-zero?	function	stdlib/math.tl	3437	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-abs	function	stdlib/math.tl	3139	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-abs-or	function	stdlib/math.tl	3144	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-clamp	function	stdlib/math.tl	3178	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-max	function	stdlib/math.tl	3169	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-min	function	stdlib/math.tl	3163	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-negative?	function	stdlib/math.tl	3189	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-positive?	function	stdlib/math.tl	3197	3	ordinary	-	-	-
+decl	function:stdlib.math/i64-zero?	function	stdlib/math.tl	3193	3	ordinary	-	-	-
+decl	function:stdlib.math/math-exp-f32-finite	function	stdlib/math.tl	617	3	ordinary	-	-	-
+decl	function:stdlib.math/math-exp-f64-special	function	stdlib/math.tl	551	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-bits	function	stdlib/math.tl	3773	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-finite	function	stdlib/math.tl	3681	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-limb-low-bits-set?	function	stdlib/math.tl	3540	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-mul-u64	function	stdlib/math.tl	3462	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-round	function	stdlib/math.tl	3617	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-u64-bit-length	function	stdlib/math.tl	3452	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-add	function	stdlib/math.tl	3558	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-bit-length	function	stdlib/math.tl	3479	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-less?	function	stdlib/math.tl	3602	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-low-bits-set?	function	stdlib/math.tl	3551	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-shl	function	stdlib/math.tl	3488	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-shr-low	function	stdlib/math.tl	3517	3	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-sub	function	stdlib/math.tl	3580	3	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f32-finite	function	stdlib/math.tl	1339	3	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f64-finite	function	stdlib/math.tl	1273	3	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f64-near-one	function	stdlib/math.tl	1237	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-checkint	function	stdlib/math.tl	1960	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp	function	stdlib/math.tl	1936	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp-core	function	stdlib/math.tl	1907	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp-special	function	stdlib/math.tl	1870	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-log	function	stdlib/math.tl	1818	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-main	function	stdlib/math.tl	1983	3	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-zero-inf-nan?	function	stdlib/math.tl	1976	3	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-checkint	function	stdlib/math.tl	2189	3	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-exp2	function	stdlib/math.tl	2170	3	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-log2	function	stdlib/math.tl	2141	3	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-main	function	stdlib/math.tl	2212	3	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-zero-inf-nan?	function	stdlib/math.tl	2205	3	ordinary	-	-	-
+decl	function:stdlib.math/math-round-bits	function	stdlib/math.tl	3230	3	ordinary	-	-	-
+decl	function:stdlib.math/math-round-f32	function	stdlib/math.tl	3309	3	ordinary	-	-	-
+decl	function:stdlib.math/math-round-f64	function	stdlib/math.tl	3298	3	ordinary	-	-	-
+decl	function:stdlib.math/math-round-fraction	function	stdlib/math.tl	3278	3	ordinary	-	-	-
+decl	function:stdlib.math/math-round-small	function	stdlib/math.tl	3264	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-input-limb	function	stdlib/math.tl	2427	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-cos-f32	function	stdlib/math.tl	2973	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-cos-f64	function	stdlib/math.tl	2852	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-sin-f32	function	stdlib/math.tl	2960	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-sin-f64	function	stdlib/math.tl	2835	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-tan-f32	function	stdlib/math.tl	2985	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-tan-f64	function	stdlib/math.tl	2877	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-f32	function	stdlib/math.tl	2777	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-f64	function	stdlib/math.tl	2675	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-large	function	stdlib/math.tl	2445	3	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-truncate-low-word	function	stdlib/math.tl	2667	3	ordinary	-	-	-
 decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	688	3	ordinary	-	-	-
 decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	349	3	ordinary	-	-	-
 decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	138	3	ordinary	-	-	-
@@ -8355,14 +8355,14 @@ decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1491	3	ordina
 decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1460	3	ordinary	-	-	-
 decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1473	3	ordinary	-	-	-
 decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1480	3	ordinary	-	-	-
-decl	macro:stdlib.math/abs	macro	stdlib/math.tl	3153	3	ordinary	-	-	-
-decl	macro:stdlib.math/exp	macro	stdlib/math.tl	652	3	ordinary	-	-	-
-decl	macro:stdlib.math/log	macro	stdlib/math.tl	1384	3	ordinary	-	-	-
-decl	macro:stdlib.math/math-bits-array	macro	stdlib/math.tl	266	3	ordinary	-	-	-
-decl	macro:stdlib.math/math-bits-word	macro	stdlib/math.tl	258	3	ordinary	-	-	-
-decl	macro:stdlib.math/mul-add	macro	stdlib/math.tl	3903	3	ordinary	-	-	-
-decl	macro:stdlib.math/pow	macro	stdlib/math.tl	2305	3	ordinary	-	-	-
-decl	macro:stdlib.math/sqrt	macro	stdlib/math.tl	3394	3	ordinary	-	-	-
+decl	macro:stdlib.math/abs	macro	stdlib/math.tl	3155	3	ordinary	-	-	-
+decl	macro:stdlib.math/exp	macro	stdlib/math.tl	654	3	ordinary	-	-	-
+decl	macro:stdlib.math/log	macro	stdlib/math.tl	1386	3	ordinary	-	-	-
+decl	macro:stdlib.math/math-bits-array	macro	stdlib/math.tl	268	3	ordinary	-	-	-
+decl	macro:stdlib.math/math-bits-word	macro	stdlib/math.tl	260	3	ordinary	-	-	-
+decl	macro:stdlib.math/mul-add	macro	stdlib/math.tl	3905	3	ordinary	-	-	-
+decl	macro:stdlib.math/pow	macro	stdlib/math.tl	2307	3	ordinary	-	-	-
+decl	macro:stdlib.math/sqrt	macro	stdlib/math.tl	3396	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	70	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	329	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	425	3	ordinary	-	-	-
@@ -8508,9 +8508,9 @@ decl	struct:stdlib.iterator/IntoIter	struct	stdlib/iterator.tl	44	1	ordinary	-	-
 decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	61	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	67	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	56	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathFmaWide	struct	stdlib/math.tl	3443	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathPowLogF64Result	struct	stdlib/math.tl	1806	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathTrigReduction	struct	stdlib/math.tl	2333	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathFmaWide	struct	stdlib/math.tl	3445	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathPowLogF64Result	struct	stdlib/math.tl	1808	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathTrigReduction	struct	stdlib/math.tl	2335	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcSdk	struct	stdlib/msvc.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcTool	struct	stdlib/msvc.tl	29	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcToolset	struct	stdlib/msvc.tl	58	1	ordinary	-	-	-
@@ -8815,21 +8815,21 @@ decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	168	3	ordinar
 decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	44	3	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	27	3	ordinary	-	-	-
 decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	3	ordinary	-	-	-
-decl	value:stdlib.math/math-exp-f64-scale-bits	value	stdlib/math.tl	417	3	ordinary	-	-	-
-decl	value:stdlib.math/math-exp-f64-tail-bits	value	stdlib/math.tl	285	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f32-invc-bits	value	stdlib/math.tl	1195	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f32-logc-bits	value	stdlib/math.tl	1215	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-chi-bits	value	stdlib/math.tl	931	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-clo-bits	value	stdlib/math.tl	1063	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-invc-bits	value	stdlib/math.tl	667	3	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-logc-bits	value	stdlib/math.tl	799	3	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f32-invc-bits	value	stdlib/math.tl	2095	3	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f32-logc-bits	value	stdlib/math.tl	2115	3	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-invc-bits	value	stdlib/math.tl	1410	3	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-logc-bits	value	stdlib/math.tl	1542	3	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-logctail-bits	value	stdlib/math.tl	1674	3	ordinary	-	-	-
-decl	value:stdlib.math/math-trig-pi-over-two-piece-bits	value	stdlib/math.tl	2413	3	ordinary	-	-	-
-decl	value:stdlib.math/math-trig-two-over-pi-limbs	value	stdlib/math.tl	2343	3	ordinary	-	-	-
+decl	value:stdlib.math/math-exp-f64-scale-bits	value	stdlib/math.tl	419	3	ordinary	-	-	-
+decl	value:stdlib.math/math-exp-f64-tail-bits	value	stdlib/math.tl	287	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f32-invc-bits	value	stdlib/math.tl	1197	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f32-logc-bits	value	stdlib/math.tl	1217	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-chi-bits	value	stdlib/math.tl	933	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-clo-bits	value	stdlib/math.tl	1065	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-invc-bits	value	stdlib/math.tl	669	3	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-logc-bits	value	stdlib/math.tl	801	3	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f32-invc-bits	value	stdlib/math.tl	2097	3	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f32-logc-bits	value	stdlib/math.tl	2117	3	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-invc-bits	value	stdlib/math.tl	1412	3	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-logc-bits	value	stdlib/math.tl	1544	3	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-logctail-bits	value	stdlib/math.tl	1676	3	ordinary	-	-	-
+decl	value:stdlib.math/math-trig-pi-over-two-piece-bits	value	stdlib/math.tl	2415	3	ordinary	-	-	-
+decl	value:stdlib.math/math-trig-two-over-pi-limbs	value	stdlib/math.tl	2345	3	ordinary	-	-	-
 decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	128	3	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	64	3	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	69	3	ordinary	-	-	-
@@ -51877,28 +51877,28 @@ unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11
 unresolved-call	macro:stdlib.json/encode-float	unknown@1368:12
 unresolved-call	macro:stdlib.json/encode-int	unknown@1297:11
-unresolved-call	macro:stdlib.math/exp	unknown@652:11
-unresolved-call	macro:stdlib.math/exp	unknown@659:12
-unresolved-call	macro:stdlib.math/log	unknown@1384:11
-unresolved-call	macro:stdlib.math/log	unknown@1391:12
-unresolved-call	macro:stdlib.math/mul-add	unknown@3903:11
-unresolved-call	macro:stdlib.math/mul-add	unknown@3905:15
-unresolved-call	macro:stdlib.math/mul-add	unknown@3907:19
-unresolved-call	macro:stdlib.math/mul-add	unknown@3913:20
-unresolved-call	macro:stdlib.math/mul-add	unknown@3918:16
-unresolved-call	macro:stdlib.math/mul-add	unknown@3920:15
-unresolved-call	macro:stdlib.math/mul-add	unknown@3922:19
-unresolved-call	macro:stdlib.math/mul-add	unknown@3928:20
-unresolved-call	macro:stdlib.math/mul-add	unknown@3933:16
-unresolved-call	macro:stdlib.math/mul-add	unknown@3938:12
-unresolved-call	macro:stdlib.math/pow	unknown@2305:11
-unresolved-call	macro:stdlib.math/pow	unknown@2307:15
-unresolved-call	macro:stdlib.math/pow	unknown@2313:16
-unresolved-call	macro:stdlib.math/pow	unknown@2315:15
-unresolved-call	macro:stdlib.math/pow	unknown@2321:16
-unresolved-call	macro:stdlib.math/pow	unknown@2326:12
-unresolved-call	macro:stdlib.math/sqrt	unknown@3394:11
-unresolved-call	macro:stdlib.math/sqrt	unknown@3401:12
+unresolved-call	macro:stdlib.math/exp	unknown@654:11
+unresolved-call	macro:stdlib.math/exp	unknown@661:12
+unresolved-call	macro:stdlib.math/log	unknown@1386:11
+unresolved-call	macro:stdlib.math/log	unknown@1393:12
+unresolved-call	macro:stdlib.math/mul-add	unknown@3905:11
+unresolved-call	macro:stdlib.math/mul-add	unknown@3907:15
+unresolved-call	macro:stdlib.math/mul-add	unknown@3909:19
+unresolved-call	macro:stdlib.math/mul-add	unknown@3915:20
+unresolved-call	macro:stdlib.math/mul-add	unknown@3920:16
+unresolved-call	macro:stdlib.math/mul-add	unknown@3922:15
+unresolved-call	macro:stdlib.math/mul-add	unknown@3924:19
+unresolved-call	macro:stdlib.math/mul-add	unknown@3930:20
+unresolved-call	macro:stdlib.math/mul-add	unknown@3935:16
+unresolved-call	macro:stdlib.math/mul-add	unknown@3940:12
+unresolved-call	macro:stdlib.math/pow	unknown@2307:11
+unresolved-call	macro:stdlib.math/pow	unknown@2309:15
+unresolved-call	macro:stdlib.math/pow	unknown@2315:16
+unresolved-call	macro:stdlib.math/pow	unknown@2317:15
+unresolved-call	macro:stdlib.math/pow	unknown@2323:16
+unresolved-call	macro:stdlib.math/pow	unknown@2328:12
+unresolved-call	macro:stdlib.math/sqrt	unknown@3396:11
+unresolved-call	macro:stdlib.math/sqrt	unknown@3403:12
 unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@335:14
 unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@427:30
 unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1006:22

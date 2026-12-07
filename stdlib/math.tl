@@ -80,8 +80,10 @@
 ;; are exact for every input: comparisons do not round, the operands are the
 ;; largest finite values (never subnormal, so denormals-are-zero cannot change
 ;; the answer), and every comparison with a NaN of either sign or payload is
-;; false except `!=`. The binary32 forms stay bit tests: a masked binary32
-;; comparison stored as a lane `bool` has no AVX2 or AVX-512 lowering yet.
+;; false except `!=`. Ordered compares may set the invalid-operation flag
+;; for a NaN operand; SPEC does not make classification flag-free. The
+;; binary32 forms stay bit tests: a masked binary32 comparison stored as a
+;; lane `bool` has no AVX2 or AVX-512 lowering yet (#10960).
 ;: True when `value` is finite.
 (define (f64-finite? [value : f64]) : bool
   (if (<= value 1.7976931348623157e+308)

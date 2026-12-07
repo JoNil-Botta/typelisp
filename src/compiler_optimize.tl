@@ -113303,6 +113303,25 @@
     0
     (opt-inline-checked-min-site-depth)))
 
+;; Hot depth-0 non-trap-call leaf admission for compact programs
+;; (icache-scale < 4). When a caller is itself reached inside hot loops
+;; (high composite frequency), small leaf callees at depth 0 inside branches
+;; still retire a hot call boundary per invocation; admit them past the depth
+;; floor so the static cost model (score, live pressure, copy cap, and caller
+;; budgets) decides.
+(define (opt-inline-checked-hot-d0-admit?
+  [site-depth : i64]
+  [frequency : i64]
+  [summary : (& OptInlineCalleeSummary)]) : bool
+  (and
+    (= site-depth 0)
+    (< (opt-inline-static-icache-scale) 4)
+    (= summary.non-trap-call-count 0)
+    (or
+      (and summary.acyclic? (>= frequency 256) (<= summary.instr-count 80))
+      (and summary.acyclic? (>= frequency 1024) (<= summary.instr-count 128))
+      (and (>= frequency 65536) (<= summary.instr-count 80)))))
+
 ;; --- which depth-0 sites are entry-equivalent --------------------------------
 ;;
 ;; The entry block is the reading of "runs exactly once per invocation" that
@@ -114067,7 +114086,7 @@
       256
       192)
     (if specializing?
-      1280
+      1600
       960)))
 
 (define (opt-inline-static-max-caller-vars) : i64
@@ -115937,7 +115956,13 @@
                 (= cand.site-depth 1)
                 cand.has-alloc?
                 (>= cand.added-instrs 150))
-              (= prev-copies 0)]
+              (<
+                prev-copies
+                (if (and
+                  (< (opt-inline-static-icache-scale) 4)
+                  (>= cand.frequency 512))
+                  2
+                  1))]
             [(and
                 (> opt-inline-checked-generation 1)
                 (= cand.site-depth 1)
@@ -115948,7 +115973,16 @@
             [(and
                 (= cand.site-depth 1)
                 (or (>= cand.added-blocks 12) (>= cand.added-instrs 64)))
-              (< prev-copies 2)]
+              (<
+                prev-copies
+                (if (and
+                  (< (opt-inline-static-icache-scale) 4)
+                  (= opt-inline-checked-generation 1)
+                  (= cand.penalty 0)
+                  (>= cand.frequency 512)
+                  (<= cand.added-instrs 80))
+                  3
+                  2))]
             [else true])]
         ;; Do not bloat a small depth-0 wrapper that already took a body with a
         ;; large tail-called body (> 96 instrs), which would prevent the wrapper
@@ -115961,6 +115995,18 @@
               (> cand.added-instrs 96)
               (> opt-inline-static-caller-sites 0)
               (<= opt-inline-static-caller-instrs 256)))]
+        ;; Extended 36-site cap for hot tiny pure leaves (strictly call-free,
+        ;; including no trap/abort calls, so bounds wrappers stay at 24).
+        [max-sites : i64
+          (if (and
+            (< (opt-inline-static-icache-scale) 4)
+            cand.acyclic?
+            (not cand.call-carrying?)
+            (<= cand.added-blocks 10)
+            (<= cand.added-instrs 72)
+            (>= cand.frequency 4096))
+            36
+            (opt-inline-static-max-caller-sites))]
         [heavy-loop? : bool
           (and
             (not cand.acyclic?)
@@ -115969,7 +116015,15 @@
             (>= cand.combined-live 18)
             (>= cand.added-instrs 180))]
         [heavy-loop-ok? : bool
-          (or (not heavy-loop?) (= opt-inline-static-caller-heavy-loops 0))]
+          (or
+            (not heavy-loop?)
+            (<
+              opt-inline-static-caller-heavy-loops
+              (if (and
+                (< (opt-inline-static-icache-scale) 4)
+                (>= cand.frequency 512))
+                2
+                1)))]
         [cold-wrapper? : bool
           (and
             (= cand.site-depth 1)
@@ -115992,9 +116046,7 @@
             tail-wrapper-ok?
             heavy-loop-ok?
             cold-wrapper-ok?
-            (<
-              opt-inline-static-caller-sites
-              (opt-inline-static-max-caller-sites))
+            (< opt-inline-static-caller-sites max-sites)
             (opt-inline-static-callee-allowed? cand.callee-name)
             (<= cand.combined-live max-live)
             (<=
@@ -117016,7 +117068,14 @@
                           [lit-count : i64
                             (opt-inline-checked-literal-count-now)]
                           (when
-                            (or (not tail-only?) (> lit-count 0))
+                            (or
+                              (not tail-only?)
+                              (> lit-count 0)
+                              (and
+                                (< (opt-inline-static-icache-scale) 4)
+                                summary.acyclic?
+                                (<= summary.non-trap-call-count 1)
+                                (<= summary.instr-count 64)))
                             (unless
                               st.depths-ready?
                               (opt-inline-census-depths-build! blocks)
@@ -117031,10 +117090,18 @@
                                   inputs.index
                                   inputs.census
                                   site-weight)]
+                              [callee-leaf? : bool
+                                (= summary.non-trap-call-count 0)]
+                              [hot-d0-admit? : bool
+                                (opt-inline-checked-hot-d0-admit?
+                                  site-depth
+                                  frequency
+                                  (& summary))]
                               [raw-pos-class : i64
                                 (if (and
+                                  (not hot-d0-admit?)
                                   (= site-depth 0)
-                                  (= summary.call-count 0)
+                                  callee-leaf?
                                   (< (opt-inline-static-icache-scale) 4)
                                   (>=
                                     frequency
@@ -117055,11 +117122,13 @@
                                   (opt-inline-checked-pos-none)
                                   raw-pos-class)]
                               [eff-min-depth : i64
-                                (opt-inline-checked-effective-min-site-depth
-                                  frequency
-                                  (opt-inline-checked-entry-equivalent?
-                                    pos-class)
-                                  (= summary.call-count 0))]
+                                (if hot-d0-admit?
+                                  0
+                                  (opt-inline-checked-effective-min-site-depth
+                                    frequency
+                                    (opt-inline-checked-entry-equivalent?
+                                      pos-class)
+                                    callee-leaf?))]
                               [lit-credit : i64
                                 (opt-inline-static-literal-fold-credit
                                   (& summary))]

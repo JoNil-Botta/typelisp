@@ -1133,18 +1133,14 @@ reference while the holder could still use it; main accepts that
 Rust accepts (`reborrow_through_mut_holder_bound_ok`). A stored shared
 reference is still copied out with its own lifetime.
 
-A mutable iterator over a stored `&mut` therefore lends: its item borrows the
-iterator, as a Rust lending iterator's does (a non-lending one needs private
-fields and an unchecked split). `stdlib/vector`'s `next-mut` takes
-`(&mut item (IterMut source))` and returns `(IterMutNext item)`
-(`vector_iter_mut_item_outlives_iterator_reject`), and the
-safety and integration programs that typed a `&mut` item with the source
-lifetime only through the old rule now name the iterator's borrow; their checks
-are unchanged. Main's seed cannot type the lending body, so `vector` selects
-the earlier form under a seed: every compiler from this one enables the cfg
-name `compiler-reborrow-bound` whatever its `--cfg` flags (as Rust's
-`cfg(bootstrap)` selects library code by compiler). It and the seed form go
-once the seed has this rule.
+A mutable iterator over a stored `&mut` therefore lends unless it is written
+as Rust's std writes one: private fields and an unchecked split.
+`stdlib/vector`'s `IterMut` does that (#9293). Its fields are `(:opaque)`, and
+`next-mut` takes `(&mut state (IterMut source))` and returns
+`(IterMutNext source)`: an `unsafe` block gives each element reborrow the
+source's lifetime, which is sound because the cursor only advances, so items
+are disjoint (`vector_iter_mut_two_live_items_ok`,
+`vector_iter_mut_index_rewind_outside_reject`).
 
 **What this replaced.** Opaque-referent flows and their fixpoint, call store
 contracts and their deep walk, the closure callee flow, caller-memory marks,
@@ -1708,7 +1704,7 @@ implicit `f32` to `f64` widening now expect the rejections.
 | Loan conflicts: an earlier argument's borrow lives until the call; one `&mut` cannot fill two mutable parameters; a view of a matched or projected part keeps its owner borrowed; a control-flow store receiver writes the place it selects (and that place must not be moved by the right-hand side); a mutable borrow of a register-resident local cannot outlive the call; a shared element borrow across a `&mut` reborrow of its slice; stores through call arguments, including into a binding assigned whole more than once, through a reference a call returned and through one an implicit reborrow made; a store through a `&mut` held in a box; a read of the owner while a written match binding still holds its path (Rust E0502); one `&mut` element passed twice to one call (Rust E0499; main accepted it). | `borrow_call_arg_nested_write_before_call_reject`, `mir_ref_nested_write_owned_reject`, `mir_ref_alias_mut_param_reject`, `mir_view_scrutinee_conflict_reject`, `mir_view_field_assign_reject`, `mir_store_receiver_shared_borrow_reject`, `mir_store_receiver_mut_borrow_reject`, `mir_store_receiver_moved_reject`, `mir_by_value_borrow_escape_reject`, `slice_element_borrow_with_mut_slice_reject`, `slice_element_borrow_with_mut_param_reject`, `call_store_contract_reject`, `reassigned_ref_call_store_reject`, `reassigned_array_call_store_reject`, `call_store_contract_returned_ref_reject`, `mir_reborrow_call_store_reject`, `mir_reborrow_param_call_store_reject`, `mir_box_holder_nested_store_reject`, `call_store_contract_holder_reject`, `mir_by_value_holder_call_store_then_write_reject`, `view_mut_owner_use_reject`, `view_match_binder_owner_use_reject`, `mut_element_twice_one_call_reject` |
 | `program` is Rust's `'static`: a borrow of a local cannot stand in for a `program` parameter (E0597; main returned a dangling reference), a `&mut` reborrowed into a `program` region stays borrowed for the rest of the body (E0499; two holders aliased one `&mut`, a use after free through a view), and a reborrow of a holder's `&mut program` field is bounded by its path. | `program_param_borrow_escape_reject`, `program_mut_param_borrow_escape_reject`, `program_mut_reborrow_twice_reject`, `program_mut_holder_alias_reject`, `program_mut_holder_reborrow_escape_reject` |
 | Arena invalidation: destroying an arena invalidates every binder carrying its brand, including a shadowed one. | `mir_arena_destroy_shadowed_use_reject`, `arena_branded_call_other_arena_reject` |
-| A reborrow through a reference lives no longer than it (Rust's supporting prefixes): `inner` handed out the `&mut` a holder stores while the holder could still use it, a shared view of it the same way, and a vector's mutable iterator item, which now borrows the iterator, outlived the iterator or a push to its vector. | `reborrow_through_mut_holder_bound_reject`, `reborrow_through_shared_holder_bound_reject`, `reborrow_stored_generated_vector_item_source_live_reject`, `vector_iter_mut_item_outlives_iterator_reject` |
+| A reborrow through a reference lives no longer than it (Rust's supporting prefixes): `inner` handed out the `&mut` a holder stores while the holder could still use it, a shared view of it the same way, and a vector's mutable iterator item outlived a push to its vector (the item borrows the vector, #9293). | `reborrow_through_mut_holder_bound_reject`, `reborrow_through_shared_holder_bound_reject`, `reborrow_stored_generated_vector_item_source_live_reject` |
 | A reference joined from two branches inside a loop still holds the loan of the branch that borrowed the element written next, when it (or a copy of it) is read after the write. | `mir_nll_loop_if_join_reference_live_reject`, `mir_nll_loop_if_join_reference_copy_reject` |
 | A borrow taken again on every loop trip stays live while a reference still holds an earlier trip's borrow and is read after a write to the borrowed place (Rust E0506). | `mir_reference_loop_reissue_held_reject` |
 | Returned borrows of by-value parameters (Rust E0515): a by-value parameter's storage belongs to the call, so a return type cannot name its lifetime, directly, through a field or inside a tuple or array. Main accepted these; with `in-arena` placing the parameter in an arena, the returned reference was read after `destroy-safe!` (freed memory). | `return_by_value_param_reference_reject`, `return_by_value_param_field_reference_reject`, `return_by_value_param_aggregate_reference_reject`, `return_by_value_param_arena_use_after_destroy_reject` |

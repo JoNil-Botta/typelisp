@@ -100696,7 +100696,7 @@
         (if ro?
           (opt-fwd-b2i (and (not hd) hs))
           (+ (opt-fwd-b2i hd) (opt-fwd-b2i hs))))]
-    [(Call dst name args ty)
+    [(Call _ name args _)
       (when
         (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-memcpy)
         (let
@@ -100717,31 +100717,26 @@
             (set! (deref prop) hs)
             (opt-fwd-b2i hs))]
         [_
+          (unless
+            (opt-direct-call-clean-has-bit?
+              ctx.clean
+              name
+              (opt-direct-call-clean-memory-bit))
+            (return 0))
           (let
-            [tk : i64
-              (match ty
-                [(or (U64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)) 2]
-                [(or (I64) (I32) (I16) (I8) (U32) (U16) (U8) (F64) (F32) (Bool)
-                     (Char) (Unit))
-                  1]
-                [_ 0])]
             [h : i64 0]
-            (unless
-              (and
-                (opt-direct-call-clean-has-bit?
-                  ctx.clean
-                  name
-                  (opt-direct-call-clean-memory-bit))
-                (or
-                  (< dst 0)
-                  (= (opt-ctor-fwd-use-count ctx.uses dst) 0)
-                  (> tk 0)))
-              (return 0))
             (for [k (iterator.range 0 (opt-fwd-argc args))]
-              (when (opt-mark-has? ms (opt-fwd-arg args k)) (+= h 1)))
-            (when
-              (and (> h 0) (> (opt-ctor-fwd-use-count ctx.uses dst) 0) (= tk 2))
-              (set! (deref prop) true))
+              (when
+                (opt-mark-has? ms (opt-fwd-arg args k))
+                (unless
+                  (and
+                    (< k 16)
+                    (opt-direct-call-clean-has-bit?
+                      ctx.clean
+                      name
+                      (opt-direct-call-param-deref-only-bit k)))
+                  (return 0))
+                (+= h 1)))
             h)])]
     [_ 0]))
 
@@ -100852,9 +100847,11 @@
           (unless (opt-fwd-dom-id? (& sc) db bid) (return -2))]
         [(!= db bid)
           (for [k (iterator.range 0 ac)]
-            (unless
-              (opt-fwd-dom-id? (& sc) db (array-ref sc.arm-b k))
-              (return -2)))]
+            (let
+              [ab : i64 (array-ref sc.arm-b k)]
+              (unless
+                (and (!= db ab) (opt-fwd-dom-id? (& sc) db ab))
+                (return -2))))]
         [else unit])
       (opt-mark-reset! (&mut sc.marks) sc.frame 64)
       (unless (opt-mark-push! (&mut sc.marks) rd.base) (return -2))
@@ -101244,7 +101241,12 @@
       [_ (return false)])
     (if (= rd.base sc.sret)
       (unless sc.sret-conf? (return false))
-      (begin
+      (let
+        [db : i64
+          (if (and (>= rd.base 0) (< rd.base sc.frame))
+            (array-ref sc.def-b rd.base)
+            -1)]
+        (when (or (< db 0) (array-ref touched db)) (return false))
         (set!
           rlo
           (opt-slot-fwd-prep-local!
@@ -101813,7 +101815,12 @@
       [instr (ir.compiler-ir-instr-seq-borrow ins idx)]
       [dv : i64 (ir.compiler-ir-instr-dst-or instr -1)]
       (when
-        (or (= dv src) (and (= tier 2) (opt-mark-has? (& sc.slot-ms) dv)))
+        (or
+          (= dv src)
+          (and (= tier 2) (opt-mark-has? (& sc.slot-ms) dv))
+          (and
+            (!= tier 2)
+            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv)))
         (return true))
       (match instr
         [(or (Alloc _ _) (AddrOf _ _ _)) unit]
@@ -101933,14 +101940,13 @@
       [qr : i64 0]
       [qw : i64 0]
       ;; Leave cross-block private <=8-word local-to-local CopyBytes to aggregate_split
-      ;; so disjoint scalar live ranges are preserved across loops.
+      ;; so disjoint scalar live ranges and loop SROA on `src` are preserved.
       (when
         (and
           (= tier 2)
           (< cp.rv 0)
           (<= words (opt-aggregate-split-word-limit))
-          (= cp.sz (* 8 words))
-          (= (bit-and sc.dst-flags 1) 0))
+          (= cp.sz (* 8 words)))
         (return -1))
       (for [u (iterator.range 0 bc)]
         (when
@@ -123907,6 +123913,265 @@
               0
               (opt-direct-call-clean-unconditional-global-bit))))))))
 
+;; Bit `4 + k` (`0 <= k < 16`) in `direct-call-clean`: for a `clean-memory-bit`
+;; callee, parameter `k` is strictly dereference-only (never cast to integer,
+;; bitcast, pointer-compared, returned, stored, or passed to an unknown,
+;; indirect, or non-deref-only call). Imported `.tli` summaries mask to bits
+;; 0..3, so external callees fail closed.
+(define (opt-direct-call-param-deref-only-bit [param-index : i64]) : i64
+  (shl 1 (+ 4 param-index)))
+
+(define (opt-deref-only-ptr-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)) true]
+    [_ false]))
+
+(define (opt-deref-only-param-candidate? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (I32) (I16) (I8) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
+         (Unit))
+      false]
+    [_ true]))
+
+(define (opt-deref-only-step
+  [clean : (& opt_i64_i64_map.Map)]
+  [instr : (& instr ir.CompilerIrInstr)]
+  [ms : (& OptMarkSet)]
+  [prop : (&mut bool)]
+  [saw-clean-call : (&mut bool)]) : i64
+  (set! (deref prop) false)
+  (match instr
+    [(or (Gep _ b _ _) (Mov _ b _))
+      (if (opt-mark-val? ms b)
+        (begin
+          (set! (deref prop) true)
+          1)
+        0)]
+    [(Cast _ b ft tt)
+      (if (and
+        (or
+          (opt-deref-only-ptr-type? tt)
+          (ir.compiler-ir-storage-address-cast? ft tt))
+        (opt-mark-val? ms b))
+        (begin
+          (set! (deref prop) true)
+          1)
+        0)]
+    [(Phi _ inputs _)
+      (let
+        [h : i64 0]
+        (for [k (iterator.range 0 inputs.len)]
+          (let
+            [inp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+            (when (opt-mark-val? ms (& inp.value)) (+= h 1))))
+        (when (> h 0) (set! (deref prop) true))
+        h)]
+    [(Load _ p _) (opt-fwd-b2i (opt-mark-val? ms p))]
+    [(CopyBytes d s _)
+      (opt-fwd-b2i (and (not (opt-mark-val? ms d)) (opt-mark-val? ms s)))]
+    [(Call _ name args _)
+      (when
+        (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-memcpy)
+        (return
+          (opt-fwd-b2i
+            (and
+              (not (opt-mark-has? ms (opt-fwd-arg args 0)))
+              (opt-mark-has? ms (opt-fwd-arg args 1))))))
+      (match args
+        [(Sret _ _) 0]
+        [_
+          (unless
+            (opt-direct-call-clean-has-bit?
+              clean
+              name
+              (opt-direct-call-clean-memory-bit))
+            (return 0))
+          (let
+            [h : i64 0]
+            (for [k (iterator.range 0 (opt-fwd-argc args))]
+              (when
+                (opt-mark-has? ms (opt-fwd-arg args k))
+                (unless
+                  (and
+                    (< k 16)
+                    (opt-direct-call-clean-has-bit?
+                      clean
+                      name
+                      (opt-direct-call-param-deref-only-bit k)))
+                  (when (< k 16) (set! (deref saw-clean-call) true))
+                  (return 0))
+                (+= h 1)))
+            h)])]
+    [_ 0]))
+
+(define (opt-deref-only-param-ok?
+  [clean : (& opt_i64_i64_map.Map)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [uses : (& (__tl_dyn-array i64))]
+  [defs : (& (__tl_dyn-array i64))]
+  [addr-taken : (& (__tl_dyn-array bool))]
+  [frame : i64]
+  [pvar : i64]
+  [ms : (&mut OptMarkSet)]
+  [saw-clean-call : (&mut bool)]) : bool
+  (when
+    (or
+      (< pvar 0)
+      (>= pvar frame)
+      (!= (opt-ctor-fwd-use-count defs pvar) 1)
+      (opt-addr-taken-var? addr-taken pvar))
+    (return false))
+  (opt-mark-reset! ms frame 32)
+  (unless (opt-mark-push! ms pvar) (return false))
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [rds : i64 0]
+    [seen : i64 0]
+    [exp : i64 0]
+    [chg : bool true]
+    [prop : bool false]
+    (while (and chg (< rds 8))
+      (let
+        [prev : i64 ms.len]
+        (set! seen 0)
+        (+= rds 1)
+        (for [b (iterator.range 0 (array-length view))]
+          (match (& (array-ref view b))
+            [(Block _ ins)
+              (for [i (iterator.range 0 ins.len)]
+                (let
+                  [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+                  [hits : i64 (opt-fwd-instr-mark-hits instr (& ms))]
+                  (when
+                    (> hits 0)
+                    (unless
+                      (=
+                        (opt-deref-only-step
+                          clean
+                          instr
+                          (& ms)
+                          (&mut prop)
+                          saw-clean-call)
+                        hits)
+                      (return false))
+                    (+= seen hits)
+                    (when
+                      prop
+                      (let
+                        [dst : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+                        (unless
+                          (and
+                            (>= dst 0)
+                            (< dst frame)
+                            (= (opt-ctor-fwd-use-count defs dst) 1)
+                            (not (opt-addr-taken-var? addr-taken dst))
+                            (opt-mark-push! ms dst))
+                          (return false)))))))]))
+        (set! chg (!= ms.len prev))))
+    (when chg (return false))
+    (for [k (iterator.range 0 ms.len)]
+      (+= exp (opt-ctor-fwd-use-count uses (array-ref ms.list k))))
+    (= seen exp)))
+
+(define (opt-direct-call-add-deref-only!
+  [functions : (& functions ir.CompilerIrFunctionSeq)]
+  [out : (&mut opt_i64_i64_map.Map)]) : unit
+  (let
+    [cands : (__tl_dyn-array i64) (__tl_make-array i64 functions.len)]
+    [n : i64 0]
+    [retry : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    [ms : OptMarkSet (opt-mark-empty)]
+    (for [idx (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions idx)
+        [(Function name params _ _ _ _ _)
+          (when
+            (and
+              (> params.len 0)
+              (opt-direct-call-clean-has-bit?
+                (& out)
+                name
+                (opt-direct-call-clean-memory-bit)))
+            (set! (array-ref cands n) idx)
+            (+= n 1))]))
+    (when (= n 0) (return unit))
+    (set! retry (__tl_make-array bool n))
+    (for [k (iterator.range 0 n)]
+      (set! (array-ref retry k) true))
+    (let
+      [changed? : bool true]
+      [round : i64 0]
+      (while (and changed? (< round 6))
+        (set! changed? false)
+        (+= round 1)
+        (for [ci (iterator.range 0 n)]
+          (when
+            (array-ref retry ci)
+            (set! (array-ref retry ci) false)
+            (match (ir.compiler-ir-function-seq-borrow
+              functions
+              (array-ref cands ci))
+              [(Function name params _ frame blocks _ _)
+                (let
+                  [name-id : i64 (ir.compiler-ir-symbol-id name)]
+                  [old-bits : i64
+                    (match (opt_i64_i64_map.get (& out) name-id)
+                      [(LookupFound b) b]
+                      [(LookupMissing) 0])]
+                  [new-bits : i64 old-bits]
+                  [lim : i64
+                    (if (< params.len 16)
+                      params.len
+                      16)]
+                  [need? : bool false]
+                  (for [pi (iterator.range 0 lim)]
+                    (match (ir.compiler-ir-param-seq-borrow (& params) pi)
+                      [(Param _ pty _)
+                        (when
+                          (and
+                            (=
+                              (bit-and
+                                old-bits
+                                (opt-direct-call-param-deref-only-bit pi))
+                              0)
+                            (opt-deref-only-param-candidate? (& pty)))
+                          (set! need? true))]))
+                  (when
+                    need?
+                    (let
+                      [uses (opt-collect-blocks-uses-array frame (& blocks))]
+                      [defs (opt-used-array-new (+ frame 1))]
+                      [at (opt-function-addr-taken-scan frame (& blocks))]
+                      [saw-cc : bool false]
+                      (opt-def-counts-params! (&mut defs) (& params))
+                      (opt-def-counts-blocks! (&mut defs) (& blocks))
+                      (for [pi (iterator.range 0 lim)]
+                        (match (ir.compiler-ir-param-seq-borrow (& params) pi)
+                          [(Param _ pty pvar)
+                            (let
+                              [bit : i64
+                                (opt-direct-call-param-deref-only-bit pi)]
+                              (when
+                                (and
+                                  (= (bit-and new-bits bit) 0)
+                                  (opt-deref-only-param-candidate? (& pty)))
+                                (set! saw-cc false)
+                                (if (opt-deref-only-param-ok?
+                                  (& out)
+                                  (& blocks)
+                                  (& uses)
+                                  (& defs)
+                                  (& at.marks)
+                                  frame
+                                  pvar
+                                  (&mut ms)
+                                  (&mut saw-cc))
+                                  (set! new-bits (bit-or new-bits bit))
+                                  (when saw-cc (set! (array-ref retry ci) true)))))]))
+                      (when
+                        (!= new-bits old-bits)
+                        (opt_i64_i64_map.insert-ref! out name-id new-bits)
+                        (set! changed? true)))))])))))))
+
 ;; Every program function's bits; a function whose row earns none is absent.
 (define (opt-direct-call-clean-map
   [functions : (& functions ir.CompilerIrFunctionSeq)]
@@ -123926,6 +124191,7 @@
             (if (= bits 0)
               unit
               (opt_i64_i64_map.insert-ref! (&mut out) name-id bits)))]))
+    (opt-direct-call-add-deref-only! functions (&mut out))
     (opt-external-seed-call-clean! (&mut out))
     out))
 

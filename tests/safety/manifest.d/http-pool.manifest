@@ -1,0 +1,6 @@
+http_pool_pool_reuse_reject|check-fail|tests/safety/http_pool_pool_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `p`
+http_pool_lease_reuse_reject|check-fail|tests/safety/http_pool_lease_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `lease`
+http_pool_response_reuse_reject|check-fail|tests/safety/http_pool_response_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `response`
+http_pool_pool_forge_reject|check-fail|tests/safety/http_pool_pool_forge_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_pool/HttpPool with an opaque field outside its module family
+http_pool_lease_forge_reject|check-fail|tests/safety/http_pool_lease_forge_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_pool/HttpPoolLease with an opaque field outside its module family
+http_pool_response_forge_reject|check-fail|tests/safety/http_pool_response_forge_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_pool/HttpPooledResponse with an opaque field outside its module family

@@ -2590,16 +2590,20 @@
             (set! cursor rest))]))
     0))
 
+;; Production dispatches start with the invocation-control binding over the
+;; invocation frame; either head names the validated control without a scan.
 (define (compiler-parse-dispatch-invocation-control
   [dispatch : sym_i64_env.SymI64Env]) : i64
-  (match (sym_i64_env.sym-i64-view dispatch)
-    [(SymI64ViewBind name-id value _)
-      (if (= name-id compiler-parse-invocation-marker-id)
+  (let
+    [head : sym_i64_env.SymI64Binding
+      (sym_i64_env.sym-i64-head-binding-or (& dispatch) 0)]
+    (cond
+      [(= head.key compiler-parse-invocation-control-marker-id) head.value]
+      [(= head.key compiler-parse-invocation-marker-id)
         (compiler-parse-raw-i64-ref
-          value
-          compiler-parse-invocation-control-slot)
-        0)]
-    [(SymI64ViewNil) 0]))
+          head.value
+          compiler-parse-invocation-control-slot)]
+      [else 0])))
 
 (define (compiler-parse-dispatch-intern-state
   [dispatch : sym_i64_env.SymI64Env]) : ci.InternCompatState
@@ -3358,18 +3362,9 @@
     ;; has validated this control. Intern reset cannot occur during a parse,
     ;; so the frame is the constant-time production path; the scan below is
     ;; retained for derived and custom test environments.
-    (match (sym_i64_env.sym-i64-view dispatch)
-      [(SymI64ViewBind name-id value _)
-        (cond
-          [(= name-id compiler-parse-invocation-control-marker-id)
-            (return value)]
-          [(= name-id compiler-parse-invocation-marker-id)
-            (return
-              (compiler-parse-raw-i64-ref
-                value
-                compiler-parse-invocation-control-slot))]
-          [else unit])]
-      [(SymI64ViewNil) unit])
+    (let
+      [head-control : i64 (compiler-parse-dispatch-invocation-control dispatch)]
+      (when (!= head-control 0) (return head-control)))
     (while (or (= control 0) (< marker-id 0))
       (match (sym_i64_env.sym-i64-view cursor)
         [(SymI64ViewNil) (return 0)]
@@ -3632,7 +3627,13 @@
   [dispatch : sym_i64_env.SymI64Env]
   [name-id : i64]) : i64
   (let
-    [control : i64 (compiler-parse-dispatch-indexed-control dispatch)]
+    ;; Production frames name their control at the head; only derived and
+    ;; custom environments pay for the indexed-control scan.
+    [head-control : i64 (compiler-parse-dispatch-invocation-control dispatch)]
+    [control : i64
+      (if (!= head-control 0)
+        head-control
+        (compiler-parse-dispatch-indexed-control dispatch))]
     (if (not (= control 0))
       (compiler-parse-dispatch-index-lookup-id control name-id)
       (match (sym_i64_env.sym-i64-lookup-id dispatch name-id)
@@ -10829,7 +10830,19 @@
   (if (or (< name 0) (>= name (ci.intern-capacity)))
     false
     (let
-      [text : String (compiler-parse-dispatch-name-text dispatch name)]
+      [control : i64 (compiler-parse-dispatch-invocation-control dispatch)]
+      [owner-address : i64
+        (if (= control 0)
+          0
+          (compiler-parse-raw-i64-ref
+            control
+            compiler-parse-state-control-owner-addr))]
+      ;; Below the intern capacity a name is a plain pool slot, never a
+      ;; structural composite, so the owner's slot is its whole spelling.
+      [text : String
+        (if (= owner-address 0)
+          (compiler-parse-dispatch-name-text dispatch name)
+          (ci.intern-compat-state-address-str owner-address name))]
       [n : i64 (string.string-length text)]
       (and
         (or (= n 13) (= n 14))

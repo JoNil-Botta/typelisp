@@ -20,6 +20,8 @@
 (import format_rules)
 (import lint_core)
 (import lint_core_tests)
+(import lint_policy_core as lint_policy)
+(import lint_result_core as lint_result)
 (import lsp_frame_core as lsp)
 (import lsp_frame_core_tests as lsp_tests)
 (import lsp_vector_families as lvf)
@@ -2014,6 +2016,14 @@
         (string.contains (& rendered) (& second-version))
         (string.contains (& rendered) (& two-a-edits))))))
 
+;: Compose collector findings under built-in rule levels, as the LSP does
+;: for a loose file.
+(define (lsp-lint-smoke-result [findings : lint_core.LintFindings]) : lint_result.LintResult
+  (lint_result.lint-result-compose
+    (& findings)
+    (& (lint_result.lint-result-unsuppressed))
+    (& (lsp.lsp-lint-default-policy))))
+
 ;; Diagnostic tokens are version-checked and range-filtered. Repeated lint
 ;; findings for the same rule/form collapse to one suppression action, whose
 ;; insertion preserves the form's indentation.
@@ -2056,27 +2066,32 @@
         "end"
         (lsp.lsp-position 1 2))]
     [diagnostic : json.Json
-      (lsp.lsp-lint-finding-diagnostic
-        (owned_view.compiler-owned-shared-view text)
+      (lsp.lsp-lint-item-diagnostic
+        (& text)
         3
         0
-        (owned_view.compiler-owned-shared-view finding))]
+        (&
+          (lint_policy.LintPolicyResolvedFinding
+            (lint_core.clone-lint-finding (& finding))
+            (lint_policy.LintPolicyDecision
+              (lint_core.lint-rule-single-begin-id)
+              Warn
+              Builtin
+              -1
+              (lint_policy.lint-policy-built-in-origin)))))]
     [diagnostics : json.JsonSeq
       (lsp.lsp-json-list-cons diagnostic (json.list-empty))]
     [edit-rendered : String
       (json.stringify
-        (lsp.lsp-code-action-lint-edit
-          "file:///lint.tl"
-          3
-          text
-          (owned_view.compiler-owned-shared-view finding)))]
+        (lsp.lsp-code-action-lint-edit "file:///lint.tl" 3 (& text) (& finding)))]
     [directive : String "\"newText\":\"  ;; lint-allow: single-begin\\n\""]
     [insertion : String
       "\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":0}"]
     (set! (array-ref slots 0) (owned_view.compiler-owned-shared-view finding))
     (set! (array-ref slots 1) (owned_view.compiler-owned-shared-view finding))
     (let
-      [findings : lint_core.LintFindings (lint_core.LintFindings slots 2)]
+      [result : lint_result.LintResult
+        (lsp-lint-smoke-result (lint_core.LintFindings slots 2))]
       (and
         (match (lsp.lsp-code-action-find-diagnostic-from
           (owned_view.compiler-owned-shared-view diagnostics)
@@ -2123,7 +2138,7 @@
           0)
           [(Found _) false]
           [(Missing) true])
-        (lsp.lsp-code-action-lint-duplicate-before? findings finding 1)
+        (lsp.lsp-code-action-lint-duplicate-before? (& result) 1)
         (string.eq (lsp.lsp-code-action-newline "a\r\nb") "\r\n")
         (string.contains (& edit-rendered) (& directive))
         (string.contains (& edit-rendered) (& insertion))))))
@@ -2171,13 +2186,18 @@
         (lsp.lsp-position 1 1)
         "end"
         (lsp.lsp-position 1 2))]
+    [machine-result : lint_result.LintResult
+      (lsp-lint-smoke-result
+        (lint_core.lint-findings-add
+          (lint_core.clone-lint-finding (& machine))
+          (lint_core.lint-findings-empty)))]
     [context : json.JsonSeq
       (lsp.lsp-json-list-cons
-        (lsp.lsp-lint-finding-diagnostic
-          (string.copy (& text))
+        (lsp.lsp-lint-item-diagnostic
+          (& text)
           version
           0
-          (lint_core.clone-lint-finding (& machine)))
+          (& (array-ref machine-result.items 0)))
         (json.list-empty))]
     [machine-slots : (__tl_dyn-array lint_core.LintFinding)
       (__tl_make-array lint_core.LintFinding 1)]
@@ -2195,10 +2215,10 @@
               (string.copy (& path))
               (string.copy (& text))
               version
-              (lint_core.LintFindings machine-slots 1)
+              (&
+                (lsp-lint-smoke-result (lint_core.LintFindings machine-slots 1)))
               (json.clone-json (& request-range))
               (json.clone-json-seq (& context))
-              0
               (json.list-empty))))]
       [uncertain-json : String
         (json.stringify
@@ -2209,10 +2229,11 @@
               path
               text
               version
-              (lint_core.LintFindings uncertain-slots 1)
+              (&
+                (lsp-lint-smoke-result
+                  (lint_core.LintFindings uncertain-slots 1)))
               request-range
               context
-              0
               (json.list-empty))))]
       [machine-title : String "Replace lint token"]
       [suppression-title : String "Suppress single-begin"]

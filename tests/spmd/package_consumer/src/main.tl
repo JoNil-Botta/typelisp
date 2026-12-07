@@ -202,6 +202,8 @@
       (= (fixture-generated.answer) 41)
       (= (package-decl-answer) 40)
       (= (package-arena-answer (arena.current) 41) 42)
+      (= (fixture-generated.held-answer 43) 42)
+      (= (package-decls-arena-answer (arena.current) 41) 42)
       (= (fixture.helper 2 3) 5)
       out-ok?
       masked-ok?

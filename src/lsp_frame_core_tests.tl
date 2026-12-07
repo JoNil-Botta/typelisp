@@ -21,6 +21,14 @@
 (cfg test (import token))
 (import lsp_frame_core as lsp)
 (cfg test (import sym_i64_env))
+(cfg test (import compiler_ast_types as ast))
+(cfg test (import lint_core as lint))
+(cfg test (import lint_policy_core as lint_policy))
+(cfg test (import lint_policy_core_tests as policy_tests))
+(cfg test (import lint_result_core as lint_result))
+(cfg test (import lint_driver_core as lint_driver))
+(cfg test (import stdlib.fs))
+(cfg test (import stdlib.byte_buf))
 
 (cfg
   test
@@ -3327,6 +3335,305 @@
         (unless
           (= warm compiler_load.compiler-load-test-live-cache-owners)
           (io.panic "package workspace edit retained load cache owners"))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+;; LSP lint diagnostics use the CLI's effective policy decision (#7334).
+(cfg
+  test
+  (define (lsp-lint-test-policy [level : lint.LintLevel]) : lint_policy.LintPolicyResolution
+    (lint_policy.lint-policy-resolve
+      (lint_policy.lint-policy-groups-empty)
+      (policy_tests.lint-policy-assignments-from
+        (__tl_make-array
+          (policy_tests.lint-policy-test-rule-assignment
+            "single-begin"
+            level
+            (Project)
+            true
+            "lsp-lint-test"))))))
+
+(cfg
+  test
+  (define (lsp-lint-test-json [source : (& str)] [level : lint.LintLevel]) : String
+    (let
+      [policy : lint_policy.LintPolicyResolution (lsp-lint-test-policy level)]
+      [result : lint_result.LintResult
+        (lsp.lsp-lint-result
+          "lsp-lint-policy.tl"
+          source
+          (& (lsp_svec.new))
+          (lsp-test-default-cfgs)
+          (& policy)
+          (arena.tl_arena_current))]
+      (json.stringify-list (lsp.lsp-lint-result-to-json source 1 (& result))))))
+
+(test
+  lsp-lint-diagnostics-use-effective-policy
+  (let
+    [plain : String "(define (main) : i64\n  (begin 42))"]
+    [allowed : String
+      "(define (main) : i64\n  ;; lint-allow: single-begin\n  (begin 42))"]
+    [forbid-allowed : String (lsp-lint-test-json (& allowed) (Forbid))]
+    [deny : String (lsp-lint-test-json (& plain) (Deny))]
+    [warn : String (lsp-lint-test-json (& plain) (Warn))]
+    (unless
+      (and
+        (string.contains (& forbid-allowed) "\"code\":\"single-begin\"")
+        (string.contains (& forbid-allowed) "\"severity\":1"))
+      (io.panic "forbid did not win over a source lint-allow"))
+    (unless
+      (and
+        (string.contains (& deny) "\"code\":\"single-begin\"")
+        (string.contains (& deny) "\"severity\":1"))
+      (io.panic "deny did not publish as an LSP error"))
+    (unless
+      (and
+        (string.contains (& warn) "\"code\":\"single-begin\"")
+        (string.contains (& warn) "\"severity\":2"))
+      (io.panic "warn did not publish as an LSP warning"))
+    (unless
+      (and
+        (string.eq (lsp-lint-test-json (& plain) (Allow)) "")
+        (string.eq (lsp-lint-test-json (& allowed) (Warn)) "")
+        (string.eq (lsp-lint-test-json (& allowed) (Deny)) ""))
+      (io.panic "an allowed lint finding was published"))))
+
+(cfg
+  test
+  (define (lsp-lint-test-code-action [uri : (& str)] [rule : (& str)]) : json.Json
+    (let
+      [range : json.Json
+        (lsp.lsp-json-obj
+          "start"
+          (lsp.lsp-json-obj
+            "line"
+            (lsp.lsp-json-number 1)
+            "character"
+            (lsp.lsp-json-number 2))
+          "end"
+          (lsp.lsp-json-obj
+            "line"
+            (lsp.lsp-json-number 1)
+            "character"
+            (lsp.lsp-json-number 3)))]
+      [diagnostic : json.Json
+        (lsp.lsp-json-obj
+          "range"
+          (json.clone-json (& range))
+          "code"
+          (JsonString (string.copy rule))
+          "data"
+          (lsp.lsp-json-obj
+            "version"
+            (lsp.lsp-json-number 3)
+            "kind"
+            (JsonString "lint")
+            "index"
+            (lsp.lsp-json-number 0)))]
+      (lsp.lsp-json-obj
+        "jsonrpc"
+        (JsonString "2.0")
+        "id"
+        (lsp.lsp-json-number 9)
+        "method"
+        (JsonString "textDocument/codeAction")
+        "params"
+        (lsp.lsp-json-obj
+          "textDocument"
+          (lsp.lsp-json-obj "uri" (JsonString (string.copy uri)))
+          "range"
+          range
+          "context"
+          (lsp.lsp-json-obj
+            "diagnostics"
+            (lsp.lsp-json-array
+              (lsp.lsp-json-list-cons diagnostic (json.list-empty)))))))))
+
+(cfg
+  test
+  (define (lsp-lint-test-cached-result [rule : String] [level : lint.LintLevel]) : lvf.LspLintCache
+    (let
+      [result : lint_result.LintResult
+        (lint_result.lint-result-compose
+          (&
+            (lint.lint-findings-add
+              (lint.LintFinding
+                ""
+                "cached finding"
+                rule
+                0
+                (ast.AstSourceSpan 2 3 2 4)
+                (lint.lint-fix-unproven))
+              (lint.lint-findings-empty)))
+          (& (lint_result.lint-result-unsuppressed))
+          (& (lsp-lint-test-policy level)))]
+      (LspLintCacheReady result))))
+
+;; Analysis composes lint findings once per version; code actions read that
+;; cached result instead of re-running the collectors on the overlay text.
+(test
+  lsp-lint-code-actions-reuse-cached-result
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [uri : String "file:///lsp-lint-cache.tl"]
+    [state : lvf.LspServerState
+      (lsp-test-deliver
+        (lsp.lsp-server-state-new)
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          uri
+          "(define (main) : i64\n  (begin 42))"
+          3)
+        transport
+        job)]
+    [published : String (lsp.lsp-frame-memory-copy-stdout)]
+    [index : i64 (lsp.lsp-documents-find-index (& state.documents) (& uri))]
+    (unless
+      (and
+        (string.contains (& published) "\"code\":\"single-begin\"")
+        (string.contains (& published) "\"severity\":2")
+        (>= index 0)
+        (match (& (array-ref state.documents.slots index).lint)
+          [(LspLintCacheReady result)
+            (and
+              (= result.len 1)
+              (string.eq
+                (& (array-ref result.items 0).finding.rule-id)
+                "single-begin"))]
+          [(LspLintCacheInvalid) false]))
+      (io.panic "didOpen did not publish and cache its lint result"))
+    ;; Replace the cache with a finding the overlay cannot produce: only a
+    ;; provider reading the cache can answer for it.
+    (lsp.lsp-documents-set-lint!
+      (&mut state.documents)
+      (& uri)
+      (lsp-lint-test-cached-result "nested-let" (Warn)))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-lint-test-code-action (& uri) "nested-let")
+        transport
+        job))
+    (unless
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "Suppress nested-let for this form")
+      (io.panic "code action did not use the cached lint result"))
+    (lsp.lsp-documents-set-lint!
+      (&mut state.documents)
+      (& uri)
+      (lsp-lint-test-cached-result "single-begin" (Forbid)))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-lint-test-code-action (& uri) "single-begin")
+        transport
+        job))
+    (when
+      (string.contains
+        (& (lsp.lsp-frame-memory-copy-stdout))
+        "Suppress single-begin for this form")
+      (io.panic "a forbid finding offered a lint-allow suppression"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-lint-test-unused-unsafe-open
+    [state : lvf.LspServerState]
+    [uri : (& str)]
+    [transport : arena.Arena]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (lsp-test-deliver
+      state
+      (lsp-test-document-event
+        "textDocument/didOpen"
+        uri
+        "(define (main) : i64\n  (unsafe 42))"
+        1)
+      transport
+      job)))
+
+;; A manifest `unused-unsafe` allow gates the collector as `typelisp lint`
+;; does: the classifier never runs and nothing is published. A loose file
+;; under the built-in warn level runs it and publishes the finding.
+(test
+  lsp-lint-unused-unsafe-allow-skips-classifier
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_lint_unused_unsafe_allow"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (io.write-file
+          "target/lsp_lint_unused_unsafe_allow/typelisp.pkg"
+          (byte_buf.str-as-bytes
+            "(package (name \"allow\") (version \"1\") (lint (rule unused-unsafe allow)))")))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [allowed-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path
+          "target/lsp_lint_unused_unsafe_allow/main.tl"))]
+    [state : lvf.LspServerState
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "workspaceFolders"
+            (lsp.lsp-json-array
+              (lsp.lsp-json-list-cons
+                (lsp.lsp-json-obj
+                  "uri"
+                  (JsonString root-uri)
+                  "name"
+                  (JsonString "allow"))
+                (json.list-empty)))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set!
+      state
+      (lsp-lint-test-unused-unsafe-open state (& allowed-uri) transport job))
+    (unless
+      (and
+        (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 0)
+        (not
+          (string.contains
+            (& (lsp.lsp-frame-memory-copy-stdout))
+            "unused-unsafe")))
+      (io.panic "an allowed unused-unsafe rule ran its classifier or published"))
+    (set!
+      state
+      (lsp-lint-test-unused-unsafe-open
+        state
+        "file:///lsp-lint-unused-unsafe-warn.tl"
+        transport
+        job))
+    (unless
+      (and
+        (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 1)
+        (string.contains
+          (& (lsp.lsp-frame-memory-copy-stdout))
+          "\"code\":\"unused-unsafe\""))
+      (io.panic "a warned unused-unsafe rule did not run or publish"))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

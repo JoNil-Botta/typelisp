@@ -362,7 +362,8 @@
           (> (io.arg-count) 3)
           (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
         (match (linker.link (io.arg 1) (& libs))
-          [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
+          [(Failed e) (graph.Status.Err e.message)]
+          [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 2))]))])
     [(Ok) 0]
     [(Err e)

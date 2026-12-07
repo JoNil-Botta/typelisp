@@ -27505,6 +27505,7 @@ entry:
       (compiler-backend-gep-fold-zero-shape-ok?)
       (compiler-backend-gep-fold-address-taken-keeps-add-ok?)
       (compiler-backend-gep-fold-drift-detected-ok?))
+    (compiler-backend-gep-fold-sink-shapes-ok?)
     (compiler-backend-scavenge-narrow-window-ok?)
     (compiler-backend-chained-gep-same-home-ok?)
     (compiler-backend-cmp-mem-fold-shapes-ok?)
@@ -27890,6 +27891,203 @@ entry:
     (backend.compiler-backend-gep-fold-disable!
       (be_state.compiler-backend-state-function-state backend-state))
     result))
+
+;; Helper: returns true when `compiler-backend-gep-fold-blocks` rejects folding
+;; `blocks` (leaves gep-fold-ready false).
+(define (compiler-backend-gep-fold-rejects-blocks?
+  [blocks : ir.CompilerIrBlockList]
+  [vars : i64]) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_folded : ir.CompilerIrBlockList
+      (backend.compiler-backend-gep-fold-blocks
+        (be_state.compiler-backend-state-function-state backend-state)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        vars
+        blocks)]
+    [result : bool (not (state-gep-fold-ready backend-state))]
+    (backend.compiler-backend-gep-fold-disable!
+      (be_state.compiler-backend-state-function-state backend-state))
+    result))
+
+;; Multi-use fold-and-sink: `%2 = add %1, 1` feeds `%3 = gep %0, %2` and a
+;; later `%8 = mov %2`, while `%1` has an intervening use (`%5 = gep %0, %1`)
+;; and is dead at `%8`. Folds `%3` to `8(%r12,%r8,8)` and sinks `%2` past the
+;; last use of `%1` right before `%8`.
+(define (compiler-backend-gep-fold-sink-positive-ok?) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %0, %2 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %1 : i64
+             %6 = load %5 : i64
+             %7 = add %4, %6 : i64
+             %8 = mov %2 : i64")))]
+    [folded : ir.CompilerIrBlockList
+      (backend.compiler-backend-gep-fold-blocks
+        (be_state.compiler-backend-state-function-state backend-state)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        10
+        blocks)]
+    [result : bool
+      (if (not (state-gep-fold-ready backend-state))
+        false
+        (let
+          [seq : ir.CompilerIrInstrSeq
+            (compiler-backend-gep-fold-test-entry-instrs folded)]
+          [shape-ok? : bool
+            (and
+              (= seq.len 7)
+              (match (ir.compiler-ir-instr-seq-borrow seq 0)
+                [(Gep 3 (Var 0) (Var 1) _) true]
+                [_ false])
+              (match (ir.compiler-ir-instr-seq-borrow seq 5)
+                [(BinOp 2 (Add) (Var 1) (I64 1) _) true]
+                [_ false])
+              (match (ir.compiler-ir-instr-seq-borrow seq 6)
+                [(Mov 8 (Var 2) _) true]
+                [_ false]))]
+          (if (not shape-ok?)
+            false
+            (match (compiler-backend-emit-test-instrs-target-with-backend-state
+              seq
+              (reg-homes "%0=%r12 %1=%r8 %2=%r8 %4=%r14 %6=%r13 %7=%r14 %8=%r9")
+              10
+              (be_state.CompilerBackendTarget.Linux)
+              backend-state)
+              [(Ok asm)
+                (and
+                  (asm-has? asm "8(%r12,%r8,8)" "(%r12,%r8,8)")
+                  (not
+                    (backend.compiler-backend-gep-fold-audit-failed?
+                      (be_state.compiler-backend-state-function-state
+                        backend-state))))]
+              [(Err _) false]))))]
+    (backend.compiler-backend-gep-fold-disable!
+      (be_state.compiler-backend-state-function-state backend-state))
+    result))
+
+;; Negative: base `%1` is still used at/after `sink-pos` -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-live-base-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (irt.instrs
+          "%2 = add %1, 1 : i64
+           %3 = gep %0, %2 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, %1 : i64
+           %6 = load %5 : i64
+           %7 = mov %2 : i64
+           %8 = mov %1 : i64")))
+    10))
+
+;; Negative: offset var `%2` is address-taken -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-addr-taken-ov-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = add %1, 1 : i64")
+          (compiler-backend-test-instr-seq-prepend
+            (irt.instr "%3 = gep %0, %2 : i64")
+            (compiler-backend-test-instr-seq-prepend
+              (irt.instr "%4 = load %3 : i64")
+              (compiler-backend-test-instr-seq-prepend
+                (irt.instr "%5 = gep %0, %1 : i64")
+                (compiler-backend-test-instr-seq-prepend
+                  (irt.instr "%6 = load %5 : i64")
+                  (compiler-backend-test-instr-seq-prepend
+                    (AddrOf 7 2 0)
+                    (ir.compiler-ir-instr-seq-empty)))))))))
+    10))
+
+;; Negative: base `%1` redefined in (pos, sink-pos) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-redef-base-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (irt.instrs
+          "%2 = add %1, 1 : i64
+           %3 = gep %0, %2 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, %1 : i64
+           %6 = load %5 : i64
+           %1 = mov %6 : i64
+           %7 = mov %2 : i64")))
+    10))
+
+;; Negative: Call in (pos, sink-pos) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-call-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = add %1, 1 : i64")
+          (compiler-backend-test-instr-seq-prepend
+            (irt.instr "%3 = gep %0, %2 : i64")
+            (compiler-backend-test-instr-seq-prepend
+              (irt.instr "%4 = load %3 : i64")
+              (compiler-backend-test-instr-seq-prepend
+                (irt.instr "%5 = gep %0, %1 : i64")
+                (compiler-backend-test-instr-seq-prepend
+                  (irt.instr "%6 = load %5 : i64")
+                  (compiler-backend-test-instr-seq-prepend
+                    (Call 7 (ci.intern "side_effect") (Nil) (Unit))
+                    (irt.instrs "%8 = mov %2 : i64")))))))))
+    10))
+
+;; Negative: `%2` used as Gep base pointer (not offset) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-gep-base-use-ok?) : bool
+  (and
+    (compiler-backend-gep-fold-rejects-blocks?
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %2, %2 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %1 : i64
+             %6 = load %5 : i64
+             %7 = mov %2 : i64")))
+      10)
+    (compiler-backend-gep-fold-rejects-blocks?
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %2, %1 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %2 : i64
+             %6 = load %5 : i64
+             %7 = mov %2 : i64")))
+      10)))
+
+(define (compiler-backend-gep-fold-sink-shapes-ok?) : bool
+  (and
+    (be_state.backend-and4
+      (compiler-backend-gep-fold-sink-positive-ok?)
+      (compiler-backend-gep-fold-sink-rejects-live-base-ok?)
+      (compiler-backend-gep-fold-sink-rejects-addr-taken-ov-ok?)
+      (compiler-backend-gep-fold-sink-rejects-redef-base-ok?))
+    (compiler-backend-gep-fold-sink-rejects-call-ok?)
+    (compiler-backend-gep-fold-sink-rejects-gep-base-use-ok?)))
 
 ;; A narrow (u8) load must NOT fold: the memory operand width would not match
 ;; the 64-bit ALU op. The fused movzbq load stays.

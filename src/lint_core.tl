@@ -639,34 +639,26 @@
 (define (lint-findings-empty) : LintFindings
   (lint-findings-with-capacity 4))
 
-(define (lint-findings-copy-range
-  [dst : (&mut dst (__tl_dyn-array LintFinding))]
-  [src : (__tl_dyn-array LintFinding)]
-  [index : i64]
-  [count : i64]) : unit
-  (unless
-    (>= index count)
-    (set!
-      (array-ref dst index)
-      (owned_view.compiler-owned-element-view src index))
-    (lint-findings-copy-range dst src (+ index 1) count)))
-
-(define (lint-findings-grow [items : LintFindings]) : LintFindings
-  (let
-    [n : i64 items.len]
-    [bigger : (__tl_dyn-array LintFinding)
-      (__tl_make-array LintFinding (* (array-length items.slots) 2))]
-    (lint-findings-copy-range (&mut bigger) items.slots 0 n)
-    (LintFindings bigger n)))
+(define (lint-findings-push!
+  [items : (&mut items LintFindings)]
+  [finding : LintFinding]) : unit
+  (when
+    (>= items.len (array-length items.slots))
+    (let
+      [bigger : (__tl_dyn-array LintFinding)
+        (__tl_make-array LintFinding (* (array-length items.slots) 2))]
+      (for [index (iterator.range 0 items.len)]
+        (set!
+          (array-ref bigger index)
+          (owned_view.compiler-owned-element-view (& items.slots) index)))
+      (set! items.slots bigger)))
+  (set! (array-ref items.slots items.len) finding)
+  (set! items.len (+ items.len 1)))
 
 ;: Append `finding` to the discoveries, growing the backing array as needed.
 (define (lint-findings-add [finding : LintFinding] [items : LintFindings]) : LintFindings
-  (if (< items.len (array-length items.slots))
-    (begin
-      (set! (array-ref items.slots items.len) finding)
-      (set! items.len (+ items.len 1))
-      items)
-    (lint-findings-add finding (lint-findings-grow items))))
+  (lint-findings-push! (&mut items) finding)
+  items)
 
 (define (lint-findings-ref [items : (& items LintFindings)] [index : i64]) : LintFinding
   (owned_view.compiler-owned-element-view items.slots index))
@@ -1503,13 +1495,6 @@
     (string.eq name "spmd-scan")
     (string.eq name "spmd-shuffle")))
 
-(define (lint-token-name [tok : token.Token]) : String
-  (if (=
-    (token.tag (owned_view.compiler-owned-shared-view tok))
-    (token.tag-sym))
-    (token.sym tok)
-    ""))
-
 (define (lint-deprecated-string-concat-depth [in-loop : bool] [in-chain : bool]) : i64
   (if in-loop
     2
@@ -1810,7 +1795,7 @@
     (lint-fix-unproven)))
 
 (define (lint-deprecated-string-concat-token-span
-  [tok : token.SpannedToken]
+  [tok : (& tok token.SpannedToken)]
   [name : (& str)]) : ast.AstSourceSpan
   (ast.ast-source-span
     (token.spanned-token-line tok)
@@ -1836,22 +1821,12 @@
         [findings : LintFindings acc]
         (while (not done)
           (let
-            [spanned : token.SpannedToken
-              (owned_view.compiler-owned-array-element-shared-view toks i)]
-            [tok : token.Token (token.spanned-token-tok spanned)]
-            [tag : i64 (token.tag tok)]
+            [tag : i64 (lint-token-tag-at (& toks) i)]
             (cond
               [(= tag (token.tag-end)) (set! done true)]
               [(= tag (token.tag-lparen))
                 (let
-                  [head-spanned : token.SpannedToken
-                    (owned_view.compiler-owned-array-element-shared-view
-                      toks
-                      (+ i 1))]
-                  [head : token.Token
-                    (token.spanned-token-tok
-                      (owned_view.compiler-owned-shared-view head-spanned))]
-                  [name : String (lint-token-name head)]
+                  [name : String (lint-token-name-at (& toks) (+ i 1))]
                   [is-loop : bool
                     (lint-deprecated-string-concat-loop-form? name)]
                   [is-concat : bool (lint-deprecated-string-concat-name? name)]
@@ -1866,7 +1841,7 @@
                           (> loop-depth 0)
                           (> concat-depth 0)
                           (lint-deprecated-string-concat-token-span
-                            head-spanned
+                            (& (array-ref toks (+ i 1)))
                             name))
                         findings))
                     unit)
@@ -1879,16 +1854,8 @@
               [(= tag (token.tag-rparen))
                 (when
                   (> depth 0)
-                  (if (owned_view.compiler-owned-array-element-shared-view
-                    loop-stack
-                    depth)
-                    (-= loop-depth 1)
-                    unit)
-                  (if (owned_view.compiler-owned-array-element-shared-view
-                    concat-stack
-                    depth)
-                    (-= concat-depth 1)
-                    unit)
+                  (when (array-ref loop-stack depth) (-= loop-depth 1))
+                  (when (array-ref concat-stack depth) (-= concat-depth 1))
                   (-= depth 1))]
               [else unit]))
           (+= i 1))
@@ -2445,7 +2412,7 @@
   (__tl-project-field
     (lint-unsafe-scan-expr-list
       exprs
-      (LintUnsafeScope (lint-name-set-empty) false))
+      (&mut (LintUnsafeScope (lint-name-set-empty) false)))
     requires))
 
 ;; Unsafe operations with expression children; ProgramArgv and ProgramEnvp
@@ -2504,14 +2471,16 @@
     found))
 
 (define (lint-maybe-type-names
-  [maybe-ty : ast.AstMaybeType]
+  [maybe-ty : (& maybe-ty ast.AstMaybeType)]
   [names : LintNames]) : LintNames
   (match maybe-ty
     [(No) names]
     [(Some ty) (lint-type-names ty names)]))
 
-(define (lint-type-list-names [types : ast.AstTypeList] [names : LintNames]) : LintNames
-  (lint-type-list-names-at (& types) names 0))
+(define (lint-type-list-names
+  [types : (& types ast.AstTypeList)]
+  [names : LintNames]) : LintNames
+  (lint-type-list-names-at types names 0))
 
 (define (lint-type-list-names-at
   [types : (& types ast.AstTypeList)]
@@ -2527,9 +2496,9 @@
       (+ index 1))))
 
 (define (lint-type-id-names [ty : i64] [names : LintNames]) : LintNames
-  (lint-type-names (ast.ty-node-get ty) names))
+  (lint-type-names (& (ast.ty-node-get ty)) names))
 
-(define (lint-type-names [ty : ast.AstType] [names : LintNames]) : LintNames
+(define (lint-type-names [ty : (& ty ast.AstType)] [names : LintNames]) : LintNames
   (match ty
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
          (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
@@ -2545,8 +2514,10 @@
          (MutRef _ inner) (Ptr inner) (MutPtr inner))
       (lint-type-id-names inner names)]))
 
-(define (lint-param-list-names [params : ast.AstParamList] [names : LintNames]) : LintNames
-  (lint-param-list-names-at (& params) names 0))
+(define (lint-param-list-names
+  [params : (& params ast.AstParamList)]
+  [names : LintNames]) : LintNames
+  (lint-param-list-names-at params names 0))
 
 (define (lint-param-list-names-at
   [params : (& params ast.AstParamList)]
@@ -2559,9 +2530,9 @@
         (lint-param-list-names-at params (lint-type-names ty names) (+ index 1))])))
 
 (define (lint-macro-param-list-names
-  [params : ast.AstMacroParamList]
+  [params : (& params ast.AstMacroParamList)]
   [names : LintNames]) : LintNames
-  (lint-macro-param-list-names-at (& params) names 0))
+  (lint-macro-param-list-names-at params names 0))
 
 (define (lint-macro-param-list-names-at
   [params : (& params ast.AstMacroParamList)]
@@ -2696,13 +2667,15 @@
             with-receiver)))]
     [_ (lint-expr-children-names (ast.ast-node-get expr-id) names)]))
 
-(define (lint-extern-abi-names [abi : ast.AstExternAbi] [names : LintNames]) : LintNames
+(define (lint-extern-abi-names
+  [abi : (& abi ast.AstExternAbi)]
+  [names : LintNames]) : LintNames
   (match abi
     [(CVarargsTyped tail-ty) (lint-type-names tail-ty names)]
     [(or (C) (CVarargsOpen) (TypeLisp)) names]))
 
 (define (lint-extern-metadata-names
-  [meta : ast.AstExternMetadata]
+  [meta : (& meta ast.AstExternMetadata)]
   [names : LintNames]) : LintNames
   (match meta
     [(Metadata abi _ _ _ _) (lint-extern-abi-names abi names)]))
@@ -2718,9 +2691,9 @@
     [(or (No) (Owned)) names]))
 
 (define (lint-field-def-list-names
-  [fields : ast.AstFieldDefList]
+  [fields : (& fields ast.AstFieldDefList)]
   [names : LintNames]) : LintNames
-  (lint-field-def-list-names-at (& fields) names 0))
+  (lint-field-def-list-names-at fields names 0))
 
 (define (lint-field-def-list-names-at
   [fields : (& fields ast.AstFieldDefList)]
@@ -2739,14 +2712,14 @@
           (+ index 1))])))
 
 (define (lint-struct-cleanup-names
-  [cleanup : ast.AstStructCleanup]
+  [cleanup : (& cleanup ast.AstStructCleanup)]
   [names : LintNames]) : LintNames
   (match cleanup
     [(No) names]
     [(Fn name) (lint-cleanup-name name names)]))
 
 (define (lint-enum-cleanup-names
-  [cleanup : ast.AstEnumCleanup]
+  [cleanup : (& cleanup ast.AstEnumCleanup)]
   [names : LintNames]) : LintNames
   (match cleanup
     [(No) names]
@@ -2769,9 +2742,9 @@
       (+ index 1))))
 
 (define (lint-variant-def-list-names
-  [variants : ast.AstVariantDefList]
+  [variants : (& variants ast.AstVariantDefList)]
   [names : LintNames]) : LintNames
-  (lint-variant-def-list-names-at (& variants) names 0))
+  (lint-variant-def-list-names-at variants names 0))
 
 (define (lint-variant-def-list-names-at
   [variants : (& variants ast.AstVariantDefList)]
@@ -2822,13 +2795,12 @@
 
 ;; The names a declaration's own parts reference, without its generated-decl
 ;; metadata; a module body or `unsafe` declaration contributes its members'.
-(define (lint-decl-names [decl : ast.AstDecl] [names : LintNames]) : LintNames
+(define (lint-decl-names [decl : (& decl ast.AstDecl)] [names : LintNames]) : LintNames
   (match decl
     [(or (Module _) (IncludeStr _ _) (IncludeStrComptime _ _)
          (IncludeStrLzss _ _) (IncludeBin _ _))
       names]
-    [(ModuleBody _ body)
-      (lint-decl-list-names (ast.ast-decl-list-box-shared-view body) names)]
+    [(ModuleBody _ body) (lint-decl-list-names body names)]
     [(Def _ _ maybe-ty body)
       (lint-expr-names body (lint-maybe-type-names maybe-ty names))]
     [(DefFn _ _ params ret body _)
@@ -2840,11 +2812,7 @@
         body
         (lint-type-names ret (lint-macro-param-list-names params names)))]
     [(Extern _ _ _ meta ty)
-      (lint-type-names
-        ty
-        (lint-extern-metadata-names
-          (ast.ast-extern-metadata-box-shared-view meta)
-          names))]
+      (lint-type-names ty (lint-extern-metadata-names meta names))]
     [(or (DefEnum _ _ cleanup variants)
          (DefEnumLifetimes _ _ _ cleanup variants))
       (lint-variant-def-list-names
@@ -2862,22 +2830,28 @@
     [(Import _ _) names]
     [(DefDispatch _ _ variants)
       (lint-dispatch-variant-list-names-from (& variants) names 0)]
-    [(Unsafe inner)
-      (lint-decl-names-with-meta (ast.ast-decl-box-shared-view inner) names)]))
+    [(Unsafe inner) (lint-decl-names-with-meta inner names)]))
 
-(define (lint-decl-names-with-meta [decl : ast.AstDecl] [names : LintNames]) : LintNames
+(define (lint-decl-names-with-meta
+  [decl : (& decl ast.AstDecl)]
+  [names : LintNames]) : LintNames
   (let
     [with-meta : LintNames
       (lint-generated-meta-names (ast.ast-decl-generated-meta decl) names)]
     (lint-decl-names decl with-meta)))
 
-(define (lint-decl-list-names [decls : ast.AstDeclList] [names : LintNames]) : LintNames
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) names]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (lint-decl-list-names rest (lint-decl-names-with-meta decl names)))]))
+(define (lint-decl-list-names
+  [decls : (& decls ast.AstDeclList)]
+  [names : LintNames]) : LintNames
+  (let
+    [out : LintNames names]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (set!
+        out
+        (lint-decl-names-with-meta
+          (ast.ast-decl-list-ref-borrowed decls index)
+          out)))
+    out))
 
 (define (lint-program-has-unused-unsafe-candidate? [program : ast.AstProgram]) : bool
   (lint-unsafe-program-has-candidate? program))
@@ -3269,7 +3243,7 @@
 
 (define (lint-redundant-import-alias-add-if-needed
   [source : (& source str)]
-  [spec : ast.AstImportSpec]
+  [spec : (& spec ast.AstImportSpec)]
   [acc : LintFindings]) : LintFindings
   (match spec
     [(Spec kind _ expected maybe-alias span)
@@ -3287,12 +3261,9 @@
                       (string.eq
                         (ci.intern-str alias)
                         (lint-module-default-alias module-name))
-                      (lint-import-span-has-explicit-alias?
-                        source
-                        (__tl-box-place span)))
+                      (lint-import-span-has-explicit-alias? source (deref span)))
                       (lint-findings-add
-                        (lint-redundant-import-alias-finding
-                          (__tl-box-place span))
+                        (lint-redundant-import-alias-finding (deref span))
                         acc)
                       acc)]))])]
         [(ModuleItem item)
@@ -3301,28 +3272,23 @@
             [(Some alias)
               (if (and
                 (string.eq (ci.intern-str alias) (ci.intern-str item))
-                (lint-import-span-has-explicit-alias?
-                  source
-                  (__tl-box-place span)))
+                (lint-import-span-has-explicit-alias? source (deref span)))
                 (lint-findings-add
-                  (lint-redundant-import-alias-finding (__tl-box-place span))
+                  (lint-redundant-import-alias-finding (deref span))
                   acc)
                 acc)])]
         [_ acc])]))
 
 (define (lint-unused-import-add-if-needed
   [source : (& source str)]
-  [all-decls : ast.AstDeclList]
+  [all-decls : (& all-decls ast.AstDeclList)]
   [names : (& names LintNames)]
   [current-module-id : i64]
-  [spec : ast.AstImportSpec]
+  [spec : (& spec ast.AstImportSpec)]
   [acc : LintFindings]) : LintFindings
   (let
     [acc : LintFindings
-      (lint-redundant-import-alias-add-if-needed
-        source
-        (owned_view.compiler-owned-shared-view spec)
-        acc)]
+      (lint-redundant-import-alias-add-if-needed source spec acc)]
     (match spec
       [(Spec kind _ expected maybe-alias span)
         (if (not (lint-import-kind-lintable? kind expected))
@@ -3378,58 +3344,33 @@
                                   (str_cat.str-cat
                                     "module alias "
                                     (ci.intern-str alias))])
-                              (__tl-box-place span))
+                              (deref span))
                             acc)))))])]))])))
 
 ;; Every import is checked against the names of the whole file, collected once.
 (define (lint-unused-imports-in-decl-list
   [source : (& source str)]
-  [all-decls : ast.AstDeclList]
-  [decls : ast.AstDeclList]
+  [decls : (& decls ast.AstDeclList)]
   [acc : LintFindings]) : LintFindings
   (let
-    [names : LintNames
-      (lint-decl-list-names
-        (owned_view.compiler-owned-shared-view all-decls)
-        (lint-names-empty false))]
-    (lint-unused-imports-in-decl-list-at
-      source
-      all-decls
-      (& names)
-      decls
-      cbi.compiler-builtin-id-fix-empty
-      acc)))
-
-(define (lint-unused-imports-in-decl-list-at
-  [source : (& source str)]
-  [all-decls : ast.AstDeclList]
-  [names : (& names LintNames)]
-  [decls : ast.AstDeclList]
-  [current-module-id : i64]
-  [acc : LintFindings]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (lint-unused-imports-in-decl-list-at
-          source
-          (owned_view.compiler-owned-shared-view all-decls)
-          names
-          rest
-          (match (owned_view.compiler-owned-shared-view decl)
-            [(Module module-id) module-id]
-            [_ current-module-id])
-          (match decl
-            [(Import decl-meta spec)
-              (lint-unused-import-add-if-needed
-                source
-                all-decls
-                names
-                current-module-id
-                spec
-                acc)]
-            [_ acc])))]))
+    [names : LintNames (lint-decl-list-names decls (lint-names-empty false))]
+    [out : LintFindings acc]
+    [current-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module module-id) (set! current-module-id module-id)]
+        [(Import _ spec)
+          (set!
+            out
+            (lint-unused-import-add-if-needed
+              source
+              decls
+              (& names)
+              current-module-id
+              spec
+              out))]
+        [_ unit]))
+    out))
 
 ;; Ordered name set with amortized append. `len` is also a snapshot boundary:
 ;; older scopes ignore later values written into shared spare capacity, while
@@ -3442,16 +3383,12 @@
   (name String)
   (span ast.AstSourceSpan))
 
-;; Name-keyed set of pending writes. Entries are unique by name, so scans and
-;; removals are order-independent and every update copies into a right-sized
-;; array: the walker keeps older `pending` values alive across branches.
+;; Name-keyed set of pending writes, updated in place. Entries are unique by
+;; name, so scans and removals are order-independent; only the newest set is
+;; ever live, since every branch or scope boundary empties it.
 (defstruct LintPendingAssignmentList
   (slots (__tl_dyn-array LintPendingAssignment))
   (len i64))
-
-(defenum LintMaybePendingAssignment
-  (No)
-  (Some LintPendingAssignment))
 
 (defstruct LintUnusedAssignmentState
   (locals LintNameSet)
@@ -3473,69 +3410,55 @@
   [name : (& str)]) : bool
   (lint-name-set-contains-from? items name))
 
-(define (lint-name-set-add [items : LintNameSet] [name : String]) : LintNameSet
-  (if (lint-name-set-contains? items name)
-    items
+(define (lint-name-set-add! [items : (&mut items LintNameSet)] [name : String]) : unit
+  (unless
+    (lint-name-set-contains? items name)
     (let
       [n : i64 items.len]
-      [slots : (__tl_dyn-array String) items.slots]
-      (if (< n (array-length slots))
-        unit
+      (when
+        (>= n (array-length items.slots))
         (let
           [bigger : (__tl_dyn-array String)
-            (__tl_make-array String (lint-grown-capacity (array-length slots)))]
+            (__tl_make-array
+              String
+              (lint-grown-capacity (array-length items.slots)))]
           (for [index (iterator.range 0 n)]
             (set!
               (array-ref bigger index)
-              (owned_view.compiler-owned-element-view slots index)))
-          (set! slots bigger)))
-      (set! (array-ref slots n) name)
-      (LintNameSet slots (+ n 1)))))
+              (owned_view.compiler-owned-element-view (& items.slots) index)))
+          (set! items.slots bigger)))
+      (set! (array-ref items.slots n) name)
+      (set! items.len (+ n 1)))))
+
+;; Builds a new set header: a caller may still read `items` through a view.
+(define (lint-name-set-add [items : LintNameSet] [name : String]) : LintNameSet
+  (let
+    [out : LintNameSet (LintNameSet items.slots items.len)]
+    (lint-name-set-add! (&mut out) name)
+    out))
 
 (define (lint-name-set-count [items : (& items LintNameSet)]) : i64
   items.len)
 
-(define (lint-name-set-get [items : LintNameSet] [index : i64]) : String
-  (owned_view.compiler-owned-element-view items.slots index))
+(define (lint-name-set-get [items : (& items LintNameSet)] [index : i64]) : String
+  (owned_view.compiler-owned-element-view (& items.slots) index))
 
-(define (lint-param-list-add-locals
-  [params : ast.AstParamList]
-  [locals : LintNameSet]) : LintNameSet
-  (lint-param-list-add-locals-at (& params) locals 0))
-
-(define (lint-param-list-add-locals-at
+(define (lint-param-list-add-locals!
   [params : (& params ast.AstParamList)]
-  [locals : LintNameSet]
-  [index : i64]) : LintNameSet
-  (if (>= index (ast.ast-param-list-len params))
-    locals
+  [locals : (&mut locals LintNameSet)]) : unit
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param name _ _)
-        (lint-param-list-add-locals-at
-          params
-          (lint-name-set-add locals (ci.intern-str name))
-          (+ index 1))])))
+      [(Param name _ _) (lint-name-set-add! locals (ci.intern-str name))])))
 
-(define (lint-macro-param-list-add-locals
-  [params : ast.AstMacroParamList]
-  [locals : LintNameSet]) : LintNameSet
-  (lint-macro-param-list-add-locals-at (& params) locals 0))
-
-(define (lint-macro-param-list-add-locals-at
+(define (lint-macro-param-list-add-locals!
   [params : (& params ast.AstMacroParamList)]
-  [locals : LintNameSet]
-  [index : i64]) : LintNameSet
-  (if (>= index (ast.ast-macro-param-list-len params))
-    locals
+  [locals : (&mut locals LintNameSet)]) : unit
+  (for [index (iterator.range 0 (ast.ast-macro-param-list-len params))]
     (match (ast.ast-macro-param-list-get
       params
       index
       (ast.ast-macro-param-fallback))
-      [(Param name _ _ _)
-        (lint-macro-param-list-add-locals-at
-          params
-          (lint-name-set-add locals (ci.intern-str name))
-          (+ index 1))])))
+      [(Param name _ _ _) (lint-name-set-add! locals (ci.intern-str name))])))
 
 ;; Scope-aware syntax classification shared by unused `(unsafe ...)` blocks and
 ;; the narrow stdlib.string bare-helper import exception. `requires` belongs to
@@ -3549,6 +3472,8 @@
   (candidate bool)
   (stdlib-string-bare-use bool))
 
+;; A scan shadows names by pushing them onto `shadowed` and drops them again by
+;; truncating it back to its length on entry to the scope.
 (defstruct LintUnsafeScope
   (shadowed LintNameSet)
   (ambiguous bool))
@@ -3573,50 +3498,28 @@
   (set! children.stdlib-string-bare-use true)
   children)
 
-(define (lint-unsafe-scope-add-id [scope : LintUnsafeScope] [name-id : i64]) : LintUnsafeScope
-  (LintUnsafeScope
-    (lint-name-set-add scope.shadowed (ci.intern-str name-id))
-    scope.ambiguous))
+(define (lint-unsafe-scope-add-id!
+  [scope : (&mut scope LintUnsafeScope)]
+  [name-id : i64]) : unit
+  (lint-name-set-add! (&mut scope.shadowed) (ci.intern-str name-id)))
 
-(define (lint-unsafe-scope-with-ambiguous [scope : LintUnsafeScope]) : LintUnsafeScope
-  (LintUnsafeScope scope.shadowed true))
-
-(define (lint-unsafe-scope-add-params
-  [scope : LintUnsafeScope]
-  [params : ast.AstParamList]) : LintUnsafeScope
-  (LintUnsafeScope
-    (lint-param-list-add-locals params scope.shadowed)
-    scope.ambiguous))
-
-(define (lint-unsafe-scope-add-macro-params
-  [scope : LintUnsafeScope]
-  [params : ast.AstMacroParamList]) : LintUnsafeScope
-  (LintUnsafeScope
-    (lint-macro-param-list-add-locals params scope.shadowed)
-    scope.ambiguous))
-
-(define (lint-unsafe-pattern-add-bindings
+(define (lint-unsafe-pattern-add-bindings!
   [pattern : ast.AstPattern]
-  [scope : LintUnsafeScope]) : LintUnsafeScope
+  [scope : (&mut scope LintUnsafeScope)]) : unit
   (match pattern
-    [(or (Var name _) (Binding name)) (lint-unsafe-scope-add-id scope name)]
+    [(or (Var name _) (Binding name)) (lint-unsafe-scope-add-id! scope name)]
     [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
          (Field _ items) (Variant _ items))
-      (lint-unsafe-pattern-list-add-bindings (deref items) scope 0)]
-    [(or (Wildcard) (Literal _)) scope]))
+      (lint-unsafe-pattern-list-add-bindings! (deref items) scope)]
+    [(or (Wildcard) (Literal _)) unit]))
 
-(define (lint-unsafe-pattern-list-add-bindings
+(define (lint-unsafe-pattern-list-add-bindings!
   [patterns : (& patterns ast.AstPatternList)]
-  [scope : LintUnsafeScope]
-  [index : i64]) : LintUnsafeScope
-  (if (>= index patterns.len)
-    scope
-    (lint-unsafe-pattern-list-add-bindings
-      patterns
-      (lint-unsafe-pattern-add-bindings
-        (ast.ast-pattern-list-get patterns index (ast.ast-pattern-fallback))
-        scope)
-      (+ index 1))))
+  [scope : (&mut scope LintUnsafeScope)]) : unit
+  (for [index (iterator.range 0 patterns.len)]
+    (lint-unsafe-pattern-add-bindings!
+      (ast.ast-pattern-list-get patterns index (ast.ast-pattern-fallback))
+      scope)))
 
 (define (lint-unsafe-scope-name-unshadowed?
   [name-id : i64]
@@ -3625,7 +3528,9 @@
     (not scope.ambiguous)
     (not (lint-name-set-contains? scope.shadowed (ci.intern-str name-id)))))
 
-(define (lint-unsafe-call-unshadowed? [name-id : i64] [scope : LintUnsafeScope]) : bool
+(define (lint-unsafe-call-unshadowed?
+  [name-id : i64]
+  [scope : (& scope LintUnsafeScope)]) : bool
   (and
     (lint-unsafe-scope-name-unshadowed? name-id scope)
     (cbi.compiler-builtin-typecheck-syntactic-unsafe-call-id? name-id)))
@@ -3640,7 +3545,7 @@
 (define (lint-unsafe-scan-two-nodes
   [left : i64]
   [right : i64]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
   (lint-unsafe-scan-combine
     (lint-unsafe-scan-node left scope)
     (lint-unsafe-scan-node right scope)))
@@ -3649,263 +3554,239 @@
   [first : i64]
   [second : i64]
   [third : i64]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
   (lint-unsafe-scan-combine
     (lint-unsafe-scan-node first scope)
     (lint-unsafe-scan-two-nodes second third scope)))
 
 (define (lint-unsafe-scan-expr-list
   [exprs : (& exprs ast.AstExprList)]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
-  (lint-unsafe-scan-expr-list-at (& exprs) scope 0))
-
-(define (lint-unsafe-scan-expr-list-at
-  [exprs : (& exprs ast.AstExprList)]
-  [scope : LintUnsafeScope]
-  [index : i64]) : LintUnsafeScan
-  (if (>= index exprs.len)
-    (lint-unsafe-scan-empty)
-    (lint-unsafe-scan-combine
-      (lint-unsafe-scan-node (ast.ast-expr-list-get exprs index 0) scope)
-      (lint-unsafe-scan-expr-list-at exprs scope (+ index 1)))))
-
-(define (lint-unsafe-scan-let-bindings
-  [bindings : ast.AstLetBindingList]
-  [body : i64]
-  [scope : LintUnsafeScope]
-  [index : i64]) : LintUnsafeScan
-  (if (>= index (ast.ast-let-binding-list-len (& bindings)))
-    (lint-unsafe-scan-node body scope)
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name _ init)
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
+  (let
+    [out : LintUnsafeScan (lint-unsafe-scan-empty)]
+    (for [index (iterator.range 0 exprs.len)]
+      (set!
+        out
         (lint-unsafe-scan-combine
-          (lint-unsafe-scan-node init scope)
-          (lint-unsafe-scan-let-bindings
-            bindings
-            body
-            (lint-unsafe-scope-add-id scope name)
-            (+ index 1)))])))
+          out
+          (lint-unsafe-scan-node (ast.ast-expr-list-get exprs index 0) scope))))
+    out))
+
+;; Leaves the bound names in `scope`; the caller truncates.
+(define (lint-unsafe-scan-let-bindings
+  [bindings : (& bindings ast.AstLetBindingList)]
+  [body : i64]
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
+  (let
+    [out : LintUnsafeScan (lint-unsafe-scan-empty)]
+    (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
+      (match (ast.ast-let-binding-list-get
+        bindings
+        index
+        (ast.ast-let-binding-fallback))
+        [(Binding name _ init)
+          (set!
+            out
+            (lint-unsafe-scan-combine out (lint-unsafe-scan-node init scope)))
+          (lint-unsafe-scope-add-id! scope name)]))
+    (lint-unsafe-scan-combine out (lint-unsafe-scan-node body scope))))
 
 (define (lint-unsafe-scan-match-arms
-  [arms : ast.AstMatchArmList]
-  [scope : LintUnsafeScope]
-  [index : i64]) : LintUnsafeScan
-  (if (>= index arms.len)
-    (lint-unsafe-scan-empty)
-    (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
-      [(Arm pattern body)
-        (lint-unsafe-scan-combine
-          (let
-            [scope-arg
-              (lint-unsafe-pattern-add-bindings
-                pattern
-                (owned_view.compiler-owned-shared-view scope))]
-            (lint-unsafe-scan-node body scope-arg))
-          (lint-unsafe-scan-match-arms arms scope (+ index 1)))])))
+  [arms : (& arms ast.AstMatchArmList)]
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
+  (let
+    [out : LintUnsafeScan (lint-unsafe-scan-empty)]
+    [mark : i64 scope.shadowed.len]
+    (for [index (iterator.range 0 arms.len)]
+      (match (ast.ast-match-arm-list-get
+        arms
+        index
+        (ast.ast-match-arm-fallback))
+        [(Arm pattern body)
+          (lint-unsafe-pattern-add-bindings! pattern scope)
+          (set!
+            out
+            (lint-unsafe-scan-combine out (lint-unsafe-scan-node body scope)))
+          (set! scope.shadowed.len mark)]))
+    out))
 
+;; Leaves the bound names in `scope`; the caller truncates.
 (define (lint-unsafe-scan-resource-bindings
-  [bindings : ast.AstResourceBindingList]
-  [body : ast.AstExprList]
-  [scope : LintUnsafeScope]
-  [index : i64]) : LintUnsafeScan
-  (if (>= index (ast.ast-resource-binding-list-len (& bindings)))
-    (lint-unsafe-scan-expr-list body scope)
-    (match (ast.ast-resource-binding-list-get
-      bindings
-      index
-      (ast.ast-resource-binding-fallback))
-      [(Binding name init cleanup _)
-        (let
-          ;; Finish the ancestor scan before retaining a child snapshot. Dense
-          ;; name sets may reuse an ancestor's spare slot for a nested scope.
-          [init-scan : LintUnsafeScan (lint-unsafe-scan-node init scope)]
-          [bound : LintUnsafeScope (lint-unsafe-scope-add-id scope name)]
-          [cleanup-scan : LintUnsafeScan (lint-unsafe-scan-node cleanup bound)]
-          [rest-scan : LintUnsafeScan
-            (lint-unsafe-scan-resource-bindings bindings body bound (+ index 1))]
-          (lint-unsafe-scan-combine
-            init-scan
-            (lint-unsafe-scan-combine cleanup-scan rest-scan)))])))
+  [bindings : (& bindings ast.AstResourceBindingList)]
+  [body : (& body ast.AstExprList)]
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
+  (let
+    [out : LintUnsafeScan (lint-unsafe-scan-empty)]
+    (for [index (iterator.range 0 (ast.ast-resource-binding-list-len bindings))]
+      (match (ast.ast-resource-binding-list-get
+        bindings
+        index
+        (ast.ast-resource-binding-fallback))
+        [(Binding name init cleanup _)
+          (set!
+            out
+            (lint-unsafe-scan-combine out (lint-unsafe-scan-node init scope)))
+          (lint-unsafe-scope-add-id! scope name)
+          (set!
+            out
+            (lint-unsafe-scan-combine out (lint-unsafe-scan-node cleanup scope)))]))
+    (lint-unsafe-scan-combine out (lint-unsafe-scan-expr-list body scope))))
 
 (define (lint-unsafe-scan-children
   [expr : ast.AstExpr]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
   (let
     [ids : ast.AstExprList (ast.ast-expr-child-ids expr)]
     (lint-unsafe-scan-expr-list (& ids) scope)))
 
 (define (lint-unsafe-scan-node
   [node-id : i64]
-  [scope : (& scope LintUnsafeScope)]) : LintUnsafeScan
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
   ;; The arms below bind names, mark unsafe calls and blocks, or scan the
   ;; for-owned forms; every other variant's children are scanned through the
-  ;; AstExpr child list.
+  ;; AstExpr child list. A form that binds names truncates `scope` back to
+  ;; `mark` once its scan is done.
   (let
-    [scope : LintUnsafeScope
-      (owned_view.compiler-owned-reference-shared-view scope)]
-    (match (ast.ast-node-get node-id)
-      [(Call func _)
-        (let
-          [children : LintUnsafeScan
-            (lint-unsafe-scan-children
-              (ast.ast-node-get node-id)
-              (owned_view.compiler-owned-shared-view scope))]
-          (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
-            [(Var name)
-              (let
-                [with-string-use : LintUnsafeScan
-                  (if (lint-stdlib-string-bare-call-unshadowed? name scope)
-                    (lint-unsafe-scan-note-stdlib-string-bare-use children)
-                    children)]
-                (if (lint-unsafe-call-unshadowed? name scope)
-                  (lint-unsafe-scan-require with-string-use)
-                  with-string-use))]
-            [_ children]))]
-      [(Let let-box)
-        (match (__tl-box-place let-box)
-          [(Let bindings body)
-            (lint-unsafe-scan-let-bindings bindings body scope 0)])]
-      [(Lambda lambda-box)
-        (match (__tl-box-place lambda-box)
-          [(Lambda params _ body)
-            (let
-              [scope-arg (lint-unsafe-scope-add-params scope params)]
-              (lint-unsafe-scan-node body scope-arg))])]
-      [(ForOwnedState payload)
-        (lint-unsafe-scan-two-nodes
-          (ast.ast-for-owned-state-source (& payload))
-          (ast.ast-for-owned-state-body (& payload))
-          scope)]
-      [(ForOwnedStep payload)
-        (let
-          [expected-type : i64
-            (ast.ast-for-owned-step-expected-type (& payload))]
-          [body : i64 (ast.ast-for-owned-step-body (& payload))]
-          (if (>= expected-type 0)
-            (lint-unsafe-scan-two-nodes expected-type body scope)
-            (lint-unsafe-scan-node body scope)))]
-      [(Unsafe items)
-        (let
-          [inside : LintUnsafeScan (lint-unsafe-scan-expr-list items scope)]
-          (LintUnsafeScan
-            false
-            (or (not inside.requires) inside.candidate)
-            inside.stdlib-string-bare-use))]
-      [(Match match-box)
-        (match (__tl-box-place match-box)
-          [(Match scrutinee arms)
-            (lint-unsafe-scan-combine
-              (lint-unsafe-scan-node scrutinee scope)
-              (lint-unsafe-scan-match-arms arms scope 0))])]
-      [(Foreach foreach-box)
-        (match (__tl-box-place foreach-box)
-          [(Foreach index _ start end body)
-            (lint-unsafe-scan-combine
-              (lint-unsafe-scan-two-nodes
-                start
-                end
-                (owned_view.compiler-owned-shared-view scope))
-              (let
-                [scope-arg (lint-unsafe-scope-add-id scope index)]
-                (lint-unsafe-scan-node body scope-arg)))]
-          [(Foreach2 outer _ a b inner _ c d body)
-            (let
-              [bounds : LintUnsafeScan
-                (lint-unsafe-scan-combine
-                  (lint-unsafe-scan-two-nodes
-                    a
-                    b
-                    (owned_view.compiler-owned-shared-view scope))
-                  (lint-unsafe-scan-two-nodes
-                    c
-                    d
-                    (owned_view.compiler-owned-shared-view scope)))]
-              [body-scope : LintUnsafeScope
-                (lint-unsafe-scope-add-id
-                  (lint-unsafe-scope-add-id scope outer)
-                  inner)]
+    [mark : i64 scope.shadowed.len]
+    [scan : LintUnsafeScan
+      (match (ast.ast-node-get node-id)
+        [(Call func _)
+          (let
+            [children : LintUnsafeScan
+              (lint-unsafe-scan-children (ast.ast-node-get node-id) scope)]
+            (match (ast.ast-expr-unspan (& (ast.ast-node-get func)))
+              [(Var name)
+                (let
+                  [with-string-use : LintUnsafeScan
+                    (if (lint-stdlib-string-bare-call-unshadowed? name scope)
+                      (lint-unsafe-scan-note-stdlib-string-bare-use children)
+                      children)]
+                  (if (lint-unsafe-call-unshadowed? name scope)
+                    (lint-unsafe-scan-require with-string-use)
+                    with-string-use))]
+              [_ children]))]
+        [(Let let-box)
+          (match (__tl-box-place let-box)
+            [(Let bindings body)
+              (lint-unsafe-scan-let-bindings (& bindings) body scope)])]
+        [(Lambda lambda-box)
+          (match (__tl-box-place lambda-box)
+            [(Lambda params _ body)
+              (lint-param-list-add-locals! (& params) (&mut scope.shadowed))
+              (lint-unsafe-scan-node body scope)])]
+        [(ForOwnedState payload)
+          (lint-unsafe-scan-two-nodes
+            (ast.ast-for-owned-state-source (& payload))
+            (ast.ast-for-owned-state-body (& payload))
+            scope)]
+        [(ForOwnedStep payload)
+          (let
+            [expected-type : i64
+              (ast.ast-for-owned-step-expected-type (& payload))]
+            [body : i64 (ast.ast-for-owned-step-body (& payload))]
+            (if (>= expected-type 0)
+              (lint-unsafe-scan-two-nodes expected-type body scope)
+              (lint-unsafe-scan-node body scope)))]
+        [(Unsafe items)
+          (let
+            [inside : LintUnsafeScan
+              (lint-unsafe-scan-expr-list (& items) scope)]
+            (LintUnsafeScan
+              false
+              (or (not inside.requires) inside.candidate)
+              inside.stdlib-string-bare-use))]
+        [(Match match-box)
+          (match (__tl-box-place match-box)
+            [(Match scrutinee arms)
               (lint-unsafe-scan-combine
-                bounds
-                (lint-unsafe-scan-node body body-scope)))])]
-      [(SpmdReduce reduce-box)
-        (match (__tl-box-place reduce-box)
-          [(Reduce _ index _ start end init value)
-            (lint-unsafe-scan-combine
-              (lint-unsafe-scan-three-nodes
-                start
-                end
-                init
-                (owned_view.compiler-owned-shared-view scope))
+                (lint-unsafe-scan-node scrutinee scope)
+                (lint-unsafe-scan-match-arms (& arms) scope))])]
+        [(Foreach foreach-box)
+          (match (__tl-box-place foreach-box)
+            [(Foreach index _ start end body)
               (let
-                [scope-arg (lint-unsafe-scope-add-id scope index)]
-                (lint-unsafe-scan-node value scope-arg)))])]
-      [(SpmdScan scan-box)
-        (match (__tl-box-place scan-box)
-          [(Scan _ index _ start end prefix _ init value body)
-            (let
-              ;; Scan each ancestor before retaining descendants that share its
-              ;; dense name-set capacity.
-              [outer : LintUnsafeScan
-                (lint-unsafe-scan-three-nodes
-                  start
-                  end
-                  init
-                  (owned_view.compiler-owned-shared-view scope))]
-              [index-scope : LintUnsafeScope
-                (lint-unsafe-scope-add-id scope index)]
-              [value-scan : LintUnsafeScan
-                (lint-unsafe-scan-node value index-scope)]
-              [body-scope : LintUnsafeScope
-                (lint-unsafe-scope-add-id index-scope prefix)]
-              (lint-unsafe-scan-combine
-                outer
+                [bounds : LintUnsafeScan
+                  (lint-unsafe-scan-two-nodes start end scope)]
+                (lint-unsafe-scope-add-id! scope index)
                 (lint-unsafe-scan-combine
-                  value-scan
-                  (lint-unsafe-scan-node body body-scope))))])]
-      [(SpmdCompact compact-box)
-        (match (__tl-box-place compact-box)
-          [(Compact index _ start end slot _ init keep body)
-            (let
-              [outer : LintUnsafeScan
-                (lint-unsafe-scan-three-nodes
-                  start
-                  end
-                  init
-                  (owned_view.compiler-owned-shared-view scope))]
-              [index-scope : LintUnsafeScope
-                (lint-unsafe-scope-add-id scope index)]
-              [keep-scan : LintUnsafeScan
-                (lint-unsafe-scan-node keep index-scope)]
-              [body-scope : LintUnsafeScope
-                (lint-unsafe-scope-add-id index-scope slot)]
-              (lint-unsafe-scan-combine
-                outer
+                  bounds
+                  (lint-unsafe-scan-node body scope)))]
+            [(Foreach2 outer _ a b inner _ c d body)
+              (let
+                [bounds : LintUnsafeScan
+                  (lint-unsafe-scan-combine
+                    (lint-unsafe-scan-two-nodes a b scope)
+                    (lint-unsafe-scan-two-nodes c d scope))]
+                (lint-unsafe-scope-add-id! scope outer)
+                (lint-unsafe-scope-add-id! scope inner)
                 (lint-unsafe-scan-combine
-                  keep-scan
-                  (lint-unsafe-scan-node body body-scope))))])]
-      [(WithResource resource-box)
-        (match (__tl-box-place resource-box)
-          [(WithResource bindings body)
-            (lint-unsafe-scan-resource-bindings bindings body scope 0)])]
-      [(ForeachActive lane body)
-        (let
-          [scope-arg (lint-unsafe-scope-add-id scope lane)]
-          (lint-unsafe-scan-node body scope-arg))]
-      [(or (ProgramArgv) (ProgramEnvp))
-        (lint-unsafe-scan-require (lint-unsafe-scan-empty))]
-      [_
-        (let
-          [expr : ast.AstExpr (ast.ast-node-get node-id)]
-          [unsafe-operation : bool (lint-expr-unsafe-operation? (& expr))]
-          [children : LintUnsafeScan (lint-unsafe-scan-children expr scope)]
-          (if unsafe-operation
-            (lint-unsafe-scan-require children)
-            children))])))
+                  bounds
+                  (lint-unsafe-scan-node body scope)))])]
+        [(SpmdReduce reduce-box)
+          (match (__tl-box-place reduce-box)
+            [(Reduce _ index _ start end init value)
+              (let
+                [outer : LintUnsafeScan
+                  (lint-unsafe-scan-three-nodes start end init scope)]
+                (lint-unsafe-scope-add-id! scope index)
+                (lint-unsafe-scan-combine
+                  outer
+                  (lint-unsafe-scan-node value scope)))])]
+        [(SpmdScan scan-box)
+          (match (__tl-box-place scan-box)
+            [(Scan _ index _ start end prefix _ init value body)
+              (let
+                [outer : LintUnsafeScan
+                  (lint-unsafe-scan-three-nodes start end init scope)]
+                (lint-unsafe-scope-add-id! scope index)
+                (let
+                  [value-scan : LintUnsafeScan
+                    (lint-unsafe-scan-node value scope)]
+                  (lint-unsafe-scope-add-id! scope prefix)
+                  (lint-unsafe-scan-combine
+                    outer
+                    (lint-unsafe-scan-combine
+                      value-scan
+                      (lint-unsafe-scan-node body scope)))))])]
+        [(SpmdCompact compact-box)
+          (match (__tl-box-place compact-box)
+            [(Compact index _ start end slot _ init keep body)
+              (let
+                [outer : LintUnsafeScan
+                  (lint-unsafe-scan-three-nodes start end init scope)]
+                (lint-unsafe-scope-add-id! scope index)
+                (let
+                  [keep-scan : LintUnsafeScan
+                    (lint-unsafe-scan-node keep scope)]
+                  (lint-unsafe-scope-add-id! scope slot)
+                  (lint-unsafe-scan-combine
+                    outer
+                    (lint-unsafe-scan-combine
+                      keep-scan
+                      (lint-unsafe-scan-node body scope)))))])]
+        [(WithResource resource-box)
+          (match (__tl-box-place resource-box)
+            [(WithResource bindings body)
+              (lint-unsafe-scan-resource-bindings (& bindings) (& body) scope)])]
+        [(ForeachActive lane body)
+          (lint-unsafe-scope-add-id! scope lane)
+          (lint-unsafe-scan-node body scope)]
+        [(or (ProgramArgv) (ProgramEnvp))
+          (lint-unsafe-scan-require (lint-unsafe-scan-empty))]
+        [_
+          (let
+            [expr : ast.AstExpr (ast.ast-node-get node-id)]
+            [unsafe-operation : bool (lint-expr-unsafe-operation? (& expr))]
+            [children : LintUnsafeScan (lint-unsafe-scan-children expr scope)]
+            (if unsafe-operation
+              (lint-unsafe-scan-require children)
+              children))])]
+    (set! scope.shadowed.len mark)
+    scan))
 
-(define (lint-unsafe-decl-add-global [decl : ast.AstDecl] [names : LintNameSet]) : LintNameSet
+(define (lint-unsafe-decl-add-global!
+  [decl : (& decl ast.AstDecl)]
+  [names : (&mut names LintNameSet)]) : unit
   (match decl
     [(or (Module name) (ModuleBody name _) (Def _ name _ _)
          (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _) (Extern _ name _ _ _)
@@ -3913,171 +3794,120 @@
          (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
          (IncludeStr name _) (IncludeStrComptime name _) (IncludeStrLzss name _)
          (IncludeBin name _) (DefDispatch _ name _) (Test name _ _ _))
-      (lint-name-set-add names (ci.intern-str name))]
-    [(Import _ _) names]
-    [(Unsafe inner) (lint-unsafe-decl-add-global (deref inner) names)]))
+      (lint-name-set-add! names (ci.intern-str name))]
+    [(Import _ _) unit]
+    [(Unsafe inner) (lint-unsafe-decl-add-global! inner names)]))
 
-(define (lint-unsafe-decl-list-globals
-  [decls : ast.AstDeclList]
-  [names : LintNameSet]) : LintNameSet
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) names]
-    [(Cons decl rest)
-      (lint-unsafe-decl-list-globals
-        rest
-        (lint-unsafe-decl-add-global decl names))]))
-
-(define (lint-unsafe-import-ambiguous? [_ : ast.AstImportSpec]) : bool
+(define (lint-unsafe-import-ambiguous? [_ : (& ast.AstImportSpec)]) : bool
   false)
 
-(define (lint-unsafe-decl-list-ambiguous? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (if (match decl
+(define (lint-unsafe-decl-list-ambiguous? [decls : (& decls ast.AstDeclList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (match (ast.ast-decl-list-ref-borrowed decls index)
         [(Import _ spec) (lint-unsafe-import-ambiguous? spec)]
         [(Unsafe inner)
-          (match (__tl-box-place inner)
+          (match inner
             [(Import _ spec) (lint-unsafe-import-ambiguous? spec)]
             [_ false])]
         [_ false])
-        true
-        (lint-unsafe-decl-list-ambiguous? rest))]))
+      (return true)))
+  false)
 
-(define (lint-unsafe-decl-generated? [decl : ast.AstDecl]) : bool
+(define (lint-unsafe-decl-generated? [decl : (& decl ast.AstDecl)]) : bool
   (match (ast.ast-decl-generated-meta decl)
     [(No) false]
     [(Some _ _ _ _) true]))
 
-(define (lint-unsafe-scan-decl [decl : ast.AstDecl] [scope : LintUnsafeScope]) : LintUnsafeScan
-  (let
-    [body-scope : LintUnsafeScope
-      (if (lint-unsafe-decl-generated?
-        (owned_view.compiler-owned-shared-view decl))
-        (lint-unsafe-scope-with-ambiguous
-          (owned_view.compiler-owned-shared-view scope))
-        (owned_view.compiler-owned-shared-view scope))]
-    (match decl
-      [(or (Module _) (Extern _ _ _ _ _) (DefEnum _ _ _ _)
-           (DefEnumLifetimes _ _ _ _ _) (DefStruct _ _ _ _ _)
-           (DefStructLifetimes _ _ _ _ _ _) (IncludeStr _ _)
-           (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _)
-           (DefDispatch _ _ _))
-        (lint-unsafe-scan-empty)]
-      [(ModuleBody _ body) (lint-unsafe-scan-decl-list (deref body))]
-      [(or (Def _ _ _ body) (Import _ (Spec (Macro body _) _ _ _ _))
-           (Import _ (Spec (MacroDecls body _) _ _ _ _)) (Test _ body _ _))
-        (lint-unsafe-scan-node body body-scope)]
-      [(DefFn _ _ params _ body _)
+(define (lint-unsafe-scan-decl
+  [decl : (& decl ast.AstDecl)]
+  [scope : (&mut scope LintUnsafeScope)]) : LintUnsafeScan
+  (match decl
+    [(Unsafe inner) (lint-unsafe-scan-decl inner scope)]
+    [_
+      (let
+        [mark : i64 scope.shadowed.len]
+        [ambiguous : bool scope.ambiguous]
+        (set! scope.ambiguous (or ambiguous (lint-unsafe-decl-generated? decl)))
         (let
-          [scope (lint-unsafe-scope-add-params body-scope params)]
-          (lint-unsafe-scan-node body scope))]
-      [(DefMacro _ _ params _ body)
-        (let
-          [scope (lint-unsafe-scope-add-macro-params body-scope params)]
-          (lint-unsafe-scan-node body scope))]
-      [(Import _ _) (lint-unsafe-scan-empty)]
-      [(Unsafe inner) (lint-unsafe-scan-decl (deref inner) scope)])))
+          [scan : LintUnsafeScan
+            (match decl
+              [(ModuleBody _ body) (lint-unsafe-scan-decl-list body)]
+              [(or (Def _ _ _ body) (Import _ (Spec (Macro body _) _ _ _ _))
+                   (Import _ (Spec (MacroDecls body _) _ _ _ _))
+                   (Test _ body _ _))
+                (lint-unsafe-scan-node body scope)]
+              [(DefFn _ _ params _ body _)
+                (lint-param-list-add-locals! params (&mut scope.shadowed))
+                (lint-unsafe-scan-node body scope)]
+              [(DefMacro _ _ params _ body)
+                (lint-macro-param-list-add-locals! params (&mut scope.shadowed))
+                (lint-unsafe-scan-node body scope)]
+              [_ (lint-unsafe-scan-empty)])]
+          (set! scope.shadowed.len mark)
+          (set! scope.ambiguous ambiguous)
+          scan))]))
 
-(define (lint-unsafe-scan-decls-with-scope
-  [decls : ast.AstDeclList]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (lint-unsafe-scan-empty)]
-    [(Cons decl rest)
-      (lint-unsafe-scan-combine
-        (lint-unsafe-scan-decl
-          decl
-          (owned_view.compiler-owned-shared-view scope))
-        (lint-unsafe-scan-decls-with-scope rest scope))]))
-
-(define (lint-unsafe-scan-decl-list [decls : ast.AstDeclList]) : LintUnsafeScan
+(define (lint-unsafe-scan-decl-list [decls : (& decls ast.AstDeclList)]) : LintUnsafeScan
   (let
     [scope : LintUnsafeScope
       (LintUnsafeScope
-        (lint-unsafe-decl-list-globals
-          (owned_view.compiler-owned-shared-view decls)
-          (lint-name-set-empty))
-        (lint-unsafe-decl-list-ambiguous?
-          (owned_view.compiler-owned-shared-view decls)))]
-    (lint-unsafe-scan-decls-with-scope decls scope)))
+        (lint-name-set-empty)
+        (lint-unsafe-decl-list-ambiguous? decls))]
+    [out : LintUnsafeScan (lint-unsafe-scan-empty)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (lint-unsafe-decl-add-global!
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (&mut scope.shadowed)))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (set!
+        out
+        (lint-unsafe-scan-combine
+          out
+          (lint-unsafe-scan-decl
+            (ast.ast-decl-list-ref-borrowed decls index)
+            (&mut scope)))))
+    out))
 
 (define (lint-unsafe-program-has-candidate? [program : ast.AstProgram]) : bool
   (match program
     [(Program decls)
       (__tl-project-field (lint-unsafe-scan-decl-list (deref decls)) candidate)]))
 
-(define (lint-stdlib-string-decl-list-globals-at
-  [decls : ast.AstDeclList]
-  [target-module-id : i64]
-  [current-module-id : i64]
-  [names : LintNameSet]) : LintNameSet
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) names]
-    [(Cons decl rest)
-      (match (owned_view.compiler-owned-shared-view decl)
-        [(Module module-id)
-          (lint-stdlib-string-decl-list-globals-at
-            rest
-            target-module-id
-            module-id
-            names)]
-        [_
-          (lint-stdlib-string-decl-list-globals-at
-            rest
-            target-module-id
-            current-module-id
-            (if (= current-module-id target-module-id)
-              (lint-unsafe-decl-add-global decl names)
-              names))])]))
-
-(define (lint-stdlib-string-scan-decls-at
-  [decls : ast.AstDeclList]
-  [target-module-id : i64]
-  [current-module-id : i64]
-  [scope : LintUnsafeScope]) : LintUnsafeScan
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (lint-unsafe-scan-empty)]
-    [(Cons decl rest)
-      (match (owned_view.compiler-owned-shared-view decl)
-        [(Module module-id)
-          (lint-stdlib-string-scan-decls-at
-            rest
-            target-module-id
-            module-id
-            scope)]
-        [_
-          (lint-unsafe-scan-combine
-            (if (= current-module-id target-module-id)
-              (lint-unsafe-scan-decl
-                decl
-                (owned_view.compiler-owned-shared-view scope))
-              (lint-unsafe-scan-empty))
-            (lint-stdlib-string-scan-decls-at
-              rest
-              target-module-id
-              current-module-id
-              scope))])]))
-
+;: Whether a declaration in module `target-module-id` of `decls` calls a
+;: catalogued bare stdlib.string helper its module's globals do not shadow.
 (define (lint-decl-list-has-stdlib-string-bare-use?
-  [decls : ast.AstDeclList]
+  [decls : (& decls ast.AstDeclList)]
   [target-module-id : i64]) : bool
   (let
-    [scope : LintUnsafeScope
-      (LintUnsafeScope
-        (lint-stdlib-string-decl-list-globals-at
-          (owned_view.compiler-owned-shared-view decls)
-          target-module-id
-          cbi.compiler-builtin-id-fix-empty
-          (lint-name-set-empty))
-        false)]
-    (__tl-project-field
-      (lint-stdlib-string-scan-decls-at
-        decls
-        target-module-id
-        cbi.compiler-builtin-id-fix-empty
-        scope)
-      stdlib-string-bare-use)))
+    [scope : LintUnsafeScope (LintUnsafeScope (lint-name-set-empty) false)]
+    [current-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl : (& decls ast.AstDecl)
+          (ast.ast-decl-list-ref-borrowed decls index)]
+        (match decl
+          [(Module module-id) (set! current-module-id module-id)]
+          [_
+            (when
+              (= current-module-id target-module-id)
+              (lint-unsafe-decl-add-global! decl (&mut scope.shadowed)))])))
+    (set! current-module-id cbi.compiler-builtin-id-fix-empty)
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl : (& decls ast.AstDecl)
+          (ast.ast-decl-list-ref-borrowed decls index)]
+        (match decl
+          [(Module module-id) (set! current-module-id module-id)]
+          [_
+            (when
+              (and
+                (= current-module-id target-module-id)
+                (__tl-project-field
+                  (lint-unsafe-scan-decl decl (&mut scope))
+                  stdlib-string-bare-use))
+              (return true))])))
+    false))
 
 (defstruct LintCopyOnUpdateStructShape
   (name String)
@@ -4091,17 +3921,14 @@
   (slots (__tl_dyn-array LintCopyOnUpdateStructShape))
   (len i64))
 
-(defenum LintCopyOnUpdateMaybeStruct
-  (NoStruct)
-  (SomeStruct LintCopyOnUpdateStructShape))
-
 (defstruct LintCopyOnUpdateLocal
   (name String)
   (type-name String))
 
-;; Name-keyed local types. Entries are unique by name and outer scopes keep
-;; their shorter value live across the body walk, so updates copy into a
-;; right-sized array instead of sharing a builder.
+;; Scoped local types, newest last. A scope records the length on entry, pushes
+;; its bindings, and truncates back on exit; lookups scan newest first, so an
+;; inner binding shadows an outer one. A binding with no struct type is pushed
+;; only to hide an outer binding of the same name.
 (defstruct LintCopyOnUpdateLocalList
   (slots (__tl_dyn-array LintCopyOnUpdateLocal))
   (len i64))
@@ -4120,32 +3947,29 @@
 (define (lint-copy-on-update-structs-empty) : LintCopyOnUpdateStructList
   (LintCopyOnUpdateStructList (__tl_make-array LintCopyOnUpdateStructShape 0) 0))
 
-(define (lint-copy-on-update-struct-find-at
-  [shapes : (& shapes LintCopyOnUpdateStructList)]
-  [name : (& name str)]
-  [index : i64]) : LintCopyOnUpdateMaybeStruct
-  (if (< index 0)
-    NoStruct
-    (let
-      [shape : LintCopyOnUpdateStructShape
-        (owned_view.compiler-owned-array-element-shared-view shapes.slots index)]
-      (if (string.eq shape.name name)
-        (SomeStruct shape)
-        (lint-copy-on-update-struct-find-at shapes name (- index 1))))))
-
+;: Index of the newest shape named `name`, or -1.
 (define (lint-copy-on-update-struct-find
   [shapes : (& shapes LintCopyOnUpdateStructList)]
-  [name : (& name str)]) : LintCopyOnUpdateMaybeStruct
-  (lint-copy-on-update-struct-find-at shapes name (- shapes.len 1)))
+  [name : (& name str)]) : i64
+  (let
+    [index : i64 shapes.len]
+    (while (> index 0)
+      (set! index (- index 1))
+      (when
+        (string.eq
+          (__tl-project-field (array-ref shapes.slots index) name)
+          name)
+        (return index)))
+    (- 0 1)))
 
 (define (lint-copy-on-update-struct-known-name
   [shapes : (& shapes LintCopyOnUpdateStructList)]
   [name-id : i64]) : String
   (let
     [name : String (ci.intern-str name-id)]
-    (match (lint-copy-on-update-struct-find shapes name)
-      [(NoStruct) ""]
-      [(SomeStruct _) name])))
+    (if (< (lint-copy-on-update-struct-find shapes name) 0)
+      ""
+      name)))
 
 (define (lint-copy-on-update-struct-name-from-type
   [shapes : (& shapes LintCopyOnUpdateStructList)]
@@ -4163,57 +3987,59 @@
     [(Some ty) (lint-copy-on-update-struct-name-from-type shapes ty)]))
 
 (define (lint-copy-on-update-locals-empty) : LintCopyOnUpdateLocalList
-  (LintCopyOnUpdateLocalList (__tl_make-array LintCopyOnUpdateLocal 0) 0))
+  (LintCopyOnUpdateLocalList (__tl_make-array LintCopyOnUpdateLocal 4) 0))
 
 (define (lint-copy-on-update-local-index
   [locals : (& locals LintCopyOnUpdateLocalList)]
   [name : (& str)]) : i64
-  (for [index (iterator.range 0 locals.len)]
-    (when
-      (string.eq (__tl-project-field (array-ref locals.slots index) name) name)
-      (return index)))
-  (- 0 1))
-
-(define (lint-copy-on-update-local-remove
-  [locals : LintCopyOnUpdateLocalList]
-  [name : (& str)]) : LintCopyOnUpdateLocalList
   (let
-    [found : i64 (lint-copy-on-update-local-index locals name)]
-    (if (< found 0)
-      locals
-      (let
-        [n : i64 (- locals.len 1)]
-        [slots : (__tl_dyn-array LintCopyOnUpdateLocal)
-          (__tl_make-array LintCopyOnUpdateLocal n)]
-        (for [index (iterator.range 0 n)]
-          (set!
-            (array-ref slots index)
-            (owned_view.compiler-owned-element-view
-              locals.slots
-              (if (< index found)
-                index
-                (+ index 1)))))
-        (LintCopyOnUpdateLocalList slots n)))))
+    [index : i64 locals.len]
+    (while (> index 0)
+      (set! index (- index 1))
+      (when
+        (string.eq
+          (__tl-project-field (array-ref locals.slots index) name)
+          name)
+        (return index)))
+    (- 0 1)))
 
-(define (lint-copy-on-update-local-add
-  [locals : LintCopyOnUpdateLocalList]
+;: Bind `name` to `type-name` in the innermost scope of `state`.
+(define (lint-copy-on-update-local-add!
+  [state : (&mut state LintCopyOnUpdateState)]
   [name : String]
-  [type-name : String]) : LintCopyOnUpdateLocalList
+  [type-name : String]) : unit
+  (unless
+    (and
+      (string.eq type-name "")
+      (< (lint-copy-on-update-local-index (& state.locals) name) 0))
+    (let
+      [n : i64 state.locals.len]
+      (when
+        (>= n (array-length state.locals.slots))
+        (let
+          [bigger : (__tl_dyn-array LintCopyOnUpdateLocal)
+            (__tl_make-array LintCopyOnUpdateLocal (lint-grown-capacity n))]
+          (for [index (iterator.range 0 n)]
+            (set!
+              (array-ref bigger index)
+              (owned_view.compiler-owned-element-view
+                (& state.locals.slots)
+                index)))
+          (set! state.locals.slots bigger)))
+      (set!
+        (array-ref state.locals.slots n)
+        (LintCopyOnUpdateLocal name type-name))
+      (set! state.locals.len (+ n 1)))))
+
+;: Bind `name` to the struct type `ty` names, if any.
+(define (lint-copy-on-update-local-add-typed!
+  [state : (&mut state LintCopyOnUpdateState)]
+  [name : i64]
+  [ty : ast.AstType]) : unit
   (let
-    [without : LintCopyOnUpdateLocalList
-      (lint-copy-on-update-local-remove locals name)]
-    (if (string.eq type-name "")
-      without
-      (let
-        [n : i64 without.len]
-        [slots : (__tl_dyn-array LintCopyOnUpdateLocal)
-          (__tl_make-array LintCopyOnUpdateLocal (+ n 1))]
-        (for [index (iterator.range 0 n)]
-          (set!
-            (array-ref slots index)
-            (owned_view.compiler-owned-element-view without.slots index)))
-        (set! (array-ref slots n) (LintCopyOnUpdateLocal name type-name))
-        (LintCopyOnUpdateLocalList slots (+ n 1))))))
+    [type-name : String
+      (lint-copy-on-update-struct-name-from-type (& state.shapes) ty)]
+    (lint-copy-on-update-local-add! state (ci.intern-str name) type-name)))
 
 (define (lint-copy-on-update-local-type
   [locals : (& locals LintCopyOnUpdateLocalList)]
@@ -4226,56 +4052,22 @@
         (owned_view.compiler-owned-element-view (& locals.slots) found)
         type-name))))
 
-(define (lint-copy-on-update-param-locals
-  [params : ast.AstParamList]
-  [shapes : LintCopyOnUpdateStructList]
-  [locals : LintCopyOnUpdateLocalList]) : LintCopyOnUpdateLocalList
-  (lint-copy-on-update-param-locals-at (& params) shapes locals 0))
-
-(define (lint-copy-on-update-param-locals-at
+(define (lint-copy-on-update-param-locals!
   [params : (& params ast.AstParamList)]
-  [shapes : (& shapes LintCopyOnUpdateStructList)]
-  [locals : LintCopyOnUpdateLocalList]
-  [index : i64]) : LintCopyOnUpdateLocalList
-  (if (>= index (ast.ast-param-list-len params))
-    locals
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param name ty _)
-        (lint-copy-on-update-param-locals-at
-          params
-          shapes
-          (lint-copy-on-update-local-add
-            locals
-            (ci.intern-str name)
-            (lint-copy-on-update-struct-name-from-type shapes ty))
-          (+ index 1))])))
+      [(Param name ty _) (lint-copy-on-update-local-add-typed! state name ty)])))
 
-(define (lint-copy-on-update-macro-param-locals
-  [params : ast.AstMacroParamList]
-  [shapes : LintCopyOnUpdateStructList]
-  [locals : LintCopyOnUpdateLocalList]) : LintCopyOnUpdateLocalList
-  (lint-copy-on-update-macro-param-locals-at (& params) shapes locals 0))
-
-(define (lint-copy-on-update-macro-param-locals-at
+(define (lint-copy-on-update-macro-param-locals!
   [params : (& params ast.AstMacroParamList)]
-  [shapes : (& shapes LintCopyOnUpdateStructList)]
-  [locals : LintCopyOnUpdateLocalList]
-  [index : i64]) : LintCopyOnUpdateLocalList
-  (if (>= index (ast.ast-macro-param-list-len params))
-    locals
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-macro-param-list-len params))]
     (match (ast.ast-macro-param-list-get
       params
       index
       (ast.ast-macro-param-fallback))
-      [(Param name ty _ _)
-        (lint-copy-on-update-macro-param-locals-at
-          params
-          shapes
-          (lint-copy-on-update-local-add
-            locals
-            (ci.intern-str name)
-            (lint-copy-on-update-struct-name-from-type shapes ty))
-          (+ index 1))])))
+      [(Param name ty _ _) (lint-copy-on-update-local-add-typed! state name ty)])))
 
 (define (lint-copy-on-update-expr-var-name [expr : ast.AstExpr]) : String
   (match expr
@@ -4286,7 +4078,7 @@
 
 (define (lint-copy-on-update-copied-field?
   [target-name : (& str)]
-  [field-name : String]
+  [field-name : (& str)]
   [expr : ast.AstExpr]) : bool
   (match expr
     [(Spanned inner _)
@@ -4303,20 +4095,14 @@
     [(Var name)
       (string.eq
         (ci.intern-str name)
-        (str_cat.str-cat (string.copy target-name) "." field-name))]
+        (str_cat.str-cat (string.copy target-name) "." (string.copy field-name)))]
     [_ false]))
 
 (define (lint-copy-on-update-arg-check-invalid) : LintCopyOnUpdateArgCheck
   (LintCopyOnUpdateArgCheck false 0 0 ""))
 
 (define (lint-copy-on-update-check-args
-  [fields : LintNameSet]
-  [args : ast.AstExprList]
-  [target-name : (& str)]) : LintCopyOnUpdateArgCheck
-  (lint-copy-on-update-check-args-at fields (& args) 0 target-name))
-
-(define (lint-copy-on-update-check-args-at
-  [fields : LintNameSet]
+  [fields : (& fields LintNameSet)]
   [args : (& args ast.AstExprList)]
   [index : i64]
   [target-name : (& str)]) : LintCopyOnUpdateArgCheck
@@ -4327,24 +4113,14 @@
     (if (>= index args.len)
       (lint-copy-on-update-arg-check-invalid)
       (let
-        [field : String
-          (lint-name-set-get
-            (owned_view.compiler-owned-shared-view fields)
-            index)]
+        [field : String (lint-name-set-get fields index)]
         [arg : ast.AstExpr
           (ast.ast-node-get (ast.ast-expr-list-get args index 0))]
         [tail : LintCopyOnUpdateArgCheck
-          (lint-copy-on-update-check-args-at
-            fields
-            args
-            (+ index 1)
-            target-name)]
+          (lint-copy-on-update-check-args fields args (+ index 1) target-name)]
         (if (not tail.valid)
           tail
-          (if (lint-copy-on-update-copied-field?
-            target-name
-            (owned_view.compiler-owned-shared-view field)
-            arg)
+          (if (lint-copy-on-update-copied-field? target-name field arg)
             (LintCopyOnUpdateArgCheck
               true
               (+ tail.copied 1)
@@ -4358,68 +4134,53 @@
                 field
                 tail.changed-field))))))))
 
-(define (lint-copy-on-update-state-with
-  [state : LintCopyOnUpdateState]
-  [locals : LintCopyOnUpdateLocalList]
-  [findings : LintFindings]) : LintCopyOnUpdateState
-  (LintCopyOnUpdateState state.shapes locals findings))
-
-(define (lint-copy-on-update-add-finding
-  [state : LintCopyOnUpdateState]
-  [name : (& str)]
-  [field : String]
-  [span : ast.AstSourceSpan]) : LintCopyOnUpdateState
-  (lint-copy-on-update-state-with
-    (owned_view.compiler-owned-shared-view state)
-    state.locals
-    (lint-findings-add
-      (lint-copy-on-update-struct-finding name field span)
-      state.findings)))
-
-(define (lint-copy-on-update-add-set-if-needed
+(define (lint-copy-on-update-add-set-if-needed!
   [target : i64]
   [value : ast.AstExpr]
   [span : ast.AstSourceSpan]
-  [state : LintCopyOnUpdateState]) : LintCopyOnUpdateState
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
   (let
     [target-name : String (ci.intern-str target)]
     [type-name : String
-      (lint-copy-on-update-local-type state.locals target-name)]
-    (if (or (string.eq type-name "") (lint-underscore-prefixed? target-name))
-      state
+      (lint-copy-on-update-local-type (& state.locals) target-name)]
+    (unless
+      (or (string.eq type-name "") (lint-underscore-prefixed? target-name))
       (match value
         [(or (Spanned inner _) (Ann inner _) (Cast inner _))
-          (lint-copy-on-update-add-set-if-needed
+          (lint-copy-on-update-add-set-if-needed!
             target
             (ast.ast-node-get inner)
             span
             state)]
         [(Call callee args)
           (let
-            [callee-name : String
-              (lint-copy-on-update-expr-var-name (ast.ast-node-get callee))]
-            (if (not (string.eq callee-name type-name))
-              state
-              (match (lint-copy-on-update-struct-find state.shapes type-name)
-                [(NoStruct) state]
-                [(SomeStruct shape)
-                  (let
-                    [checked : LintCopyOnUpdateArgCheck
-                      (lint-copy-on-update-check-args
-                        shape.fields
-                        args
-                        target-name)]
-                    (if (and
-                      checked.valid
-                      (= checked.changed 1)
-                      (>= checked.copied 1))
-                      (lint-copy-on-update-add-finding
-                        state
-                        target-name
-                        checked.changed-field
-                        span)
-                      state))])))]
-        [_ state]))))
+            [found : i64
+              (if (string.eq
+                (lint-copy-on-update-expr-var-name (ast.ast-node-get callee))
+                type-name)
+                (lint-copy-on-update-struct-find (& state.shapes) type-name)
+                (- 0 1))]
+            (when
+              (>= found 0)
+              (let
+                [checked : LintCopyOnUpdateArgCheck
+                  (lint-copy-on-update-check-args
+                    (& (array-ref state.shapes.slots found).fields)
+                    (& args)
+                    0
+                    target-name)]
+                (when
+                  (and
+                    checked.valid
+                    (= checked.changed 1)
+                    (>= checked.copied 1))
+                  (lint-findings-push!
+                    (&mut state.findings)
+                    (lint-copy-on-update-struct-finding
+                      target-name
+                      checked.changed-field
+                      span))))))]
+        [_ unit]))))
 
 (define (lint-copy-on-update-init-type-name
   [state : (& state LintCopyOnUpdateState)]
@@ -4449,9 +4210,9 @@
       (let
         [callee-name : String
           (lint-copy-on-update-expr-var-name (ast.ast-node-get callee))]
-        (match (lint-copy-on-update-struct-find state.shapes callee-name)
-          [(NoStruct) ""]
-          [(SomeStruct _) callee-name]))]
+        (if (< (lint-copy-on-update-struct-find state.shapes callee-name) 0)
+          ""
+          callee-name))]
     [(Var name)
       (lint-copy-on-update-local-type state.locals (ci.intern-str name))]
     [_ ""]))
@@ -4467,249 +4228,125 @@
       (lint-copy-on-update-init-type-name state (ast.ast-node-get init))
       annotated)))
 
-(define (lint-copy-on-update-expr-list
-  [exprs : ast.AstExprList]
-  [state : LintCopyOnUpdateState]) : LintCopyOnUpdateState
-  (lint-copy-on-update-expr-list-at (& exprs) 0 state (lint-no-span)))
-
 ;; Walk `exprs` in order under `span`: no span for the items of a list form,
 ;; the enclosing span for the expression children of any other node.
-(define (lint-copy-on-update-expr-list-at
+(define (lint-copy-on-update-expr-list
   [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
-  [state : LintCopyOnUpdateState]
-  [span : ast.AstSourceSpan]) : LintCopyOnUpdateState
-  (if (>= index exprs.len)
-    state
-    (lint-copy-on-update-expr-list-at
-      exprs
-      (+ index 1)
-      (lint-copy-on-update-expr
-        (ast.ast-expr-list-get exprs index 0)
-        state
-        span)
-      span)))
+  [state : (&mut state LintCopyOnUpdateState)]
+  [span : ast.AstSourceSpan]) : unit
+  (for [index (iterator.range 0 exprs.len)]
+    (lint-copy-on-update-expr (ast.ast-expr-list-get exprs index 0) state span)))
 
 (define (lint-copy-on-update-let-bindings
-  [bindings : ast.AstLetBindingList]
-  [state : LintCopyOnUpdateState]) : LintCopyOnUpdateState
-  (lint-copy-on-update-let-bindings-at (& bindings) state 0))
-
-(define (lint-copy-on-update-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintCopyOnUpdateState]
-  [index : i64]) : LintCopyOnUpdateState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    state
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
     (match (ast.ast-let-binding-list-get
       bindings
       index
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init)
+        (lint-copy-on-update-expr init state (lint-no-effect-span-id init))
         (let
-          [after-init : LintCopyOnUpdateState
-            (lint-copy-on-update-expr init state (lint-no-effect-span-id init))]
           [type-name : String
-            (lint-copy-on-update-local-type-from-binding
-              after-init
-              maybe-ty
-              init)]
-          [with-local : LintCopyOnUpdateState
-            (lint-copy-on-update-state-with
-              (owned_view.compiler-owned-shared-view after-init)
-              (lint-copy-on-update-local-add
-                after-init.locals
-                (ci.intern-str name)
-                type-name)
-              after-init.findings)]
-          (lint-copy-on-update-let-bindings-at bindings with-local (+ index 1)))])))
-
-(define (lint-copy-on-update-let
-  [bindings : ast.AstLetBindingList]
-  [body : i64]
-  [state : LintCopyOnUpdateState]
-  [span : ast.AstSourceSpan]) : LintCopyOnUpdateState
-  (let
-    [outer-locals : LintCopyOnUpdateLocalList state.locals]
-    [with-bindings : LintCopyOnUpdateState
-      (lint-copy-on-update-let-bindings
-        bindings
-        (owned_view.compiler-owned-shared-view state))]
-    [with-body : LintCopyOnUpdateState
-      (lint-copy-on-update-expr body with-bindings span)]
-    (lint-copy-on-update-state-with
-      (owned_view.compiler-owned-shared-view with-body)
-      outer-locals
-      with-body.findings)))
+            (lint-copy-on-update-local-type-from-binding state maybe-ty init)]
+          (lint-copy-on-update-local-add! state (ci.intern-str name) type-name))])))
 
 (define (lint-copy-on-update-match-arms
-  [arms : ast.AstMatchArmList]
-  [state : LintCopyOnUpdateState]) : LintCopyOnUpdateState
-  (lint-copy-on-update-match-arms-at (& arms) state 0))
-
-(define (lint-copy-on-update-match-arms-at
   [arms : (& arms ast.AstMatchArmList)]
-  [state : LintCopyOnUpdateState]
-  [index : i64]) : LintCopyOnUpdateState
-  (if (>= index arms.len)
-    state
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (for [index (iterator.range 0 arms.len)]
     (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
-      [(Arm _ body)
-        (lint-copy-on-update-match-arms-at
-          arms
-          (lint-copy-on-update-expr body state (lint-no-span))
-          (+ index 1))])))
+      [(Arm _ body) (lint-copy-on-update-expr body state (lint-no-span))])))
 
 (define (lint-copy-on-update-resource-bindings
-  [bindings : ast.AstResourceBindingList]
-  [state : LintCopyOnUpdateState]) : LintCopyOnUpdateState
-  (lint-copy-on-update-resource-bindings-at (& bindings) state 0))
-
-(define (lint-copy-on-update-resource-bindings-at
   [bindings : (& bindings ast.AstResourceBindingList)]
-  [state : LintCopyOnUpdateState]
-  [index : i64]) : LintCopyOnUpdateState
-  (if (>= index (ast.ast-resource-binding-list-len bindings))
-    state
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-resource-binding-list-len bindings))]
     (match (ast.ast-resource-binding-list-get
       bindings
       index
       (ast.ast-resource-binding-fallback))
       [(Binding _ init cleanup _)
-        (lint-copy-on-update-resource-bindings-at
-          bindings
-          (lint-copy-on-update-expr
-            cleanup
-            (lint-copy-on-update-expr init state (lint-no-effect-span-id init))
-            (lint-no-effect-span-id cleanup))
-          (+ index 1))])))
+        (lint-copy-on-update-expr init state (lint-no-effect-span-id init))
+        (lint-copy-on-update-expr
+          cleanup
+          state
+          (lint-no-effect-span-id cleanup))])))
 
 (define (lint-copy-on-update-expr
   [node-id : i64]
-  [state : LintCopyOnUpdateState]
-  [span : ast.AstSourceSpan]) : LintCopyOnUpdateState
+  [state : (&mut state LintCopyOnUpdateState)]
+  [span : ast.AstSourceSpan]) : unit
   ;; The arms below track locals and set! targets, walk list items and match
   ;; arms without an enclosing span, and name the forms this rule does not
   ;; descend into; every other variant's expression children are walked
-  ;; through the AstExpr child list.
+  ;; through the AstExpr child list. A scope truncates the locals back to
+  ;; their length on entry.
   (match (ast.ast-node-get node-id)
     [(Spanned inner _)
       (lint-copy-on-update-expr inner state (lint-no-effect-span-id inner))]
     [(or (Call callee args) (WithEscape callee args) (InArena callee args))
-      (lint-copy-on-update-expr-list
-        args
-        (lint-copy-on-update-expr callee state span))]
+      (lint-copy-on-update-expr callee state span)
+      (lint-copy-on-update-expr-list (& args) state (lint-no-span))]
     [(Let let-box)
       (match (__tl-box-place let-box)
-        [(Let bindings body) (lint-copy-on-update-let bindings body state span)])]
+        [(Let bindings body)
+          (let
+            [outer-len : i64 state.locals.len]
+            (lint-copy-on-update-let-bindings (& bindings) state)
+            (lint-copy-on-update-expr body state span)
+            (set! state.locals.len outer-len))])]
     [(Lambda lambda-box)
       (match (__tl-box-place lambda-box)
         [(Lambda params _ body)
           (let
-            [outer-locals : LintCopyOnUpdateLocalList state.locals]
-            [with-params : LintCopyOnUpdateState
-              (lint-copy-on-update-state-with
-                (owned_view.compiler-owned-shared-view state)
-                (lint-copy-on-update-param-locals
-                  params
-                  state.shapes
-                  (owned_view.compiler-owned-shared-view outer-locals))
-                state.findings)]
-            [with-body : LintCopyOnUpdateState
-              (lint-copy-on-update-expr body with-params span)]
-            (lint-copy-on-update-state-with
-              (owned_view.compiler-owned-shared-view with-body)
-              outer-locals
-              with-body.findings))])]
+            [outer-len : i64 state.locals.len]
+            (lint-copy-on-update-param-locals! (& params) state)
+            (lint-copy-on-update-expr body state span)
+            (set! state.locals.len outer-len))])]
     [(or (Tuple exprs) (Array exprs) (DynArray exprs) (Begin exprs)
          (Unsafe exprs) (WithRegion _ exprs) (WithScratch exprs)
          (BracketClause exprs))
-      (lint-copy-on-update-expr-list exprs state)]
+      (lint-copy-on-update-expr-list (& exprs) state (lint-no-span))]
     [(Set target value)
-      (lint-copy-on-update-add-set-if-needed
+      (lint-copy-on-update-expr value state span)
+      (lint-copy-on-update-add-set-if-needed!
         target
         (ast.ast-node-get value)
         span
-        (lint-copy-on-update-expr value state span))]
+        state)]
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match scrutinee arms)
-          (lint-copy-on-update-match-arms
-            arms
-            (lint-copy-on-update-expr scrutinee state span))])]
+          (lint-copy-on-update-expr scrutinee state span)
+          (lint-copy-on-update-match-arms (& arms) state)])]
     [(Foreach fe-box)
       (match (__tl-box-place fe-box)
         [(Foreach name ty start end body)
+          (lint-copy-on-update-expr start state span)
+          (lint-copy-on-update-expr end state span)
           (let
-            [after-range : LintCopyOnUpdateState
-              (lint-copy-on-update-expr
-                end
-                (lint-copy-on-update-expr
-                  start
-                  (owned_view.compiler-owned-shared-view state)
-                  span)
-                span)]
-            [outer-locals : LintCopyOnUpdateLocalList
-              (owned_view.compiler-owned-shared-view after-range.locals)]
-            [with-local : LintCopyOnUpdateState
-              (lint-copy-on-update-state-with
-                (owned_view.compiler-owned-shared-view after-range)
-                (lint-copy-on-update-local-add
-                  (owned_view.compiler-owned-shared-view outer-locals)
-                  (ci.intern-str name)
-                  (lint-copy-on-update-struct-name-from-type state.shapes ty))
-                after-range.findings)]
-            [with-body : LintCopyOnUpdateState
-              (lint-copy-on-update-expr body with-local span)]
-            (lint-copy-on-update-state-with
-              (owned_view.compiler-owned-shared-view with-body)
-              outer-locals
-              with-body.findings))]
+            [outer-len : i64 state.locals.len]
+            (lint-copy-on-update-local-add-typed! state name ty)
+            (lint-copy-on-update-expr body state span)
+            (set! state.locals.len outer-len))]
         [(Foreach2 outer outer-ty a b inner inner-ty c d body)
+          (lint-copy-on-update-expr a state span)
+          (lint-copy-on-update-expr b state span)
+          (lint-copy-on-update-expr c state span)
+          (lint-copy-on-update-expr d state span)
           (let
-            [after-range : LintCopyOnUpdateState
-              (lint-copy-on-update-expr
-                d
-                (lint-copy-on-update-expr
-                  c
-                  (lint-copy-on-update-expr
-                    b
-                    (lint-copy-on-update-expr
-                      a
-                      (owned_view.compiler-owned-shared-view state)
-                      span)
-                    span)
-                  span)
-                span)]
-            [outer-locals : LintCopyOnUpdateLocalList
-              (owned_view.compiler-owned-shared-view after-range.locals)]
-            [with-locals : LintCopyOnUpdateState
-              (lint-copy-on-update-state-with
-                (owned_view.compiler-owned-shared-view after-range)
-                (lint-copy-on-update-local-add
-                  (lint-copy-on-update-local-add
-                    (owned_view.compiler-owned-shared-view outer-locals)
-                    (ci.intern-str outer)
-                    (lint-copy-on-update-struct-name-from-type
-                      state.shapes
-                      outer-ty))
-                  (ci.intern-str inner)
-                  (lint-copy-on-update-struct-name-from-type
-                    state.shapes
-                    inner-ty))
-                after-range.findings)]
-            [with-body : LintCopyOnUpdateState
-              (lint-copy-on-update-expr body with-locals span)]
-            (lint-copy-on-update-state-with
-              (owned_view.compiler-owned-shared-view with-body)
-              outer-locals
-              with-body.findings))])]
+            [outer-len : i64 state.locals.len]
+            (lint-copy-on-update-local-add-typed! state outer outer-ty)
+            (lint-copy-on-update-local-add-typed! state inner inner-ty)
+            (lint-copy-on-update-expr body state span)
+            (set! state.locals.len outer-len))])]
     [(WithResource wr-box)
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
-          (lint-copy-on-update-expr-list
-            body
-            (lint-copy-on-update-resource-bindings bindings state))])]
+          (lint-copy-on-update-resource-bindings (& bindings) state)
+          (lint-copy-on-update-expr-list (& body) state (lint-no-span))])]
     [(or (Quote _) (Quasiquote _) (MacroExpansion _ _ _) (SpmdReduce _)
          (SpmdScan _) (SpmdCompact _) (SpmdBroadcast _ _) (SpmdShuffle _ _)
          (PtrNullCheck _) (PtrAddrOf _) (PtrRead _) (PtrWrite _ _)
@@ -4717,33 +4354,22 @@
          (StringData _) (StringFromBytes _ _) (ArrayData _) (CpuIdEax _ _)
          (CpuIdEbx _ _) (CpuIdEcx _ _) (CpuIdEdx _ _) (Xgetbv _) (Syscall _)
          (ForOwnedState _) (ForOwnedStep _))
-      state]
+      unit]
     [(ForeachActive lane body)
       (let
-        [outer-locals : LintCopyOnUpdateLocalList
-          (owned_view.compiler-owned-shared-view state.locals)]
-        [with-local : LintCopyOnUpdateState
-          (lint-copy-on-update-state-with
-            (owned_view.compiler-owned-shared-view state)
-            (lint-copy-on-update-local-add
-              (owned_view.compiler-owned-shared-view outer-locals)
-              (ci.intern-str lane)
-              (lint-copy-on-update-struct-name-from-type state.shapes (I64)))
-            state.findings)]
-        [with-body : LintCopyOnUpdateState
-          (lint-copy-on-update-expr body with-local span)]
-        (lint-copy-on-update-state-with
-          (owned_view.compiler-owned-shared-view with-body)
-          outer-locals
-          with-body.findings))]
+        [outer-len : i64 state.locals.len]
+        (lint-copy-on-update-local-add-typed! state lane (I64))
+        (lint-copy-on-update-expr body state span)
+        (set! state.locals.len outer-len))]
     [_
       (let
         [ids : ast.AstExprList
           (ast.ast-expr-child-ids (ast.ast-node-get node-id))]
-        (lint-copy-on-update-expr-list-at (& ids) 0 state span))]))
+        (lint-copy-on-update-expr-list (& ids) state span))]))
 
-(define (lint-copy-on-update-field-names [fields : ast.AstFieldDefList]) : LintNameSet
-  (lint-copy-on-update-field-names-at (& fields) 0 (lint-name-set-empty)))
+(define (lint-copy-on-update-field-names
+  [fields : (& fields ast.AstFieldDefList)]) : LintNameSet
+  (lint-copy-on-update-field-names-at fields 0 (lint-name-set-empty)))
 
 (define (lint-copy-on-update-field-names-at
   [fields : (& fields ast.AstFieldDefList)]
@@ -4763,110 +4389,80 @@
             names
             (ci.intern-str (ci.intern-syntax-id-value name))))])))
 
-(define (lint-copy-on-update-add-struct
+(define (lint-copy-on-update-add-struct!
   [name : i64]
-  [fields : ast.AstFieldDefList]
-  [shapes : LintCopyOnUpdateStructList]) : LintCopyOnUpdateStructList
+  [fields : (& fields ast.AstFieldDefList)]
+  [shapes : (&mut shapes LintCopyOnUpdateStructList)]) : unit
   (let
     [names : LintNameSet (lint-copy-on-update-field-names fields)]
+    [count : i64 (lint-name-set-count names)]
     [n : i64 shapes.len]
-    [slots : (__tl_dyn-array LintCopyOnUpdateStructShape) shapes.slots]
-    (if (< n (array-length slots))
-      unit
+    (when
+      (>= n (array-length shapes.slots))
       (let
         [bigger : (__tl_dyn-array LintCopyOnUpdateStructShape)
           (__tl_make-array
             LintCopyOnUpdateStructShape
-            (lint-grown-capacity (array-length slots)))]
+            (lint-grown-capacity (array-length shapes.slots)))]
         (for [index (iterator.range 0 n)]
           (set!
             (array-ref bigger index)
-            (owned_view.compiler-owned-element-view slots index)))
-        (set! slots bigger)))
+            (owned_view.compiler-owned-element-view (& shapes.slots) index)))
+        (set! shapes.slots bigger)))
     (set!
-      (array-ref slots n)
-      (LintCopyOnUpdateStructShape
-        (ci.intern-str name)
-        (owned_view.compiler-owned-shared-view names)
-        (lint-name-set-count names)))
-    (LintCopyOnUpdateStructList slots (+ n 1))))
-
-(define (lint-copy-on-update-collect-structs-in-decl
-  [decl : ast.AstDecl]
-  [shapes : LintCopyOnUpdateStructList]) : LintCopyOnUpdateStructList
-  (match decl
-    [(or (DefStruct _ name _ _ fields) (DefStructLifetimes _ name _ _ _ fields))
-      (lint-copy-on-update-add-struct name fields shapes)]
-    [(Unsafe inner)
-      (lint-copy-on-update-collect-structs-in-decl (deref inner) shapes)]
-    [_ shapes]))
+      (array-ref shapes.slots n)
+      (LintCopyOnUpdateStructShape (ci.intern-str name) names count))
+    (set! shapes.len (+ n 1))))
 
 (define (lint-copy-on-update-collect-structs
-  [decls : ast.AstDeclList]
-  [shapes : LintCopyOnUpdateStructList]) : LintCopyOnUpdateStructList
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) shapes]
-    [(Cons decl rest)
-      (lint-copy-on-update-collect-structs
-        rest
-        (lint-copy-on-update-collect-structs-in-decl decl shapes))]))
+  [decls : (& decls ast.AstDeclList)]
+  [shapes : (&mut shapes LintCopyOnUpdateStructList)]) : unit
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (lint-copy-on-update-collect-structs-in-decl
+      (ast.ast-decl-list-ref-borrowed decls index)
+      shapes)))
 
+(define (lint-copy-on-update-collect-structs-in-decl
+  [decl : (& decl ast.AstDecl)]
+  [shapes : (&mut shapes LintCopyOnUpdateStructList)]) : unit
+  (match decl
+    [(or (DefStruct _ name _ _ fields) (DefStructLifetimes _ name _ _ _ fields))
+      (lint-copy-on-update-add-struct! name fields shapes)]
+    [(Unsafe inner) (lint-copy-on-update-collect-structs-in-decl inner shapes)]
+    [_ unit]))
+
+;; Each body starts from no locals but its parameters.
 (define (lint-copy-on-update-structs-in-decl
-  [decl : ast.AstDecl]
-  [shapes : LintCopyOnUpdateStructList]
-  [acc : LintFindings]) : LintFindings
+  [decl : (& decl ast.AstDecl)]
+  [state : (&mut state LintCopyOnUpdateState)]) : unit
+  (set! state.locals.len 0)
   (match decl
     [(or (Def _ _ _ body) (Test _ body _ _))
-      (__tl-project-field
-        (lint-copy-on-update-expr
-          body
-          (LintCopyOnUpdateState shapes (lint-copy-on-update-locals-empty) acc)
-          (lint-no-span))
-        findings)]
-    [(DefFn decl-meta _ params _ body _)
-      (__tl-project-field
-        (lint-copy-on-update-expr
-          body
-          (LintCopyOnUpdateState
-            (owned_view.compiler-owned-shared-view shapes)
-            (lint-copy-on-update-param-locals
-              params
-              shapes
-              (lint-copy-on-update-locals-empty))
-            acc)
-          (lint-no-span))
-        findings)]
-    [(DefMacro decl-meta _ params _ body)
-      (__tl-project-field
-        (lint-copy-on-update-expr
-          body
-          (LintCopyOnUpdateState
-            (owned_view.compiler-owned-shared-view shapes)
-            (lint-copy-on-update-macro-param-locals
-              params
-              shapes
-              (lint-copy-on-update-locals-empty))
-            acc)
-          (lint-no-span))
-        findings)]
-    [(Unsafe inner)
-      (lint-copy-on-update-structs-in-decl
-        (ast.ast-decl-box-shared-view inner)
-        shapes
-        acc)]
-    [_ acc]))
+      (lint-copy-on-update-expr body state (lint-no-span))]
+    [(DefFn _ _ params _ body _)
+      (lint-copy-on-update-param-locals! params state)
+      (lint-copy-on-update-expr body state (lint-no-span))]
+    [(DefMacro _ _ params _ body)
+      (lint-copy-on-update-macro-param-locals! params state)
+      (lint-copy-on-update-expr body state (lint-no-span))]
+    [(Unsafe inner) (lint-copy-on-update-structs-in-decl inner state)]
+    [_ unit]))
 
 (define (lint-copy-on-update-structs-in-decl-list
-  [decls : ast.AstDeclList]
-  [shapes : LintCopyOnUpdateStructList]
+  [decls : (& decls ast.AstDeclList)]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (lint-copy-on-update-structs-in-decl-list
-        rest
-        (owned_view.compiler-owned-shared-view shapes)
-        (lint-copy-on-update-structs-in-decl decl shapes acc))]))
+  (let
+    [state : LintCopyOnUpdateState
+      (LintCopyOnUpdateState
+        (lint-copy-on-update-structs-empty)
+        (lint-copy-on-update-locals-empty)
+        acc)]
+    (lint-copy-on-update-collect-structs decls (&mut state.shapes))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (lint-copy-on-update-structs-in-decl
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (&mut state)))
+    state.findings))
 
 (defstruct LintSingleElementArrayCandidate
   (name String)
@@ -4885,19 +4481,9 @@
   (candidates LintSingleElementArrayCandidateList)
   (findings LintFindings))
 
-(define (lint-single-element-array-state-with-candidates
-  [state : LintSingleElementArrayState]
-  [candidates : LintSingleElementArrayCandidateList]) : LintSingleElementArrayState
-  (LintSingleElementArrayState candidates state.findings))
-
-(define (lint-single-element-array-state-with-findings
-  [state : LintSingleElementArrayState]
-  [findings : LintFindings]) : LintSingleElementArrayState
-  (LintSingleElementArrayState state.candidates findings))
-
 (define (lint-single-element-array-candidates-empty) : LintSingleElementArrayCandidateList
   (LintSingleElementArrayCandidateList
-    (__tl_make-array LintSingleElementArrayCandidate 0)
+    (__tl_make-array LintSingleElementArrayCandidate 4)
     0))
 
 (define (lint-single-element-array-candidate-index
@@ -4914,115 +4500,58 @@
   [name : (& str)]) : bool
   (>= (lint-single-element-array-candidate-index items name) 0))
 
-(define (lint-single-element-array-candidate-remove
-  [items : LintSingleElementArrayCandidateList]
-  [name : (& str)]) : LintSingleElementArrayCandidateList
+(define (lint-single-element-array-candidate-remove!
+  [items : (&mut items LintSingleElementArrayCandidateList)]
+  [name : (& str)]) : unit
   (let
     [found : i64 (lint-single-element-array-candidate-index items name)]
-    (if (< found 0)
-      items
+    (when
+      (>= found 0)
       (let
         [n : i64 (- items.len 1)]
-        [slots : (__tl_dyn-array LintSingleElementArrayCandidate)
-          (__tl_make-array LintSingleElementArrayCandidate n)]
-        (for [index (iterator.range 0 n)]
+        (for [index (iterator.range found n)]
           (set!
-            (array-ref slots index)
-            (owned_view.compiler-owned-element-view
-              items.slots
-              (if (< index found)
-                index
-                (+ index 1)))))
-        (LintSingleElementArrayCandidateList slots n)))))
+            (array-ref items.slots index)
+            (owned_view.compiler-owned-element-view (& items.slots) (+ index 1))))
+        (set! items.len n)))))
 
-(define (lint-single-element-array-candidate-add
-  [items : LintSingleElementArrayCandidateList]
+(define (lint-single-element-array-candidate-add!
+  [items : (&mut items LintSingleElementArrayCandidateList)]
   [name : String]
-  [span : ast.AstSourceSpan]) : LintSingleElementArrayCandidateList
-  (let
-    [without : LintSingleElementArrayCandidateList
-      (lint-single-element-array-candidate-remove items name)]
-    [n : i64 without.len]
-    [slots : (__tl_dyn-array LintSingleElementArrayCandidate)
-      (__tl_make-array LintSingleElementArrayCandidate (+ n 1))]
-    (for [index (iterator.range 0 n)]
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view without.slots index)))
-    (set!
-      (array-ref slots n)
-      (LintSingleElementArrayCandidate name span true false))
-    (LintSingleElementArrayCandidateList slots (+ n 1))))
-
-(define (lint-single-element-array-candidate-replace
-  [items : LintSingleElementArrayCandidateList]
-  [found : i64]
-  [item : LintSingleElementArrayCandidate]) : LintSingleElementArrayCandidateList
+  [span : ast.AstSourceSpan]) : unit
+  (lint-single-element-array-candidate-remove! items name)
   (let
     [n : i64 items.len]
-    [slots : (__tl_dyn-array LintSingleElementArrayCandidate)
-      (__tl_make-array LintSingleElementArrayCandidate n)]
-    (for [index (iterator.range 0 n)]
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view items.slots index)))
-    (set! (array-ref slots found) item)
-    (LintSingleElementArrayCandidateList slots n)))
+    (when
+      (>= n (array-length items.slots))
+      (let
+        [bigger : (__tl_dyn-array LintSingleElementArrayCandidate)
+          (__tl_make-array
+            LintSingleElementArrayCandidate
+            (lint-grown-capacity (array-length items.slots)))]
+        (for [index (iterator.range 0 n)]
+          (set!
+            (array-ref bigger index)
+            (owned_view.compiler-owned-element-view (& items.slots) index)))
+        (set! items.slots bigger)))
+    (set!
+      (array-ref items.slots n)
+      (LintSingleElementArrayCandidate name span true false))
+    (set! items.len (+ n 1))))
 
-(define (lint-single-element-array-candidate-mark-use
-  [items : LintSingleElementArrayCandidateList]
-  [name : (& str)]) : LintSingleElementArrayCandidateList
+(define (lint-single-element-array-note-use!
+  [items : (&mut items LintSingleElementArrayCandidateList)]
+  [name : (& str)]) : unit
   (let
     [found : i64 (lint-single-element-array-candidate-index items name)]
-    (if (< found 0)
-      items
-      (let
-        [item : LintSingleElementArrayCandidate
-          (owned_view.compiler-owned-array-element-shared-view
-            items.slots
-            found)]
-        (lint-single-element-array-candidate-replace
-          items
-          found
-          (LintSingleElementArrayCandidate item.name item.span item.valid true))))))
+    (when (>= found 0) (set! (array-ref items.slots found).used true))))
 
-(define (lint-single-element-array-candidate-invalidate
-  [items : LintSingleElementArrayCandidateList]
-  [name : (& str)]) : LintSingleElementArrayCandidateList
+(define (lint-single-element-array-note-var!
+  [items : (&mut items LintSingleElementArrayCandidateList)]
+  [name : (& str)]) : unit
   (let
     [found : i64 (lint-single-element-array-candidate-index items name)]
-    (if (< found 0)
-      items
-      (let
-        [item : LintSingleElementArrayCandidate
-          (owned_view.compiler-owned-array-element-shared-view
-            items.slots
-            found)]
-        (lint-single-element-array-candidate-replace
-          items
-          found
-          (LintSingleElementArrayCandidate item.name item.span false item.used))))))
-
-(define (lint-single-element-array-note-use
-  [state : LintSingleElementArrayState]
-  [name : (& str)]) : LintSingleElementArrayState
-  (lint-single-element-array-state-with-candidates
-    (owned_view.compiler-owned-shared-view state)
-    (lint-single-element-array-candidate-mark-use state.candidates name)))
-
-(define (lint-single-element-array-note-escape
-  [state : LintSingleElementArrayState]
-  [name : (& str)]) : LintSingleElementArrayState
-  (lint-single-element-array-state-with-candidates
-    (owned_view.compiler-owned-shared-view state)
-    (lint-single-element-array-candidate-invalidate state.candidates name)))
-
-(define (lint-single-element-array-note-var
-  [state : LintSingleElementArrayState]
-  [name : (& str)]) : LintSingleElementArrayState
-  (if (lint-single-element-array-candidate-tracked? state.candidates name)
-    (lint-single-element-array-note-escape state name)
-    state))
+    (when (>= found 0) (set! (array-ref items.slots found).valid false))))
 
 (define (lint-single-element-array-scalar-type? [ty : ast.AstType]) : bool
   (match ty
@@ -5034,20 +4563,20 @@
 (define (lint-single-element-array-scalar-type-id? [ty-id : i64]) : bool
   (lint-single-element-array-scalar-type? (ast.ty-node-get ty-id)))
 
-(define (lint-single-element-array-fixed-type? [ty : ast.AstType]) : bool
+(define (lint-single-element-array-fixed-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
     [(Array elem count)
       (and (= count 1) (lint-single-element-array-scalar-type-id? elem))]
     [_ false]))
 
 (define (lint-single-element-array-maybe-fixed-type?
-  [maybe-ty : ast.AstMaybeType]) : bool
+  [maybe-ty : (& maybe-ty ast.AstMaybeType)]) : bool
   (match maybe-ty
     [(Some ty) (lint-single-element-array-fixed-type? ty)]
     [(No) false]))
 
 (define (lint-single-element-array-dynamic-element-scalar?
-  [maybe-ty : ast.AstMaybeType]) : bool
+  [maybe-ty : (& maybe-ty ast.AstMaybeType)]) : bool
   (match maybe-ty
     [(Some ty)
       (match ty
@@ -5061,13 +4590,7 @@
   (match expr
     [(or (Spanned inner _) (Ann inner _))
       (lint-single-element-array-int-literal? (ast.ast-node-get inner) value)]
-    [(Literal lit)
-      (and
-        (>
-          (string.string-length
-            (ast.ast-lit-int-text (owned_view.compiler-owned-shared-view lit)))
-          0)
-        (= (ast.ast-lit-int-value (& lit)) value))]
+    [(Literal (Int actual _)) (= actual value)]
     [_ false]))
 
 (define (lint-single-element-array-expr-list-count
@@ -5127,222 +4650,122 @@
     [_ false]))
 
 (define (lint-single-element-array-local-candidate?
-  [maybe-ty : ast.AstMaybeType]
+  [maybe-ty : (& maybe-ty ast.AstMaybeType)]
   [init : i64]) : bool
   (or
-    (lint-single-element-array-maybe-fixed-type?
-      (owned_view.compiler-owned-shared-view maybe-ty))
+    (lint-single-element-array-maybe-fixed-type? maybe-ty)
     (and
       (lint-single-element-array-dynamic-element-scalar? maybe-ty)
       (lint-single-element-array-make-array-one? (ast.ast-node-get init)))))
 
-(define (lint-single-element-array-binding-span [init : i64]) : ast.AstSourceSpan
-  (lint-no-effect-span-id init))
-
-(define (lint-single-element-array-add-local-if-candidate
+;; A binding shadows any tracked cell of its name and tracks itself when it is
+;; a one-element scalar array.
+(define (lint-single-element-array-add-local-if-candidate!
   [name-id : i64]
-  [maybe-ty : ast.AstMaybeType]
+  [maybe-ty : (& maybe-ty ast.AstMaybeType)]
   [init : i64]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
+  [items : (&mut items LintSingleElementArrayCandidateList)]) : unit
   (let
     [name : String (ci.intern-str name-id)]
-    [base : LintSingleElementArrayState
-      (lint-single-element-array-state-with-candidates
-        (owned_view.compiler-owned-shared-view state)
-        (lint-single-element-array-candidate-remove state.candidates name))]
     (if (lint-single-element-array-local-candidate? maybe-ty init)
-      (lint-single-element-array-state-with-candidates
-        (owned_view.compiler-owned-shared-view base)
-        (lint-single-element-array-candidate-add
-          base.candidates
-          name
-          (lint-single-element-array-binding-span init)))
-      base)))
+      (lint-single-element-array-candidate-add!
+        items
+        name
+        (lint-no-effect-span-id init))
+      (lint-single-element-array-candidate-remove! items name))))
 
-(define (lint-single-element-array-param-candidates
-  [params : ast.AstParamList]
-  [span : ast.AstSourceSpan]
-  [items : LintSingleElementArrayCandidateList]) : LintSingleElementArrayCandidateList
-  (lint-single-element-array-param-candidates-at (& params) span items 0))
-
-(define (lint-single-element-array-param-candidates-at
+(define (lint-single-element-array-param-candidates!
   [params : (& params ast.AstParamList)]
   [span : ast.AstSourceSpan]
-  [items : LintSingleElementArrayCandidateList]
-  [index : i64]) : LintSingleElementArrayCandidateList
-  (if (>= index (ast.ast-param-list-len params))
-    items
+  [items : (&mut items LintSingleElementArrayCandidateList)]) : unit
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
       [(Param name ty _)
-        (let
-          [text : String (ci.intern-str name)]
-          [with-param : LintSingleElementArrayCandidateList
-            (if (lint-single-element-array-fixed-type? ty)
-              (lint-single-element-array-candidate-add items text span)
-              items)]
-          (lint-single-element-array-param-candidates-at
-            params
-            span
-            with-param
-            (+ index 1)))])))
+        (when
+          (lint-single-element-array-fixed-type? (& ty))
+          (lint-single-element-array-candidate-add!
+            items
+            (ci.intern-str name)
+            span))])))
 
-(define (lint-single-element-array-finalize-candidates-at
-  [items : (& items LintSingleElementArrayCandidateList)]
-  [acc : LintFindings]
-  [index : i64]) : LintFindings
-  (if (< index 0)
-    acc
-    (let
-      [item : LintSingleElementArrayCandidate
-        (owned_view.compiler-owned-array-element-shared-view items.slots index)]
-      [next : LintFindings
-        (if (and
-          item.valid
-          item.used
-          (not
-            (lint-underscore-prefixed?
-              (owned_view.compiler-owned-shared-view item.name))))
-          (lint-findings-add
-            (lint-single-element-array-cell-finding item.name item.span)
-            acc)
-          acc)]
-      (lint-single-element-array-finalize-candidates-at items next (- index 1)))))
-
-(define (lint-single-element-array-finalize-candidates
-  [items : (& items LintSingleElementArrayCandidateList)]
-  [acc : LintFindings]) : LintFindings
-  (lint-single-element-array-finalize-candidates-at items acc (- items.len 1)))
-
-(define (lint-single-element-array-finalize-state
-  [state : LintSingleElementArrayState]) : LintFindings
-  (lint-single-element-array-finalize-candidates
-    state.candidates
-    state.findings))
+;; Report the tracked cells, newest first.
+(define (lint-single-element-array-finalize!
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (let
+    [index : i64 state.candidates.len]
+    (while (> index 0)
+      (set! index (- index 1))
+      (let
+        [item : (& state LintSingleElementArrayCandidate)
+          (& (array-ref state.candidates.slots index))]
+        (when
+          (and item.valid item.used (not (lint-underscore-prefixed? item.name)))
+          (lint-findings-push!
+            (&mut state.findings)
+            (lint-single-element-array-cell-finding
+              item.name
+              (deref (& item.span)))))))))
 
 (define (lint-single-element-array-expr-list
-  [exprs : ast.AstExprList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-single-element-array-expr-list-at (& exprs) 0 state))
-
-(define (lint-single-element-array-expr-list-at
   [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (if (>= index exprs.len)
-    state
-    (lint-single-element-array-expr-list-at
-      exprs
-      (+ index 1)
-      (lint-single-element-array-expr
-        (ast.ast-expr-list-get exprs index 0)
-        state))))
-
-(define (lint-single-element-array-expr-list-after-two
-  [exprs : ast.AstExprList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-single-element-array-expr-list-at (& exprs) 2 state))
+  [start : i64]
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (for [index (iterator.range start exprs.len)]
+    (lint-single-element-array-expr (ast.ast-expr-list-get exprs index 0) state)))
 
 (define (lint-single-element-array-let-bindings
-  [bindings : ast.AstLetBindingList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-single-element-array-let-bindings-at (& bindings) state 0))
-
-(define (lint-single-element-array-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintSingleElementArrayState]
-  [index : i64]) : LintSingleElementArrayState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    state
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
     (match (ast.ast-let-binding-list-get
       bindings
       index
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init)
-        (let
-          [after-init : LintSingleElementArrayState
-            (lint-single-element-array-expr init state)]
-          [after-binding : LintSingleElementArrayState
-            (lint-single-element-array-add-local-if-candidate
-              name
-              maybe-ty
-              init
-              after-init)]
-          (lint-single-element-array-let-bindings-at
-            bindings
-            after-binding
-            (+ index 1)))])))
+        (lint-single-element-array-expr init state)
+        (lint-single-element-array-add-local-if-candidate!
+          name
+          (& maybe-ty)
+          init
+          (&mut state.candidates))])))
 
 (define (lint-single-element-array-resource-bindings
-  [bindings : ast.AstResourceBindingList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-single-element-array-resource-bindings-at (& bindings) state 0))
-
-(define (lint-single-element-array-resource-bindings-at
   [bindings : (& bindings ast.AstResourceBindingList)]
-  [state : LintSingleElementArrayState]
-  [index : i64]) : LintSingleElementArrayState
-  (if (>= index (ast.ast-resource-binding-list-len bindings))
-    state
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-resource-binding-list-len bindings))]
     (match (ast.ast-resource-binding-list-get
       bindings
       index
       (ast.ast-resource-binding-fallback))
       [(Binding name init cleanup _)
-        (let
-          [after-init : LintSingleElementArrayState
-            (lint-single-element-array-expr init state)]
-          [after-cleanup : LintSingleElementArrayState
-            (lint-single-element-array-expr cleanup after-init)]
-          [after-shadow : LintSingleElementArrayState
-            (lint-single-element-array-state-with-candidates
-              (owned_view.compiler-owned-shared-view after-cleanup)
-              (lint-single-element-array-candidate-remove
-                after-cleanup.candidates
-                (ci.intern-str name)))]
-          (lint-single-element-array-resource-bindings-at
-            bindings
-            after-shadow
-            (+ index 1)))])))
+        (lint-single-element-array-expr init state)
+        (lint-single-element-array-expr cleanup state)
+        (lint-single-element-array-candidate-remove!
+          (&mut state.candidates)
+          (ci.intern-str name))])))
 
-(define (lint-single-element-array-call-ref
-  [args : ast.AstExprList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
+;; `(array-ref cell 0)` with `arity` 2 or `(array-set! cell 0 value)` with
+;; `arity` 3 uses a tracked cell without escaping it.
+(define (lint-single-element-array-call-cell
+  [args : (& args ast.AstExprList)]
+  [arity : i64]
+  [state : (&mut state LintSingleElementArrayState)]) : unit
   (let
     [name : String (lint-single-element-array-first-arg-name args)]
     (if (and
-      (= (lint-single-element-array-expr-list-count args) 2)
-      (lint-single-element-array-candidate-tracked? state.candidates name)
+      (= args.len arity)
+      (lint-single-element-array-candidate-tracked? (& state.candidates) name)
       (lint-single-element-array-args-second-int? args 0))
-      (lint-single-element-array-expr-list-after-two
-        args
-        (lint-single-element-array-note-use state name))
-      (lint-single-element-array-expr-list args state))))
-
-(define (lint-single-element-array-call-set
-  [args : ast.AstExprList]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (let
-    [name : String (lint-single-element-array-first-arg-name args)]
-    (if (and
-      (= (lint-single-element-array-expr-list-count args) 3)
-      (lint-single-element-array-candidate-tracked? state.candidates name)
-      (lint-single-element-array-args-second-int? args 0))
-      (lint-single-element-array-expr-list-after-two
-        args
-        (lint-single-element-array-note-use state name))
-      (lint-single-element-array-expr-list args state))))
+      (begin
+        (lint-single-element-array-note-use! (&mut state.candidates) name)
+        (lint-single-element-array-expr-list args 2 state))
+      (lint-single-element-array-expr-list args 0 state))))
 
 (define (lint-prefer-dynamic-array-literal-int-value [expr : ast.AstExpr]) : i64
   (match expr
     [(or (Spanned inner _) (Ann inner _))
       (lint-prefer-dynamic-array-literal-int-value (ast.ast-node-get inner))]
-    [(Literal lit)
-      (if (>
-        (string.string-length
-          (ast.ast-lit-int-text (owned_view.compiler-owned-shared-view lit)))
-        0)
-        (ast.ast-lit-int-value (& lit))
-        -1)]
+    [(Literal (Int value _)) value]
     [_ -1]))
 
 (define (lint-prefer-dynamic-array-literal-allocation-length
@@ -5364,28 +4787,30 @@
     [_ -1]))
 
 (define (lint-prefer-dynamic-array-literal-var?
-  [expr : ast.AstExpr]
+  [expr : (& expr ast.AstExpr)]
   [name : (& str)]) : bool
   (match expr
     [(or (Spanned inner _) (Ann inner _))
-      (lint-prefer-dynamic-array-literal-var? (ast.ast-node-get inner) name)]
+      (lint-prefer-dynamic-array-literal-var? (& (ast.ast-node-get inner)) name)]
     [(Var found) (string.eq (ci.intern-str found) name)]
     [_ false]))
 
 (define (lint-prefer-dynamic-array-literal-final-value?
-  [expr : ast.AstExpr]
+  [expr : (& expr ast.AstExpr)]
   [name : (& str)]) : bool
-  (match (owned_view.compiler-owned-shared-view expr)
+  (match expr
     [(or (Spanned inner _) (Ann inner _))
       (lint-prefer-dynamic-array-literal-final-value?
-        (ast.ast-node-get inner)
+        (& (ast.ast-node-get inner))
         name)]
     [(Return inner)
-      (lint-prefer-dynamic-array-literal-var? (ast.ast-node-get inner) name)]
+      (lint-prefer-dynamic-array-literal-var? (& (ast.ast-node-get inner)) name)]
     [(Set target value)
       (and
         (not (string.eq (ci.intern-str target) name))
-        (lint-prefer-dynamic-array-literal-var? (ast.ast-node-get value) name))]
+        (lint-prefer-dynamic-array-literal-var?
+          (& (ast.ast-node-get value))
+          name))]
     [_ (lint-prefer-dynamic-array-literal-var? expr name)]))
 
 (define (lint-prefer-dynamic-array-literal-bare-var? [expr : ast.AstExpr]) : bool
@@ -5399,22 +4824,20 @@
   [expr : i64]
   [name : (& str)]) : bool
   (let
-    [result : LintSingleElementArrayState
-      (lint-single-element-array-expr
-        expr
-        (LintSingleElementArrayState
-          (lint-single-element-array-candidate-add
-            (lint-single-element-array-candidates-empty)
-            (string.copy name)
-            (lint-no-span))
-          (lint-findings-empty)))]
-    [items : LintSingleElementArrayCandidateList result.candidates]
-    [top : i64 (- items.len 1)]
-    (if (< top 0)
-      false
+    [state : LintSingleElementArrayState
+      (LintSingleElementArrayState
+        (lint-single-element-array-candidates-empty)
+        (lint-findings-empty))]
+    (lint-single-element-array-candidate-add!
+      (&mut state.candidates)
+      (string.copy name)
+      (lint-no-span))
+    (lint-single-element-array-expr expr (&mut state))
+    (and
+      (> state.candidates.len 0)
       (let
-        [item : LintSingleElementArrayCandidate
-          (owned_view.compiler-owned-array-element-shared-view items.slots top)]
+        [item : (& state LintSingleElementArrayCandidate)
+          (& (array-ref state.candidates.slots (- state.candidates.len 1)))]
         (or item.used (not item.valid))))))
 
 (define (lint-prefer-dynamic-array-literal-set-callee? [name : (& str)]) : bool
@@ -5479,17 +4902,17 @@
     [_ false]))
 
 (define (lint-prefer-dynamic-array-literal-write-sequence?
-  [exprs : ast.AstExprList]
+  [exprs : (& exprs ast.AstExprList)]
   [name : (& str)]
   [length : i64]
   [index : i64]) : bool
   (if (>= index length)
     (lint-prefer-dynamic-array-literal-final-value?
-      (ast.ast-node-get (ast.ast-expr-list-get (& exprs) index 0))
+      (& (ast.ast-node-get (ast.ast-expr-list-get exprs index 0)))
       name)
     (and
       (lint-prefer-dynamic-array-literal-set-at?
-        (ast.ast-node-get (ast.ast-expr-list-get (& exprs) index 0))
+        (ast.ast-node-get (ast.ast-expr-list-get exprs index 0))
         name
         index)
       (lint-prefer-dynamic-array-literal-write-sequence?
@@ -5499,13 +4922,13 @@
         (+ index 1)))))
 
 (define (lint-prefer-dynamic-array-literal-body?
-  [body : ast.AstExpr]
+  [body : (& body ast.AstExpr)]
   [name : (& str)]
   [length : i64]) : bool
   (match body
     [(or (Spanned inner _) (Ann inner _))
       (lint-prefer-dynamic-array-literal-body?
-        (ast.ast-node-get inner)
+        (& (ast.ast-node-get inner))
         name
         length)]
     [(Begin exprs)
@@ -5515,28 +4938,16 @@
           (and
             (= length 2)
             (lint-prefer-dynamic-array-literal-first-write-bare-var?
-              (ast.ast-node-get (ast.ast-expr-list-get (& exprs) 0 0))
+              (ast.ast-node-get (ast.ast-expr-list-get exprs 0 0))
               name)))
         (lint-prefer-dynamic-array-literal-write-sequence? exprs name length 0))]
     [_ false]))
 
 (define (lint-prefer-dynamic-array-literals-in-let-bindings
   [bindings : (& bindings ast.AstLetBindingList)]
-  [body : ast.AstExpr]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-prefer-dynamic-array-literals-in-let-bindings-at
-    (& bindings)
-    body
-    state
-    0))
-
-(define (lint-prefer-dynamic-array-literals-in-let-bindings-at
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [body : ast.AstExpr]
-  [state : LintSingleElementArrayState]
-  [index : i64]) : LintSingleElementArrayState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    state
+  [body : (& body ast.AstExpr)]
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
     (match (ast.ast-let-binding-list-get
       bindings
       index
@@ -5547,157 +4958,143 @@
           [length : i64
             (lint-prefer-dynamic-array-literal-allocation-length
               (ast.ast-node-get init))]
-          [next : LintSingleElementArrayState
-            (if (and
+          (when
+            (and
               (> length 0)
               (not (lint-underscore-prefixed? name))
-              (lint-prefer-dynamic-array-literal-body?
-                (owned_view.compiler-owned-shared-view body)
+              (lint-prefer-dynamic-array-literal-body? body name length))
+            (lint-findings-push!
+              (&mut state.findings)
+              (lint-prefer-dynamic-array-literal-finding
                 name
-                length))
-              (lint-single-element-array-state-with-findings
-                (owned_view.compiler-owned-shared-view state)
-                (lint-findings-add
-                  (lint-prefer-dynamic-array-literal-finding
-                    name
-                    (lint-no-effect-span-id init))
-                  (owned_view.compiler-owned-shared-view state.findings)))
-              state)]
-          (lint-prefer-dynamic-array-literals-in-let-bindings-at
-            bindings
-            body
-            next
-            (+ index 1)))])))
-
-(define (lint-single-element-array-children
-  [node-id : i64]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
-  (lint-single-element-array-expr-list
-    (ast.ast-expr-child-ids (ast.ast-node-get node-id))
-    state))
+                (lint-no-effect-span-id init)))))])))
 
 (define (lint-single-element-array-expr
   [node-id : i64]
-  [state : LintSingleElementArrayState]) : LintSingleElementArrayState
+  [state : (&mut state LintSingleElementArrayState)]) : unit
   ;; The arms below track candidate cells and their uses, bind names and skip
   ;; quoted syntax; every other variant's children are walked through the
   ;; AstExpr child list.
   (match (ast.ast-node-get node-id)
-    [(Var name) (lint-single-element-array-note-var state (ci.intern-str name))]
+    [(Var name)
+      (lint-single-element-array-note-var!
+        (&mut state.candidates)
+        (ci.intern-str name))]
     [(Call func args)
       (let
         [callee : String
           (lint-single-element-array-callee-name (ast.ast-node-get func))]
-        [after-func : LintSingleElementArrayState
-          (lint-single-element-array-expr func state)]
+        (lint-single-element-array-expr func state)
         (cond
           [(lint-single-element-array-ref-callee? callee)
-            (lint-single-element-array-call-ref args after-func)]
+            (lint-single-element-array-call-cell (& args) 2 state)]
           [(lint-single-element-array-set-callee? callee)
-            (lint-single-element-array-call-set args after-func)]
-          [else (lint-single-element-array-expr-list args after-func)]))]
+            (lint-single-element-array-call-cell (& args) 3 state)]
+          [else (lint-single-element-array-expr-list (& args) 0 state)]))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body)
-          (let
-            [with-dynamic-array-literals : LintSingleElementArrayState
-              (lint-prefer-dynamic-array-literals-in-let-bindings
-                bindings
-                (ast.ast-node-get body)
-                state)]
-            (lint-single-element-array-expr
-              body
-              (lint-single-element-array-let-bindings
-                bindings
-                with-dynamic-array-literals)))])]
+          (lint-prefer-dynamic-array-literals-in-let-bindings
+            (& bindings)
+            (& (ast.ast-node-get body))
+            state)
+          (lint-single-element-array-let-bindings (& bindings) state)
+          (lint-single-element-array-expr body state)])]
     [(ArrayRef array index)
       (let
         [name : String
           (lint-single-element-array-var-name (ast.ast-node-get array))]
         (if (and
-          (lint-single-element-array-candidate-tracked? state.candidates name)
+          (lint-single-element-array-candidate-tracked?
+            (& state.candidates)
+            name)
           (lint-single-element-array-int-literal? (ast.ast-node-get index) 0))
-          (lint-single-element-array-note-use state name)
+          (lint-single-element-array-note-use! (&mut state.candidates) name)
           (lint-single-element-array-children node-id state)))]
     [(or (ArraySet array index value) (ArrayTake array value index))
       (let
         [name : String
           (lint-single-element-array-var-name (ast.ast-node-get array))]
         (if (and
-          (lint-single-element-array-candidate-tracked? state.candidates name)
+          (lint-single-element-array-candidate-tracked?
+            (& state.candidates)
+            name)
           (lint-single-element-array-int-literal? (ast.ast-node-get index) 0))
-          (lint-single-element-array-expr
-            value
-            (lint-single-element-array-note-use state name))
+          (begin
+            (lint-single-element-array-note-use! (&mut state.candidates) name)
+            (lint-single-element-array-expr value state))
           (lint-single-element-array-children node-id state)))]
     [(ForOwnedState payload)
       (lint-single-element-array-expr
+        (ast.ast-for-owned-state-source (& payload))
+        state)
+      (lint-single-element-array-expr
         (ast.ast-for-owned-state-body (& payload))
-        (lint-single-element-array-expr
-          (ast.ast-for-owned-state-source (& payload))
-          state))]
+        state)]
     [(ForOwnedStep payload)
       (let
         [expected-type : i64 (ast.ast-for-owned-step-expected-type (& payload))]
+        (when
+          (>= expected-type 0)
+          (lint-single-element-array-expr expected-type state))
         (lint-single-element-array-expr
           (ast.ast-for-owned-step-body (& payload))
-          (if (>= expected-type 0)
-            (lint-single-element-array-expr expected-type state)
-            state)))]
+          state))]
     [(Set target value)
-      (lint-single-element-array-expr
-        value
-        (lint-single-element-array-note-var state (ci.intern-str target)))]
+      (lint-single-element-array-note-var!
+        (&mut state.candidates)
+        (ci.intern-str target))
+      (lint-single-element-array-expr value state)]
     [(WithResource wr-box)
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
-          (lint-single-element-array-expr-list
-            body
-            (lint-single-element-array-resource-bindings bindings state))])]
-    [(or (Quote _) (Quasiquote _)) state]
+          (lint-single-element-array-resource-bindings (& bindings) state)
+          (lint-single-element-array-expr-list (& body) 0 state)])]
+    [(or (Quote _) (Quasiquote _)) unit]
     [_ (lint-single-element-array-children node-id state)]))
 
+(define (lint-single-element-array-children
+  [node-id : i64]
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (let
+    [ids : ast.AstExprList (ast.ast-expr-child-ids (ast.ast-node-get node-id))]
+    (lint-single-element-array-expr-list (& ids) 0 state)))
+
+;; Each body starts with no tracked cells but its fixed-array parameters.
 (define (lint-single-element-array-cells-in-decl
-  [decl : ast.AstDecl]
-  [acc : LintFindings]) : LintFindings
+  [decl : (& decl ast.AstDecl)]
+  [state : (&mut state LintSingleElementArrayState)]) : unit
+  (set! state.candidates.len 0)
   (match decl
     [(or (Def _ _ _ body) (Test _ body _ _))
-      (lint-single-element-array-finalize-state
-        (lint-single-element-array-expr
-          body
-          (LintSingleElementArrayState
-            (lint-single-element-array-candidates-empty)
-            acc)))]
-    [(DefFn decl-meta _ params _ body _)
-      (let
-        [body-span : ast.AstSourceSpan (lint-no-effect-span-id body)]
-        [param-candidates : LintSingleElementArrayCandidateList
-          (lint-single-element-array-param-candidates
-            params
-            body-span
-            (lint-single-element-array-candidates-empty))]
-        (lint-single-element-array-finalize-state
-          (lint-single-element-array-expr
-            body
-            (LintSingleElementArrayState param-candidates acc))))]
-    [(Unsafe inner)
-      (lint-single-element-array-cells-in-decl
-        (ast.ast-decl-box-shared-view inner)
-        acc)]
-    [_ acc]))
+      (lint-single-element-array-expr body state)
+      (lint-single-element-array-finalize! state)]
+    [(DefFn _ _ params _ body _)
+      (lint-single-element-array-param-candidates!
+        params
+        (lint-no-effect-span-id body)
+        (&mut state.candidates))
+      (lint-single-element-array-expr body state)
+      (lint-single-element-array-finalize! state)]
+    [(Unsafe inner) (lint-single-element-array-cells-in-decl inner state)]
+    [_ unit]))
 
 (define (lint-single-element-array-cells-in-decl-list
-  [decls : ast.AstDeclList]
+  [decls : (& decls ast.AstDeclList)]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (lint-single-element-array-cells-in-decl-list
-        rest
-        (lint-single-element-array-cells-in-decl decl acc))]))
+  (let
+    [state : LintSingleElementArrayState
+      (LintSingleElementArrayState
+        (lint-single-element-array-candidates-empty)
+        acc)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (lint-single-element-array-cells-in-decl
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (&mut state)))
+    state.findings))
 
 (define (lint-pending-assignment-empty) : LintPendingAssignmentList
-  (LintPendingAssignmentList (__tl_make-array LintPendingAssignment 0) 0))
+  (LintPendingAssignmentList (__tl_make-array LintPendingAssignment 4) 0))
 
 (define (lint-pending-assignment-index
   [items : (& items LintPendingAssignmentList)]
@@ -5708,143 +5105,79 @@
       (return index)))
   (- 0 1))
 
-(define (lint-pending-assignment-find
-  [items : (& items LintPendingAssignmentList)]
-  [name : (& str)]) : LintMaybePendingAssignment
+;: Drop the entry at `found`, moving the last entry into its slot.
+(define (lint-pending-assignment-remove-at!
+  [items : (&mut items LintPendingAssignmentList)]
+  [found : i64]) : unit
   (let
-    [found : i64 (lint-pending-assignment-index items name)]
-    (if (< found 0)
-      No
-      (Some
-        (owned_view.compiler-owned-array-element-shared-view items.slots found)))))
+    [last : i64 (- items.len 1)]
+    (when
+      (< found last)
+      (set!
+        (array-ref items.slots found)
+        (owned_view.compiler-owned-element-view (& items.slots) last)))
+    (set! items.len last)))
 
-(define (lint-pending-assignment-remove
-  [items : LintPendingAssignmentList]
-  [name : (& str)]) : LintPendingAssignmentList
+(define (lint-pending-assignment-remove!
+  [items : (&mut items LintPendingAssignmentList)]
+  [name : (& str)]) : unit
   (let
     [found : i64 (lint-pending-assignment-index items name)]
-    (if (< found 0)
-      items
+    (when (>= found 0) (lint-pending-assignment-remove-at! items found))))
+
+(define (lint-pending-assignment-push!
+  [items : (&mut items LintPendingAssignmentList)]
+  [name : (& str)]
+  [span : ast.AstSourceSpan]) : unit
+  (let
+    [n : i64 items.len]
+    (when
+      (>= n (array-length items.slots))
       (let
-        [n : i64 (- items.len 1)]
-        [slots : (__tl_dyn-array LintPendingAssignment)
-          (__tl_make-array LintPendingAssignment n)]
+        [bigger : (__tl_dyn-array LintPendingAssignment)
+          (__tl_make-array
+            LintPendingAssignment
+            (lint-grown-capacity (array-length items.slots)))]
         (for [index (iterator.range 0 n)]
           (set!
-            (array-ref slots index)
-            (owned_view.compiler-owned-element-view
-              items.slots
-              (if (< index found)
-                index
-                (+ index 1)))))
-        (LintPendingAssignmentList slots n)))))
+            (array-ref bigger index)
+            (owned_view.compiler-owned-element-view (& items.slots) index)))
+        (set! items.slots bigger)))
+    (set!
+      (array-ref items.slots n)
+      (LintPendingAssignment (string.copy name) span))
+    (set! items.len (+ n 1))))
 
-(define (lint-pending-assignment-add
-  [items : LintPendingAssignmentList]
+;; A write to a tracked local reports the write still pending for that name,
+;; then becomes the pending write itself.
+(define (lint-unused-assignment-write-name!
+  [state : (&mut state LintUnusedAssignmentState)]
   [name : (& str)]
-  [span : ast.AstSourceSpan]) : LintPendingAssignmentList
-  (let
-    [without : LintPendingAssignmentList
-      (lint-pending-assignment-remove items name)]
-    [n : i64 without.len]
-    [slots : (__tl_dyn-array LintPendingAssignment)
-      (__tl_make-array LintPendingAssignment (+ n 1))]
-    (for [index (iterator.range 0 n)]
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view without.slots index)))
-    (set! (array-ref slots n) (LintPendingAssignment (string.copy name) span))
-    (LintPendingAssignmentList slots (+ n 1))))
-
-(define (lint-unused-assignment-state-with
-  [state : LintUnusedAssignmentState]
-  [pending : LintPendingAssignmentList]
-  [findings : LintFindings]) : LintUnusedAssignmentState
-  (LintUnusedAssignmentState state.locals pending findings))
-
-(define (lint-unused-assignment-read-name
-  [state : LintUnusedAssignmentState]
-  [name : (& str)]) : LintUnusedAssignmentState
-  (lint-unused-assignment-state-with
-    (owned_view.compiler-owned-shared-view state)
-    (lint-pending-assignment-remove state.pending name)
-    state.findings))
-
-(define (lint-unused-assignment-read-id
-  [state : LintUnusedAssignmentState]
-  [name : i64]) : LintUnusedAssignmentState
-  (lint-unused-assignment-read-name state (ci.intern-str name)))
-
-(define (lint-unused-assignment-write-name
-  [state : LintUnusedAssignmentState]
-  [name : (& str)]
-  [span : ast.AstSourceSpan]) : LintUnusedAssignmentState
-  (if (not (lint-name-set-contains? state.locals name))
-    state
-    (if (lint-underscore-prefixed? name)
-      state
-      (let
-        [found : LintMaybePendingAssignment
-          (lint-pending-assignment-find state.pending name)]
-        [next-findings : LintFindings
-          (match found
-            [(No) state.findings]
-            [(Some pending)
-              (lint-findings-add
-                (lint-unused-assignment-finding name pending.span)
-                (owned_view.compiler-owned-shared-view state.findings))])]
-        (lint-unused-assignment-state-with
-          (owned_view.compiler-owned-shared-view state)
-          (lint-pending-assignment-add state.pending name span)
-          next-findings)))))
-
-(define (lint-unused-assignment-write-id
-  [state : LintUnusedAssignmentState]
-  [name : i64]
-  [span : ast.AstSourceSpan]) : LintUnusedAssignmentState
-  (lint-unused-assignment-write-name state (ci.intern-str name) span))
-
-(define (lint-unused-assignment-clear-pending
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
-  (lint-unused-assignment-state-with
-    (owned_view.compiler-owned-shared-view state)
-    (lint-pending-assignment-empty)
-    state.findings))
-
-(define (lint-unused-assignment-with-locals
-  [state : LintUnusedAssignmentState]
-  [locals : LintNameSet]) : LintUnusedAssignmentState
-  (LintUnusedAssignmentState locals state.pending state.findings))
+  [span : ast.AstSourceSpan]) : unit
+  (when
+    (and
+      (lint-name-set-contains? (& state.locals) name)
+      (not (lint-underscore-prefixed? name)))
+    (let
+      [found : i64 (lint-pending-assignment-index (& state.pending) name)]
+      (when
+        (>= found 0)
+        (let
+          [pending : (& state LintPendingAssignment)
+            (& (array-ref state.pending.slots found))]
+          (lint-findings-push!
+            (&mut state.findings)
+            (lint-unused-assignment-finding name (deref (& pending.span)))))
+        (lint-pending-assignment-remove-at! (&mut state.pending) found))
+      (lint-pending-assignment-push! (&mut state.pending) name span))))
 
 (define (lint-unused-assignment-note-reads-list
-  [exprs : ast.AstExprList]
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
-  (let
-    [next : LintUnusedAssignmentState state]
-    (ast.ast-expr-list-fold
-      exprs
-      ast.ast-fold-seq
-      unit
-      lint-unused-assignment-child!
-      next)
-    next))
-
-(define (lint-unused-assignment-note-reads-resource-bindings
-  [bindings : ast.AstResourceBindingList]
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
-  (let
-    [next : LintUnusedAssignmentState state]
-    (ast.ast-resource-binding-list-fold
-      bindings
-      ast.ast-fold-seq
-      unit
-      lint-unused-assignment-child!
-      next)
-    next))
-
-;; List fold hook: note the reads of an expression, threading `state`.
-(defmacro (lint-unused-assignment-child! [state : Expr] [child : Expr]) : Expr
-  `(set! ,state (lint-unused-assignment-note-reads ,child ,state)))
+  [exprs : (& exprs ast.AstExprList)]
+  [state : (&mut state LintUnusedAssignmentState)]) : unit
+  (for [index (iterator.range 0 exprs.len)]
+    (lint-unused-assignment-note-reads
+      (ast.ast-expr-list-get exprs index 0)
+      state)))
 
 ;; Calls, branches, loops and binding forms end the straight-line stretch in
 ;; which a pending assignment can still be overwritten unread.
@@ -5858,225 +5191,152 @@
 
 (define (lint-unused-assignment-note-reads
   [node-id : i64]
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
+  [state : (&mut state LintUnusedAssignmentState)]) : unit
   ;; The arms below read names, skip quoted syntax and read only some
   ;; for-owned slots; every other variant reads its children through the
   ;; AstExpr child list.
   (match (ast.ast-node-get node-id)
-    [(Var name) (lint-unused-assignment-read-id state name)]
+    [(Var name)
+      (lint-pending-assignment-remove!
+        (&mut state.pending)
+        (ci.intern-str name))]
     [(ForOwnedState payload)
-      (lint-unused-assignment-clear-pending
-        (lint-unused-assignment-note-reads
-          (ast.ast-for-owned-state-body (& payload))
-          (lint-unused-assignment-note-reads
-            (ast.ast-for-owned-state-source (& payload))
-            state)))]
+      (lint-unused-assignment-note-reads
+        (ast.ast-for-owned-state-source (& payload))
+        state)
+      (lint-unused-assignment-note-reads
+        (ast.ast-for-owned-state-body (& payload))
+        state)
+      (set! state.pending.len 0)]
     [(ForOwnedStep payload)
       (let
-        [source : i64 (ast.ast-for-owned-step-source-name (& payload))]
-        [index : i64 (ast.ast-for-owned-step-index-name (& payload))]
         [expected-type : i64 (ast.ast-for-owned-step-expected-type (& payload))]
-        [done : i64 (ast.ast-for-owned-step-done-name (& payload))]
-        [body : i64 (ast.ast-for-owned-step-body (& payload))]
         (lint-unused-assignment-note-reads
-          body
-          (lint-unused-assignment-note-reads
-            done
-            (if (>= expected-type 0)
-              (lint-unused-assignment-note-reads
-                expected-type
-                (lint-unused-assignment-note-reads
-                  index
-                  (lint-unused-assignment-note-reads source state)))
-              (lint-unused-assignment-note-reads
-                index
-                (lint-unused-assignment-note-reads source state))))))]
-    [(or (Quote _) (Quasiquote _)) state]
+          (ast.ast-for-owned-step-source-name (& payload))
+          state)
+        (lint-unused-assignment-note-reads
+          (ast.ast-for-owned-step-index-name (& payload))
+          state)
+        (when
+          (>= expected-type 0)
+          (lint-unused-assignment-note-reads expected-type state))
+        (lint-unused-assignment-note-reads
+          (ast.ast-for-owned-step-done-name (& payload))
+          state)
+        (lint-unused-assignment-note-reads
+          (ast.ast-for-owned-step-body (& payload))
+          state))]
+    [(or (Quote _) (Quasiquote _)) unit]
     [_
       (let
         [expr : ast.AstExpr (ast.ast-node-get node-id)]
         [clears-pending : bool
           (lint-unused-assignment-clears-pending? (& expr))]
-        [after-reads : LintUnusedAssignmentState
-          (lint-unused-assignment-note-reads-list
-            (ast.ast-expr-child-ids expr)
-            state)]
-        (if clears-pending
-          (lint-unused-assignment-clear-pending after-reads)
-          after-reads))]))
-
-(define (lint-unused-assignment-binding-span [init : i64]) : ast.AstSourceSpan
-  (lint-no-effect-span-id init))
+        [ids : ast.AstExprList (ast.ast-expr-child-ids expr)]
+        (lint-unused-assignment-note-reads-list (& ids) state)
+        (when clears-pending (set! state.pending.len 0)))]))
 
 (define (lint-unused-assignment-expr-list
-  [exprs : ast.AstExprList]
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
-  (lint-unused-assignment-expr-list-after-terminal exprs state false))
-
-(define (lint-unused-assignment-expr-list-after-terminal
-  [exprs : ast.AstExprList]
-  [state : LintUnusedAssignmentState]
-  [after-terminal : bool]) : LintUnusedAssignmentState
-  (lint-unused-assignment-expr-list-after-terminal-at
-    (& exprs)
-    0
-    state
-    after-terminal))
-
-(define (lint-unused-assignment-expr-list-after-terminal-at
   [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
-  [state : LintUnusedAssignmentState]
-  [after-terminal : bool]) : LintUnusedAssignmentState
-  (if (or after-terminal (>= index exprs.len))
-    state
+  [state : (&mut state LintUnusedAssignmentState)]) : unit
+  (for [index (iterator.range 0 exprs.len)]
     (let
       [head : i64 (ast.ast-expr-list-get exprs index 0)]
-      (lint-unused-assignment-expr-list-after-terminal-at
-        exprs
-        (+ index 1)
-        (lint-unused-assignment-expr head state (lint-no-span))
-        (lint-terminal-expr? (& (ast.ast-node-get head)))))))
+      (lint-unused-assignment-expr head state (lint-no-span))
+      (when (lint-terminal-expr? (& (ast.ast-node-get head))) (return unit)))))
 
 (define (lint-unused-assignment-let-bindings
-  [bindings : ast.AstLetBindingList]
-  [state : LintUnusedAssignmentState]) : LintUnusedAssignmentState
-  (lint-unused-assignment-let-bindings-at (& bindings) state 0))
-
-(define (lint-unused-assignment-let-bindings-at
   [bindings : (& bindings ast.AstLetBindingList)]
-  [state : LintUnusedAssignmentState]
-  [index : i64]) : LintUnusedAssignmentState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    state
+  [state : (&mut state LintUnusedAssignmentState)]) : unit
+  (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
     (match (ast.ast-let-binding-list-get
       bindings
       index
       (ast.ast-let-binding-fallback))
       [(Binding name _ init)
         (let
-          [after-init : LintUnusedAssignmentState
-            (lint-unused-assignment-expr
-              init
-              state
-              (lint-unused-assignment-binding-span init))]
+          [span : ast.AstSourceSpan (lint-no-effect-span-id init)]
           [text : String (ci.intern-str name)]
-          [binding-base : LintUnusedAssignmentState
-            (if (lint-name-set-contains? after-init.locals text)
-              (lint-unused-assignment-state-with
-                (owned_view.compiler-owned-shared-view after-init)
-                (lint-pending-assignment-remove
-                  (owned_view.compiler-owned-shared-view after-init.pending)
-                  text)
-                (owned_view.compiler-owned-shared-view after-init.findings))
-              after-init)]
-          [with-local : LintUnusedAssignmentState
-            (lint-unused-assignment-with-locals
-              (owned_view.compiler-owned-shared-view binding-base)
-              (lint-name-set-add binding-base.locals (string.copy (& text))))]
-          (lint-unused-assignment-let-bindings-at
-            bindings
-            (lint-unused-assignment-write-name
-              with-local
-              text
-              (lint-unused-assignment-binding-span init))
-            (+ index 1)))])))
-
-(define (lint-unused-assignment-let
-  [bindings : ast.AstLetBindingList]
-  [body : i64]
-  [state : LintUnusedAssignmentState]
-  [span : ast.AstSourceSpan]) : LintUnusedAssignmentState
-  (let
-    [inner : LintUnusedAssignmentState
-      (lint-unused-assignment-expr
-        body
-        (lint-unused-assignment-let-bindings
-          bindings
-          (owned_view.compiler-owned-shared-view state))
-        span)]
-    (LintUnusedAssignmentState
-      state.locals
-      (lint-pending-assignment-empty)
-      inner.findings)))
+          (lint-unused-assignment-expr init state span)
+          (when
+            (lint-name-set-contains? (& state.locals) text)
+            (lint-pending-assignment-remove! (&mut state.pending) text))
+          (lint-name-set-add! (&mut state.locals) (string.copy (& text)))
+          (lint-unused-assignment-write-name! state text span))])))
 
 (define (lint-unused-assignment-expr
   [node-id : i64]
-  [state : LintUnusedAssignmentState]
-  [span : ast.AstSourceSpan]) : LintUnusedAssignmentState
+  [state : (&mut state LintUnusedAssignmentState)]
+  [span : ast.AstSourceSpan]) : unit
   (match (ast.ast-node-get node-id)
     [(Spanned inner-box inner-span)
       (lint-unused-assignment-expr inner-box state inner-span)]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body)
-          (lint-unused-assignment-let bindings body state span)])]
+          ;; The let's bindings go out of scope and nothing pending in it
+          ;; outlives it.
+          (let
+            [outer-len : i64 state.locals.len]
+            (lint-unused-assignment-let-bindings (& bindings) state)
+            (lint-unused-assignment-expr body state span)
+            (set! state.locals.len outer-len)
+            (set! state.pending.len 0))])]
     [(or (Begin exprs) (Unsafe exprs) (WithRegion _ exprs) (WithScratch exprs))
-      (lint-unused-assignment-expr-list exprs state)]
+      (lint-unused-assignment-expr-list (& exprs) state)]
     [(or (WithEscape scratch body) (InArena scratch body))
-      (lint-unused-assignment-expr-list
-        body
-        (lint-unused-assignment-note-reads scratch state))]
+      (lint-unused-assignment-note-reads scratch state)
+      (lint-unused-assignment-expr-list (& body) state)]
     [(WithResource wr-box)
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
-          (lint-unused-assignment-expr-list
-            body
-            (lint-unused-assignment-note-reads-resource-bindings bindings state))])]
+          (for [index
+            (iterator.range 0 (ast.ast-resource-binding-list-len (& bindings)))]
+            (match (ast.ast-resource-binding-list-get
+              (& bindings)
+              index
+              (ast.ast-resource-binding-fallback))
+              [(Binding _ init cleanup _)
+                (lint-unused-assignment-note-reads init state)
+                (lint-unused-assignment-note-reads cleanup state)]))
+          (lint-unused-assignment-expr-list (& body) state)])]
     [(Set target value)
-      (lint-unused-assignment-write-id
-        (lint-unused-assignment-note-reads value state)
-        target
-        span)]
+      (lint-unused-assignment-note-reads value state)
+      (lint-unused-assignment-write-name! state (ci.intern-str target) span)]
     [_ (lint-unused-assignment-note-reads node-id state)]))
 
-(define (lint-unused-assignment-state-empty
-  [locals : LintNameSet]
-  [acc : LintFindings]) : LintUnusedAssignmentState
-  (LintUnusedAssignmentState locals (lint-pending-assignment-empty) acc))
-
+;; Each body starts from no locals but its parameters and nothing pending.
 (define (lint-unused-assignments-in-decl
-  [decl : ast.AstDecl]
-  [acc : LintFindings]) : LintFindings
+  [decl : (& decl ast.AstDecl)]
+  [state : (&mut state LintUnusedAssignmentState)]) : unit
+  (set! state.locals.len 0)
+  (set! state.pending.len 0)
   (match decl
     [(or (Def _ _ _ body) (Test _ body _ _))
-      (__tl-project-field
-        (lint-unused-assignment-expr
-          body
-          (lint-unused-assignment-state-empty (lint-name-set-empty) acc)
-          (lint-no-span))
-        findings)]
-    [(DefFn decl-meta _ params _ body _)
-      (__tl-project-field
-        (lint-unused-assignment-expr
-          body
-          (lint-unused-assignment-state-empty
-            (lint-param-list-add-locals params (lint-name-set-empty))
-            acc)
-          (lint-no-span))
-        findings)]
-    [(DefMacro decl-meta _ params _ body)
-      (__tl-project-field
-        (lint-unused-assignment-expr
-          body
-          (lint-unused-assignment-state-empty
-            (lint-macro-param-list-add-locals params (lint-name-set-empty))
-            acc)
-          (lint-no-span))
-        findings)]
-    [(Unsafe inner)
-      (lint-unused-assignments-in-decl (ast.ast-decl-box-shared-view inner) acc)]
-    [_ acc]))
+      (lint-unused-assignment-expr body state (lint-no-span))]
+    [(DefFn _ _ params _ body _)
+      (lint-param-list-add-locals! params (&mut state.locals))
+      (lint-unused-assignment-expr body state (lint-no-span))]
+    [(DefMacro _ _ params _ body)
+      (lint-macro-param-list-add-locals! params (&mut state.locals))
+      (lint-unused-assignment-expr body state (lint-no-span))]
+    [(Unsafe inner) (lint-unused-assignments-in-decl inner state)]
+    [_ unit]))
 
 (define (lint-unused-assignments-in-decl-list
-  [decls : ast.AstDeclList]
+  [decls : (& decls ast.AstDeclList)]
   [acc : LintFindings]) : LintFindings
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) acc]
-    [(Cons decl rest)
-      (lint-unused-assignments-in-decl-list
-        rest
-        (lint-unused-assignments-in-decl decl acc))]))
+  (let
+    [state : LintUnusedAssignmentState
+      (LintUnusedAssignmentState
+        (lint-name-set-empty)
+        (lint-pending-assignment-empty)
+        acc)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (lint-unused-assignments-in-decl
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (&mut state)))
+    state.findings))
 
 (defstruct LintSourceNameSpan
   (span ast.AstSourceSpan)
@@ -6118,14 +5378,6 @@
   (slots (__tl_dyn-array LintUnusedVariableBindingList))
   (len i64))
 
-(defstruct LintUnusedVariableMarkBindingsResult
-  (bindings LintUnusedVariableBindingList)
-  (found bool))
-
-(defstruct LintUnusedVariableMarkFramesResult
-  (frames LintUnusedVariableFrameList)
-  (found bool))
-
 (defstruct LintUnusedVariableBindingBuild
   (bindings LintUnusedVariableBindingList)
   (next-index i64))
@@ -6162,7 +5414,7 @@
       (lint-unused-variable-binding-index bindings name (- index 1)))))
 
 (define (lint-unused-unsafe-binding-list-contains?
-  [bindings : LintUnusedVariableBindingList]
+  [bindings : (& bindings LintUnusedVariableBindingList)]
   [name : (& str)]) : bool
   (>= (lint-unused-variable-binding-index bindings name (- bindings.len 1)) 0))
 
@@ -6174,7 +5426,7 @@
     false
     (or
       (lint-unused-unsafe-binding-list-contains?
-        (owned_view.compiler-owned-array-element-shared-view frames.slots index)
+        (& (array-ref frames.slots index))
         name)
       (lint-unused-unsafe-frame-list-contains-at? frames name (- index 1)))))
 
@@ -6218,13 +5470,13 @@
 
 (define (lint-unused-unsafe-exact-name-lookup-from
   [name : (& str)]
-  [facts : LintUnusedUnsafeExactNames]
+  [facts : (& facts LintUnusedUnsafeExactNames)]
   [found : bool]
   [requires-unsafe : bool]) : LintUnusedUnsafeExactLookup
   (for [index (iterator.range 0 facts.len)]
     (let
-      [fact : LintUnusedUnsafeExactName
-        (owned_view.compiler-owned-array-element-shared-view facts.slots index)]
+      [fact : (& facts LintUnusedUnsafeExactName)
+        (& (array-ref facts.slots index))]
       (if (string.eq fact.name name)
         ;; A second declaration with the same visible name is conservatively
         ;; ambiguous even when both surfaces happen to have the same safety.
@@ -6248,9 +5500,7 @@
     [root : String (lint-unused-unsafe-name-root name)]
     [qualified : bool (not (string.eq root name))]
     (if (or
-      (lint-unused-unsafe-frame-list-contains?
-        state.frames
-        (owned_view.compiler-owned-shared-view root))
+      (lint-unused-unsafe-frame-list-contains? state.frames root)
       (and
         qualified
         (lint-unused-unsafe-unknown-root? root lint-unused-unsafe-unknown-roots)))
@@ -6297,10 +5547,8 @@
     [_ unit]))
 
 (define (lint-unused-unsafe-finish-state [state : LintUnusedVariableState]) : LintUnusedVariableState
-  (lint-unused-variable-state-with
-    (owned_view.compiler-owned-shared-view state)
-    state.frames
-    (lint-unused-unsafe-block-pop-findings state.findings)))
+  (set! state.findings (lint-unused-unsafe-block-pop-findings state.findings))
+  state)
 
 (define (lint-source-prefix-at?
   [source : (& source str)]
@@ -6483,10 +5731,6 @@
         (lint-source-index-span found width (lint-no-span))
         (+ found width)))))
 
-(defstruct LintNameCasePatternScan
-  (findings LintFindings)
-  (next-index i64))
-
 (defstruct LintNameCaseLocalScan
   (state LintUnusedVariableState)
   (next-index i64))
@@ -6524,61 +5768,47 @@
   [name : (& str)]
   [cursor : i64]
   [limit : i64]
-  [findings : LintFindings]
-  [report : bool]) : LintNameCasePatternScan
+  [findings : (&mut findings LintFindings)]
+  [report : bool]) : i64
   (let
     [found : LintSourceNameSpan
       (lint-source-name-span-between source name cursor limit)]
     [span : ast.AstSourceSpan found.span]
-    [next : LintFindings
-      (if (and
+    (when
+      (and
         report
         (lint-name-case-source-span? span)
         (not (lint-name-case-qualified-symbol? name))
         (not (lint-name-case-local-kebab? (string.copy name))))
-        (lint-findings-add (lint-local-name-case-finding name span) findings)
-        findings)]
-    (LintNameCasePatternScan next found.next-index)))
+      (lint-findings-push! findings (lint-local-name-case-finding name span)))
+    found.next-index))
 
 (define (lint-name-case-pattern-list
-  [patterns : ast.AstPatternList]
-  [source : (& source str)]
-  [cursor : i64]
-  [limit : i64]
-  [findings : LintFindings]) : LintNameCasePatternScan
-  (lint-name-case-pattern-list-at (& patterns) source cursor limit findings 0))
-
-(define (lint-name-case-pattern-list-at
   [patterns : (& patterns ast.AstPatternList)]
   [source : (& source str)]
   [cursor : i64]
   [limit : i64]
-  [findings : LintFindings]
-  [index : i64]) : LintNameCasePatternScan
-  (if (>= index patterns.len)
-    (LintNameCasePatternScan findings cursor)
-    (let
-      [scanned : LintNameCasePatternScan
+  [findings : (&mut findings LintFindings)]) : i64
+  (let
+    [next : i64 cursor]
+    (for [index (iterator.range 0 patterns.len)]
+      (set!
+        next
         (lint-name-case-pattern
-          (ast.ast-pattern-list-get patterns index (ast.ast-pattern-fallback))
+          (&
+            (ast.ast-pattern-list-get patterns index (ast.ast-pattern-fallback)))
           source
-          cursor
+          next
           limit
-          findings)]
-      (lint-name-case-pattern-list-at
-        patterns
-        source
-        scanned.next-index
-        limit
-        scanned.findings
-        (+ index 1)))))
+          findings)))
+    next))
 
 (define (lint-name-case-pattern
-  [pattern : ast.AstPattern]
+  [pattern : (& pattern ast.AstPattern)]
   [source : (& source str)]
   [cursor : i64]
   [limit : i64]
-  [findings : LintFindings]) : LintNameCasePatternScan
+  [findings : (&mut findings LintFindings)]) : i64
   (match pattern
     [(or (Var name _) (Binding name))
       (lint-name-case-pattern-add
@@ -6590,35 +5820,32 @@
         true)]
     [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
          (Field _ items))
-      (lint-name-case-pattern-list (deref items) source cursor limit findings)]
+      (lint-name-case-pattern-list items source cursor limit findings)]
     [(Variant name items)
-      (let
-        [variant : LintNameCasePatternScan
-          (lint-name-case-pattern-add
-            source
-            (ci.intern-str name)
-            cursor
-            limit
-            findings
-            false)]
-        (lint-name-case-pattern-list
-          (deref items)
+      (lint-name-case-pattern-list
+        items
+        source
+        (lint-name-case-pattern-add
           source
-          variant.next-index
+          (ci.intern-str name)
+          cursor
           limit
-          variant.findings))]
-    [(or (Wildcard) (Literal _)) (LintNameCasePatternScan findings cursor)]))
+          findings
+          false)
+        limit
+        findings)]
+    [(or (Wildcard) (Literal _)) cursor]))
 
 ;; A bare match-arm symbol is syntactically ambiguous until typechecking: it
 ;; may be a nullary enum variant. Skip that root spelling, while constructor
 ;; payload patterns and nested tuple positions remain definite binder slots.
 (define (lint-name-case-match-pattern
-  [pattern : ast.AstPattern]
+  [pattern : (& pattern ast.AstPattern)]
   [source : (& source str)]
   [cursor : i64]
   [limit : i64]
-  [findings : LintFindings]) : LintNameCasePatternScan
-  (match (owned_view.compiler-owned-shared-view pattern)
+  [findings : (&mut findings LintFindings)]) : i64
+  (match pattern
     [(Binding name)
       (lint-name-case-pattern-add
         source
@@ -6630,22 +5857,21 @@
     ;; Each alternative of a root or-pattern is itself a root.
     [(ast.AstPattern.Or items)
       (let
-        [alternatives : ast.AstPatternList (deref items)]
-        [scan : LintNameCasePatternScan
-          (LintNameCasePatternScan findings cursor)]
-        (for [index (iterator.range 0 alternatives.len)]
+        [next : i64 cursor]
+        (for [index (iterator.range 0 items.len)]
           (set!
-            scan
+            next
             (lint-name-case-match-pattern
-              (ast.ast-pattern-list-get
-                (& alternatives)
-                index
-                (ast.ast-pattern-fallback))
+              (&
+                (ast.ast-pattern-list-get
+                  items
+                  index
+                  (ast.ast-pattern-fallback)))
               source
-              scan.next-index
+              next
               limit
-              scan.findings)))
-        scan)]
+              findings)))
+        next)]
     [_ (lint-name-case-pattern pattern source cursor limit findings)]))
 
 (defstruct LintNameCaseDeclState
@@ -7523,58 +6749,54 @@
     reportable
     type-operand))
 
-(define (lint-unused-variable-binding-push
-  [bindings : LintUnusedVariableBindingList]
-  [binding : LintUnusedVariableBinding]) : LintUnusedVariableBindingList
+(define (lint-unused-variable-binding-push!
+  [bindings : (&mut bindings LintUnusedVariableBindingList)]
+  [binding : LintUnusedVariableBinding]) : unit
   (let
     [n : i64 bindings.len]
-    [slots : (__tl_dyn-array LintUnusedVariableBinding) bindings.slots]
-    (if (< n (array-length slots))
-      unit
+    (when
+      (>= n (array-length bindings.slots))
       (let
         [bigger : (__tl_dyn-array LintUnusedVariableBinding)
           (__tl_make-array
             LintUnusedVariableBinding
-            (lint-grown-capacity (array-length slots)))]
+            (lint-grown-capacity (array-length bindings.slots)))]
         (for [index (iterator.range 0 n)]
           (set!
             (array-ref bigger index)
-            (owned_view.compiler-owned-element-view slots index)))
-        (set! slots bigger)))
-    (set! (array-ref slots n) binding)
-    (LintUnusedVariableBindingList slots (+ n 1))))
+            (owned_view.compiler-owned-element-view (& bindings.slots) index)))
+        (set! bindings.slots bigger)))
+    (set! (array-ref bindings.slots n) binding)
+    (set! bindings.len (+ n 1))))
 
-(define (lint-unused-variable-frame-push
-  [frames : LintUnusedVariableFrameList]
-  [bindings : LintUnusedVariableBindingList]) : LintUnusedVariableFrameList
+(define (lint-unused-variable-binding-push
+  [bindings : LintUnusedVariableBindingList]
+  [binding : LintUnusedVariableBinding]) : LintUnusedVariableBindingList
+  (let
+    [out : LintUnusedVariableBindingList
+      (LintUnusedVariableBindingList bindings.slots bindings.len)]
+    (lint-unused-variable-binding-push! (&mut out) binding)
+    out))
+
+(define (lint-unused-variable-frame-push!
+  [frames : (&mut frames LintUnusedVariableFrameList)]
+  [bindings : LintUnusedVariableBindingList]) : unit
   (let
     [n : i64 frames.len]
-    [slots : (__tl_dyn-array LintUnusedVariableBindingList) frames.slots]
-    (if (< n (array-length slots))
-      unit
+    (when
+      (>= n (array-length frames.slots))
       (let
         [bigger : (__tl_dyn-array LintUnusedVariableBindingList)
           (__tl_make-array
             LintUnusedVariableBindingList
-            (lint-grown-capacity (array-length slots)))]
+            (lint-grown-capacity (array-length frames.slots)))]
         (for [index (iterator.range 0 n)]
           (set!
             (array-ref bigger index)
-            (owned_view.compiler-owned-element-view slots index)))
-        (set! slots bigger)))
-    (set! (array-ref slots n) bindings)
-    (LintUnusedVariableFrameList slots (+ n 1))))
-
-(define (lint-unused-variable-state-with
-  [state : LintUnusedVariableState]
-  [frames : LintUnusedVariableFrameList]
-  [findings : LintFindings]) : LintUnusedVariableState
-  (LintUnusedVariableState
-    state.source
-    frames
-    findings
-    state.name-case
-    state.report-unused))
+            (owned_view.compiler-owned-element-view (& frames.slots) index)))
+        (set! frames.slots bigger)))
+    (set! (array-ref frames.slots n) bindings)
+    (set! frames.len (+ n 1))))
 
 (define (lint-name-case-source-span? [span : ast.AstSourceSpan]) : bool
   (and
@@ -7585,131 +6807,67 @@
   [state : LintUnusedVariableState]
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintUnusedVariableState
-  (if (and
-    state.name-case
-    (lint-name-case-source-span? span)
-    (not (lint-name-case-local-kebab? (string.copy name))))
-    (lint-unused-variable-state-with
-      (owned_view.compiler-owned-shared-view state)
-      state.frames
-      (lint-findings-add
-        (lint-local-name-case-finding name span)
-        state.findings))
-    state))
-
-(define (lint-unused-variable-add-binding-name-case
-  [state : LintUnusedVariableState]
-  [binding : LintUnusedVariableBinding]) : LintUnusedVariableState
-  (let
-    [name : String binding.name]
-    [type-operand : bool binding.type-operand]
-    [valid : bool
-      (if type-operand
-        (lint-name-case-type-operand? (string.copy (& name)))
-        (lint-name-case-local-kebab? (string.copy (& name))))]
-    (if (and
+  (when
+    (and
       state.name-case
-      (lint-name-case-source-span? binding.span)
-      (not valid))
-      (lint-unused-variable-state-with
-        (owned_view.compiler-owned-shared-view state)
-        state.frames
-        (lint-findings-add
-          (lint-local-name-case-finding name binding.span)
-          state.findings))
-      state)))
-
-(define (lint-unused-variable-add-binding-name-cases-at
-  [state : LintUnusedVariableState]
-  [bindings : (& bindings LintUnusedVariableBindingList)]
-  [index : i64]) : LintUnusedVariableState
-  (if (< index 0)
-    state
-    (let
-      [binding : LintUnusedVariableBinding
-        (owned_view.compiler-owned-array-element-shared-view
-          bindings.slots
-          index)]
-      (lint-unused-variable-add-binding-name-cases-at
-        (lint-unused-variable-add-binding-name-case state binding)
-        bindings
-        (- index 1)))))
+      (lint-name-case-source-span? span)
+      (not (lint-name-case-local-kebab? (string.copy name))))
+    (lint-findings-push!
+      (&mut state.findings)
+      (lint-local-name-case-finding name span)))
+  state)
 
 (define (lint-unused-variable-add-binding-name-cases
   [state : LintUnusedVariableState]
   [bindings : (& bindings LintUnusedVariableBindingList)]) : LintUnusedVariableState
-  (lint-unused-variable-add-binding-name-cases-at
-    state
-    bindings
-    (- bindings.len 1)))
-
-(define (lint-unused-variable-binding-mark-used
-  [binding : LintUnusedVariableBinding]) : LintUnusedVariableBinding
-  (LintUnusedVariableBinding
-    binding.name
-    binding.span
-    true
-    binding.reportable
-    binding.type-operand))
-
-(define (lint-unused-variable-mark-bindings
-  [bindings : LintUnusedVariableBindingList]
-  [name : (& str)]) : LintUnusedVariableMarkBindingsResult
   (let
-    [found : i64
-      (lint-unused-variable-binding-index bindings name (- bindings.len 1))]
-    (if (< found 0)
-      (LintUnusedVariableMarkBindingsResult bindings false)
-      (begin
-        (set!
-          (array-ref bindings.slots found)
-          (lint-unused-variable-binding-mark-used
-            (owned_view.compiler-owned-array-element-shared-view
-              bindings.slots
-              found)))
-        (LintUnusedVariableMarkBindingsResult bindings true)))))
+    [index : i64 bindings.len]
+    (while (> index 0)
+      (set! index (- index 1))
+      (let
+        [binding : (& bindings LintUnusedVariableBinding)
+          (& (array-ref bindings.slots index))]
+        [valid : bool
+          (if binding.type-operand
+            (lint-name-case-type-operand? (string.copy binding.name))
+            (lint-name-case-local-kebab? (string.copy binding.name)))]
+        (when
+          (and
+            state.name-case
+            (lint-name-case-source-span? (deref (& binding.span)))
+            (not valid))
+          (lint-findings-push!
+            (&mut state.findings)
+            (lint-local-name-case-finding binding.name (deref (& binding.span)))))))
+    state))
 
-(define (lint-unused-variable-mark-frames-at
-  [frames : LintUnusedVariableFrameList]
-  [name : (& str)]
-  [index : i64]) : LintUnusedVariableMarkFramesResult
-  (if (< index 0)
-    (LintUnusedVariableMarkFramesResult frames false)
-    (let
-      [marked : LintUnusedVariableMarkBindingsResult
-        (lint-unused-variable-mark-bindings
-          (owned_view.compiler-owned-array-element-shared-view
-            frames.slots
-            index)
-          name)]
-      (if marked.found
-        (begin
-          (set! (array-ref frames.slots index) marked.bindings)
-          (LintUnusedVariableMarkFramesResult frames true))
-        (lint-unused-variable-mark-frames-at frames name (- index 1))))))
-
-(define (lint-unused-variable-mark-frames
-  [frames : LintUnusedVariableFrameList]
-  [name : (& str)]) : LintUnusedVariableMarkFramesResult
-  (lint-unused-variable-mark-frames-at
-    (owned_view.compiler-owned-shared-view frames)
-    name
-    (- frames.len 1)))
+;: Mark the innermost binding of `name` used; false when no frame binds it.
+(define (lint-unused-variable-mark-frames!
+  [frames : (&mut frames LintUnusedVariableFrameList)]
+  [name : (& str)]) : bool
+  (let
+    [index : i64 frames.len]
+    (while (> index 0)
+      (set! index (- index 1))
+      (let
+        [found : i64
+          (lint-unused-variable-binding-index
+            (& (array-ref frames.slots index))
+            name
+            (- (array-ref frames.slots index).len 1))]
+        (when
+          (>= found 0)
+          (set!
+            (array-ref (array-ref frames.slots index).slots found).used
+            true)
+          (return true))))
+    false))
 
 (define (lint-unused-variable-read-name
   [state : LintUnusedVariableState]
   [name : (& str)]) : LintUnusedVariableState
-  (let
-    [marked : LintUnusedVariableMarkFramesResult
-      (lint-unused-variable-mark-frames
-        (owned_view.compiler-owned-shared-view state.frames)
-        name)]
-    (if marked.found
-      (lint-unused-variable-state-with
-        (owned_view.compiler-owned-shared-view state)
-        marked.frames
-        state.findings)
-      state)))
+  (lint-unused-variable-mark-frames! (&mut state.frames) name)
+  state)
 
 (define (lint-unused-variable-read-id
   [state : LintUnusedVariableState]
@@ -7752,81 +6910,54 @@
   [state : LintUnusedVariableState]
   [binding : LintUnusedVariableBinding]) : LintUnusedVariableState
   (let
-    [frames : LintUnusedVariableFrameList
-      (owned_view.compiler-owned-shared-view state.frames)]
-    [top : i64 (- frames.len 1)]
+    [top : i64 (- state.frames.len 1)]
     (if (< top 0)
       (lint-unused-variable-push-frame
-        (owned_view.compiler-owned-shared-view state)
+        state
         (lint-unused-variable-binding-push
           (lint-unused-variable-bindings-empty)
           binding))
       (begin
-        (set!
-          (array-ref frames.slots top)
-          (lint-unused-variable-binding-push
-            (owned_view.compiler-owned-array-element-shared-view
-              frames.slots
-              top)
-            binding))
+        (lint-unused-variable-binding-push!
+          (&mut (array-ref state.frames.slots top))
+          binding)
         state))))
 
 (define (lint-unused-variable-push-frame
   [state : LintUnusedVariableState]
   [bindings : LintUnusedVariableBindingList]) : LintUnusedVariableState
-  (lint-unused-variable-state-with
-    (owned_view.compiler-owned-shared-view state)
-    (lint-unused-variable-frame-push state.frames bindings)
-    state.findings))
+  (lint-unused-variable-frame-push! (&mut state.frames) bindings)
+  state)
 
-(define (lint-unused-variable-report-bindings-at
-  [bindings : (& bindings LintUnusedVariableBindingList)]
-  [findings : LintFindings]
-  [index : i64]) : LintFindings
-  (if (< index 0)
-    findings
-    (let
-      [binding : LintUnusedVariableBinding
-        (owned_view.compiler-owned-array-element-shared-view
-          bindings.slots
-          index)]
-      [next : LintFindings
-        (if (and
-          binding.reportable
-          (not binding.used)
-          (not
-            (lint-underscore-prefixed?
-              (owned_view.compiler-owned-shared-view binding.name))))
-          (lint-findings-add
-            (lint-unused-variable-finding binding.name binding.span)
-            findings)
-          findings)]
-      (lint-unused-variable-report-bindings-at bindings next (- index 1)))))
-
-(define (lint-unused-variable-report-bindings
-  [bindings : LintUnusedVariableBindingList]
-  [findings : LintFindings]) : LintFindings
-  (lint-unused-variable-report-bindings-at bindings findings (- bindings.len 1)))
-
+;; Drop the innermost frame, reporting its unused bindings newest first.
 (define (lint-unused-variable-pop-frame [state : LintUnusedVariableState]) : LintUnusedVariableState
   (let
-    [frames : LintUnusedVariableFrameList
-      (owned_view.compiler-owned-shared-view state.frames)]
-    [top : i64 (- frames.len 1)]
-    (if (< top 0)
-      state
-      (lint-unused-variable-state-with
-        (owned_view.compiler-owned-shared-view state)
-        (LintUnusedVariableFrameList
-          (owned_view.compiler-owned-shared-view frames.slots)
-          top)
-        (if state.report-unused
-          (lint-unused-variable-report-bindings
-            (owned_view.compiler-owned-array-element-shared-view
-              frames.slots
-              top)
-            (owned_view.compiler-owned-shared-view state.findings))
-          state.findings)))))
+    [top : i64 (- state.frames.len 1)]
+    (when
+      (>= top 0)
+      (when
+        state.report-unused
+        (let
+          [bindings : (& state LintUnusedVariableBindingList)
+            (& (array-ref state.frames.slots top))]
+          [index : i64 bindings.len]
+          (while (> index 0)
+            (set! index (- index 1))
+            (let
+              [binding : (& state LintUnusedVariableBinding)
+                (& (array-ref bindings.slots index))]
+              (when
+                (and
+                  binding.reportable
+                  (not binding.used)
+                  (not (lint-underscore-prefixed? binding.name)))
+                (lint-findings-push!
+                  (&mut state.findings)
+                  (lint-unused-variable-finding
+                    binding.name
+                    (deref (& binding.span)))))))))
+      (set! state.frames.len top))
+    state))
 
 (define (lint-unused-variable-param-bindings
   [params : (& params ast.AstParamList)]
@@ -7873,11 +7004,11 @@
                   [(Var type-name) (string.eq (ci.intern-str type-name) "type")]
                   [_ false]))))
           (set! cursor found.next-index))]))
-  (LintUnusedVariableBindingBuild
-    (LintUnusedVariableBindingList
-      (owned_view.compiler-owned-shared-view slots)
-      (array-length slots))
-    cursor))
+  (let
+    [n : i64 (array-length slots)]
+    (LintUnusedVariableBindingBuild
+      (LintUnusedVariableBindingList slots n)
+      cursor)))
 
 (define (lint-unused-variable-macro-param-bindings
   [params : (& params ast.AstMacroParamList)]
@@ -7922,16 +7053,16 @@
                 [(Var type-name) (string.eq (ci.intern-str type-name) "type")]
                 [_ false])))
           (set! cursor found.next-index))]))
-  (LintUnusedVariableBindingBuild
-    (LintUnusedVariableBindingList
-      (owned_view.compiler-owned-shared-view slots)
-      (array-length slots))
-    cursor))
+  (let
+    [n : i64 (array-length slots)]
+    (LintUnusedVariableBindingBuild
+      (LintUnusedVariableBindingList slots n)
+      cursor)))
 
 (define (lint-unused-variable-pattern-list-bindings
-  [patterns : ast.AstPatternList]
+  [patterns : (& patterns ast.AstPatternList)]
   [state : LintUnusedVariableState]) : LintUnusedVariableState
-  (lint-unused-variable-pattern-list-bindings-at (& patterns) state 0))
+  (lint-unused-variable-pattern-list-bindings-at patterns state 0))
 
 (define (lint-unused-variable-pattern-list-bindings-at
   [patterns : (& patterns ast.AstPatternList)]
@@ -7947,9 +7078,9 @@
       (+ index 1))))
 
 (define (lint-unused-variable-type-list
-  [items : ast.AstTypeList]
+  [items : (& items ast.AstTypeList)]
   [state : LintUnusedVariableState]) : LintUnusedVariableState
-  (lint-unused-variable-type-list-at (& items) state 0))
+  (lint-unused-variable-type-list-at items state 0))
 
 (define (lint-unused-variable-type-list-at
   [items : (& items ast.AstTypeList)]
@@ -7966,9 +7097,9 @@
       (+ index 1))))
 
 (define (lint-unused-variable-lifetime-list
-  [items : ast.AstLifetimeList]
+  [items : (& items ast.AstLifetimeList)]
   [state : LintUnusedVariableState]) : LintUnusedVariableState
-  (lint-unused-variable-lifetime-list-at (& items) state 0))
+  (lint-unused-variable-lifetime-list-at items state 0))
 
 (define (lint-unused-variable-lifetime-list-at
   [items : (& items ast.AstLifetimeList)]
@@ -7998,27 +7129,20 @@
     [(Func args ret)
       (lint-unused-variable-type
         (ast.ty-node-get ret)
-        (lint-unused-variable-type-list
-          (ast.ast-type-list-box-shared-view args)
-          state))]
+        (lint-unused-variable-type-list (deref args) state))]
     [(or (CFunc signature _) (Array signature _) (DynArray signature)
          (Box signature) (Ptr signature) (MutPtr signature))
       (lint-unused-variable-type (ast.ty-node-get signature) state)]
-    [(Tuple items)
-      (lint-unused-variable-type-list
-        (ast.ast-type-list-box-shared-view items)
-        state)]
+    [(Tuple items) (lint-unused-variable-type-list (deref items) state)]
     [(or (Region name inner) (Invalidate name inner) (Ref name inner)
          (MutRef name inner))
       (lint-unused-variable-type-lifetime name inner state)]
     [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes))
-      (lint-unused-variable-lifetime-list
-        (ast.ast-lifetime-list-box-shared-view lifetimes)
-        state)]
+      (lint-unused-variable-lifetime-list (deref lifetimes) state)]
     [(Var name) (lint-unused-variable-read-id state name)]
     [(VarArgs name lifetimes)
       (lint-unused-variable-lifetime-list
-        (ast.ast-lifetime-list-box-shared-view lifetimes)
+        (deref lifetimes)
         (lint-unused-variable-read-id state name))]
     [_ state]))
 
@@ -8089,9 +7213,7 @@
           false))]
     [(or (Tuple items) (Array items) (Slice items _) (Fields items)
          (Field _ items) (Variant _ items))
-      (lint-unused-variable-pattern-list-bindings
-        (ast.ast-pattern-list-box-shared-view items)
-        state)]
+      (lint-unused-variable-pattern-list-bindings (deref items) state)]
     [(Binding name)
       (lint-unused-variable-add-to-current-frame
         state
@@ -8103,15 +7225,9 @@
     ;; Every alternative binds the same names, so the first one stands for
     ;; them all; adding each would leave the others' copies unused.
     [(Or items)
-      (let
-        [alternatives : ast.AstPatternList
-          (ast.ast-pattern-list-box-shared-view items)]
-        (lint-unused-variable-pattern-bindings
-          (ast.ast-pattern-list-get
-            (& alternatives)
-            0
-            (ast.ast-pattern-fallback))
-          state))]
+      (lint-unused-variable-pattern-bindings
+        (ast.ast-pattern-list-get (deref items) 0 (ast.ast-pattern-fallback))
+        state)]
     [(or (Wildcard) (Literal _)) state]))
 
 (define (lint-unused-variable-expr-list
@@ -8234,21 +7350,19 @@
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init)
         (let
-          [after-ty : LintUnusedVariableState
-            (lint-unused-variable-maybe-type
-              maybe-ty
-              (owned_view.compiler-owned-shared-view state))]
-          [after-init : LintUnusedVariableState
-            (lint-unused-variable-expr
-              init
-              after-ty
-              (lint-no-effect-span-id init))]
           [text : String (ci.intern-str name)]
           [found : LintSourceNameSpan
             (lint-source-name-span-from
               state.source
               text
               cursor
+              (lint-no-effect-span-id init))]
+          [after-ty : LintUnusedVariableState
+            (lint-unused-variable-maybe-type maybe-ty state)]
+          [after-init : LintUnusedVariableState
+            (lint-unused-variable-expr
+              init
+              after-ty
               (lint-no-effect-span-id init))]
           [with-case : LintUnusedVariableState
             (lint-unused-variable-add-local-name-case
@@ -8295,7 +7409,7 @@
     [start : i64 (lint-source-span-start-index state.source span)]
     (lint-unused-variable-resource-bindings-at
       (& bindings)
-      (owned_view.compiler-owned-shared-view state)
+      state
       (if (< start 0)
         0
         start)
@@ -8327,11 +7441,10 @@
               (if (< init-start 0)
                 (string.string-length state.source)
                 init-start))]
+          [cleanup-end : i64
+            (lint-source-span-end-index state.source cleanup-span)]
           [with-case : LintUnusedVariableState
-            (lint-unused-variable-add-local-name-case
-              (owned_view.compiler-owned-shared-view state)
-              text
-              found.span)]
+            (lint-unused-variable-add-local-name-case state text found.span)]
           [after-exprs : LintUnusedVariableState
             (lint-unused-variable-expr
               cleanup
@@ -8341,8 +7454,6 @@
             (lint-unused-variable-add-to-current-frame
               after-exprs
               (lint-unused-variable-binding text found.span false false))]
-          [cleanup-end : i64
-            (lint-source-span-end-index state.source cleanup-span)]
           (lint-unused-variable-resource-bindings-at
             bindings
             with-binding
@@ -8388,36 +7499,31 @@
             (lint-no-effect-span-id body-source-id)]
           [body-start : i64
             (lint-source-span-start-index state.source body-span)]
-          [scanned : LintNameCasePatternScan
+          [next-index : i64
             (if state.name-case
               (lint-name-case-match-pattern
-                (owned_view.compiler-owned-shared-view pattern)
+                (& pattern)
                 state.source
                 cursor
                 (if (< body-start 0)
                   (string.string-length state.source)
                   body-start)
-                state.findings)
-              (LintNameCasePatternScan state.findings cursor))]
-          [with-case-findings : LintUnusedVariableState
-            (lint-unused-variable-state-with
-              (owned_view.compiler-owned-shared-view state)
-              state.frames
-              scanned.findings)]
+                (&mut state.findings))
+              cursor)]
+          [body-end : i64 (lint-source-span-end-index state.source body-span)]
           [with-frame : LintUnusedVariableState
             (lint-unused-variable-push-frame
-              with-case-findings
+              state
               (lint-unused-variable-bindings-empty))]
           [with-pattern : LintUnusedVariableState
             (lint-unused-variable-pattern-bindings pattern with-frame)]
           [with-body : LintUnusedVariableState
             (lint-unused-variable-expr body-source-id with-pattern body-span)]
-          [body-end : i64 (lint-source-span-end-index state.source body-span)]
           (lint-unused-variable-match-arms-at
             arms
             (lint-unused-variable-pop-frame with-body)
             (if (< body-end 0)
-              scanned.next-index
+              next-index
               body-end)
             (+ index 1)))])))
 
@@ -9967,38 +9073,27 @@
       (let
         [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
         [_line-index : unit (lint-source-line-index-build! source)]
-        [copy-on-update-shapes : LintCopyOnUpdateStructList
-          (lint-copy-on-update-collect-structs
-            (owned_view.compiler-owned-shared-view decls)
-            (lint-copy-on-update-structs-empty))]
         [walked : LintFindings
           (lint-walk-decl-list
             (owned_view.compiler-owned-shared-view decls)
             threshold
             (lint-findings-empty))]
         [unused-assignments : LintFindings
-          (lint-unused-assignments-in-decl-list
-            (owned_view.compiler-owned-shared-view decls)
-            walked)]
+          (lint-unused-assignments-in-decl-list (& decls) walked)]
         [copy-on-update : LintFindings
           (lint-copy-on-update-structs-in-decl-list
-            (owned_view.compiler-owned-shared-view decls)
-            copy-on-update-shapes
+            (& decls)
             unused-assignments)]
         [single-element-array-cells : LintFindings
           (lint-single-element-array-cells-in-decl-list
-            (owned_view.compiler-owned-shared-view decls)
+            (& decls)
             copy-on-update)]
         [unreachable-arms : LintFindings
           (lint-unreachable-match-arms-in-decl-list
             (& decls)
             single-element-array-cells)]
         [unused-imports : LintFindings
-          (lint-unused-imports-in-decl-list
-            source
-            (owned_view.compiler-owned-shared-view decls)
-            (owned_view.compiler-owned-shared-view decls)
-            unreachable-arms)]
+          (lint-unused-imports-in-decl-list source (& decls) unreachable-arms)]
         [with-locals : LintFindings
           (lint-unused-variables-in-decl-list
             (owned_view.compiler-owned-shared-view source)

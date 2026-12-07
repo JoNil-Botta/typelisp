@@ -269,6 +269,25 @@ verification success. The gate table,
 [`scripts/ci-gates.d/`](../scripts/ci-gates.d), is described in
 [`scripts/README.md`](../scripts/README.md#core-development-loop).
 
+The `hosted-runner-syntax` gate
+([`scripts/check-hosted-runner-syntax.sh`](../scripts/check-hosted-runner-syntax.sh))
+catches shell and jq syntax that a hosted runner's tools reject although a
+newer local tool accepts it. On Linux it parses every tracked script run by `sh`,
+including `sh` steps and shell blocks of `*.cases` files and shebang heredocs,
+with `sh -n`. On the hosted Ubuntu runner that is dash, the strictest shell any
+host runs these scripts with. Windows runs them with MSYS bash, which accepts
+dash's syntax, so Windows skips this part to save runner time. On every host it
+compiles, without running, every jq filter in tracked `*.sh`, `*.cases` and
+workflow `run:` blocks with the host's jq in one process, and fails when a
+`grep -w jq` hit is not explained by the collector. Locally it uses the host's
+tools, which may accept more: the hosted tools are authoritative. To reproduce
+a hosted result, pass an official jq release and Ubuntu's dash by absolute
+path with `--jq` and `--sh`. The hosted versions are pinned in
+[`scripts/hosted-runner-syntax.tsv`](../scripts/hosted-runner-syntax.tsv) and
+checked on GitHub Actions. When a runner image changes jq or `/bin/sh`, the
+gate fails with the new version. Update the row from the image manifest in the
+PR that makes the tree pass with it.
+
 ## Documentation site
 
 A static language-reference and stdlib/API site is generated entirely in

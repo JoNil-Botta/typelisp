@@ -54,10 +54,6 @@
   (Ok i64)
   (Err tokens.FormatSourceError))
 
-(define (format-cst-vec-new)
-  (:cold) : FormatCstVec
-  (FormatCstVec (__tl_make-array FormatCst 4) 0))
-
 (define (format-cst-vec-copy-range!
   [dst : (&mut dst (__tl_dyn-array FormatCst))]
   [src : (& src (__tl_dyn-array FormatCst))]

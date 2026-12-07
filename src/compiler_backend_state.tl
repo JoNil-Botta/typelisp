@@ -1547,13 +1547,19 @@
 (define compiler-backend-coff-function-section-limit : i64
   (/ (- 32767 1024) 8))
 
+;; A closed executable image also keeps one `.text`: there the compiler owns
+;; the whole text and folds identical functions into one body
+;; (runtime_prune.fold-identical-functions), which only ordinary `.text` can
+;; share.
 (define (compiler-backend-state-set-function-sections!
   [state : CompilerBackendState]
   [function-count : i64]) : unit
   (unsafe
     (set!
       (deref (compiler-backend-state-ptr state)).function-sections
-      (<= function-count compiler-backend-coff-function-section-limit))))
+      (and
+        (not (compiler-backend-state-closed-executable? state))
+        (<= function-count compiler-backend-coff-function-section-limit)))))
 
 (define (compiler-backend-state-set-library-object!
   [state : CompilerBackendState]

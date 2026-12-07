@@ -73,7 +73,7 @@ doc_site_check_pages() {
         marker_message[marker_count] = base(page) " " message
     }
     BEGIN {
-        repo = "https://github.com/JoNil-Botta/typelisp/"
+        repo = "https://github.com/JoNil/typelisp/"
         blob = repo "blob/" source_identity "/"
         tree = repo "tree/" source_identity "/"
         source_exists["."] = 1
@@ -276,23 +276,23 @@ doc_site_page_check_self_test_cases() {
     }
 
     printf '%s\n' \
-        '<a href="https://github.com/JoNil-Botta/typelisp/blob/fixture/docs/template.md?plain=1#heading">source</a>' \
-        '<a href="https://github.com/JoNil-Botta/typelisp/tree/fixture/?plain=1">root</a>' \
-        '<a href="https://github.com/JoNil-Botta/typelisp/tree/fixture/.#heading">relative root</a>' \
-        '<a href="https://github.com/JoNil-Botta/typelisp/tree/fixture/src">directory</a>' \
+        '<a href="https://github.com/JoNil/typelisp/blob/fixture/docs/template.md?plain=1#heading">source</a>' \
+        '<a href="https://github.com/JoNil/typelisp/tree/fixture/?plain=1">root</a>' \
+        '<a href="https://github.com/JoNil/typelisp/tree/fixture/.#heading">relative root</a>' \
+        '<a href="https://github.com/JoNil/typelisp/tree/fixture/src">directory</a>' \
         '<a href="https://example.com/missing.md#heading">external</a>' \
         '<a href="//example.com/missing.md#heading">external</a>' \
         >> "$_dspc_site/readme.html"
     doc_site_check_pages "$_dspc_site" "$_dspc_site.pages" "$_dspc_site.sources" fixture >/dev/null || return 1
 
     doc_site_page_check_fixture "$_dspc_site"
-    printf '%s\n' '<a href="https://github.com/JoNil-Botta/typelisp/blob/fixture/docs/missing.md#heading">gone</a>' \
+    printf '%s\n' '<a href="https://github.com/JoNil/typelisp/blob/fixture/docs/missing.md#heading">gone</a>' \
         >> "$_dspc_site/spec.html"
     doc_site_page_check_expect_failure dead-source "$_dspc_site" \
         "missing docs/missing.md) [source docs/guide.md]" || return 1
 
     doc_site_page_check_fixture "$_dspc_site"
-    printf '%s\n' '<a href="https://github.com/JoNil-Botta/typelisp/tree/fixture/missing">gone</a>' \
+    printf '%s\n' '<a href="https://github.com/JoNil/typelisp/tree/fixture/missing">gone</a>' \
         >> "$_dspc_site/spec.html"
     doc_site_page_check_expect_failure dead-source-directory "$_dspc_site" \
         "missing missing) [source docs/guide.md]" || return 1

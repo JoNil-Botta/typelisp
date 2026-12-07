@@ -26,7 +26,7 @@ if ($PinCommit) {
 if (-not $PSBoundParameters.ContainsKey("OutputDir")) {
     $OutputDir = if ($env:TYPELISP_STAGE0_DIR) { $env:TYPELISP_STAGE0_DIR } else { "target/stage0" }
 }
-$Repo = if ($env:TYPELISP_STAGE0_REPO) { $env:TYPELISP_STAGE0_REPO } else { "JoNil-Botta/typelisp" }
+$Repo = if ($env:TYPELISP_STAGE0_REPO) { $env:TYPELISP_STAGE0_REPO } else { "JoNil/typelisp" }
 
 if (-not $PinCommit -and [string]::IsNullOrWhiteSpace($Tag)) {
     throw "stage0 tag must not be empty"

@@ -55,7 +55,7 @@ check_policy() {
                 fail("headroom exceeds the 15% broad-relaxation limit")
             }
             if ($9 !~ /^#[0-9]+$/) fail("change_ref must name an issue or PR")
-            if ($10 !~ /^https:\/\/github.com\/JoNil-Botta\/typelisp\/(actions\/runs|issues|pull)\//) {
+            if ($10 !~ /^https:\/\/github.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
                 fail("evidence_url must link measured project evidence")
             }
             key = $2 SUBSEP $3 SUBSEP $4 SUBSEP $5
@@ -197,7 +197,7 @@ self_test() {
     fi
 
     cp "$POLICY" "$work/policy.tsv"
-    printf 'ratchet\tlinux\trow\t0\tnative_assembly_bytes\t16000\t59007\t64908\t#6906\thttps://github.com/JoNil-Botta/typelisp/actions/runs/33183348057\n' \
+    printf 'ratchet\tlinux\trow\t0\tnative_assembly_bytes\t16000\t59007\t64908\t#6906\thttps://github.com/JoNil/typelisp/actions/runs/33183348057\n' \
         >> "$work/policy.tsv"
     if TLCI_NATIVE_ROUTE_SIZE_POLICY="$work/policy.tsv" \
             "$0" --check-policy >/dev/null 2>&1; then
@@ -222,6 +222,19 @@ self_test() {
         echo "[tlci-size-ratchet] unexplained baseline unexpectedly passed" >&2
         return 1
     fi
+
+    sed 's|https://github.com/[^/]*/typelisp/|https://github.com/JoNil/typelisp/|' \
+        "$POLICY" > "$work/new-slug.tsv"
+    TLCI_NATIVE_ROUTE_SIZE_POLICY="$work/new-slug.tsv" "$0" --check-policy
+    sed 's|https://github.com/[^/]*/typelisp/|https://github.com/other/typelisp/|' \
+        "$POLICY" > "$work/foreign.tsv"
+    if TLCI_NATIVE_ROUTE_SIZE_POLICY="$work/foreign.tsv" \
+            "$0" --check-policy > "$work/foreign.out" 2>&1; then
+        echo "[tlci-size-ratchet] foreign evidence repository unexpectedly passed" >&2
+        return 1
+    fi
+    grep -F 'evidence_url must link measured project evidence' \
+        "$work/foreign.out" >/dev/null
 
     echo "TLCI native route size ratchet self-tests passed"
 }

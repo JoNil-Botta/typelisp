@@ -25717,10 +25717,11 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 28)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 29)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
+    (compiler-backend-runtime-global-symbol-ok? asm "tl_linux_clone")
     (not (compiler-backend-runtime-global-symbol-ok? asm "__chkstk"))
     (not (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv"))
     (not (compiler-backend-runtime-global-symbol-ok? asm "_tl_start"))))
@@ -25733,7 +25734,8 @@ entry:
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_setup_argv")
     (compiler-backend-runtime-global-symbol-ok? asm "_tl_start")
-    (not (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init"))))
+    (not (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init"))
+    (not (compiler-backend-runtime-global-symbol-ok? asm "tl_linux_clone"))))
 
 (define (compiler-backend-runtime-sensitive-instrs-ok?
   [target : be_state.CompilerBackendTarget]
@@ -25805,7 +25807,11 @@ entry:
         (asm-has? asm "tl_arena_set:\n")
         (asm-has? asm "tl_arena_destroy:\n")
         (asm-has? asm "tl_arena_poison_enable:\n"))
-      (asm-has? asm "tl_alloc_aligned:\n" "tl_arena_make_atomic:\n")
+      (asm-has?
+        asm
+        "tl_alloc_aligned:\n"
+        "tl_arena_make_atomic:\n"
+        "tl_linux_clone:\n")
       (be_state.backend-and4
         (=
           (backend.compiler-backend-string-count
@@ -25817,7 +25823,7 @@ entry:
             asm
             "    movq $11, %rax\n    syscall\n")
           5)
-        (= (backend.compiler-backend-string-count asm "    syscall\n") 14)
+        (= (backend.compiler-backend-string-count asm "    syscall\n") 16)
         (=
           (backend.compiler-backend-string-count
             asm
@@ -25831,7 +25837,10 @@ entry:
       (asm-has?
         asm
         "    testq $-0x200000, %rsi\n    jz .L_tl_arena_map_done\n    movq %rax, %rdi\n    movl $15, %edx\n    movl $28, %eax\n    syscall\n    movq %rdi, %rax\n")
-      (asm-has? asm "    movq $158, %rax\n    syscall\n")
+      (asm-has?
+        asm
+        "    movq $158, %rax\n    syscall\n"
+        "    movq $56, %rax\n    syscall\n")
       (asm-lacks? asm "VirtualAlloc" "VirtualFree"))))
 
 (define (compiler-backend-runtime-page-call-inventory-windows-ok?) : bool
@@ -47764,6 +47773,47 @@ entry:
               shared
               (io.panic
                 "admitted shared-object tail call to thread initializer"))]
+          [(Err diag)
+            (unless
+              (and
+                shared
+                (string.eq
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))
+                  "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
+              (io.panic (cdiag.compiler-diagnostic-message (& (deref diag)))))])))
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-linux-clone-rejected
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "extern @spawn symbol \"tl_linux_clone\" : (-> i64 i64 i64 i64 i64) abi c
+function @worker(flags=%0:i64, stack=%1:i64, control=%2:i64, closure=%3:i64) -> i64 vars 5 {
+entry:
+  %4 = call spawn(%0, %1, %2, %3) : i64
+  return %4
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (for [i (iterator.range 0 2)]
+      (let
+        [shared : bool (= i 0)]
+        (be_state.compiler-backend-state-set-shared-object-code-model!
+          state
+          shared)
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (be_state.CompilerBackendTarget.Linux)
+          (& program)
+          (& spans)
+          false)
+          [(Ok _)
+            (when
+              shared
+              (io.panic "admitted shared-object call to Linux clone trampoline"))]
           [(Err diag)
             (unless
               (and

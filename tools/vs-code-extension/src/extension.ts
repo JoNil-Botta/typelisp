@@ -165,7 +165,7 @@ async function resolveServerCommand(
 function readStage0Config(config: vscode.WorkspaceConfiguration): Stage0Config {
   return {
     autoUpdate: config.get<boolean>('stage0.autoUpdate', true),
-    repo: trimmedOrDefault(config.get<string>('stage0.repo'), 'JoNil-Botta/typelisp'),
+    repo: trimmedOrDefault(config.get<string>('stage0.repo'), 'JoNil/typelisp'),
     releaseTag: trimmedOrDefault(config.get<string>('stage0.releaseTag'), 'stage0-latest')
   };
 }

@@ -6,10 +6,16 @@ opt -
 case scaffold-events
 cwd .
 step new-package
+file expected-new
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-source","path":"src/lib.tl","state":"created"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"scaffold-ignore","path":".gitignore","state":"created"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-manifest","path":"typelisp.pkg","state":"created"}
+{"schema_version":1,"kind":"command-status","command":"new","exit_code":0}
+end-file
 exec "{{compiler}}" new --message-format json --lib sample > "{{dir}}/events"
 exit 0
 stderr contains scaffold: created staticlib package sample
-sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","command-status"] and all(.[]; .schema_version == 1) and [.[0:3][] | .artifact_kind] == ["package-source","scaffold-ignore","package-manifest"] and all(.[0:3][]; .package == "sample" and .target == null and .profile == null and .state == "rebuilt") and .[-1].command == "new" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh tr -d '\r' < "{{dir}}/events" | cmp - "{{dir}}/expected-new"
 test -f "{{dir}}/sample/typelisp.pkg"
 test -f "{{dir}}/sample/src/lib.tl"
 test -f "{{dir}}/sample/.gitignore"
@@ -18,9 +24,15 @@ file init/.gitignore
 /custom/
 end-file
 cwd init
+file expected-init
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-source","path":"src/main.tl","state":"created"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"scaffold-ignore","path":".gitignore","state":"skipped"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-manifest","path":"typelisp.pkg","state":"created"}
+{"schema_version":1,"kind":"command-status","command":"init","exit_code":0}
+end-file
 exec "{{compiler}}" init sample --message-format json > "{{dir}}/events"
 exit 0
-sh jq -e -s 'map(.kind) == ["artifact","artifact","command-status"] and .[0].path == "./src/main.tl" and .[1].path == "./typelisp.pkg" and .[-1].command == "init" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh tr -d '\r' < "{{dir}}/events" | cmp - "{{dir}}/expected-init"
 in file {{dir}}/init/.gitignore
 contains /custom/
 not-contains /target/
@@ -28,6 +40,17 @@ step init-refuses-overwrite
 exec "{{compiler}}" init --message-format json sample > "{{dir}}/events"
 exit 1
 sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("refusing to overwrite")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+step init-resume-skips-matching-files
+file expected-resume
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-source","path":"src/main.tl","state":"skipped"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"scaffold-ignore","path":".gitignore","state":"skipped"}
+{"schema_version":1,"kind":"artifact","package":"sample","target":null,"profile":null,"artifact_kind":"package-manifest","path":"typelisp.pkg","state":"created"}
+{"schema_version":1,"kind":"command-status","command":"init","exit_code":0}
+end-file
+sh rm "{{dir}}/init/typelisp.pkg"
+exec "{{compiler}}" init sample --resume --message-format json > "{{dir}}/events"
+exit 0
+sh tr -d '\r' < "{{dir}}/events" | cmp - "{{dir}}/expected-resume"
 step usage
 exec "{{compiler}}" init --message-format json --lib > "{{dir}}/events"
 exit 2
@@ -219,7 +242,7 @@ cwd .
 sh mkdir "{{dir}}/parent"
 step preview-flat-library
 exec "{{compiler}}" new --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github --dry-run "parent/with spaces" --message-format json > "{{dir}}/preview"
-sh jq -es 'map(.kind) == ([range(6) | "scaffold-plan"] + ["command-status"]) and all(.[:-1][]; .package == "math") and map(select(.kind=="scaffold-plan").path) == ["parent/with spaces/lib.tl","parent/with spaces/.gitignore","parent/with spaces/README.md","parent/with spaces/LICENSE","parent/with spaces/.github/workflows/typelisp.yml","parent/with spaces/typelisp.pkg"]' "{{dir}}/preview" >/dev/null
+sh jq -es 'map(.kind) == ([range(6) | "scaffold-plan"] + ["command-status"]) and all(.[:-1][]; .package == "math") and map(select(.kind=="scaffold-plan").path) == ["lib.tl",".gitignore","README.md","LICENSE",".github/workflows/typelisp.yml","typelisp.pkg"]' "{{dir}}/preview" >/dev/null
 test ! -e "{{dir}}/parent/with spaces"
 step create-flat-library
 exec "{{compiler}}" new --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github "parent/with spaces" --message-format json > "{{dir}}/created"
@@ -309,7 +332,7 @@ exit 0
 if-host linux
 step literal-destination
 sh cd "{{dir}}" && leaf=$(printf 'literal\134') && "{{compiler}}" new --name literal --dry-run "parent/$leaf" --message-format json > "{{dir}}/literal-preview" && test ! -e "parent/$leaf" && "{{compiler}}" new --name literal "parent/$leaf" --message-format json > "{{dir}}/literal-created" && test -f "parent/$leaf/typelisp.pkg" && test ! -e parent/literal
-sh jq -es --arg leaf "$(printf 'parent/literal\134')" '[.[] | select(.path) | .path] == [$leaf+"/src/main.tl",$leaf+"/.gitignore",$leaf+"/typelisp.pkg"]' "{{dir}}/literal-preview" >/dev/null
+sh jq -es '[.[] | select(.path) | .path] == ["src/main.tl",".gitignore","typelisp.pkg"]' "{{dir}}/literal-preview" >/dev/null
 sh jq -sc '[.[]|select(.path)|.path]' "{{dir}}/literal-preview" > "{{dir}}/paths" && jq -sc '[.[]|select(.path)|.path]' "{{dir}}/literal-created" > "{{dir}}/actual" && cmp "{{dir}}/paths" "{{dir}}/actual"
 sh cd "{{dir}}" && p=$(printf 'parent/dir\134part') && mkdir "$p" && "{{compiler}}" new "$p/nested" && test -f "$p/nested/typelisp.pkg"
 step invalid-destination-encoding

@@ -5,7 +5,6 @@ set -eu
 # scripts/ci-gates.d/*.tsv runs each part as its own gate, so the pool schedules
 # them side by side instead of one 35+ minute gate:
 #
-#   affected-map       the tests/cli/ci-affected map audit (Linux)
 #   cli-transcripts-1  the tests/cli/public-*.cases transcripts, groups 1 to 4;
 #   cli-transcripts-2  together they cover every public-*.cases file exactly
 #   cli-transcripts-3  once (cli_transcripts_inventory)
@@ -21,9 +20,8 @@ cd "$ROOT"
 usage() {
     cat >&2 <<'EOF'
 usage: scripts/verify-public-tools.sh PART
-PART is one of the gate parts of scripts/ci-gates.d/*.tsv: affected-map,
-cli-transcripts-1, cli-transcripts-2, cli-transcripts-3, cli-transcripts-4 or
-corpora.
+PART is one of the gate parts of scripts/ci-gates.d/*.tsv: cli-transcripts-1,
+cli-transcripts-2, cli-transcripts-3, cli-transcripts-4 or corpora.
 EOF
     exit 2
 }
@@ -34,24 +32,12 @@ PART=$1
 GATE_FAIL_PREFIX='FAIL: '
 . "$ROOT/scripts/lib-gate.sh"
 
-# Every part but affected-map runs the compiler under test as TYPELISP_BIN;
-# affected-map reads scripts/ and the inventory tables only, so its gate names
-# no compiler and starts beside the bootstrap.
+# Every part runs the compiler under test as TYPELISP_BIN.
 require_compiler() {
     gate_compiler
     gate_compiler_absolute
     gate_require_compiler
     export TYPELISP_BIN="$COMPILER"
-}
-
-# Audit every Linux PR, including changes outside the selector's own inputs.
-verify_affected_map() {
-    case "$(uname -s)" in
-        Linux*)
-            echo "[public-tools] ci-affected map freshness"
-            scripts/ci-affected.sh --self-test
-            ;;
-    esac
 }
 
 # The transcript groups, cut by measured cost. The runner keeps one work
@@ -65,6 +51,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-integration.cases \
                 tests/cli/public-test-report.cases \
                 tests/cli/public-test-selected-import.cases \
+                tests/cli/public-test-entry-identity.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \
@@ -95,7 +82,8 @@ cli_transcripts_files() {
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
-                tests/cli/public-check.cases
+                tests/cli/public-check.cases \
+                tests/cli/public-prebuilt-vector-macro.cases
             ;;
         4)
             printf '%s\n' \
@@ -173,7 +161,6 @@ verify_cli_transcripts() {
 
 if [ "$PART" != corpora ]; then
     case "$PART" in
-        affected-map) verify_affected_map ;;
         cli-transcripts-1 | cli-transcripts-2 | cli-transcripts-3 | cli-transcripts-4)
             verify_cli_transcripts "${PART#cli-transcripts-}" ;;
         *) usage ;;

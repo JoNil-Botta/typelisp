@@ -435,6 +435,673 @@
     42
     "a call result copied into this function's own result is built there; window accesses to the field, slot escapes, derived arguments, narrow copies and second uses keep the copy"))
 
+;; Local Alloc (> aggregate_split word limit) and simple control-flow join slot
+;; forwarding fixtures.
+;; Modes 0..2 test local Alloc forwarding (0: pre-allocated 9-word local,
+;; 1: post-call 9-word local with field gep hoisted in acyclic block,
+;; 2: copy from Sret call result into 9-word local).
+;; Modes 3..5 are negative local alias-soundness cases (3: escaped local in loop,
+;; 4: local passed as input arg to Sret call, 5: local smaller than copy).
+;; Modes 6..7 test simple join forwarding (6: diamond into join-defined 9-word
+;; local hoisted to entry, 7: diamond into $__sret field hoisted to entry).
+;; Modes 8..11 are negative soundness / SROA cases (8: arm ends in branch instead
+;; of jump, 9: phi has second use, 10: arm passes destination as extra arg,
+;; 11: <= 8-word local Alloc preserved for aggregate_split SROA).
+(define (opt-slot-fwd-local-join-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (let
+    [a9
+      "%25 = alloc i64\n%26 = alloc i64\n%27 = alloc i64\n%28 = alloc i64\n%29 = alloc i64\n%30 = alloc i64\n%31 = alloc i64\n%32 = alloc i64\n%33 = alloc i64\n%13 = addr_of %33 storage 9\n"]
+    (cond
+      [(= mode 0)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              (str_cat.str-cat
+                "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n")
+                  "%14 = load %13 : i64\nreturn %14")))))]
+      [(= mode 1)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (str_cat.str-cat
+              (if fwd?
+                (str_cat.str-cat
+                  a9
+                  "%16 = gep %13, 8 : u8\n%4 = call make(%16, %0) : u64\n%15 = gep %13, 0 : u8\nstore_ptr %15, %0 : i64\n")
+                (str_cat.str-cat
+                  "%4 = call make([sret arg 0] %3, %0) : u64\n"
+                  (str_cat.str-cat
+                    a9
+                    "%15 = gep %13, 0 : u8\nstore_ptr %15, %0 : i64\n%16 = gep %13, 8 : u8\ncopy_bytes %16, %3, 24\n")))
+              "%17 = load %13 : i64\nreturn %17")))]
+      [(= mode 2)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              (str_cat.str-cat
+                "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %4, 24\n")
+                  "%14 = load %13 : i64\nreturn %14")))))]
+      [(= mode 3)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\njump body\nbody:\n%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (str_cat.str-cat
+              "%4 = call make([sret arg 0] %3, %0) : u64\n"
+              (str_cat.str-cat
+                a9
+                "copy_bytes %13, %3, 24\nstore_ptr %0, %13 : u64\nbranch %2, body, exit\nexit:\nreturn 0"))))]
+      [(= mode 4)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n%4 = call make([sret arg 0] %3, %13) : u64\ncopy_bytes %13, %3, 24\n%14 = load %13 : i64\nreturn %14")))]
+      [(= mode 5)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%13 = addr_of %11 storage 2\n"
+            "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n"
+            "%14 = load %13 : i64\nreturn %14"))]
+      [(= mode 6)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              (if fwd?
+                (string.copy (& a9))
+                "")
+              (str_cat.str-cat
+                "branch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\n")
+                  (str_cat.str-cat
+                    "jump merge\nright:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+                    (str_cat.str-cat
+                      (if fwd?
+                        "%6 = call make(%13, %0) : u64\n"
+                        "%6 = call make([sret arg 0] %5, %0) : u64\n")
+                      (str_cat.str-cat
+                        "jump merge\nmerge:\n"
+                        (str_cat.str-cat
+                          (if fwd?
+                            ""
+                            (str_cat.str-cat
+                              "%7 = phi [%3, left], [%5, right] : u64\n"
+                              (str_cat.str-cat a9 "copy_bytes %13, %7, 24\n")))
+                          "%14 = load %13 : i64\nreturn %14")))))))))]
+      [(= mode 7)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%8 = gep %1, 8 : u8\n"
+              "")
+            "branch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            (if fwd?
+              "%4 = call make(%8, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "jump merge\nright:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            (if fwd?
+              "%6 = call make(%8, %0) : u64\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\n")
+            "jump merge\nmerge:\n"
+            (if fwd?
+              ""
+              "%7 = phi [%3, left], [%5, right] : u64\n%8 = gep %1, 8 : u8\ncopy_bytes %8, %7, 24\n")
+            "return %1"))]
+      [(= mode 8)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\nbranch %2, merge, alt\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "alt:\nreturn 0\nmerge:\n%7 = phi [%3, left], [%5, right] : u64\n"
+            (str_cat.str-cat
+              a9
+              "copy_bytes %13, %7, 24\n%14 = load %13 : i64\nreturn %14")))]
+      [(= mode 9)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\njump merge\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "merge:\n%7 = phi [%3, left], [%5, right] : u64\n"
+            (str_cat.str-cat
+              a9
+              "copy_bytes %13, %7, 24\n%14 = load %7 : i64\nreturn %14")))]
+      [(= mode 10)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %1) : u64\njump merge\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "merge:\n%7 = phi [%3, left], [%5, right] : u64\n%8 = gep %1, 8 : u8\ncopy_bytes %8, %7, 24\nreturn %1"))]
+      [(= mode 11)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = alloc i64\n%13 = addr_of %12 storage 3\n"
+            "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n"
+            "%14 = load %13 : i64\nreturn %14"))]
+      [(= mode 12)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              "%14 = call ptr_to_i64(%13) : i64\n%15 = cast %14 : i64 to u64\n"
+              "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+              "%4 = call make([sret arg 0] %3, %15) : u64\ncopy_bytes %13, %3, 24\n"
+              "%16 = load %13 : i64\nreturn %16")))]
+      [(= mode 13)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\n"
+            (str_cat.str-cat
+              a9
+              "jump merge\nmerge:\n%7 = phi [%3, entry], [%5, back] : u64\n"
+              "copy_bytes %13, %7, 24\n%14 = load %13 : i64\nbranch %2, back, exit\n"
+              "back:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\nexit:\nreturn %14")))]
+      [else
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%8 = gep %1, 8 : u8\n"
+              "")
+            "branch %2, l1, r1\nl1:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            (if fwd?
+              "%4 = call make(%8, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "jump j1\nr1:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            (if fwd?
+              "%6 = call make(%8, %0) : u64\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\n")
+            "jump j1\nj1:\n"
+            (if fwd?
+              ""
+              "%7 = phi [%3, l1], [%5, r1] : u64\n%8 = gep %1, 8 : u8\ncopy_bytes %8, %7, 24\n")
+            (str_cat.str-cat
+              a9
+              "branch %2, l2, r2\nl2:\n%36 = alloc i64\n%37 = alloc i64\n%38 = alloc i64\n%39 = addr_of %38 storage 3\n"
+              "%40 = call make([sret arg 0] %39, %0) : u64\njump j2\n"
+              "r2:\n%41 = alloc i64\n%42 = alloc i64\n%43 = alloc i64\n%44 = addr_of %43 storage 3\n"
+              "%45 = call make([sret arg 0] %44, %0) : u64\njump j2\n"
+              "j2:\n%46 = phi [%39, l2], [%44, r2] : u64\ncopy_bytes %13, %46, 24\n%14 = load %13 : i64\nreturn %1")))])))
+
+(define (compiler-optimize-slot-fwd-local-join-self-test) : i64
+  (let
+    [mode : i64 0]
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "ptr_to_i64"))
+      (opt.opt-direct-call-clean-memory-bit))
+    (while (<= mode 14)
+      (let
+        [sret-mode? : bool (or (= mode 7) (= mode 10) (= mode 14))]
+        [fwd? : bool
+          (or
+            (= mode 0)
+            (= mode 1)
+            (= mode 2)
+            (= mode 6)
+            (= mode 7)
+            (= mode 14))]
+        [params : ir.CompilerIrParamSeq
+          (if sret-mode?
+            (ir.compiler-ir-param-seq-prepend
+              (ir.CompilerIrParam.Param
+                (ir.compiler-ir-hidden-sret-param-name)
+                (ast.AstType.U64)
+                1)
+              (irt.params "x=%0:u64, c=%2:bool"))
+            (irt.params "x=%0:u64, c=%2:bool"))]
+        [abi : ir.CompilerIrFunctionAbi
+          (if sret-mode?
+            (opt-test-sret-abi (& params) 0)
+            (ir.CompilerIrFunctionAbi.Ordinary))]
+        [ret-ty : ast.AstType
+          (if sret-mode?
+            (ast.AstType.U64)
+            (ast.AstType.I64))]
+        [in-blocks : ir.CompilerIrBlockList
+          (opt-slot-fwd-local-join-blocks mode false)]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "slot_fwd_local_join")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.clone-ast-type (& ret-ty))
+            48
+            (opt-slot-fwd-local-join-blocks mode false)
+            (if sret-mode?
+              (opt-test-sret-abi (& params) 0)
+              (ir.CompilerIrFunctionAbi.Ordinary))
+            false)]
+        [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
+        [_at : unit (opt.opt-function-addr-taken-install! 48 (& in-blocks))]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-slot-fwd-function-blocks-with-clean
+            48
+            sret-var
+            (& params)
+            (& clean)
+            in-blocks)]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "slot_fwd_local_join")
+            params
+            ret-ty
+            48
+            out
+            abi
+            false)]
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList
+            (opt-slot-fwd-local-join-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+(test
+  slot-fwd-local-and-join
+  (test.assert-i64-eq
+    (compiler-optimize-slot-fwd-local-join-self-test)
+    42
+    "slot_fwd forwards into local Alloc destinations (including hoisted post-call runs) and across clean unconditional-jump joins, while rejecting escaped, aliased, undersized, branch-armed, and multi-use phi cases"))
+
+;; Read-only aggregate copy elision (`copy_fwd`) positive + negative alias
+;; soundness fixtures.
+;; Positive modes (0..6):
+;;   0: intra-block CopyBytes from param, gep + load
+;;   1: intra-block tl_memcpy from param, load
+;;   2: cross-block dominated reads in both branches
+;;   3: read-only direct-call-clean callee returning i64
+;;   4: confined local src across unrelated store to param
+;;   5: param src across store to disjoint confined local
+;;   6: dst read as source of CopyBytes into disjoint local (opt-load-copy-rewrite! shape)
+;; Negative fail-closed modes (7..16):
+;;   7: dst mutated via store_ptr
+;;   8: dst escapes as stored value
+;;   9: dst passed to unknown (non-clean) callee
+;;  10: param src clobbered by store through other param
+;;  11: param src clobbered by unknown call
+;;  12: cross-block loop clobber of src after load of dst
+;;  13: confined local src mutated before load of dst
+;;  14: partial copy (8B into 16B storage 2 alloc)
+;;  15: dst pointer identity observed in BinOp
+;;  16: dst used as CopyBytes destination overwrite
+(define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match blocks
+    [(ir.CompilerIrBlockList.Array seq)
+      (let
+        [slots : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock seq.len)]
+        (for [b (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(ir.CompilerIrBlock.Block lbl ins)
+              (let
+                [bldr : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity ins.len)]
+                (for [i (iterator.range 0 ins.len)]
+                  (let
+                    [instr : ir.CompilerIrInstr
+                      (ir.compiler-ir-instr-seq-ref ins i)]
+                    [mc-dst : i64
+                      (match (& instr)
+                        [(ir.CompilerIrInstr.Call d name _ _)
+                          (if (string.eq
+                            (ir.compiler-ir-symbol-text name)
+                            "tl_memcpy")
+                            d
+                            -1)]
+                        [_ -1])]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut bldr)
+                      (if (>= mc-dst 0)
+                        (ir.CompilerIrInstr.Call
+                          mc-dst
+                          cbi.compiler-builtin-id-tl-memcpy
+                          (ir.compiler-ir-call-args-from-seq
+                            (&
+                              (ir.compiler-ir-value-seq3
+                                (ir.CompilerIrValue.Var 5)
+                                (ir.CompilerIrValue.Var 0)
+                                (ir.CompilerIrValue.I64 16))))
+                          (ast.AstType.U64))
+                        instr))))
+                (set!
+                  (array-ref slots b)
+                  (ir.CompilerIrBlock.Block
+                    lbl
+                    (ir.compiler-ir-instr-builder-to-seq bldr))))]))
+        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots seq.len)))]))
+
+(define (opt-copy-fwd-test-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (opt-copy-fwd-patch-memcpy
+    (irt.blocks
+      (cond
+        [(= mode 0)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%6 = gep %5, 8 : u8\n%7 = load %6 : i64\nreturn %7")]
+        [(= mode 1)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\n%8 = call tl_memcpy(%5, %0, 16) : u64\n")
+            "%7 = load %5 : i64\nreturn %7")]
+        [(= mode 2)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "branch %2, left, right\nleft:\n%6 = load %5 : i64\nreturn %6\nright:\n%7 = gep %5, 8 : u8\n%8 = load %7 : i64\nreturn %8")]
+        [(= mode 3)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%7 = call ro_reader(%5) : i64\nreturn %7")]
+        [(= mode 4)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            (if fwd?
+              "%5 = mov %12 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n")
+            "store_ptr %0, 99 : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 5)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "store_ptr %12, 42 : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 6)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            (if fwd?
+              "%5 = mov %12 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n")
+            "%13 = alloc i64\n%14 = alloc i64\n%15 = addr_of %14 storage 2\ncopy_bytes %15, %5, 16\n%7 = load %15 : i64\nreturn %7")]
+        [(= mode 7)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %5, 1 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 8)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %1, %5 : u64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 9)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call unknown_fn(%5) : i64\nreturn %7"]
+        [(= mode 10)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %1, 99 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 11)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call mutate_any() : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 12)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\njump loop\nloop:\n%7 = load %5 : i64\nstore_ptr %0, 5 : i64\nbranch %2, loop, exit\nexit:\nreturn %7"]
+        [(= mode 13)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\nstore_ptr %12, 99 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 14)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 8\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 15)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%6 = eq %5, %0 : bool\nbranch %6, yes, no\nyes:\nreturn 1\nno:\nreturn 0"]
+        [(= mode 16)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\ncopy_bytes %5, %1, 16\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 17)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\njump cont\ncont:\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 18)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call ptr_to_i64(%5) : i64\n%8 = cast %7 : i64 to u64\nstore_ptr %8, 99 : i64\nreturn %7"]
+        [(= mode 19)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call overlap_clean(%5, %0) : bool\nbranch %7, yes, no\nyes:\nreturn 1\nno:\nreturn 0"]
+        [else
+          "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
+
+(define (compiler-optimize-copy-fwd-self-test) : i64
+  (let
+    [params : ir.CompilerIrParamSeq
+      (irt.params "src=%0:u64, other=%1:u64, cond=%2:bool")]
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [ro-sym : i64 (ir.compiler-ir-symbol "ro_reader")]
+    [mode : i64 0]
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id ro-sym)
+      (bit-or
+        (opt.opt-direct-call-clean-memory-bit)
+        (opt.opt-direct-call-param-deref-only-bit 0)))
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "ptr_to_i64"))
+      (opt.opt-direct-call-clean-memory-bit))
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "overlap_clean"))
+      (opt.opt-direct-call-clean-memory-bit))
+    (while (<= mode 20)
+      (let
+        [fwd? : bool (<= mode 6)]
+        [in-blocks : ir.CompilerIrBlockList
+          (opt-copy-fwd-test-blocks mode false)]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            16
+            (opt-copy-fwd-test-blocks mode false)
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-copy-fwd-function-blocks
+            16
+            (& params)
+            (& clean)
+            (& mem)
+            in-blocks)]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            16
+            out
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        (when
+          (!= mode 20)
+          (unless
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+            (return (+ mode 201)))
+          (unless
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+            (return (+ mode 301))))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList
+            (opt-copy-fwd-test-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+(define (compiler-optimize-deref-only-summary-self-test) : i64
+  (let
+    [s-ok : i64 (ir.compiler-ir-symbol "deref_ok")]
+    [s-trans : i64 (ir.compiler-ir-symbol "deref_trans")]
+    [s-p2i : i64 (ir.compiler-ir-symbol "ptr_to_i64_fn")]
+    [s-ovl : i64 (ir.compiler-ir-symbol "overlap_fn")]
+    [s-cmp : i64 (ir.compiler-ir-symbol "ptr_cmp_fn")]
+    [s-ret : i64 (ir.compiler-ir-symbol "ptr_ret_fn")]
+    [s-bc : i64 (ir.compiler-ir-symbol "ptr_bitcast_fn")]
+    [s-big : i64 (ir.compiler-ir-symbol "big_deref_ok")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 8)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-ok
+        (irt.params "p=%0:u64")
+        (ast.AstType.I64)
+        4
+        (irt.blocks
+          "entry:\n%1 = gep %0, 8 : u8\n%2 = load %1 : i64\nreturn %2")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-trans
+        (irt.params "p=%0:u64")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\n%1 = call deref_ok(%0) : i64\nreturn %1")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-p2i
+        (irt.params "p=%0:(Ptr u8)")
+        (ast.AstType.I64)
+        4
+        (irt.blocks
+          "entry:\n%1 = cast %0 : (Ptr u8) to u64\n%2 = cast %1 : u64 to i64\nreturn %2")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-ovl
+        (irt.params "l=%0:(Ptr u8), r=%1:(Ptr u8)")
+        (ast.AstType.Bool)
+        6
+        (irt.blocks
+          "entry:\n%2 = cast %0 : (Ptr u8) to u64\n%3 = cast %1 : (Ptr u8) to u64\n%4 = le %2, %3 : bool\nreturn %4")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-cmp
+        (irt.params "a=%0:u64, b=%1:u64")
+        (ast.AstType.Bool)
+        4
+        (irt.blocks "entry:\n%2 = eq %0, %1 : bool\nreturn %2")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-ret
+        (irt.params "p=%0:u64")
+        (ast.AstType.U64)
+        4
+        (irt.blocks "entry:\n%1 = gep %0, 8 : u8\nreturn %1")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-bc
+        (irt.params "p=%0:u64")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\n%1 = bitcast %0 : u64 to i64\nreturn %1")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-big
+        (irt.params "p=%0:u64")
+        (ast.AstType.I64)
+        10
+        (irt.blocks
+          "entry:\n%5 = gep %0, 8 : u8\n%6 = load %5 : i64\nreturn %6")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (let
+      [fns (ir.compiler-ir-function-builder-to-seq bldr)]
+      [cm
+        (opt.opt-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& fns)
+          16)]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 16)]
+      [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
+      [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
+      (cond
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-ok b0)) 1]
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-trans b0)) 2]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-p2i b0) 3]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-ovl b0) 4]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-ovl b1) 5]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-cmp b0) 6]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-cmp b1) 7]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-ret b0) 8]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-bc b0) 9]
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-big b0)) 10]
+        [else 42]))))
+
+(test
+  copy-fwd-deref-only-callee-summary
+  (test.assert-i64-eq
+    (compiler-optimize-deref-only-summary-self-test)
+    42
+    "direct-call-clean deref-only summary admits leaf and transitive deref-only callees and fails closed on ptr->int, overlap?, pointer compare, return, and bitcast"))
+
+(test
+  copy-fwd-readonly-alias-soundness
+  (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-self-test)
+    42
+    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, deref-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, pointer-identity, non-deref-only clean calls, and tier-0 addr-taken call writes"))
+
 ;; Dense fixture literals expand to one right-sized builder and forward pushes.
 ;; Each expansion owns its backing array, so separate tests cannot accidentally
 ;; share mutable instruction storage.
@@ -48341,16 +49008,25 @@ exit:
     "an outer-loop-defined addend, a family of Adds sharing one base and one addend, and a base loaded in the landing block all split; one access does not pay for a surviving addend"))
 
 ;; --- invariant-offset Gep splitting: a refused preheader is not fatal --------
-;; Two candidate loops. `rem` comes first in block order and its header phi takes
-;; DIFFERENT values from its two outside predecessors, so
-;; `opt-loop-preheaders-header-reason` cannot fold them into one preheader
-;; and synthesis refuses -- the shape every unrolled loop's REMAINDER header has
-;; (the unroll guard supplies 0, the unroll body supplies the counter). `loopb`
+;; Two candidate loops. `rem` is the entry block itself (so it has no outside
+;; predecessor and preheader synthesis refuses with `no-outside`). `loopb`
 ;; behind it is an ordinary preheaderless candidate. Ending the synthesis round
 ;; at `rem` left `loopb` without a preheader and the pass rewrote nothing.
+;; A second test below covers the distinct-outside-header-phi remainder shape,
+;; which now synthesizes its own preheader with a preheader phi and splits too.
 (define (opt-gep-starved-test-rem-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%10 = phi [0, apre1], [%2, apre2], [%13, rem] : i64
+     %11 = add %3, %10 : i64
+     %12 = gep %0, %11 : i64
+     %14 = load %12 : i64
+     %13 = add %10, 1 : i64
+     %15 = lt %13, %2 : bool
+     branch %15, rem, bguard"))
+
+(define (opt-gep-starved-test-entry-rem-instrs) : ir.CompilerIrInstrSeq
+  (irt.instrs
+    "%10 = phi [%13, rem] : i64
      %11 = add %3, %10 : i64
      %12 = gep %0, %11 : i64
      %14 = load %12 : i64
@@ -48370,6 +49046,21 @@ exit:
 
 (define (opt-gep-starved-test-jump-to-rem) : ir.CompilerIrInstrSeq
   (irt.instrs "jump rem"))
+
+(define (opt-gep-starved-test-entry-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks "exit:
+                   return 0")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "rem")
+      (opt-gep-starved-test-entry-rem-instrs))
+    (irt.block
+      "bguard:
+         %6 = lt 0, %2 : bool
+         branch %6, loopb, exit")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loopb")
+      (opt-gep-starved-test-loopb-instrs))))
 
 (define (opt-gep-starved-test-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
@@ -48402,7 +49093,7 @@ exit:
       (opt-gep-nested-test-params)
       (I64)
       32
-      (opt-gep-starved-test-blocks)
+      (opt-gep-starved-test-entry-blocks)
       Ordinary
       false)))
 
@@ -48414,9 +49105,8 @@ exit:
     [loopb-label : i64 (ir.compiler-ir-label "loopb")]
     [rem-label : i64 (ir.compiler-ir-label "rem")]
     (cond
-      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))) 1]
-      ;; the second loop got its preheader even though the first refused one
-      [(not (= (ir.compiler-ir-block-list-count blocks) 8)) 2]
+      ;; the second loop got its preheader even though the entry-header loop refused one
+      [(!= (ir.compiler-ir-block-list-count blocks) 5) 2]
       [(not (= (opt-gep-offset-test-geps-in blocks pre-label) 1)) 3]
       [(not
           (opt.opt-value-eq
@@ -48429,7 +49119,7 @@ exit:
             (& (opt-gep-nested-test-gep-offset-in blocks loopb-label 0))
             (& (Var 20))))
         6]
-      ;; the refused loop is left exactly as it was
+      ;; the refused entry-header loop is left untouched
       [(not (= (opt-gep-offset-test-geps-in blocks rem-label) 1)) 7]
       [(not
           (opt.opt-value-eq
@@ -48445,6 +49135,39 @@ exit:
     (compiler-optimize-gep-offset-starved-self-test)
     42
     "a loop whose preheader cannot be synthesized only skips itself: later candidate loops still get theirs and split"))
+
+(test
+  gep-offset-synthesizes-distinct-header-phi-preheader
+  (let
+    [split : ir.CompilerIrFunction
+      (opt-gep-offset-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (Function
+          (opt-test-symbol "gep_offset_distinct_phi")
+          (opt-gep-nested-test-params)
+          (I64)
+          32
+          (opt-gep-starved-test-blocks)
+          Ordinary
+          false))]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& split))]
+    [rem-pre : i64 (ir.compiler-ir-label "rem__preheader")]
+    [loopb-pre : i64 (ir.compiler-ir-label "loopb__preheader")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))
+      "gep_offset with distinct-outside-header-phi preheader synthesis verifies")
+    (test.assert-i64-eq
+      (ir.compiler-ir-block-list-count blocks)
+      9
+      "both rem and loopb synthesize preheaders")
+    (test.assert-i64-eq
+      (opt-gep-offset-test-geps-in blocks rem-pre)
+      1
+      "rem splits its invariant GEP into its synthesized preheader")
+    (test.assert-i64-eq
+      (opt-gep-offset-test-geps-in blocks loopb-pre)
+      1
+      "loopb splits its invariant GEP into its synthesized preheader")))
 
 ;; #9510: the loop's Add feeds only a Gep AFTER the loop. `after?` places that
 ;; Gep's base in the exit block, where the preheader cannot read it, so the pass
@@ -53984,6 +54707,309 @@ exit:
     100
     "a store through one checked-reference root is observed through another"))
 
+;; --- noreturn / trap-only read-only mod-ref & non-speculative LICM -----------
+;; A non-returning trap helper (`: never`, e.g. `tl_oob_abort` with TLI flag
+;; bit 8 set) has no returning path, so any external `unknown` write summary it
+;; carries in a `.tli` bundle must not poison callers such as
+;; `substring-bounds-check`. Callers whose only side effect is a guarded trap
+;; summarize as memory-clean (unlocking LICM on descriptor headers and marking
+;; loops read-only) while the guarded trap call itself never hoists past its
+;; guard.
+(test
+  mod-ref-noreturn-trap-only-readonly-and-no-speculative-hoist
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [oob : i64 cbi.compiler-builtin-id-tl-oob-abort]
+    [ext-trap : i64 (opt-test-symbol "c193_ext_noreturn_trap")]
+    [ext-check : i64 (opt-test-symbol "c193_ext_trap_only_check")]
+    [entries : (__tl_dyn-array opt.OptExternalFnSummary)
+      (__tl_make-array opt.OptExternalFnSummary 3)]
+    ;; Seed `tl_oob_abort` and a custom noreturn extern with `ef = 8` (noreturn)
+    ;; and `cm = unknown`, mirroring a `.tli` summary built before the `: never`
+    ;; rule, plus an out-of-line trap-only check (`ef = 0`, `cm = 0`).
+    [_e0 : unit
+      (set!
+        (array-ref entries 0)
+        (opt.OptExternalFnSummary
+          oob
+          8
+          (opt.opt-call-memory-unknown-bit)
+          0
+          0
+          (__tl_make-array i64 0)))]
+    [_e1 : unit
+      (set!
+        (array-ref entries 1)
+        (opt.OptExternalFnSummary
+          ext-trap
+          8
+          (opt.opt-call-memory-unknown-bit)
+          0
+          0
+          (__tl_make-array i64 0)))]
+    [_e2 : unit
+      (set!
+        (array-ref entries 2)
+        (opt.OptExternalFnSummary
+          ext-check
+          0
+          0
+          (opt.opt-direct-call-clean-bits 0)
+          0
+          (__tl_make-array i64 0)))]
+    [ext-summaries (opt.OptExternalSummaries entries)]
+    [check-sym : i64 (opt-test-symbol "c193_bounds_check_helper")]
+    [local-never-sym : i64 (opt-test-symbol "c193_local_never_abort")]
+    [local-caller-sym : i64 (opt-test-symbol "c193_calls_local_never")]
+    [gen-oob-sym : i64 (opt-test-symbol "c193_gen_extern_tl_oob_abort")]
+    [gen-oob-caller-sym : i64 (opt-test-symbol "c193_calls_gen_oob_never")]
+    [check-fn : ir.CompilerIrFunction
+      (Function
+        check-sym
+        (irt.params "p=%0:u64, idx=%1:i64")
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs
+              "%2 = gep %0, 1 : i64
+               %3 = load %2 : i64
+               %4 = gt %1, %3 : bool
+               branch %4, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs (ir.CompilerIrInstr.Call 5 oob (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [local-never-fn : ir.CompilerIrFunction
+      (Function
+        local-never-sym
+        (ir.compiler-ir-param-seq-empty)
+        (Never)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Store
+                (opt-test-symbol "c193_diag_g")
+                (I64 1)
+                (I64))
+              (ir.CompilerIrInstr.Call 1 ext-trap (Nil) (Never)))))
+        Ordinary
+        false)]
+    [local-caller-fn : ir.CompilerIrFunction
+      (Function
+        local-caller-sym
+        (irt.params "c=%0:bool")
+        (Unit)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs "branch %0, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call 1 local-never-sym (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [gen-oob-caller-fn : ir.CompilerIrFunction
+      (Function
+        gen-oob-caller-sym
+        (irt.params "c=%0:bool")
+        (Unit)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs "branch %0, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call 1 gen-oob-sym (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [fn-seq : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& check-fn)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& local-never-fn)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& local-caller-fn)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& gen-oob-caller-fn)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    (opt.opt-external-summaries-install!
+      (& globals)
+      (& externs)
+      (& ext-summaries))
+    (let
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [call-memory : opt_i64_i64_map.Map
+        (opt.opt-call-memory-build bases (& fn-seq) 16)]
+      [clean : opt_i64_i64_map.Map
+        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory) 16)]
+      ;; Guarded-trap loop: descriptor length load in header, guarded call to
+      ;; `check-sym` inside `body` (only executed when `%1` is true). LICM must
+      ;; hoist the header load out of the loop while keeping the guarded call
+      ;; inside `trap_guard`, never hoisting it into `entry`.
+      [loop-blocks : ir.CompilerIrBlockList
+        (ir.compiler-ir-blocks
+          (Block (ir.compiler-ir-label "entry") (irt.instrs "jump header"))
+          (Block
+            (ir.compiler-ir-label "header")
+            (irt.instrs
+              "%3 = phi [0, entry], [%9, next] : i64
+               %4 = gep %0, 1 : i64
+               %5 = load %4 : i64
+               %6 = lt %3, %5 : bool
+               branch %6, body, exit"))
+          (Block
+            (ir.compiler-ir-label "body")
+            (irt.instrs "branch %1, trap_guard, next"))
+          (Block
+            (ir.compiler-ir-label "trap_guard")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call
+                7
+                check-sym
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 3))))
+                (Unit))
+              (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "next"))))
+          (Block
+            (ir.compiler-ir-label "next")
+            (irt.instrs "%9 = add %3, 1 : i64
+               jump header"))
+          (Block (ir.compiler-ir-label "exit") (irt.instrs "return %3")))]
+      [loop-fn : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c193_licm_trap_helper_loop")
+          (irt.params "arr=%0:(__tl_dyn-array i64), cond=%1:bool")
+          (I64)
+          12
+          loop-blocks
+          Ordinary
+          false)]
+      [opt-fn : ir.CompilerIrFunction
+        (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+          bases
+          (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& loop-fn))))
+          false
+          (& clean)
+          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-global-cell-summary-empty))
+          true
+          (& loop-fn))
+          [(Result next _) next])]
+      [opt-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& opt-fn))]
+      [entry-has-load? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "entry"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Load 5 _ _) (set! found true)]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [entry-has-call? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "entry"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Call _ _ _ _) (set! found true)]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [guard-has-call? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "trap_guard"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Call _ callee _ _)
+                    (when (= callee check-sym) (set! found true))]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [readonly? : bool
+        (opt.opt-loop-call-readonly?
+          (& call-memory)
+          (& (__tl_make-array bool 0))
+          (ir.compiler-ir-block-list-view (& opt-blocks)))]
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id check-sym)
+          -1)
+        0
+        "trap-only helper calling seeded noreturn tl_oob_abort summarizes as call-memory 0")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id local-never-sym)
+          -1)
+        0
+        "local : never function summarizes as call-memory 0 on the returning path")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id local-caller-sym)
+          -1)
+        0
+        "caller whose only side effect is a local : never call summarizes as call-memory 0")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id gen-oob-caller-sym)
+          -1)
+        0
+        "caller of an unsummarized non-builtin : never extern summarizes as call-memory 0")
+      (test.assert-true
+        (opt.opt-direct-call-memory-clean? (& clean) check-sym)
+        "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
+      (test.assert-true
+        (opt.opt-direct-call-noreturn? ext-trap)
+        "external noreturn summary stays classified as ControlFlow")
+      (test.assert-true
+        (match (opt.opt-external-direct-call-effect ext-check)
+          [(MemoryRead) true]
+          [_ false])
+        "external call-memory-0 trap-only helper without indirect calls classifies as MemoryRead")
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& opt-fn))))
+        "LICM output after unlocking trap-only helper verifies")
+      (test.assert-true
+        entry-has-load?
+        "descriptor length load hoists into preheader across trap-only bounds-check call")
+      (test.assert-true
+        (and (not entry-has-call?) guard-has-call?)
+        "guarded trap-only call stays behind its guard and never speculatively hoists")
+      (test.assert-true
+        readonly?
+        "loop calling trap-only bounds-check helper is classified read-only"))
+    (opt.opt-external-summaries-clear!)))
+
 ;; --- ALIAS-3: the typed-word rule --------------------------------------------
 ;;
 ;; The shape the memory-root census is made of, in the smallest program that
@@ -55006,12 +56032,13 @@ exit:
          pre-two:
            jump loop
          loop:
-           %0 = phi [1, pre-one], [2, pre-two] : i64
+           %0 = phi [1, pre-one], [2, pre-two], [%1, body] : i64
            branch true, body, exit
          body:
+           %1 = add %0, 1 : i64
            jump loop
          exit:
-           return 0")]
+           return %0")]
     [conflict-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& conflict-input)
@@ -55019,9 +56046,39 @@ exit:
         (opt-preheader-two-entry-outside))]
     [conflict-blocks : ir.CompilerIrBlockList
       (opt.opt-loop-preheaders-blocks (& conflict-input))]
+    [conflict-fn : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function
+        (&
+          (Function
+            (opt-test-symbol "preheader_conflict_phi")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            4
+            (irt.blocks
+              "entry:
+                 branch true, pre-one, pre-two
+               pre-one:
+                 jump loop
+               pre-two:
+                 jump loop
+               loop:
+                 %0 = phi [1, pre-one], [2, pre-two], [%1, body] : i64
+                 branch true, body, exit
+               body:
+                 %1 = add %0, 1 : i64
+                 jump loop
+               exit:
+                 return %0")
+            Ordinary
+            false)))]
+    [conflict-pre-count : i64
+      (match (opt.opt-cfg-find-block
+        (& conflict-blocks)
+        (ir.compiler-ir-label "loop__preheader"))
+        [(Some (Block _ instrs)) (ir.compiler-ir-instr-seq-count (& instrs))]
+        [(No) -1])]
     ;; The same shape with the two values EQUAL: the outside edges collapse and
-    ;; the pass takes it, which is what makes the clause above about the values
-    ;; and not about the predecessor count.
+    ;; no preheader phi is emitted (just `jump loop`).
     [agree-input : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
@@ -55044,6 +56101,12 @@ exit:
         (opt-preheader-two-entry-outside))]
     [agree-blocks : ir.CompilerIrBlockList
       (opt.opt-loop-preheaders-blocks (& agree-input))]
+    [agree-pre-count : i64
+      (match (opt.opt-cfg-find-block
+        (& agree-blocks)
+        (ir.compiler-ir-label "loop__preheader"))
+        [(Some (Block _ instrs)) (ir.compiler-ir-instr-seq-count (& instrs))]
+        [(No) -1])]
     ;; A loop that already owns a safe preheader must come back untouched.
     [safe-input : ir.CompilerIrBlockList (opt-preheader-safe-blocks)]
     [safe-block-count : i64 (ir.compiler-ir-block-list-count safe-input)]
@@ -55060,14 +56123,21 @@ exit:
             (ir.compiler-ir-label "loop__preheader")))
         1]
       [(not (opt-preheader-loop-has-preheader? guard-blocks "loop" "body")) 2]
-      ;; The disagreeing header phi is refused, and by THAT clause.
-      [(not (= conflict-reason (opt.opt-preheader-reason-header-phi))) 3]
-      [(opt.opt-cfg-block-exists?
-          conflict-blocks
-          (ir.compiler-ir-label "loop__preheader"))
+      ;; The disagreeing header phi is admitted, synthesizes a preheader phi +
+      ;; jump, updates frame, and passes SSA verification.
+      [(!= conflict-reason (opt.opt-preheader-reason-ok)) 3]
+      [(not
+          (opt.opt-cfg-block-exists?
+            conflict-blocks
+            (ir.compiler-ir-label "loop__preheader")))
         4]
-      [(opt-preheader-loop-has-preheader? conflict-blocks "loop" "body") 5]
-      ;; The agreeing header phi is admitted, and by the `ok` clause.
+      [(not (opt-preheader-loop-has-preheader? conflict-blocks "loop" "body"))
+        5]
+      [(!= conflict-pre-count 2) 12]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& conflict-fn)))))
+        13]
+      [(!= (opt.opt-function-frame (& conflict-fn)) 5) 14]
+      ;; The agreeing header phi is admitted without emitting a preheader phi.
       [(not (= agree-reason (opt.opt-preheader-reason-ok))) 6]
       [(not
           (opt.opt-cfg-block-exists?
@@ -55075,6 +56145,7 @@ exit:
             (ir.compiler-ir-label "loop__preheader")))
         7]
       [(not (opt-preheader-loop-has-preheader? agree-blocks "loop" "body")) 8]
+      [(!= agree-pre-count 1) 15]
       ;; The loop that already owns one is left alone: no block added, no
       ;; instruction added, and no synthesized label anywhere.
       [(not (= (ir.compiler-ir-block-list-count safe-blocks) safe-block-count))
@@ -55090,6 +56161,171 @@ exit:
           (ir.compiler-ir-label "loop__preheader"))
         11]
       [else 42])))
+
+(test
+  preheader-synthesis-distinct-outside-header-phis
+  (let
+    [input : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_multi_phi")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        10
+        (irt.blocks
+          "entry:
+             branch %2, left, right
+           left:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %3 = phi [%0, left], [%1, right], [%6, body] : i64
+             %4 = phi [10, left], [10, right], [%7, body] : i64
+             %5 = phi [0, left], [5, right], [%8, body] : i64
+             branch %2, body, exit
+           body:
+             %6 = add %3, 1 : i64
+             %7 = add %4, 2 : i64
+             %8 = add %5, 3 : i64
+             jump loop
+           exit:
+             %9 = add %3, %5 : i64
+             return %9")
+        Ordinary
+        false)]
+    [out : ir.CompilerIrFunction (opt.opt-loop-preheaders-function (& input))]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
+    [pre-label : i64 (ir.compiler-ir-label "loop__preheader")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "synthesized preheader with mixed agreeing and disagreeing header phis verifies")
+    (test.assert-i64-eq
+      (opt.opt-function-frame (& out))
+      12
+      "only the two disagreeing header phis allocate fresh preheader phi vars")
+    (test.assert-true
+      (opt-preheader-loop-has-preheader?
+        (opt.opt-function-blocks (& out))
+        "loop"
+        "body")
+      "synthesized block is recognized as the loop's safe preheader")
+    (match (opt.opt-cfg-find-block (& blocks) pre-label)
+      [(Some (Block _ instrs))
+        (test.assert-i64-eq
+          instrs.len
+          3
+          "preheader holds two synthesized phis followed by jump loop")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+            [(Phi 10 inputs _) (= inputs.len 2)]
+            [_ false])
+          "first preheader phi merges left and right edges into %10")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+            [(Phi 11 inputs _) (= inputs.len 2)]
+            [_ false])
+          "second preheader phi merges left and right edges into %11")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 2)
+            [(Jump target) (= target loop-label)]
+            [_ false])
+          "preheader terminates with unconditional jump to loop header")]
+      [(No) (test.assert-true false "loop__preheader block must exist")])
+    (match (opt.opt-cfg-find-block (& blocks) loop-label)
+      [(Some (Block _ instrs))
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+            [(Phi 3 inputs _)
+              (let
+                [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+                (and
+                  (= inputs.len 2)
+                  (= first.label pre-label)
+                  (opt.opt-value-eq (& first.value) (& (Var 10)))))]
+            [_ false])
+          "first header phi reads %10 from loop__preheader plus backedge")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+            [(Phi 4 inputs _)
+              (let
+                [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+                (and
+                  (= inputs.len 2)
+                  (= first.label pre-label)
+                  (opt.opt-value-eq (& first.value) (& (I64 10)))))]
+            [_ false])
+          "agreeing header phi reads constant 10 directly from loop__preheader")]
+      [(No) (test.assert-true false "loop header block must exist")])))
+
+(test
+  preheader-synthesis-refuses-remainder-and-simd-tail-header-phis
+  (let
+    [tail-fn : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_simd_tail")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %2, left, right
+           left:
+             jump foreach_tail_header.1
+           right:
+             jump foreach_tail_header.1
+           foreach_tail_header.1:
+             %3 = phi [%0, left], [%1, right], [%4, tail_body] : i64
+             branch %2, tail_body, exit
+           tail_body:
+             %4 = add %3, 1 : i64
+             jump foreach_tail_header.1
+           exit:
+             return %3")
+        Ordinary
+        false)]
+    [rem-fn : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_unroll_rem")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %2, loop__unroll_body, right
+           loop__unroll_body:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %3 = phi [%0, loop__unroll_body], [%1, right], [%4, body] : i64
+             branch %2, body, exit
+           body:
+             %4 = add %3, 1 : i64
+             jump loop
+           exit:
+             return %3")
+        Ordinary
+        false)]
+    [tail-out : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function (& tail-fn))]
+    [rem-out : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function (& rem-fn))]
+    [tail-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& tail-out))]
+    [rem-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& rem-out))]
+    (test.assert-true
+      (not
+        (opt.opt-cfg-block-exists?
+          (& tail-blocks)
+          (ir.compiler-ir-label "foreach_tail_header.1__preheader")))
+      "SPMD scalar tail loop with distinct outside header phis is left unsplit")
+    (test.assert-true
+      (not
+        (opt.opt-cfg-block-exists?
+          (& rem-blocks)
+          (ir.compiler-ir-label "loop__preheader")))
+      "already-unrolled remainder loop with distinct outside header phis is left unsplit")))
 
 ;; --- BCE-3 follow-up: the versioner reports a finished loop as finished ------
 ;;
@@ -78326,8 +79562,8 @@ done:
                    %7 = eq %0, 12 : i64
                    branch %7, hit, miss")))
 
-;; Same six links, but the third one also stores: the path the rewrite would
-;; replace is no longer side-effect free.
+;; Same six links, but the fourth one also stores: neither the 3-link prefix
+;; before it nor the 3-link suffix starting at it reaches the 4-link floor.
 (define (opt-bit-test-impure-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (opt-bit-test-arms)
@@ -78341,11 +79577,11 @@ done:
            branch %3, hit, l2")
     (irt.block
       "l2:
-             store_ptr %1, 7 : i64
              %4 = eq %0, 10 : i64
              branch %4, hit, l3")
     (irt.block
       "l3:
+               store_ptr %1, 7 : i64
                %5 = eq %0, 13 : i64
                branch %5, hit, l4")
     (irt.block
@@ -78357,9 +79593,9 @@ done:
                    %7 = eq %0, 12 : i64
                    branch %7, hit, miss")))
 
-;; Six links whose union spans 100: no six of them share a 64-wide window.
+;; Six links spaced by 30: no four of them share a 64-wide window.
 (define (opt-bit-test-wide-blocks) : ir.CompilerIrBlockList
-  (opt-bit-test-equality-chain (__tl_make-array 0 10 20 30 40 100)))
+  (opt-bit-test-equality-chain (__tl_make-array 0 30 60 90 120 150)))
 
 ;; Two links: shorter than the profitability floor.
 (define (opt-bit-test-short-blocks) : ir.CompilerIrBlockList
@@ -78612,6 +79848,64 @@ done:
   (when (opt-bit-test-changed? (opt-bit-test-short-blocks)) (return 4))
   (when (opt-bit-test-changed? (opt-bit-test-unsigned-blocks)) (return 5))
   42)
+
+(test
+  bit-test-four-link-floor-admits-four-and-five-refuses-three
+  (let
+    [four-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25))]
+    [four-blocks : ir.CompilerIrBlockList
+      (opt-bit-test-result-blocks
+        (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25)))]
+    [five-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 3 7 11 15 20))]
+    [three-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 10 12 17))]
+    [live-head-four : ir.CompilerIrBlockList
+      (irt.blocks
+        "c0:
+           %2 = eq %0, 113 : i64
+           branch %2, hit, c1
+         c1:
+           %3 = eq %0, 108 : i64
+           branch %3, hit, c2
+         c2:
+           %4 = eq %0, 119 : i64
+           branch %4, hit, c3
+         c3:
+           %5 = eq %0, 98 : i64
+           branch %5, hit, miss
+         hit:
+           branch %2, hit_q, hit_other
+         hit_q:
+           return 2
+         hit_other:
+           return 1
+         miss:
+           return 0")]
+    (test.assert-true
+      (opt-bit-test-changed? four-chain)
+      "a four-link equality chain collapses to a bitmask test")
+    (test.assert-true
+      (opt-bit-test-result-verified?
+        (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25)))
+      "rewritten four-link equality chain verifies")
+    (test.assert-true
+      (opt-bit-test-shape-ok? (& four-blocks) 10 15 32901)
+      "four-link chain [10,12,17,25] produces base 10, width 15, mask 32901")
+    (test.assert-true
+      (opt-bit-test-changed? five-chain)
+      "a five-link equality chain collapses to a bitmask test")
+    (test.assert-true
+      (opt-bit-test-result-verified?
+        (opt-bit-test-equality-chain (__tl_make-array 3 7 11 15 20)))
+      "rewritten five-link equality chain verifies")
+    (test.assert-true
+      (not (opt-bit-test-changed? three-chain))
+      "a three-link equality chain remains below the four-link floor")
+    (test.assert-true
+      (not (opt-bit-test-changed? live-head-four))
+      "a four-link chain whose head compare is live outside the branch only retires three compares and stays a chain")))
 
 ;; --- bit_test: a two-sided range pair -> one unsigned range compare ----------
 ;;
@@ -89374,6 +90668,14 @@ exit:
     (compiler-optimize-slot-fwd-self-test)
     42
     "compiler-optimize-slot-fwd-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-slot-fwd-local-join-self-test)
+    42
+    "compiler-optimize-slot-fwd-local-join-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-self-test)
+    42
+    "compiler-optimize-copy-fwd-self-test")
   (test.assert-i64-eq
     (compiler-optimize-dense-storage-self-test)
     42

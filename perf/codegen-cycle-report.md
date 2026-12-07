@@ -1,22 +1,24 @@
 # Codegen hardware cycle reference
 
-TypeLisp opt2 from compiler revision `6d3778ba6`, measured against Clang
-23.1.3 on an AMD Ryzen 9 9950X pinned to logical CPU 27. The host used Linux
-7.2.15-1-omarchy, glibc 2.44, Valgrind 3.25.1 and perf 7.2.11-1. Hardware
-counts are the median of five whole-process user-mode samples collected at
-100% scheduled coverage (0 multiplexing, 0 parity errors) using the 5+1
-un-multiplexed split counter groups from `cycle-metadata.tsv`:
-`cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u;L1-icache-load-misses:u`.
-Ratios are TypeLisp divided by Clang. The published CI Ir pins are
-measured separately with Ubuntu Clang 18. Baseline SSE2 is the default
-x86-64 SPMD backend mode, so the default SPMD pairs need no `--backend-mode`.
-This C111 Wave 3 capture ran under moderate concurrent shared-host load
-(load average ~9.6–12.7 across 32 logical CPUs), substantially quieter than
-the heavily saturated C77 Wave 2 capture (`2ed7817eb`, load average ~65–100),
-restoring higher single-thread IPC and lower preemption L1I/L1D noise alongside
-the intervening compiler optimizations between `2ed7817eb` and `6d3778ba6`
-(which reduced deterministic Cachegrind Ir and `-Os` binary sizes across prior
-pairs).
+TypeLisp opt2 from compiler revision `2198e345ca` (the exact pre-`#1/#2/#7`
+Self-Compile Codegen Wave 1 baseline with all four Wave 4 pairs landed),
+measured against Clang 23.1.5 on an AMD Ryzen 9 9950X pinned to logical CPU 27.
+The host used Linux 7.3.6-11-omarchy, glibc 2.44, Valgrind 3.25.1 and perf
+7.3.7-1. Hardware counts are the median of five whole-process user-mode samples
+collected at 100% scheduled coverage (0 multiplexing, 0 parity errors) using the
+single 6-counter un-multiplexed group from `cycle-metadata.tsv`:
+`cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,L1-icache-load-misses:u`.
+Ratios are TypeLisp divided by Clang. The published CI Ir pins are measured
+separately with Ubuntu Clang 18. Baseline SSE2 is the default x86-64 SPMD
+backend mode, so the default SPMD pairs need no `--backend-mode`. This C191
+Wave 4 capture ran under light concurrent shared-host load (1-minute load
+average ~3.7–6.4 across 32 logical CPUs during the hardware cycle runs, and
+~5.0–8.5 during the `-Os` size sweep), quieter than the C111 Wave 3 capture
+(`6d3778ba6`, load average ~9.6–12.7), alongside the intervening compiler
+optimizations between `6d3778ba6` and `2198e345ca` (which lowered the C111
+33-kernel scalar geomean from 1.269× Ir / 1.192× cycles to 1.101× Ir / 1.066×
+cycles, cut AVX2 `spmd_image_conv` from 7.661× to 1.371× cycles, and reduced
+`-Os` user `.text` from 1.724× to 1.619× on the 67-pair set).
 
 In addition to the primary scalar (`clang -O2 -fno-vectorize -fno-slp-vectorize`)
 and auto-vectorized (`clang -O2`) baselines, the realistic-kernel and FP-probe
@@ -29,29 +31,32 @@ CI and `c-provenance.json`.
 
 | Workload group | C reference | Pairs | Ir geomean | Cycle geomean |
 | --- | --- | ---: | ---: | ---: |
-| Realistic kernels (core 12) | Scalar Clang `-O2` | 12 | 1.080× | 1.102× |
-| Realistic kernels (core 12) | Auto-vectorized Clang `-O2` | 12 | 1.089× | 1.108× |
-| Realistic kernels (core 12) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 12 | 1.117× | 1.134× |
-| Realistic kernels (pre-widening 18) | Scalar Clang `-O2` | 18 | 1.086× | 1.069× |
-| Realistic kernels (pre-widening 18) | Auto-vectorized Clang `-O2` | 18 | 1.092× | 1.070× |
-| Realistic kernels (pre-widening 18) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 18 | 1.112× | 1.093× |
-| Realistic kernels (C49 widened 22) | Scalar Clang `-O2` | 22 | 1.185× | 1.106× |
-| Realistic kernels (C49 widened 22) | Auto-vectorized Clang `-O2` | 22 | 1.228× | 1.132× |
-| Realistic kernels (C49 widened 22) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 22 | 1.311× | 1.173× |
-| Realistic kernels (C74 widened 26) | Scalar Clang `-O2` | 26 | 1.206× | 1.105× |
-| Realistic kernels (C74 widened 26) | Auto-vectorized Clang `-O2` | 26 | 1.277× | 1.148× |
-| Realistic kernels (C74 widened 26) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 26 | 1.387× | 1.191× |
-| Realistic kernels (C77 widened 29) | Scalar Clang `-O2` | 29 | 1.254× | 1.166× |
-| Realistic kernels (C77 widened 29) | Auto-vectorized Clang `-O2` | 29 | 1.332× | 1.212× |
-| Realistic kernels (C77 widened 29) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 29 | 1.438× | 1.256× |
-| Realistic kernels (C111 widened 33) | Scalar Clang `-O2` | 33 | 1.269× | 1.192× |
-| Realistic kernels (C111 widened 33) | Auto-vectorized Clang `-O2` | 33 | 1.345× | 1.241× |
-| Realistic kernels (C111 widened 33) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 33 | 1.485× | 1.272× |
+| Realistic kernels (core 12) | Scalar Clang `-O2` | 12 | 1.058× | 1.085× |
+| Realistic kernels (core 12) | Auto-vectorized Clang `-O2` | 12 | 1.067× | 1.098× |
+| Realistic kernels (core 12) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 12 | 1.094× | 1.098× |
+| Realistic kernels (pre-widening 18) | Scalar Clang `-O2` | 18 | 1.064× | 1.053× |
+| Realistic kernels (pre-widening 18) | Auto-vectorized Clang `-O2` | 18 | 1.070× | 1.062× |
+| Realistic kernels (pre-widening 18) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 18 | 1.090× | 1.067× |
+| Realistic kernels (C49 widened 22) | Scalar Clang `-O2` | 22 | 1.086× | 1.058× |
+| Realistic kernels (C49 widened 22) | Auto-vectorized Clang `-O2` | 22 | 1.125× | 1.090× |
+| Realistic kernels (C49 widened 22) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 22 | 1.201× | 1.113× |
+| Realistic kernels (C74 widened 26) | Scalar Clang `-O2` | 26 | 1.081× | 1.046× |
+| Realistic kernels (C74 widened 26) | Auto-vectorized Clang `-O2` | 26 | 1.145× | 1.095× |
+| Realistic kernels (C74 widened 26) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 26 | 1.243× | 1.123× |
+| Realistic kernels (C77 widened 29) | Scalar Clang `-O2` | 29 | 1.089× | 1.057× |
+| Realistic kernels (C77 widened 29) | Auto-vectorized Clang `-O2` | 29 | 1.156× | 1.105× |
+| Realistic kernels (C77 widened 29) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 29 | 1.248× | 1.135× |
+| Realistic kernels (C111 widened 33) | Scalar Clang `-O2` | 33 | 1.101× | 1.066× |
+| Realistic kernels (C111 widened 33) | Auto-vectorized Clang `-O2` | 33 | 1.167× | 1.116× |
+| Realistic kernels (C111 widened 33) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 33 | 1.288× | 1.137× |
+| Realistic kernels (C191 widened 37) | Scalar Clang `-O2` | 37 | 1.146× | 1.110× |
+| Realistic kernels (C191 widened 37) | Auto-vectorized Clang `-O2` | 37 | 1.222× | 1.166× |
+| Realistic kernels (C191 widened 37) | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 37 | 1.339× | 1.186× |
 | FP probes | Scalar Clang `-O2` | 2 | 1.030× | 1.006× |
-| FP probes | Auto-vectorized Clang `-O2` | 2 | 1.030× | 1.005× |
-| FP probes | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 2 | 1.441× | 1.241× |
-| Default SSE2 SPMD | Default Clang `-O2` | 9 | 0.991× | 0.958× |
-| AVX2 SPMD | Clang `-O2 -mavx2 -mno-avx512f` | 9 | 1.157× | 1.155× |
+| FP probes | Auto-vectorized Clang `-O2` | 2 | 1.030× | 1.006× |
+| FP probes | AVX2+FMA Clang `-O2 -mavx2 -mfma` (informational) | 2 | 1.441× | 1.231× |
+| Default SSE2 SPMD | Default Clang `-O2` | 9 | 0.968× | 0.905× |
+| AVX2 SPMD | Clang `-O2 -mavx2 -mno-avx512f` | 9 | 1.115× | 0.957× |
 
 The core 12 are the realistic kernels that predate the second widening step;
 the pre-widening 18 add `opt_bytecode_vm`, `opt_crc32`, `opt_quicksort`,
@@ -60,11 +65,12 @@ the pre-widening 18 add `opt_bytecode_vm`, `opt_crc32`, `opt_quicksort`,
 26 add `compress_lz77_huff`, `crypto_chacha_sha256`, `vm_reg_interp` and
 `fp_gemm_lu`; the C77 widened 29 add `ray_bvh_trace`, `regex_pikevm` and
 `proto_wire_codec`; the C111 widened 33 add `olap_filter_agg`, `fp_spmv_cg`,
-`search_bitboard_ab` and `sim_des_events`. Every realistic-kernel subset
-geomean above is computed from the same 33-kernel measurement run. On the
-8-pair SPMD baseline (excluding `spmd_image_conv`), Default SSE2 SPMD is
-0.928× Ir / 0.836× cycles and AVX2 SPMD is 1.058× Ir /
-0.912× cycles.
+`search_bitboard_ab` and `sim_des_events`; the C191 widened 37 add
+`large_multimod_ir`, `ast_pool_typecheck`, `ownership_worklist_dfa` and
+`asm_stream_rewrite`. Every realistic-kernel subset geomean above is computed
+from the same 37-kernel measurement run. On the 8-pair SPMD baseline (excluding
+`spmd_image_conv`), Default SSE2 SPMD is 0.928× Ir / 0.839× cycles and AVX2
+SPMD is 1.056× Ir / 0.915× cycles.
 
 ## Realistic kernels and FP probes
 
@@ -75,46 +81,50 @@ against informational `clang -O2 -mavx2 -mfma -mno-avx512f -ffp-contract=fast`.
 
 | Benchmark | Ir ratio | TypeLisp cycles | Clang cycles | Cycle ratio | Ir ratio (auto) | Cycle ratio (auto) | Ir ratio (FMA) | Cycle ratio (FMA) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cfg_domloops` | 1.238× | 181,425,536 | 161,768,124 | 1.122× | 1.247× | 1.097× | 1.250× | 1.121× |
-| `gvn_table` | 1.004× | 200,499,660 | 169,846,402 | 1.180× | 1.004× | 1.176× | 1.004× | 1.173× |
-| `intern_table` | 1.180× | 144,430,667 | 136,019,264 | 1.062× | 1.179× | 1.127× | 1.198× | 1.130× |
-| `lex_source` | 0.833× | 183,514,011 | 182,246,963 | 1.007× | 0.833× | 0.964× | 0.833× | 0.988× |
-| `liveness_scan` | 0.712× | 139,191,135 | 119,976,767 | 1.160× | 0.778× | 1.340× | 0.961× | 1.713× |
-| `peephole_lines` | 0.840× | 114,866,995 | 100,438,522 | 1.144× | 0.840× | 1.140× | 0.847× | 1.155× |
-| `read_sexpr` | 1.024× | 229,113,738 | 236,568,246 | 0.968× | 1.024× | 0.962× | 1.028× | 0.783× |
-| `callgraph_scc` | 1.314× | 162,341,082 | 136,348,251 | 1.191× | 1.314× | 1.186× | 1.314× | 1.144× |
-| `ssa_construct` | 1.332× | 188,522,809 | 174,544,745 | 1.080× | 1.350× | 1.107× | 1.356× | 1.116× |
-| `sccp_lattice` | 1.262× | 204,943,662 | 176,778,849 | 1.159× | 1.262× | 1.022× | 1.282× | 1.158× |
-| `regalloc_greedy` | 1.348× | 203,320,433 | 180,744,745 | 1.125× | 1.397× | 1.171× | 1.441× | 1.190× |
-| `asm_render` | 1.128× | 322,084,755 | 307,649,908 | 1.047× | 1.086× | 1.056× | 1.092× | 1.128× |
-| `opt_bytecode_vm` | 1.039× | 153,144,201 | 151,761,476 | 1.009× | 1.039× | 0.991× | 1.039× | 1.013× |
-| `opt_crc32` | 0.804× | 484,392,532 | 484,795,240 | 0.999× | 0.804× | 0.999× | 0.804× | 1.000× |
-| `opt_quicksort` | 1.036× | 602,586,099 | 564,942,560 | 1.067× | 1.036× | 1.063× | 1.036× | 1.056× |
-| `graph_dijkstra` | 1.308× | 354,315,429 | 354,130,186 | 1.001× | 1.308× | 1.022× | 1.314× | 0.978× |
-| `phys_nbody` | 1.160× | 164,068,267 | 161,558,641 | 1.016× | 1.160× | 1.018× | 1.185× | 1.028× |
-| `route_http` | 1.330× | 88,152,927 | 92,696,205 | 0.951× | 1.330× | 0.901× | 1.330× | 1.018× |
-| `json_parse` | 1.972× | 87,178,879 | 51,454,993 | 1.694× | 1.972× | 1.724× | 1.972× | 1.696× |
-| `radix_sort` | 1.558× | 81,068,455 | 76,716,050 | 1.057× | 1.794× | 1.156× | 1.932× | 1.189× |
-| `fp_stencil_2d` | 1.701× | 78,181,413 | 56,968,097 | 1.372× | 2.906× | 2.012× | 8.105× | 2.945× |
-| `btree_arena` | 1.843× | 169,914,702 | 150,112,310 | 1.132× | 1.841× | 1.133× | 1.842× | 1.138× |
-| `compress_lz77_huff` | 1.248× | 168,412,075 | 159,018,657 | 1.059× | 1.247× | 1.044× | 1.248× | 1.036× |
-| `crypto_chacha_sha256` | 1.323× | 66,167,057 | 50,206,030 | 1.318× | 1.341× | 1.397× | 1.329× | 1.358× |
-| `vm_reg_interp` | 1.610× | 54,248,286 | 57,936,931 | 0.936× | 1.610× | 0.946× | 1.610× | 0.946× |
-| `fp_gemm_lu` | 1.159× | 52,301,634 | 47,109,669 | 1.110× | 2.343× | 1.702× | 4.792× | 2.106× |
-| `ray_bvh_trace` | 1.624× | 196,410,082 | 94,228,335 | 2.084× | 1.778× | 2.178× | 2.004× | 2.203× |
-| `regex_pikevm` | 2.035× | 125,968,094 | 58,061,394 | 2.170× | 1.940× | 2.051× | 1.874× | 2.206× |
-| `proto_wire_codec` | 1.660× | 114,244,119 | 79,998,534 | 1.428× | 2.010× | 1.636× | 2.049× | 1.624× |
-| `olap_filter_agg` | 1.125× | 200,824,068 | 188,676,424 | 1.064× | 1.109× | 1.058× | 1.242× | 1.060× |
-| `fp_spmv_cg` | 1.525× | 97,006,170 | 47,729,185 | 2.032× | 1.688× | 2.262× | 2.073× | 1.791× |
-| `search_bitboard_ab` | 1.255× | 98,412,085 | 67,086,342 | 1.467× | 1.422× | 1.641× | 2.605× | 1.694× |
-| `sim_des_events` | 1.688× | 229,533,740 | 190,273,669 | 1.206× | 1.667× | 1.212× | 1.822× | 1.188× |
+| `cfg_domloops` | 1.224× | 166,088,067 | 157,646,217 | 1.054× | 1.233× | 1.041× | 1.236× | 1.034× |
+| `gvn_table` | 0.995× | 190,960,717 | 161,075,306 | 1.186× | 0.995× | 1.175× | 0.995× | 1.171× |
+| `intern_table` | 1.185× | 130,868,937 | 124,033,737 | 1.055× | 1.184× | 1.052× | 1.203× | 1.056× |
+| `lex_source` | 0.749× | 166,335,459 | 185,407,141 | 0.897× | 0.749× | 0.899× | 0.749× | 0.900× |
+| `liveness_scan` | 0.701× | 114,941,396 | 101,591,922 | 1.131× | 0.766× | 1.279× | 0.947× | 1.518× |
+| `peephole_lines` | 0.829× | 108,326,622 | 102,643,976 | 1.055× | 0.829× | 1.070× | 0.836× | 1.088× |
+| `read_sexpr` | 1.023× | 230,855,365 | 237,313,733 | 0.973× | 1.024× | 0.971× | 1.028× | 0.798× |
+| `callgraph_scc` | 1.263× | 158,773,549 | 129,242,297 | 1.228× | 1.263× | 1.226× | 1.263× | 1.198× |
+| `ssa_construct` | 1.313× | 185,415,758 | 168,517,412 | 1.100× | 1.331× | 1.108× | 1.337× | 1.121× |
+| `sccp_lattice` | 1.242× | 200,724,718 | 169,171,196 | 1.187× | 1.242× | 1.171× | 1.262× | 1.179× |
+| `regalloc_greedy` | 1.332× | 199,127,720 | 179,579,357 | 1.109× | 1.381× | 1.163× | 1.425× | 1.182× |
+| `asm_render` | 1.115× | 301,405,749 | 277,530,089 | 1.086× | 1.073× | 1.086× | 1.079× | 1.078× |
+| `opt_bytecode_vm` | 1.039× | 152,379,911 | 150,942,865 | 1.010× | 1.039× | 1.010× | 1.039× | 1.010× |
+| `opt_crc32` | 0.802× | 484,104,564 | 484,724,840 | 0.999× | 0.802× | 0.999× | 0.802× | 1.000× |
+| `opt_quicksort` | 1.035× | 570,745,704 | 549,352,167 | 1.039× | 1.035× | 1.040× | 1.035× | 1.041× |
+| `graph_dijkstra` | 1.277× | 354,207,841 | 341,540,234 | 1.037× | 1.278× | 1.042× | 1.283× | 1.038× |
+| `phys_nbody` | 1.117× | 166,783,607 | 161,246,188 | 1.034× | 1.117× | 1.034× | 1.141× | 1.045× |
+| `route_http` | 1.263× | 79,190,243 | 92,729,416 | 0.854× | 1.263× | 0.854× | 1.263× | 0.918× |
+| `json_parse` | 1.319× | 61,189,413 | 48,580,487 | 1.260× | 1.319× | 1.256× | 1.319× | 1.248× |
+| `radix_sort` | 1.122× | 75,363,651 | 76,352,580 | 0.987× | 1.292× | 1.081× | 1.391× | 1.109× |
+| `fp_stencil_2d` | 1.019× | 57,169,280 | 56,287,271 | 1.016× | 1.741× | 1.521× | 4.855× | 2.225× |
+| `btree_arena` | 1.333× | 158,060,671 | 146,802,292 | 1.077× | 1.332× | 1.079× | 1.333× | 1.076× |
+| `compress_lz77_huff` | 1.164× | 166,130,290 | 158,223,233 | 1.050× | 1.163× | 1.043× | 1.164× | 1.037× |
+| `crypto_chacha_sha256` | 1.170× | 56,692,045 | 50,029,578 | 1.133× | 1.186× | 1.199× | 1.175× | 1.179× |
+| `vm_reg_interp` | 1.070× | 45,186,198 | 57,232,028 | 0.790× | 1.070× | 0.790× | 1.070× | 0.790× |
+| `fp_gemm_lu` | 0.841× | 49,147,718 | 49,010,720 | 1.003× | 1.700× | 1.609× | 3.477× | 1.998× |
+| `ray_bvh_trace` | 1.233× | 117,115,700 | 94,237,164 | 1.243× | 1.350× | 1.296× | 1.521× | 1.313× |
+| `regex_pikevm` | 1.175× | 69,805,221 | 58,060,857 | 1.202× | 1.119× | 1.131× | 1.082× | 1.233× |
+| `proto_wire_codec` | 1.079× | 82,507,059 | 79,764,047 | 1.034× | 1.306× | 1.187× | 1.331× | 1.175× |
+| `olap_filter_agg` | 1.096× | 198,654,500 | 187,138,534 | 1.062× | 1.081× | 1.061× | 1.210× | 1.059× |
+| `fp_spmv_cg` | 1.139× | 55,875,149 | 47,467,641 | 1.177× | 1.262× | 1.305× | 1.549× | 1.038× |
+| `search_bitboard_ab` | 1.152× | 76,064,053 | 66,229,214 | 1.148× | 1.304× | 1.287× | 2.389× | 1.396× |
+| `sim_des_events` | 1.411× | 213,012,725 | 188,422,333 | 1.131× | 1.393× | 1.131× | 1.523× | 1.145× |
+| `large_multimod_ir` | 1.526× | 115,291,661 | 66,842,659 | 1.725× | 1.528× | 1.730× | 1.539× | 1.742× |
+| `ast_pool_typecheck` | 1.362× | 184,472,414 | 151,685,935 | 1.216× | 1.366× | 1.245× | 1.472× | 1.272× |
+| `ownership_worklist_dfa` | 1.650× | 126,547,859 | 84,279,715 | 1.502× | 2.592× | 1.972× | 2.762× | 1.962× |
+| `asm_stream_rewrite` | 1.883× | 145,977,358 | 78,552,510 | 1.858× | 1.883× | 1.855× | 1.870× | 1.873× |
 
 ### FP probes
 
 | Benchmark | Ir ratio | TypeLisp cycles | Clang cycles | Cycle ratio | Ir ratio (auto) | Cycle ratio (auto) | Ir ratio (FMA) | Cycle ratio (FMA) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fp_taylor_exp` | 0.979× | 76,863,421 | 76,858,519 | 1.000× | 0.979× | 1.000× | 1.150× | 1.001× |
-| `fp_mixed_recurrence` | 1.083× | 134,202,834 | 132,548,695 | 1.012× | 1.083× | 1.009× | 1.805× | 1.539× |
+| `fp_taylor_exp` | 0.979× | 76,775,689 | 76,636,643 | 1.002× | 0.979× | 1.001× | 1.150× | 1.002× |
+| `fp_mixed_recurrence` | 1.083× | 134,059,401 | 132,636,137 | 1.011× | 1.083× | 1.011× | 1.805× | 1.512× |
 
 ### Hardware-counter diagnosis (vs scalar Clang `-O2`)
 
@@ -124,110 +134,118 @@ favor TypeLisp; positive IPC deltas favor TypeLisp.
 
 | Benchmark | TL IPC | Clang IPC | IPC delta | Branch miss delta | L1D miss delta | L1I miss delta |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cfg_domloops` | 3.01 | 2.68 | +0.33 | +32,448 | +108,661 | +7,295 |
-| `gvn_table` | 3.24 | 3.71 | -0.47 | +166,193 | +73,439 | +3,968 |
-| `intern_table` | 2.50 | 2.24 | +0.26 | -139,352 | -584,703 | -3,321 |
-| `lex_source` | 2.44 | 2.96 | -0.52 | -26,876 | +154,565 | +307 |
-| `liveness_scan` | 2.68 | 2.62 | +0.07 | +23,917 | +295,881 | -2,061 |
-| `peephole_lines` | 3.55 | 4.88 | -1.34 | +206,883 | +87,409 | +3,583 |
-| `read_sexpr` | 2.96 | 2.80 | +0.16 | -96,347 | +149,868 | -146,001 |
-| `callgraph_scc` | 2.83 | 2.50 | +0.33 | -23,649 | -157,592 | +1,633 |
-| `ssa_construct` | 3.16 | 2.54 | +0.61 | -86,118 | -51,120 | +43,773 |
-| `sccp_lattice` | 2.55 | 2.34 | +0.21 | +255,132 | +86,768 | +4,998 |
-| `regalloc_greedy` | 2.75 | 2.29 | +0.46 | -119,429 | +110,309 | +1,333 |
-| `asm_render` | 2.15 | 2.00 | +0.15 | -58,036 | +40,402 | -31,787 |
-| `opt_bytecode_vm` | 4.86 | 4.72 | +0.14 | -2,482 | -1,523 | -1,598 |
-| `opt_crc32` | 0.67 | 0.83 | -0.16 | -62,245 | -1,180 | -3,485 |
-| `opt_quicksort` | 0.68 | 0.70 | -0.02 | +1,014,967 | -691 | -861 |
-| `graph_dijkstra` | 1.31 | 0.99 | +0.33 | -155,691 | -404,416 | -19,347 |
-| `phys_nbody` | 2.06 | 1.80 | +0.26 | +28,999 | -1,337 | -1,514 |
-| `route_http` | 3.84 | 2.75 | +1.08 | +20,848 | +51,289 | +1,364 |
-| `json_parse` | 5.29 | 4.54 | +0.75 | +58,919 | -9,256 | -1,993 |
-| `radix_sort` | 5.91 | 4.01 | +1.90 | -2,328 | +43,295 | -951 |
-| `fp_stencil_2d` | 5.88 | 4.74 | +1.13 | -2,368 | +16,623 | -2,521 |
-| `btree_arena` | 1.61 | 0.99 | +0.62 | -95,683 | -213,172 | -970 |
-| `compress_lz77_huff` | 2.13 | 1.80 | +0.32 | -95,076 | +37,300 | -1,353 |
-| `crypto_chacha_sha256` | 4.93 | 4.94 | -0.01 | -2,559 | -643 | -1,557 |
-| `vm_reg_interp` | 7.14 | 4.15 | +2.98 | -2,947 | -455 | -1,412 |
-| `fp_gemm_lu` | 6.73 | 6.38 | +0.35 | +74,692 | +113,870 | -1,162 |
-| `ray_bvh_trace` | 2.39 | 3.13 | -0.74 | +1,064,415 | +5,867 | -298 |
-| `regex_pikevm` | 4.40 | 4.69 | -0.29 | +63,396 | -147 | -86 |
-| `proto_wire_codec` | 4.01 | 3.45 | +0.56 | +133,272 | +3,998 | -1,251 |
-| `olap_filter_agg` | 1.40 | 1.32 | +0.08 | +286,499 | +596,782 | +12,198 |
-| `fp_spmv_cg` | 4.01 | 5.32 | -1.30 | +115,724 | +19,290 | -337 |
-| `search_bitboard_ab` | 3.22 | 3.77 | -0.54 | +505,922 | +28,071 | -2,051 |
-| `sim_des_events` | 1.87 | 1.34 | +0.53 | +158,329 | -29,489 | +1,898 |
-| `fp_taylor_exp` | 1.20 | 1.22 | -0.03 | -2,319 | -1,355 | -2,650 |
-| `fp_mixed_recurrence` | 1.21 | 1.13 | +0.08 | -2,419 | -1,347 | -1,425 |
+| `cfg_domloops` | 3.25 | 2.75 | +0.50 | +57,120 | +3,761 | -1,428 |
+| `gvn_table` | 3.37 | 3.91 | -0.54 | +175,695 | +139,019 | -1,073 |
+| `intern_table` | 2.77 | 2.46 | +0.31 | -138,508 | -44,026 | -1,834 |
+| `lex_source` | 2.42 | 2.91 | -0.49 | +31,393 | +255,722 | -1,096 |
+| `liveness_scan` | 3.20 | 3.09 | +0.11 | +16,410 | +313,342 | -6,661 |
+| `peephole_lines` | 3.72 | 4.78 | -1.06 | +187,914 | +126,763 | +444 |
+| `read_sexpr` | 2.94 | 2.79 | +0.14 | -112,241 | +172,591 | -303,397 |
+| `callgraph_scc` | 2.78 | 2.64 | +0.15 | +80,329 | -97,066 | -4,728 |
+| `ssa_construct` | 3.17 | 2.64 | +0.53 | -73,518 | -35,994 | +64,700 |
+| `sccp_lattice` | 2.56 | 2.45 | +0.12 | +263,659 | +221,675 | -8,005 |
+| `regalloc_greedy` | 2.78 | 2.31 | +0.47 | -160,160 | +118,894 | -375 |
+| `asm_render` | 2.27 | 2.21 | +0.05 | -70,102 | +47,584 | -2,644 |
+| `opt_bytecode_vm` | 4.88 | 4.74 | +0.14 | -2,419 | -2,498 | -1,476 |
+| `opt_crc32` | 0.66 | 0.83 | -0.16 | -62,566 | +2,992 | -6,950 |
+| `opt_quicksort` | 0.71 | 0.72 | -0.00 | +827,454 | -1,186 | -710 |
+| `graph_dijkstra` | 1.28 | 1.02 | +0.26 | -31,974 | -341,884 | -2,411 |
+| `phys_nbody` | 1.95 | 1.81 | +0.14 | +71,405 | -2,218 | -1,470 |
+| `route_http` | 4.05 | 2.75 | +1.30 | -9,904 | +132,690 | +1,203 |
+| `json_parse` | 5.04 | 4.81 | +0.23 | +66,039 | -1,985 | -1,495 |
+| `radix_sort` | 4.57 | 4.03 | +0.55 | -2,426 | +15,360 | -1,006 |
+| `fp_stencil_2d` | 4.81 | 4.80 | +0.01 | -2,031 | +40,535 | -444 |
+| `btree_arena` | 1.26 | 1.01 | +0.24 | -48,734 | +137,644 | -930 |
+| `compress_lz77_huff` | 2.01 | 1.81 | +0.20 | -91,790 | +56,259 | -1,758 |
+| `crypto_chacha_sha256` | 5.11 | 4.96 | +0.16 | -2,603 | -2,547 | -1,523 |
+| `vm_reg_interp` | 5.69 | 4.20 | +1.49 | -2,796 | -2,630 | -1,649 |
+| `fp_gemm_lu` | 5.19 | 6.13 | -0.94 | -33,217 | +19,123 | -1,566 |
+| `ray_bvh_trace` | 3.11 | 3.13 | -0.02 | -38,799 | -3,176 | -1,258 |
+| `regex_pikevm` | 4.59 | 4.69 | -0.11 | +17,393 | -2,018 | -1,554 |
+| `proto_wire_codec` | 3.56 | 3.46 | +0.09 | -103,622 | +2,872 | -289 |
+| `olap_filter_agg` | 1.38 | 1.33 | +0.04 | +286,581 | +497,893 | +8,074 |
+| `fp_spmv_cg` | 5.21 | 5.35 | -0.14 | +26,316 | +2,865 | -1,054 |
+| `search_bitboard_ab` | 3.82 | 3.81 | +0.01 | +203,753 | +21,038 | -1,229 |
+| `sim_des_events` | 1.68 | 1.35 | +0.33 | +119,826 | -31,682 | +706 |
+| `large_multimod_ir` | 3.14 | 3.52 | -0.39 | +427,300 | +142,665 | -64,734 |
+| `ast_pool_typecheck` | 1.71 | 1.62 | +0.09 | +9,457 | +5,068,720 | -952,506 |
+| `ownership_worklist_dfa` | 3.00 | 2.78 | +0.23 | +28,435 | +255,476 | -257 |
+| `asm_stream_rewrite` | 3.22 | 2.92 | +0.29 | +399,471 | +504,925 | +88,719 |
+| `fp_taylor_exp` | 1.20 | 1.23 | -0.03 | -2,305 | -2,353 | -1,517 |
+| `fp_mixed_recurrence` | 1.21 | 1.13 | +0.08 | -2,348 | -2,413 | -1,546 |
 
-## Wave 3 gap ranking and counter diagnosis
+## Wave 4 gap ranking and counter diagnosis
 
-Ranked by primary scalar cycle ratio across the four new C111 Wave 3
+Ranked by primary scalar cycle ratio across the four new C191 Wave 4
 realistic-kernel pairs (against scalar Clang `-O2`):
 
-1. `fp_spmv_cg` — 2.032× scalar / 2.262× auto / 1.791× FMA cycles (1.525× / 1.688× / 2.073× Ir). Largest Wave 3 gap, #3 scalar cycle gap across all 33 realistic kernels (behind `regex_pikevm` and `ray_bvh_trace`), new #1 auto-vectorized cycle gap across all 33 realistic kernels, and #5 FMA cycle gap. L1D misses (8.63M vs 8.61M, +19,290) and L1I misses (8,659 vs 8,996, -337) are flat across compilers, ruling out cache pressure; instead, TypeLisp retires 2.53× as many dynamic branches (79.25M vs 31.30M) and incurs +115,724 extra branch misses (128,517 vs 12,793, 10.05×), cutting IPC by -1.30 (4.01 vs 5.32 scalar; -1.33 vs auto's 5.34) on top of the +52.5% scalar Ir surplus from bounds-checked CSR/vector indexing (and auto Clang widens the gap further by vectorizing the dense `dot`/`axpy`/`xpby` loops). Notably, informational `--c-fma` runs slower than `clang -O2` auto on this kernel (54,151,961 vs 42,878,761 cycles, IPC 3.44 vs 5.34 despite 2.073× Ir) because serial scalar `vfmadd231sd` contraction lengthens the loop-carried reduction dependency on the 7-nnz-per-row CSR SpMV inner sum.
-2. `search_bitboard_ab` — 1.467× scalar / 1.641× auto / 1.694× FMA cycles (1.255× / 1.422× / 2.605× Ir). #5 scalar cycle gap across all 33 realistic kernels (#7 auto, #8 FMA). TypeLisp retires 3.13× as many dynamic branches as scalar Clang (25.27M vs 8.08M) and suffers +505,922 extra branch misses (1,077,853 vs 571,931, 1.88× — the #3 branch-miss penalty in the 33-kernel suite behind `ray_bvh_trace` and `opt_quicksort`), pulling IPC down by -0.54 (3.22 vs 3.77 scalar; -0.50 vs auto's 3.72) alongside modest L1D growth (+28,071) and lower L1I misses (-2,051). Auto-vectorized and AVX2/FMA Clang widen the cycle gap to 1.641× and 1.694×, with `-mavx2` lowering portable SWAR popcount/De Bruijn tzcnt and multi-direction bitboard shifts into hardware `popcnt`/`tzcnt` and AVX2 vector bit ops (2.605× FMA Ir).
-3. `sim_des_events` — 1.206× scalar / 1.212× auto / 1.188× FMA cycles (1.688× / 1.667× / 1.822× Ir). #9 scalar cycle gap (#11 auto, #13 FMA) despite ranking #5 in scalar Ir ratio (1.688×) and emitting 1.977× `-Os` user `.text`. Higher TypeLisp IPC (1.87 vs 1.34, +0.53) absorbs most of the +68.8% Ir surplus down to 1.206× cycles because both compilers are latency-bound by irregular event-dispatch and binary-heap branch mispredictions (4,758,190 vs 4,599,861, +158,329 / 1.03×) and arena memory latency (L1D misses slightly favor TypeLisp at -29,489; L1I misses +1,898). Dynamic branches are 1.55× scalar Clang (59.62M vs 38.47M), reflecting bounds checks and 10-variant `Event` dispatch overhead largely masked behind misprediction stalls.
-4. `olap_filter_agg` — 1.064× scalar / 1.058× auto / 1.060× FMA cycles (1.125× / 1.109× / 1.242× Ir). #21 scalar cycle gap (#22 auto, #23 FMA), staying within 6.4% of Clang across all three C legs despite 2.630× `-Os` user `.text` (1.463× stripped). Both compilers are pinned to low IPC (1.40 vs 1.32, +0.08) by data-dependent filter/hash-probe mispredictions (4,598,333 vs 4,311,834, +286,499 / 1.07×) and SoA column/hash-table L1D misses (9.21M vs 8.61M, +596,782 — the largest L1D miss delta in the 33-kernel suite). Even with 1.91× dynamic branches (76.72M vs 40.12M) and +12,198 L1I misses, the modest +12.5% scalar Ir overhead hides mostly behind shared memory and misprediction stalls.
+1. `asm_stream_rewrite` — 1.858× scalar / 1.855× auto / 1.873× FMA cycles (1.883× / 1.883× / 1.870× Ir). Largest Wave 4 gap and new #1 scalar cycle gap and #1 scalar Ir ratio across all 37 realistic kernels (#2 auto behind `ownership_worklist_dfa`, #4 FMA). Higher TypeLisp IPC (3.22 vs 2.92, +0.29) does not offset the +88.3% Ir surplus, and every hardware miss counter degrades simultaneously: 2.69× dynamic branches (123.31M vs 45.86M), +399,471 branch misses (1,066,285 vs 666,814, 1.60× — #3 in the 37-kernel suite), +504,925 L1D misses (1,229,726 vs 724,801, 1.70× — #2 in the suite), and +88,719 L1I misses (101,136 vs 12,417, 8.14× — #1 L1I miss penalty in the 37-kernel suite). The signature directly reflects cold-tail `asm-buf-reserve!` grow-guard checks across the nine append helpers, repeated `substring-bounds-check` overhead during line scanning/classification, and 240 B `RewrittenLine` (plus 80 B `ParsedLine` and 48 B `OperandDesc`) value-return `tl_memcpy` copies (18 `tl_memcpy` call sites in opt2) despite smaller `-Os` user `.text` than Clang (0.785×, 10,338 B vs 13,175 B).
+2. `large_multimod_ir` — 1.725× scalar / 1.730× auto / 1.742× FMA cycles (1.526× / 1.528× / 1.539× Ir). #2 scalar cycle gap (#3 scalar Ir, #3 auto, #5 FMA) across all 37 realistic kernels. Its 19-module, six-bank IR pipeline (`281,369` pre-inline IR instructions) trips the inliner's `icache-scale = 4` large-module gate, throttling cross-function inlining across the pass banks. That produces a sharp L1I-vs-IPC split: TypeLisp takes -64,734 fewer L1I misses than scalar Clang (57,568 vs 122,302, 0.47×; `-Os` `.text` is 0.479× at 399,631 B vs 834,780 B), but pays for the un-inlined call and guard boundaries with 4.81× dynamic branches (42.45M vs 8.82M), +427,300 extra branch misses (1,125,954 vs 698,654, 1.61× — #2 branch-miss penalty in the 37-kernel suite behind `opt_quicksort`), +142,665 L1D misses (2.77M vs 2.63M, 1.05×), and -0.39 IPC (3.14 vs 3.52 scalar; -0.39 vs auto's 3.53), turning +52.6% Ir into a 1.725× cycle gap.
+3. `ownership_worklist_dfa` — 1.502× scalar / 1.972× auto / 1.962× FMA cycles (1.650× / 2.592× / 2.762× Ir). #3 scalar cycle gap (#2 scalar Ir), new #1 auto-vectorized cycle gap across all 37 realistic kernels, and #3 FMA cycle gap (behind `fp_stencil_2d` and `fp_gemm_lu`). Against scalar Clang, higher IPC (3.00 vs 2.78, +0.23) absorbs part of the +65.0% Ir surplus with nearly flat branch misses (+28,435 / 1.02×) and L1I (-257), while 2.80× dynamic branches (56.21M vs 20.09M), +255,476 L1D misses (826,640 vs 571,164, 1.45× — #6 in the suite), and 1.578× `-Os` user `.text` (1.360× stripped) expose its three compiler-DFA mechanisms: outside-edge `header-phi` loops, high-rate `<64 B` `tl_alloc_zeroed` scratch allocations inside `in-arena` phases, and 18 disjoint match-arm stack scratch frames (64–256 B) in the transfer dispatcher. Auto-vectorized Clang widens the cycle ratio to 1.972× (64.16M vs 84.28M scalar cycles, 2.592× auto Ir) by vectorizing the bitset/worklist meet and zeroing loops.
+4. `ast_pool_typecheck` — 1.216× scalar / 1.245× auto / 1.272× FMA cycles (1.362× / 1.366× / 1.472× Ir). #7 scalar cycle gap (#5 scalar Ir, #11 auto, #9 FMA) across all 37 realistic kernels. TypeLisp edges ahead of scalar Clang on IPC (1.71 vs 1.62, +0.09) with flat branch misses (2,007,983 vs 1,998,526, +9,457 / 1.00×) over 1.34× dynamic branches (44.70M vs 33.31M), but shows the starkest L1D-vs-L1I split in the suite: +5,068,720 extra L1D misses (6.22M vs 1.15M, 5.40× — the #1 L1D miss penalty across all 37 kernels by an order of magnitude) alongside -952,506 fewer L1I misses (677,344 vs 1,629,850, 0.42× — largest negative L1I delta in the suite; `-Os` user `.text` 0.742×). Value-passed/returned records (`TypeEnvView` 128 B, `ResolvedBinding` 64 B, `RewriteOutcome` 224 B) across the 48-arm `AstExpr` and 25-arm `AstType` recursive walkers drive heavy copy-thunk / `tl_memcpy` stack spills and un-shrink-wrapped prologues on fast zero-call leaf arms, inflating L1D traffic even while keeping `.text` more compact than Clang's inlined walkers.
 
-Top widened gaps overall (33 realistic kernels and 9 SPMD pairs) separate into three counter signatures:
+Top widened gaps overall (37 realistic kernels and 9 SPMD pairs) separate into three counter signatures:
 
-- **Instruction-count / frontend throughput** (cycle gap tracking Ir, or higher IPC absorbing a large Ir surplus): `regex_pikevm` (2.170× scalar, 2.035× Ir, -0.29 IPC, +63,396 branch misses — #1 scalar cycle and Ir ratio), `json_parse` (1.694× scalar / 1.724× auto, 1.972× Ir, +0.75 IPC, +58,919 branch misses), `proto_wire_codec` (1.428× scalar on 1.660× Ir, +0.56 IPC, +133,272 branch misses), `fp_stencil_2d` (1.372× scalar on 1.701× Ir, +1.13 IPC, -2,368 branch misses), `crypto_chacha_sha256` (1.318× scalar, 1.323× Ir, -0.01 IPC, -2,559 branch misses), `sim_des_events` (1.206× scalar on 1.688× Ir, +0.53 IPC, -29,489 L1D), `btree_arena` (1.132× scalar on 1.843× Ir, +0.62 IPC, -95,683 branch misses, -213,172 L1D) and `vm_reg_interp` (0.936× scalar despite 1.610× Ir, +2.98 IPC at 7.14 vs 4.15).
-- **Branch-miss, IPC and cache-miss bottlenecks**: `ray_bvh_trace` (2.084× scalar on 1.624× Ir; -0.74 IPC, +1,064,415 branch misses — largest branch-miss penalty in the suite), `fp_spmv_cg` (2.032× scalar on 1.525× Ir; -1.30 IPC, 2.53× dynamic branches, +115,724 branch misses, flat L1D), `search_bitboard_ab` (1.467× scalar on 1.255× Ir; -0.54 IPC, 3.13× dynamic branches, +505,922 branch misses), `gvn_table` (1.180× scalar on only 1.004× Ir; -0.47 IPC, +166,193 branch misses, +73,439 L1D), `sccp_lattice` (1.159× scalar, +255,132 branch misses, +86,768 L1D), `peephole_lines` (1.144× scalar despite 0.840× Ir; -1.34 IPC — worst IPC delta in the suite — +206,883 branch misses, +87,409 L1D) and `olap_filter_agg` (1.064× scalar, +286,499 branch misses, +596,782 L1D — largest L1D delta).
-- **Auto-vectorization, AVX2+FMA ceiling and SPMD codegen gaps**: `spmd_image_conv` (2.844× SSE2 on 1.675× Ir, -1.98 IPC, 2.03× branches / 7.661× AVX2 on 2.378× Ir, -2.13 IPC at 0.96 vs 3.09, 5.05× AVX2 branches — TypeLisp AVX2 takes 76.02M cycles vs 43.67M in SSE2 on flat branch/L1D misses, pointing to microcoded `vmaskmovps` masked-tail loads/stores on 254-pixel rows plus vector loop/boundary overhead), `fp_stencil_2d` (1.372× scalar to 2.012× auto and 2.945× FMA, 8.105× FMA Ir), `fp_spmv_cg` (2.032× to 2.262× auto, 1.688× auto Ir), `ray_bvh_trace` (2.084× to 2.178× auto and 2.203× FMA), `fp_gemm_lu` (1.110× scalar to 1.702× auto and 2.106× FMA, 4.792× FMA Ir), `liveness_scan` (1.160× to 1.340× auto and 1.713× FMA), `search_bitboard_ab` (1.467× to 1.641× auto and 1.694× FMA, 2.605× FMA Ir), `proto_wire_codec` (1.428× to 1.636× auto, 2.010× auto Ir), `radix_sort` (1.057× to 1.156× auto and 1.189× FMA, 1.932× FMA Ir), the `fp_mixed_recurrence` probe (1.012× scalar / 1.009× auto to 1.539× FMA, 1.805× FMA Ir), and on the remaining AVX2 SPMD pairs `spmd_short_tail` (1.115×, -0.42 IPC), `spmd_foreach_2d` (1.069×, 1.158× Ir, +12.18M L1D), `spmd_zip` (1.056×, -0.39 IPC) and `spmd_mask` (1.016×, 1.097× Ir, +7.86M L1D).
+- **Instruction-count / frontend throughput** (cycle gap tracking Ir, or higher IPC absorbing a large Ir surplus): `asm_stream_rewrite` (1.858× scalar on 1.883× Ir, +0.29 IPC, 2.69× branches, +399,471 branch misses, +504,925 L1D, +88,719 L1I — #1 scalar cycle, scalar Ir and L1I delta), `ownership_worklist_dfa` (1.502× scalar on 1.650× Ir, +0.23 IPC, +255,476 L1D, flat branch misses), `json_parse` (1.260× scalar / 1.256× auto on 1.319× Ir, +0.23 IPC, +66,039 branch misses), `ray_bvh_trace` (1.243× scalar on 1.233× Ir, -0.02 IPC, -38,799 branch misses — down sharply from C111's 2.084× scalar / +1.06M branch misses), `callgraph_scc` (1.228× scalar on 1.263× Ir, +0.15 IPC, +80,329 branch misses, -97,066 L1D), `regex_pikevm` (1.202× scalar on 1.175× Ir, -0.11 IPC, +17,393 branch misses — down from C111's 2.170×), `sim_des_events` (1.131× scalar on 1.411× Ir, +0.33 IPC, +119,826 branch misses, -31,682 L1D), `btree_arena` (1.077× scalar on 1.333× Ir, +0.24 IPC, -48,734 branch misses, +137,644 L1D) and `vm_reg_interp` (0.790× scalar despite 1.070× Ir, +1.49 IPC at 5.69 vs 4.20).
+- **Branch-miss, IPC and cache-miss bottlenecks**: `large_multimod_ir` (1.725× scalar on 1.526× Ir; -0.39 IPC, 4.81× dynamic branches, +427,300 branch misses — #2 branch-miss delta in the suite — and +142,665 L1D despite -64,734 L1I), `ast_pool_typecheck` (1.216× scalar on 1.362× Ir; +5,068,720 L1D misses — 5.40×, #1 L1D delta in the 37-kernel suite — vs -952,506 L1I), `sccp_lattice` (1.187× scalar, +263,659 branch misses, +221,675 L1D), `gvn_table` (1.186× scalar on only 0.995× Ir; -0.54 IPC, +175,695 branch misses, +139,019 L1D), `fp_spmv_cg` (1.177× scalar on 1.139× Ir; -0.14 IPC, +26,316 branch misses — improved from C111's 2.032×), `search_bitboard_ab` (1.148× scalar on 1.152× Ir; +203,753 branch misses, +21,038 L1D — down from C111's 1.467×), `liveness_scan` (1.131× scalar despite 0.701× Ir; +313,342 L1D misses), `olap_filter_agg` (1.062× scalar, +286,581 branch misses, +497,893 L1D — #3 L1D delta) and `peephole_lines` (1.055× scalar despite 0.829× Ir; -1.06 IPC — worst IPC delta in the suite — +187,914 branch misses, +126,763 L1D).
+- **Auto-vectorization, AVX2+FMA ceiling and SPMD codegen gaps**: `ownership_worklist_dfa` (1.502× scalar to 1.972× auto — #1 auto cycle gap across all 37 kernels — and 1.962× FMA, 2.592× auto / 2.762× FMA Ir), `fp_stencil_2d` (1.016× scalar to 1.521× auto and 2.225× FMA — #1 FMA cycle gap — 4.855× FMA Ir), `fp_gemm_lu` (1.003× scalar to 1.609× auto and 1.998× FMA — #2 FMA cycle gap — 3.477× FMA Ir, -0.94 scalar IPC), `liveness_scan` (1.131× scalar to 1.279× auto and 1.518× FMA), `search_bitboard_ab` (1.148× scalar to 1.287× auto and 1.396× FMA, 2.389× FMA Ir), `ray_bvh_trace` (1.243× to 1.296× auto and 1.313× FMA), `fp_spmv_cg` (1.177× to 1.305× auto, 1.262× auto Ir), `proto_wire_codec` (1.034× to 1.187× auto and 1.175× FMA, 1.306× auto Ir), `radix_sort` (0.987× to 1.081× auto and 1.109× FMA, 1.391× FMA Ir), the `fp_mixed_recurrence` probe (1.011× scalar/auto to 1.512× FMA, 1.805× FMA Ir), `spmd_image_conv` (now 1.667× SSE2 on 1.363× Ir, -0.89 IPC, 1.63× branches / 1.371× AVX2 on 1.721× Ir, +0.79 IPC at 3.87 vs 3.08, 3.83× AVX2 branches — TypeLisp AVX2 dropped from 76.02M cycles in C111 to 13.62M cycles, pulling the 9-pair AVX2 SPMD geomean down to 0.957× cycles), and on the remaining AVX2 SPMD pairs `spmd_short_tail` (1.118×, -0.43 IPC), `spmd_foreach_2d` (1.091×, 1.147× Ir, +15.36M L1D), `spmd_zip` (1.061×, -0.41 IPC) and `spmd_mask` (1.014×, 1.096× Ir, +6.52M L1D).
 
 ## Nine default SSE2 SPMD pairs
 
 The reference is default `clang -O2`; TypeLisp runs the default SSE2 backend
 mode with no `--backend-mode` flag. Counter deltas are `TypeLisp - Clang`.
-The 9-pair geomean is 0.991× Ir / 0.958× cycles
-(0.928× Ir / 0.836× cycles on the 8-pair baseline excluding `spmd_image_conv`).
+The 9-pair geomean is 0.968× Ir / 0.905× cycles
+(0.928× Ir / 0.839× cycles on the 8-pair baseline excluding `spmd_image_conv`).
 
 | Benchmark | Ir ratio | TypeLisp cycles | Clang cycles | Cycle ratio | IPC delta | Branch miss delta | L1D miss delta | L1I miss delta |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `spmd_map` | 0.979× | 695,738,384 | 785,118,462 | 0.886× | +0.45 | -322,369 | +737,143 | -22,975 |
-| `spmd_zip` | 0.940× | 1,869,014,151 | 1,871,017,176 | 0.999× | -0.34 | -310,835 | -104,934 | -1,879 |
-| `spmd_reduce` | 0.794× | 404,255,473 | 1,208,076,139 | 0.335× | +1.93 | -329,926 | -36,989 | -10,506 |
-| `spmd_scan` | 0.788× | 1,240,751,320 | 1,238,230,986 | 1.002× | -0.74 | -18,485 | -38,102,659 | -16,342 |
-| `spmd_shuffle` | 0.969× | 395,670,965 | 466,180,876 | 0.849× | +0.70 | -12,285 | +6,750,033 | -27,720 |
-| `spmd_short_tail` | 1.007× | 567,984,109 | 632,945,129 | 0.897× | +0.54 | -1,001,905 | -648 | -1,116 |
-| `spmd_mask` | 0.981× | 1,202,617,848 | 1,200,634,063 | 1.002× | -0.12 | -11,194 | +15,975,347 | +3,872 |
-| `spmd_foreach_2d` | 1.002× | 369,989,366 | 352,223,825 | 1.050× | -0.21 | +125,568 | +5,796,536 | -1,456 |
-| `spmd_image_conv` | 1.675× | 43,673,842 | 15,355,083 | 2.844× | -1.98 | -325 | +12,600 | +2,264 |
+| `spmd_map` | 0.979× | 699,664,103 | 762,243,335 | 0.918× | +0.29 | -327,868 | +1,102,047 | -20,005 |
+| `spmd_zip` | 0.940× | 1,868,608,393 | 1,865,931,302 | 1.001× | -0.36 | -310,702 | +439,130 | -468 |
+| `spmd_reduce` | 0.793× | 403,531,765 | 1,207,912,896 | 0.334× | +1.93 | -330,137 | -144,338 | -7,921 |
+| `spmd_scan` | 0.788× | 1,241,139,705 | 1,236,857,018 | 1.003× | -0.75 | -1,938 | -58,211,425 | +1,194 |
+| `spmd_shuffle` | 0.969× | 396,504,388 | 466,007,230 | 0.851× | +0.68 | -3,654 | +5,852,192 | -28,704 |
+| `spmd_short_tail` | 1.007× | 567,911,207 | 632,925,308 | 0.897× | +0.54 | -1,001,943 | -8,333 | -928 |
+| `spmd_mask` | 0.981× | 1,201,254,985 | 1,200,256,994 | 1.001× | -0.12 | -11,443 | -15,794,604 | -3,995 |
+| `spmd_foreach_2d` | 0.998× | 363,305,686 | 348,644,409 | 1.042× | -0.19 | +122,695 | +3,495,593 | -1,645 |
+| `spmd_image_conv` | 1.363× | 25,419,650 | 15,252,444 | 1.667× | -0.89 | -307 | +6,595 | +2,490 |
 
 ## Nine AVX2 SPMD pairs
 
 The reference is `clang -O2 -mavx2 -mno-avx512f`; TypeLisp runs `--backend-mode avx2`.
 Counter deltas are `TypeLisp - Clang`.
-The 9-pair geomean is 1.157× Ir / 1.155× cycles
-(1.058× Ir / 0.912× cycles on the 8-pair baseline excluding `spmd_image_conv`).
+The 9-pair geomean is 1.115× Ir / 0.957× cycles
+(1.056× Ir / 0.915× cycles on the 8-pair baseline excluding `spmd_image_conv`).
 
 | Benchmark | Ir ratio | TypeLisp cycles | Clang cycles | Cycle ratio | IPC delta | Branch miss delta | L1D miss delta | L1I miss delta |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `spmd_map` | 0.904× | 619,062,515 | 619,999,388 | 0.998× | -0.18 | -310,907 | +453,691 | -15,767 |
-| `spmd_zip` | 0.979× | 849,702,129 | 804,336,534 | 1.056× | -0.39 | -1,578 | +462,458 | -1,034 |
-| `spmd_reduce` | 1.200× | 174,226,219 | 319,138,097 | 0.546× | +3.20 | +5,670 | -32,937 | -420 |
-| `spmd_scan` | 1.004× | 850,909,873 | 1,235,298,262 | 0.689× | +1.59 | -18,336 | -23,897,469 | -419 |
-| `spmd_shuffle` | 1.186× | 379,254,524 | 380,450,048 | 0.997× | +0.42 | -6,053 | -773,257 | -4,929 |
-| `spmd_short_tail` | 0.976× | 314,321,431 | 281,854,994 | 1.115× | -0.42 | -2,514 | -8,517 | -1,252 |
-| `spmd_mask` | 1.097× | 317,439,201 | 312,569,122 | 1.016× | +0.45 | -2,167 | +7,859,077 | -1,035 |
-| `spmd_foreach_2d` | 1.158× | 212,541,049 | 198,755,768 | 1.069× | +0.23 | -2,378 | +12,179,685 | -1,803 |
-| `spmd_image_conv` | 2.378× | 76,016,315 | 9,922,730 | 7.661× | -2.13 | -370 | +11,957 | +1,928 |
+| `spmd_map` | 0.904× | 618,807,011 | 619,632,405 | 0.999× | -0.18 | -311,076 | +506,051 | -6,039 |
+| `spmd_zip` | 0.978× | 843,008,155 | 794,887,989 | 1.061× | -0.41 | -301,755 | +299,029 | -697 |
+| `spmd_reduce` | 1.198× | 174,275,447 | 319,061,321 | 0.546× | +3.18 | +6,536 | -24,928 | +16,644 |
+| `spmd_scan` | 1.004× | 848,171,324 | 1,235,234,873 | 0.687× | +1.61 | -11,230 | -41,046,291 | -9,712 |
+| `spmd_shuffle` | 1.186× | 379,209,677 | 379,763,692 | 0.999× | +0.42 | -1,140 | -721,666 | +952 |
+| `spmd_short_tail` | 0.976× | 314,417,542 | 281,284,985 | 1.118× | -0.43 | -2,247 | +3,003 | -647 |
+| `spmd_mask` | 1.096× | 317,287,369 | 312,908,690 | 1.014× | +0.46 | -2,213 | +6,520,330 | -1,065 |
+| `spmd_foreach_2d` | 1.147× | 217,886,514 | 199,788,185 | 1.091× | +0.14 | -2,373 | +15,361,499 | -2,029 |
+| `spmd_image_conv` | 1.721× | 13,616,174 | 9,932,707 | 1.371× | +0.79 | -577 | +2,386 | +320 |
 
 ## Object size at `-Os`
 
 Geomeans of the per-pair TypeLisp over `clang -Os` ratios computed from
-`target/size-vs-clang/results.tsv` (67 pairs, 0 skipped). Stripped is whole
+`target/size-vs-clang/results.tsv` (71 pairs, 0 skipped). Stripped is whole
 file bytes, `.text` includes the runtime and toolchain sections, and user
-`.text` drops them.
+`.text` drops them. For `large_multimod_ir`, Clang `-Os` user `.text`
+(`834,513 B`, `0.472×` vs TypeLisp's `394,302 B`) is computed with hex
+`readelf -sW` `FUNC` sizes parsed (`scripts/benchmark-size-vs-clang.sh`
+currently drops `>= 100 KB` `0x...` symbol sizes; #10907).
 
 | Pair set | Stripped | `.text` | User `.text` |
 | --- | ---: | ---: | ---: |
-| Pre-widening 51 pairs | 0.845× | 4.787× | 1.629× |
-| C49 widened 55 pairs | 0.857× | 4.739× | 1.654× |
-| C74 widened 59 pairs | 0.881× | 4.630× | 1.683× |
-| C77 widened 63 pairs | 0.908× | 4.492× | 1.712× |
-| C111 widened 67 pairs | 0.926× | 4.354× | 1.724× |
+| Pre-widening 51 pairs | 0.835× | 4.878× | 1.565× |
+| C49 widened 55 pairs | 0.847× | 4.811× | 1.578× |
+| C74 widened 59 pairs | 0.870× | 4.680× | 1.600× |
+| C77 widened 63 pairs | 0.891× | 4.507× | 1.617× |
+| C111 widened 67 pairs | 0.906× | 4.346× | 1.619× |
+| C191 widened 71 pairs | 0.902× | 4.007× | 1.557× |
 
 ## Reproduction
 
@@ -241,14 +259,14 @@ kernels=$(. scripts/lib-benchmark.sh && benchmark_ci_case_csv "$PWD" realistic-k
 taskset -c "$cpu" scripts/measure-instruction-counts.sh \
     --benchmarks-only --cases "$kernels,fp_taylor_exp,fp_mixed_recurrence" \
     --c-scalar --c-fma --runs 1 --cycles --cycle-runs 5 \
-    --output target/exp/c111-kernels "$compiler"
+    --output target/exp/c191-kernels "$compiler"
 spmd=spmd_map,spmd_zip,spmd_reduce,spmd_scan
 spmd="$spmd,spmd_shuffle,spmd_short_tail,spmd_mask,spmd_foreach_2d,spmd_image_conv"
 taskset -c "$cpu" scripts/measure-instruction-counts.sh \
     --benchmarks-only --cases "$spmd" --runs 1 --cycles --cycle-runs 5 \
-    --output target/exp/c111-spmd-sse2 "$compiler"
+    --output target/exp/c191-spmd-sse2 "$compiler"
 taskset -c "$cpu" scripts/measure-spmd-mode-instruction-counts.sh \
     --modes avx2 --runs 1 --cycles --cycle-runs 5 \
-    --output target/exp/c111-spmd-avx2 "$compiler"
+    --output target/exp/c191-spmd-avx2 "$compiler"
 scripts/benchmark-size-vs-clang.sh --opt-level s "$compiler"
 ```

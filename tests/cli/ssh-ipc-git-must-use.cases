@@ -1,0 +1,165 @@
+# SSH, local IPC and Git operation results through source stdlib, and local
+# IPC results through the embedded stdlib (the SSH modules are not embedded).
+do none
+target -
+opt -
+
+case ssh-ipc-must-use-results
+file ssh_ipc_results.tl
+(import stdlib.local_ipc as ipc)
+(import stdlib.ssh_known_hosts_parse as known_hosts)
+(import stdlib.ssh_wire_core as wire)
+
+(cfg
+  discard-ssh-ipc-results
+  (define (discard-results) : unit
+    (known_hosts.identity-new
+      "example.com"
+      (known_hosts.KnownHostsHostKind.KnownHostsHostName)
+      22
+      (known_hosts.default-limits))
+    (ipc.LocalIpcIoResult.WouldBlock)
+    (ipc.adapter-status (ipc.LocalIpcStatus.Ok))
+    (wire.SshPacketStep.SshPacketNeedMore 4)
+    unit))
+
+(define (handle-results) : i64
+  (match (known_hosts.identity-new
+    "example.com"
+    (known_hosts.KnownHostsHostKind.KnownHostsHostName)
+    22
+    (known_hosts.default-limits))
+    [(KnownHostsIdentityOk _) 1]
+    [(KnownHostsIdentityErr _) 0]))
+
+(define (acknowledge-results) : unit
+  (let
+    [_io (ipc.LocalIpcIoResult.WouldBlock)]
+    [_status (ipc.adapter-status (ipc.LocalIpcStatus.Ok))]
+    [_step (wire.SshPacketStep.SshPacketNeedMore 4)]
+    unit))
+end-file
+cwd {{dir}}
+step check-source
+run check ssh_ipc_results.tl --cfg discard-ssh-ipc-results --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+step discarded-source
+run lint ssh_ipc_results.tl --cfg discard-ssh-ipc-results --format flat --check --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 4 finding(s)
+stdout count-fixed = 4 unused must-use value of type
+stdout contains unused must-use value of type stdlib.ssh_known_hosts_parse/KnownHostsIdentityResult
+stdout contains unused must-use value of type stdlib.local_ipc/LocalIpcIoResult
+stdout contains unused must-use value of type stdlib.local_ipc/LocalIpcStatus
+stdout contains unused must-use value of type stdlib.ssh_wire_core/SshPacketStep
+step handled-source
+run lint ssh_ipc_results.tl --check --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+case local-ipc-embedded-must-use-results
+file local_ipc_results.tl
+(import stdlib.local_ipc as ipc)
+
+(cfg
+  discard-local-ipc-results
+  (define (discard-results) : unit
+    (ipc.LocalIpcIoResult.WouldBlock)
+    (ipc.adapter-status (ipc.LocalIpcStatus.Ok))
+    unit))
+
+(define (handle-results) : bool
+  (let
+    [_io (ipc.LocalIpcIoResult.WouldBlock)]
+    (ipc.status-ok? (ipc.adapter-status (ipc.LocalIpcStatus.Ok)))))
+end-file
+cwd {{dir}}
+step check-embedded
+run check local_ipc_results.tl --cfg discard-local-ipc-results
+exit 0
+stderr empty
+step discarded-embedded
+run lint local_ipc_results.tl --cfg discard-local-ipc-results --format flat --check
+exit nonzero
+stderr empty
+stdout contains lint: 2 finding(s)
+stdout count-fixed = 2 unused must-use value of type
+stdout contains unused must-use value of type stdlib.local_ipc/LocalIpcIoResult
+stdout contains unused must-use value of type stdlib.local_ipc/LocalIpcStatus
+step handled-embedded
+run lint local_ipc_results.tl --check
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+case local-ipc-linux-must-use-outcomes
+file linux_outcomes.tl
+(import stdlib.local_ipc_linux as linux)
+
+(cfg
+  discard-linux-outcomes
+  (define (discard-outcome) : unit
+    (linux.transfer-outcome 1 1 false)
+    unit))
+
+(define (handle-outcome) : i64
+  (let
+    [outcome (linux.transfer-outcome 1 1 false)]
+    outcome.poison))
+end-file
+cwd {{dir}}
+step discarded-linux-source
+run lint linux_outcomes.tl --target linux-x86_64 --cfg discard-linux-outcomes --format flat --check --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 1 finding(s)
+stdout contains unused must-use value of type stdlib.local_ipc_linux/LinuxIoOutcome
+step handled-linux-source
+run lint linux_outcomes.tl --target linux-x86_64 --check --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+case git-must-use-results
+file git_results.tl
+(import git_object_core as git_object)
+(import git_pkt_line_core as pkt)
+(import git_protocol_core as protocol)
+
+(cfg
+  discard-git-results
+  (define (discard-results) : unit
+    (git_object.git-object-id-from-hex (git_object.GitObjectFormat.Sha1) "00")
+    (pkt.ResultGitPktUnit.Ok)
+    (protocol.ResultGitUnit.Ok)
+    unit))
+
+(define (handle-results) : i64
+  (match (git_object.git-object-id-from-hex (git_object.GitObjectFormat.Sha1) "00")
+    [(Ok _) 1]
+    [(Err _) 0]))
+
+(define (acknowledge-results) : unit
+  (let
+    [_packet (pkt.ResultGitPktUnit.Ok)]
+    [_protocol (protocol.ResultGitUnit.Ok)]
+    unit))
+end-file
+cwd {{dir}}
+step discarded-source
+run lint git_results.tl --cfg discard-git-results --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 3 finding(s)
+stdout count-fixed = 3 unused must-use value of type
+stdout contains unused must-use value of type git_object_core/ResultGitObjectId
+stdout contains unused must-use value of type git_pkt_line_core/ResultGitPktUnit
+stdout contains unused must-use value of type git_protocol_core/ResultGitUnit
+step handled-source
+run lint git_results.tl --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

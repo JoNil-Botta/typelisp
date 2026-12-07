@@ -69,6 +69,7 @@
 
 ;: An exact decoded compatibility field or rejected base64.
 (defenum DecodedField
+  (:must-use)
   (:cleanup close-field)
   (Field secret.SecretFixed (:owned))
   (InvalidField))

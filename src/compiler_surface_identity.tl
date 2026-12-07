@@ -77,10 +77,12 @@
   (remap (__tl_dyn-array i64)))
 
 (defenum ResultSurfaceIdentityPayload
+  (:must-use)
   (Ok SurfaceIdentityPayload)
   (Err String))
 
 (defenum ResultSurfaceIdentityHydration
+  (:must-use)
   (Ok SurfaceIdentityHydration)
   (KeyMismatch String)
   (Err String))
@@ -925,6 +927,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultSurfaceIdentityBytes
+    (:must-use)
     (Ok (__tl_dyn-array u8))
     (Err String)))
 

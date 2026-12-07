@@ -61,14 +61,13 @@ TYPELISP_BIN=./target/stage0/typelisp ./scripts/verify-public-tools.sh corpora
 TYPELISP_BIN=./target/stage0/typelisp tests/public-tools/run-corpus.sh lsp fresh
 ```
 
-`verify-public-tools.sh PART` runs one gate part: `affected-map` (the
-`ci-affected.sh --self-test` audit, Linux), `cli-transcripts-1` to
+`verify-public-tools.sh PART` runs one gate part: `cli-transcripts-1` to
 `cli-transcripts-3` (the `tests/cli/public-*.cases` transcripts, split into
 three balanced groups that together cover every file exactly once) and
 `corpora`; `scripts/ci-gates.d/*.tsv` runs each part as its own gate, and
-`scripts/ci-verify.sh --gates stage2-public-tool-affected-map,
-stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,
-stage2-public-tool-cli-transcripts-3,stage2-public-tool-corpora` runs them all.
+`scripts/ci-verify.sh --gates stage2-public-tool-cli-transcripts-1,
+stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,
+stage2-public-tool-corpora` runs them all.
 `corpora` calls `run-corpus.sh` for both corpora.
 `run-corpus.sh [repl|lsp] [fresh|batch|differential]` runs one corpus; LSP cases
 run one process per case (`fresh`), all cases through one batch process

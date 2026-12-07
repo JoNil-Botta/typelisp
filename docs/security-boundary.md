@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 732. 673 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 733. 674 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|

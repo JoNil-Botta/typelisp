@@ -142,12 +142,12 @@
                 : u8)))
           (set! index (+ index 1)))))))
 
-;: Volatile-wipe a completed 64-word compression schedule.
+;: Volatile-wipe `count` 32-bit words of completed compression scratch.
 (unsafe
-  (define (wipe-schedule-pointer! [data : (MutPtr u32)]) : unit
+  (define (wipe-words-pointer! [data : (MutPtr u32)] [count : i64]) : unit
     (let
       [index : i64 0]
-      (while (< index 64)
+      (while (< index count)
         (unsafe
           (volatile-store! (ptr-offset data index) (cast 0 : u32)))
         (set! index (+ index 1))))))
@@ -421,103 +421,24 @@
               (ptr-read (ptr-offset scratch word))))
           (+= word 1))))))
 
-;: Compress the complete 64-byte block currently stored in `state`.
+;: Compress the complete 64-byte block currently stored in `state` through the
+;: bulk rounds, then volatile-wipe the block copy and the scratch.
 (define (compress! [state : (&mut state Sha256State)]) : unit
   (let
-    [schedule : (Array u32 64) (make-array u32 64)]
-    [index : i64 0]
-    (while (< index 16)
-      (let
-        [off : i64 (shl index 2)]
-        [b0 : u32 (cast (array-ref state.block off) : u32)]
-        [b1 : u32 (cast (array-ref state.block (+ off 1)) : u32)]
-        [b2 : u32 (cast (array-ref state.block (+ off 2)) : u32)]
-        [b3 : u32 (cast (array-ref state.block (+ off 3)) : u32)]
-        (set!
-          (array-ref schedule index)
-          (bit-or
-            (shl b0 (cast 24 : u64))
-            (shl b1 (cast 16 : u64))
-            (shl b2 (cast 8 : u64))
-            b3)))
-      (+= index 1))
-    (while (< index 64)
-      (let
-        [w2 : u32 (array-ref schedule (- index 2))]
-        [w15 : u32 (array-ref schedule (- index 15))]
-        [s1 : u32
-          (bit-xor
-            (bit-or (shr w2 (cast 17 : u64)) (shl w2 (cast 15 : u64)))
-            (bit-or (shr w2 (cast 19 : u64)) (shl w2 (cast 13 : u64)))
-            (shr w2 (cast 10 : u64)))]
-        [s0 : u32
-          (bit-xor
-            (bit-or (shr w15 (cast 7 : u64)) (shl w15 (cast 25 : u64)))
-            (bit-or (shr w15 (cast 18 : u64)) (shl w15 (cast 14 : u64)))
-            (shr w15 (cast 3 : u64)))]
-        (set!
-          (array-ref schedule index)
-          (+
-            s1
-            (array-ref schedule (- index 7))
-            s0
-            (array-ref schedule (- index 16)))))
-      (+= index 1))
-    (let
-      [a : u32 (array-ref state.words 0)]
-      [b : u32 (array-ref state.words 1)]
-      [c : u32 (array-ref state.words 2)]
-      [d : u32 (array-ref state.words 3)]
-      [e : u32 (array-ref state.words 4)]
-      [f : u32 (array-ref state.words 5)]
-      [g : u32 (array-ref state.words 6)]
-      [h : u32 (array-ref state.words 7)]
-      [round : i64 0]
-      (while (< round 64)
-        (let
-          [t1 : u32
-            (+
-              h
-              (array-ref sha256-round-constants round)
-              (array-ref schedule round))]
-          [ab : u32 (bit-or a b)]
-          [t2 : u32 (bit-or (bit-and a b) (bit-and c ab))]
-          (set!
-            t1
-            (+
-              t1
-              (bit-xor
-                (bit-or (shr e (cast 6 : u64)) (shl e (cast 26 : u64)))
-                (bit-or (shr e (cast 11 : u64)) (shl e (cast 21 : u64)))
-                (bit-or (shr e (cast 25 : u64)) (shl e (cast 7 : u64))))
-              (bit-xor g (bit-and e (bit-xor f g)))))
-          (set!
-            t2
-            (+
-              t2
-              (bit-xor
-                (bit-or (shr a (cast 2 : u64)) (shl a (cast 30 : u64)))
-                (bit-or (shr a (cast 13 : u64)) (shl a (cast 19 : u64)))
-                (bit-or (shr a (cast 22 : u64)) (shl a (cast 10 : u64))))))
-          (set! h g)
-          (set! g f)
-          (set! f e)
-          (set! e (+ d t1))
-          (set! d c)
-          (set! c b)
-          (set! b a)
-          (set! a (+ t1 t2))
-          (+= round 1)))
-      (set! (array-ref state.words 0) (+ (array-ref state.words 0) a))
-      (set! (array-ref state.words 1) (+ (array-ref state.words 1) b))
-      (set! (array-ref state.words 2) (+ (array-ref state.words 2) c))
-      (set! (array-ref state.words 3) (+ (array-ref state.words 3) d))
-      (set! (array-ref state.words 4) (+ (array-ref state.words 4) e))
-      (set! (array-ref state.words 5) (+ (array-ref state.words 5) f))
-      (set! (array-ref state.words 6) (+ (array-ref state.words 6) g))
-      (set! (array-ref state.words 7) (+ (array-ref state.words 7) h)))
+    [block : (Array u8 64) state.block]
+    [schedule : (Array u32 80) (make-array u32 80)]
+    [block-data : (MutPtr u8)
+      (unsafe
+        (ptr-addr-of (array-ref block 0)))]
+    [scratch : (MutPtr u32)
+      (unsafe
+        (ptr-cast (ptr-addr-of schedule) : (MutPtr u32)))]
     (unsafe
-      (wipe-schedule-pointer! (ptr-cast (ptr-addr-of schedule) : (MutPtr u32))))))
+      (compress-block-pointer! state (ptr-cast block-data : (Ptr u8)) scratch))
+    (unsafe
+      (wipe-words-pointer! (ptr-cast block-data : (MutPtr u32)) 16))
+    (unsafe
+      (wipe-words-pointer! scratch (scratch-words)))))
 
 ;: Number of input bytes accepted by the state.
 (define (state-byte-length [state : (& state Sha256State)]) : u64
@@ -590,7 +511,6 @@
                   [scratch : (MutPtr u32)
                     (unsafe
                       (ptr-cast (ptr-addr-of schedule) : (MutPtr u32)))]
-                  [index : i64 0]
                   (while (<= (+ offset 64) input-length)
                     (unsafe
                       (compress-block-pointer!
@@ -599,12 +519,8 @@
                         scratch))
                     (+= offset 64))
                   ;; One wipe per update retires every block's schedule.
-                  (while (< index (scratch-words))
-                    (unsafe
-                      (volatile-store!
-                        (ptr-offset scratch index)
-                        (cast 0 : u32)))
-                    (+= index 1))))
+                  (unsafe
+                    (wipe-words-pointer! scratch (scratch-words)))))
               (while (< offset input-length)
                 (set!
                   (array-ref state.block state.block-length)

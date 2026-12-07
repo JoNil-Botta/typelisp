@@ -32,10 +32,12 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultSurfaceAstBytes
+    (:must-use)
     (Ok (__tl_dyn-array u8))
     (Err String)))
 
 (defenum ResultSurfaceAstHydration
+  (:must-use)
   (Ok SurfaceAstHydration)
   (Limit String)
   (Err String))
@@ -1722,6 +1724,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultSelectedSurfaceAstBytes
+    (:must-use)
     (Ok (__tl_dyn-array u8) (__tl_dyn-array u8))
     (Err String)))
 

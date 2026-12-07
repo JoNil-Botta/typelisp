@@ -160,6 +160,9 @@ crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl
 crypto_p256_secret.tl
 crypto_rsa_core.tl
+crypto_rsa_arith.tl
+crypto_rsa_private.tl
+crypto_rsa_sign.tl
 crypto_rsa_verify.tl
 crypto_random.tl
 crypto_secret.tl
@@ -199,6 +202,7 @@ net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_body_source.tl
+net/http_client.tl
 net/http_collect.tl
 net/http_connector.tl
 net/http_exchange.tl

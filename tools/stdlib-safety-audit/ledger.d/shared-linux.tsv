@@ -27,12 +27,6 @@ blocked-call-closure	function:stdlib.crypto_random/fill-random-with!	unknown
 blocked-call-closure	function:stdlib.crypto_random/linux-random-step	unknown
 blocked-call-closure	function:stdlib.crypto_random/pointer-range-valid?	unknown
 blocked-call-closure	function:stdlib.crypto_random/wipe!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
-blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
-blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
 blocked-call-closure	function:stdlib.env/c-string-bytes	unknown
 blocked-call-closure	function:stdlib.env/contains-char?	unknown
 blocked-call-closure	function:stdlib.env/get	unknown
@@ -218,7 +212,6 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	u
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-write-all	unknown
 blocked-call-closure	function:stdlib.hash/string-key	unknown
-blocked-call-closure	function:stdlib.hashmap.generated.i64.i64/debug-Map	unknown
 blocked-call-closure	function:stdlib.io/append-file	unknown
 blocked-call-closure	function:stdlib.io/append-file-status	unknown
 blocked-call-closure	function:stdlib.io/arg	unknown
@@ -1052,25 +1045,6 @@ call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf
 call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-set!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-after!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-before!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/formatter-write-string!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.string/string-length
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-finish
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-state
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
-call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
-call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
-call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.env/copy-c-string	function:stdlib.env/c-string-length
 call	function:stdlib.env/get	function:stdlib.env/some-string
 call	function:stdlib.env/get	function:stdlib.env/var-exists?
@@ -2097,21 +2071,6 @@ call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap
 call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/find-index
 call	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	extern:stdlib.format/format-runtime-abort-string
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/entry-context
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/finish-map!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/take-status!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-descend
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-formatter-ready?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-has-depth?
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-integer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-options
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-borrow
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-write-string!
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-writer
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-unregister
-call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/next-occupied
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/capacity
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/growth-limit-for
 call	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/capacity
@@ -3523,6 +3482,7 @@ call	function:stdlib.net.ip/ipv6-from-bytes	function:stdlib.byte_buf/bytes-ref
 call	function:stdlib.net.ip/ipv6-from-bytes	function:stdlib.net.ip/invalid-byte-length-offset
 call	function:stdlib.net.ip/ipv6-from-segments	function:stdlib.net.ip/ipv6
 call	function:stdlib.net.ip/ipv6-hash	function:stdlib.hash/combine
+call	function:stdlib.net.ip/ipv6-segment	function:stdlib.byte_buf/check-range
 call	function:stdlib.net.ip/ipv6-to-string	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.net.ip/ipv6-to-string	function:stdlib.net.ip/ipv6-segment
 call	function:stdlib.net.ip/parse-ip	function:stdlib.net.ip/parse-ipv4
@@ -5212,10 +5172,6 @@ call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
-call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/expr-list-nth
-call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/module-value?
-call	macro:stdlib.debug_unordered_hook/fragment!	function:stdlib.comptime/type-expr
-call	macro:stdlib.debug_unordered_hook/fragment-at!	function:stdlib.comptime/type-expr
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/comptime-error
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/expr-match
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm
@@ -5551,9 +5507,9 @@ decl	enum:stdlib.comptime/Expr	enum	stdlib/comptime.tl	15	1	ordinary	-	-	-
 decl	enum:stdlib.comptime/Pattern	enum	stdlib/comptime.tl	58	1	ordinary	-	-	-
 decl	enum:stdlib.comptime/TypeInfo	enum	stdlib/comptime.tl	123	1	ordinary	-	-	-
 decl	enum:stdlib.concurrency_registry/ConcurrencyShareResult	enum	stdlib/concurrency_registry.tl	20	1	ordinary	-	-	-
-decl	enum:stdlib.concurrency_registry/ConcurrencyTokenResult	enum	stdlib/concurrency_registry.tl	29	1	ordinary	-	-	-
+decl	enum:stdlib.concurrency_registry/ConcurrencyTokenResult	enum	stdlib/concurrency_registry.tl	30	1	ordinary	-	-	-
 decl	enum:stdlib.crypto_random/CryptoRandomError	enum	stdlib/crypto_random.tl	33	1	ordinary	-	-	-
-decl	enum:stdlib.crypto_random/CryptoRandomHostStep	enum	stdlib/crypto_random.tl	54	1	ordinary	-	-	-
+decl	enum:stdlib.crypto_random/CryptoRandomHostStep	enum	stdlib/crypto_random.tl	55	1	ordinary	-	-	-
 decl	enum:stdlib.crypto_random/ResultFillRandom	enum	stdlib/crypto_random.tl	46	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeString	enum	stdlib/env.tl	683	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringList	enum	stdlib/env.tl	697	1	ordinary	-	-	-
@@ -5989,60 +5945,51 @@ decl	function:stdlib.comptime/string-slice	function	stdlib/comptime.tl	268	3	ord
 decl	function:stdlib.comptime/syntax-name-fresh	function	stdlib/comptime.tl	443	3	ordinary	-	-	-
 decl	function:stdlib.comptime/type-expr	function	stdlib/comptime.tl	452	3	ordinary	-	-	-
 decl	function:stdlib.comptime/type-info	function	stdlib/comptime.tl	456	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-acquire	function	stdlib/concurrency_registry.tl	898	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-authority-address	function	stdlib/concurrency_registry.tl	260	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-authority-at-address?	function	stdlib/concurrency_registry.tl	270	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-authority-token	function	stdlib/concurrency_registry.tl	265	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-authority-token-cleanup	function	stdlib/concurrency_registry.tl	312	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-cleanup-authority-slot	function	stdlib/concurrency_registry.tl	288	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-close	function	stdlib/concurrency_registry.tl	1126	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-find-free	function	stdlib/concurrency_registry.tl	217	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-issue-token	function	stdlib/concurrency_registry.tl	448	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-lock!	function	stdlib/concurrency_registry.tl	196	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-acquire	function	stdlib/concurrency_registry.tl	844	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-begin-close	function	stdlib/concurrency_registry.tl	970	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-detach	function	stdlib/concurrency_registry.tl	1031	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-field	function	stdlib/concurrency_registry.tl	953	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-generation	function	stdlib/concurrency_registry.tl	960	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-lease	function	stdlib/concurrency_registry.tl	860	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-leases	function	stdlib/concurrency_registry.tl	976	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-register-row	function	stdlib/concurrency_registry.tl	532	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-resource	function	stdlib/concurrency_registry.tl	924	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-resource-token	function	stdlib/concurrency_registry.tl	946	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-row-in-state	function	stdlib/concurrency_registry.tl	688	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-locked-row-token	function	stdlib/concurrency_registry.tl	671	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-make-table	function	stdlib/concurrency_registry.tl	98	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-owned-box-identity	function	stdlib/concurrency_registry.tl	240	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-publish-resource	function	stdlib/concurrency_registry.tl	753	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-ref	function	stdlib/concurrency_registry.tl	186	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-register	function	stdlib/concurrency_registry.tl	635	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-acquire	function	stdlib/concurrency_registry.tl	900	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-authority-address	function	stdlib/concurrency_registry.tl	262	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-authority-at-address?	function	stdlib/concurrency_registry.tl	272	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-authority-token	function	stdlib/concurrency_registry.tl	267	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-authority-token-cleanup	function	stdlib/concurrency_registry.tl	314	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-cleanup-authority-slot	function	stdlib/concurrency_registry.tl	290	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-close	function	stdlib/concurrency_registry.tl	1128	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-find-free	function	stdlib/concurrency_registry.tl	219	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-issue-token	function	stdlib/concurrency_registry.tl	450	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-lock!	function	stdlib/concurrency_registry.tl	198	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-acquire	function	stdlib/concurrency_registry.tl	846	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-begin-close	function	stdlib/concurrency_registry.tl	972	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-detach	function	stdlib/concurrency_registry.tl	1033	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-field	function	stdlib/concurrency_registry.tl	955	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-generation	function	stdlib/concurrency_registry.tl	962	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-lease	function	stdlib/concurrency_registry.tl	862	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-leases	function	stdlib/concurrency_registry.tl	978	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-register-row	function	stdlib/concurrency_registry.tl	534	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-resource	function	stdlib/concurrency_registry.tl	926	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-resource-token	function	stdlib/concurrency_registry.tl	948	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-row-in-state	function	stdlib/concurrency_registry.tl	690	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-locked-row-token	function	stdlib/concurrency_registry.tl	673	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-make-table	function	stdlib/concurrency_registry.tl	100	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-owned-box-identity	function	stdlib/concurrency_registry.tl	242	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-publish-resource	function	stdlib/concurrency_registry.tl	755	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-ref	function	stdlib/concurrency_registry.tl	188	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-register	function	stdlib/concurrency_registry.tl	637	5	unsafe	-	-	-
 decl	function:stdlib.concurrency_registry/concurrency-release	function	stdlib/concurrency_registry.tl	0	0	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-reserve-resource	function	stdlib/concurrency_registry.tl	723	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-set!	function	stdlib/concurrency_registry.tl	191	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-share	function	stdlib/concurrency_registry.tl	831	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-share-identity-token	function	stdlib/concurrency_registry.tl	799	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-share-token	function	stdlib/concurrency_registry.tl	820	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-stats	function	stdlib/concurrency_registry.tl	1146	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-token-address	function	stdlib/concurrency_registry.tl	250	3	ordinary	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-unlock!	function	stdlib/concurrency_registry.tl	208	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-unreserve-resource	function	stdlib/concurrency_registry.tl	778	5	unsafe	-	-	-
-decl	function:stdlib.concurrency_registry/concurrency-validated-resource	function	stdlib/concurrency_registry.tl	392	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-reserve-resource	function	stdlib/concurrency_registry.tl	725	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-set!	function	stdlib/concurrency_registry.tl	193	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-share	function	stdlib/concurrency_registry.tl	833	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-share-identity-token	function	stdlib/concurrency_registry.tl	801	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-share-token	function	stdlib/concurrency_registry.tl	822	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-stats	function	stdlib/concurrency_registry.tl	1148	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-token-address	function	stdlib/concurrency_registry.tl	252	3	ordinary	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-unlock!	function	stdlib/concurrency_registry.tl	210	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-unreserve-resource	function	stdlib/concurrency_registry.tl	780	5	unsafe	-	-	-
+decl	function:stdlib.concurrency_registry/concurrency-validated-resource	function	stdlib/concurrency_registry.tl	394	5	unsafe	-	-	-
 decl	function:stdlib.crypto_random/fill-failure!	function	stdlib/crypto_random.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.crypto_random/fill-random!	function	stdlib/crypto_random.tl	459	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/fill-random-with!	function	stdlib/crypto_random.tl	103	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_random.tl	61	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/linux-random-step	function	stdlib/crypto_random.tl	160	5	ordinary	-	-	-
-decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	80	3	ordinary	-	-	-
-decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	65	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.crypto_random/fill-random!	function	stdlib/crypto_random.tl	461	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/fill-random-with!	function	stdlib/crypto_random.tl	105	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_random.tl	63	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/linux-random-step	function	stdlib/crypto_random.tl	162	5	ordinary	-	-	-
+decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	82	3	ordinary	-	-	-
+decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	67	3	ordinary	-	-	-
 decl	function:stdlib.env/array-u64-addr	function	stdlib/env.tl	463	5	unsafe	-	-	-
 decl	function:stdlib.env/array-u8-ptr	function	stdlib/env.tl	457	5	unsafe	-	-	-
 decl	function:stdlib.env/ascii-fold	function	stdlib/env.tl	264	3	ordinary	-	-	-
@@ -6580,7 +6527,6 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -6621,9 +6567,9 @@ decl	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	function	tool
 decl	function:stdlib.hashmap.generated.i64.i64/slot-index	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-index	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-value-borrowed	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	with-capacity	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	96	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	92	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	88	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	93	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	89	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	85	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file	function	stdlib/io.tl	2989	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2197	3	ordinary	-	-	-
 decl	function:stdlib.io/arg	function	stdlib/io.tl	2038	3	ordinary	-	-	-
@@ -7275,39 +7221,39 @@ decl	function:stdlib.net.http_types/validate-field-line	function	stdlib/net/http
 decl	function:stdlib.net.http_types/validate-field-line-parts	function	stdlib/net/http_types.tl	713	3	ordinary	-	-	-
 decl	function:stdlib.net.http_types/validate-field-parts	function	stdlib/net/http_types.tl	596	3	ordinary	-	-	-
 decl	function:stdlib.net.http_types/validate-typed-field	function	stdlib/net/http_types.tl	687	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/decimal-digit	function	stdlib/net/ip.tl	323	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/hex-digit	function	stdlib/net/ip.tl	329	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/decimal-digit	function	stdlib/net/ip.tl	324	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/hex-digit	function	stdlib/net/ip.tl	330	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/invalid-byte-length-offset	function	stdlib/net/ip.tl	143	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-compare	function	stdlib/net/ip.tl	281	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-eq?	function	stdlib/net/ip.tl	243	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-compare	function	stdlib/net/ip.tl	282	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-eq?	function	stdlib/net/ip.tl	244	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ip-from-bytes	function	stdlib/net/ip.tl	178	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-hash	function	stdlib/net/ip.tl	317	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-to-string	function	stdlib/net/ip.tl	711	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-hash	function	stdlib/net/ip.tl	318	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-to-string	function	stdlib/net/ip.tl	712	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4	function	stdlib/net/ip.tl	90	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-compare	function	stdlib/net/ip.tl	255	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-eq?	function	stdlib/net/ip.tl	219	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-compare	function	stdlib/net/ip.tl	256	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-eq?	function	stdlib/net/ip.tl	220	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-from-bytes	function	stdlib/net/ip.tl	149	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-hash	function	stdlib/net/ip.tl	293	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-hash	function	stdlib/net/ip.tl	294	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-max-text-bytes	function	stdlib/net/ip.tl	82	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-octet	function	stdlib/net/ip.tl	199	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-octets	function	stdlib/net/ip.tl	211	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-to-string	function	stdlib/net/ip.tl	565	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-octets	function	stdlib/net/ip.tl	212	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-to-string	function	stdlib/net/ip.tl	566	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6	function	stdlib/net/ip.tl	110	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-compare	function	stdlib/net/ip.tl	268	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-eq?	function	stdlib/net/ip.tl	231	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-compare	function	stdlib/net/ip.tl	269	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-eq?	function	stdlib/net/ip.tl	232	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-from-bytes	function	stdlib/net/ip.tl	163	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-from-segments	function	stdlib/net/ip.tl	131	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-hash	function	stdlib/net/ip.tl	305	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-hash	function	stdlib/net/ip.tl	306	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-max-text-bytes	function	stdlib/net/ip.tl	86	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-octets	function	stdlib/net/ip.tl	215	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-segment	function	stdlib/net/ip.tl	203	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-to-string	function	stdlib/net/ip.tl	632	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ip	function	stdlib/net/ip.tl	546	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv4	function	stdlib/net/ip.tl	379	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv4-range	function	stdlib/net/ip.tl	337	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv6	function	stdlib/net/ip.tl	485	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv6-part	function	stdlib/net/ip.tl	405	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/range-has-dot?	function	stdlib/net/ip.tl	389	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-octets	function	stdlib/net/ip.tl	216	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-segment	function	stdlib/net/ip.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-to-string	function	stdlib/net/ip.tl	633	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ip	function	stdlib/net/ip.tl	547	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv4	function	stdlib/net/ip.tl	380	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv4-range	function	stdlib/net/ip.tl	338	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv6	function	stdlib/net/ip.tl	486	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv6-part	function	stdlib/net/ip.tl	406	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/range-has-dot?	function	stdlib/net/ip.tl	390	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/segment-high-byte	function	stdlib/net/ip.tl	94	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/segment-low-byte	function	stdlib/net/ip.tl	98	3	ordinary	-	-	-
 decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1447	3	ordinary	-	-	-
@@ -8277,9 +8223,6 @@ decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	312	3	ordinary	-	-
 decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	112	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	133	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	122	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered_hook/debug-hook	macro	stdlib/debug_unordered_hook.tl	26	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered_hook/fragment!	macro	stdlib/debug_unordered_hook.tl	179	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered_hook/fragment-at!	macro	stdlib/debug_unordered_hook.tl	168	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-dispatch	macro	stdlib/eq.tl	218	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-payloads	macro	stdlib/eq.tl	172	3	ordinary	-	-	-
 decl	macro:stdlib.eq/eq	macro	stdlib/eq.tl	523	3	ordinary	-	-	-
@@ -8375,7 +8318,7 @@ decl	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	macro	tools/stdlib
 decl	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	insert-or-update!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove-borrowed!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	100	3	ordinary	-	-	-
+decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	97	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-const-ptr	macro	stdlib/io.tl	542	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-ptr	macro	stdlib/io.tl	537	3	ordinary	-	-	-
 decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1227	3	ordinary	-	-	-
@@ -8504,10 +8447,10 @@ decl	struct:stdlib.comptime/TypeVariantList	struct	stdlib/comptime.tl	108	1	ordi
 decl	struct:stdlib.comptime/TypeVariantPayload	struct	stdlib/comptime.tl	94	1	ordinary	-	-	-
 decl	struct:stdlib.comptime/TypeVariantPayloadList	struct	stdlib/comptime.tl	98	1	ordinary	-	-	-
 decl	struct:stdlib.concurrency_registry/ConcurrencyAuthority	struct	stdlib/concurrency_registry.tl	15	1	ordinary	-	-	-
-decl	struct:stdlib.concurrency_registry/ConcurrencyBoxIdentity	struct	stdlib/concurrency_registry.tl	233	1	ordinary	-	-	-
-decl	struct:stdlib.concurrency_registry/ConcurrencyClaim	struct	stdlib/concurrency_registry.tl	50	1	ordinary	-	-	-
-decl	struct:stdlib.concurrency_registry/ConcurrencyLease	struct	stdlib/concurrency_registry.tl	34	1	ordinary	-	-	-
-decl	struct:stdlib.concurrency_registry/ConcurrencyStats	struct	stdlib/concurrency_registry.tl	64	1	ordinary	-	-	-
+decl	struct:stdlib.concurrency_registry/ConcurrencyBoxIdentity	struct	stdlib/concurrency_registry.tl	235	1	ordinary	-	-	-
+decl	struct:stdlib.concurrency_registry/ConcurrencyClaim	struct	stdlib/concurrency_registry.tl	52	1	ordinary	-	-	-
+decl	struct:stdlib.concurrency_registry/ConcurrencyLease	struct	stdlib/concurrency_registry.tl	36	1	ordinary	-	-	-
+decl	struct:stdlib.concurrency_registry/ConcurrencyStats	struct	stdlib/concurrency_registry.tl	66	1	ordinary	-	-	-
 decl	struct:stdlib.env/EnvStringList	struct	stdlib/env.tl	691	1	ordinary	-	-	-
 decl	struct:stdlib.format/ArgumentsStringSink	struct	stdlib/format.tl	352	1	ordinary	-	-	-
 decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8359	1	ordinary	-	-	-
@@ -8670,28 +8613,28 @@ decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	struct	tools/st
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IterMut	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.vector/vector	IterMut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/SlotState	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.vector/vector	SlotState	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Vec	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	value:stdlib.concurrency_registry/concurrency-authority-box-address	value	stdlib/concurrency_registry.tl	153	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-capacity	value	stdlib/concurrency_registry.tl	77	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-generation	value	stdlib/concurrency_registry.tl	148	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-next	value	stdlib/concurrency_registry.tl	168	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-resource-generation	value	stdlib/concurrency_registry.tl	163	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-resource-slot	value	stdlib/concurrency_registry.tl	158	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-authority-state	value	stdlib/concurrency_registry.tl	143	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-family-semaphore	value	stdlib/concurrency_registry.tl	93	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-family-thread	value	stdlib/concurrency_registry.tl	89	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-lock	value	stdlib/concurrency_registry.tl	181	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-max-authority-generation	value	stdlib/concurrency_registry.tl	85	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-max-resource-generation	value	stdlib/concurrency_registry.tl	81	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-next-authority	value	stdlib/concurrency_registry.tl	177	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-next-resource	value	stdlib/concurrency_registry.tl	173	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-authority-head	value	stdlib/concurrency_registry.tl	133	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-capacity	value	stdlib/concurrency_registry.tl	73	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-family	value	stdlib/concurrency_registry.tl	118	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-field-count	value	stdlib/concurrency_registry.tl	123	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-fields	value	stdlib/concurrency_registry.tl	138	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-generation	value	stdlib/concurrency_registry.tl	113	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-leases	value	stdlib/concurrency_registry.tl	128	3	ordinary	-	-	-
-decl	value:stdlib.concurrency_registry/concurrency-resource-state	value	stdlib/concurrency_registry.tl	108	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-box-address	value	stdlib/concurrency_registry.tl	155	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-capacity	value	stdlib/concurrency_registry.tl	79	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-generation	value	stdlib/concurrency_registry.tl	150	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-next	value	stdlib/concurrency_registry.tl	170	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-resource-generation	value	stdlib/concurrency_registry.tl	165	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-resource-slot	value	stdlib/concurrency_registry.tl	160	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-authority-state	value	stdlib/concurrency_registry.tl	145	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-family-semaphore	value	stdlib/concurrency_registry.tl	95	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-family-thread	value	stdlib/concurrency_registry.tl	91	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-lock	value	stdlib/concurrency_registry.tl	183	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-max-authority-generation	value	stdlib/concurrency_registry.tl	87	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-max-resource-generation	value	stdlib/concurrency_registry.tl	83	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-next-authority	value	stdlib/concurrency_registry.tl	179	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-next-resource	value	stdlib/concurrency_registry.tl	175	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-authority-head	value	stdlib/concurrency_registry.tl	135	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-capacity	value	stdlib/concurrency_registry.tl	75	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-family	value	stdlib/concurrency_registry.tl	120	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-field-count	value	stdlib/concurrency_registry.tl	125	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-fields	value	stdlib/concurrency_registry.tl	140	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-generation	value	stdlib/concurrency_registry.tl	115	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-leases	value	stdlib/concurrency_registry.tl	130	3	ordinary	-	-	-
+decl	value:stdlib.concurrency_registry/concurrency-resource-state	value	stdlib/concurrency_registry.tl	110	3	ordinary	-	-	-
 decl	value:stdlib.env/env-linux-control-addr	value	stdlib/env.tl	104	3	ordinary	-	-	-
 decl	value:stdlib.env/env-linux-control-environ-slot	value	stdlib/env.tl	68	3	ordinary	-	-	-
 decl	value:stdlib.env/env-linux-control-gate-slot	value	stdlib/env.tl	73	3	ordinary	-	-	-
@@ -9493,64 +9436,6 @@ operation	function:stdlib.crypto_random/wipe!	surface:<
 operation	function:stdlib.crypto_random/wipe!	surface:begin
 operation	function:stdlib.crypto_random/wipe!	surface:cast
 operation	function:stdlib.crypto_random/wipe!	surface:while
-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
-operation	function:stdlib.debug_unordered/compare-bytes	surface:=
-operation	function:stdlib.debug_unordered/compare-bytes	surface:>
-operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
-operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-operation	function:stdlib.debug_unordered/entry-context	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-set!	surface:while
-operation	function:stdlib.debug_unordered/record-less?	surface:*
-operation	function:stdlib.debug_unordered/record-less?	surface:+
-operation	function:stdlib.debug_unordered/record-less?	surface:<
-operation	function:stdlib.debug_unordered/record-less?	surface:=
-operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
-operation	function:stdlib.debug_unordered/record-less?	surface:begin
-operation	function:stdlib.debug_unordered/record-less?	surface:if
-operation	function:stdlib.debug_unordered/record-less?	surface:while
-operation	function:stdlib.debug_unordered/record-order	surface:*
-operation	function:stdlib.debug_unordered/record-order	surface:+
-operation	function:stdlib.debug_unordered/record-order	surface:-
-operation	function:stdlib.debug_unordered/record-order	surface:<
-operation	function:stdlib.debug_unordered/record-order	surface:>
-operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
-operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
-operation	function:stdlib.debug_unordered/record-order	surface:array-ref
-operation	function:stdlib.debug_unordered/record-order	surface:begin
-operation	function:stdlib.debug_unordered/record-order	surface:if
-operation	function:stdlib.debug_unordered/record-order	surface:not
-operation	function:stdlib.debug_unordered/record-order	surface:while
-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-operation	function:stdlib.debug_unordered/take-status!	surface:=
-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:if
 operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 operation	function:stdlib.env/array-u64-addr	surface:cast
 operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -11474,25 +11359,6 @@ operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	surface:>=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:<
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:>=
@@ -13744,6 +13610,7 @@ operation	function:stdlib.net.ip/ipv6-hash	surface:while
 operation	function:stdlib.net.ip/ipv6-segment	surface:*
 operation	function:stdlib.net.ip/ipv6-segment	surface:+
 operation	function:stdlib.net.ip/ipv6-segment	surface:array-ref
+operation	function:stdlib.net.ip/ipv6-segment	surface:begin
 operation	function:stdlib.net.ip/ipv6-segment	surface:cast
 operation	function:stdlib.net.ip/ipv6-segment	surface:shl
 operation	function:stdlib.net.ip/ipv6-to-string	surface:!=
@@ -17176,14 +17043,6 @@ operation	macro:stdlib.core_macros/unless	surface:quasiquote
 operation	macro:stdlib.core_macros/when	surface:=
 operation	macro:stdlib.core_macros/when	surface:if
 operation	macro:stdlib.core_macros/when	surface:quasiquote
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
-operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
-operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -18908,109 +18767,6 @@ reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-data
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-length
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:unsafe
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:while
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:=
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:>
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:while
-reaches-operation	function:stdlib.debug_unordered/entry-context	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:<
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:=
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:>
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:begin
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:cast
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:if
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:while
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:!=
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:*
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:+
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:-
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:<
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:=
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:>
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:begin
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:cast
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:if
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:not
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/record-order	surface:while
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:=
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:if
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:if
 reaches-operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 reaches-operation	function:stdlib.env/array-u64-addr	surface:cast
 reaches-operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -25708,50 +25464,6 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:shr
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:while
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:%
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:-
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:/
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>=
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_box-take
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-cas!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-store!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:bit-and
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:not
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-addr-of
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-offset
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-read
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-write!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:replace!
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:return
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shl
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shr
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-data
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-length
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-ref
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
-reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:shr
@@ -35735,8 +35447,13 @@ reaches-operation	function:stdlib.net.ip/ipv6-hash	surface:shr
 reaches-operation	function:stdlib.net.ip/ipv6-hash	surface:while
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:*
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:+
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:-
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:<
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:>
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:array-ref
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:begin
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:cast
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:if
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:shl
 reaches-operation	function:stdlib.net.ip/ipv6-to-string	surface:!=
 reaches-operation	function:stdlib.net.ip/ipv6-to-string	surface:*
@@ -47549,14 +47266,6 @@ reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
 reaches-operation	macro:stdlib.core_macros/when	surface:=
 reaches-operation	macro:stdlib.core_macros/when	surface:if
 reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
-reaches-operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -48879,15 +48588,6 @@ scc	function:stdlib.crypto_random/interruption-limit	function:stdlib.crypto_rand
 scc	function:stdlib.crypto_random/linux-random-step	function:stdlib.crypto_random/linux-random-step
 scc	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.crypto_random/pointer-range-valid?
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
-scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
-scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
-scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
-scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
-scc	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/finish-set!
-scc	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/record-less?
-scc	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-order
-scc	function:stdlib.debug_unordered/scan-failed	function:stdlib.debug_unordered/scan-failed
-scc	function:stdlib.debug_unordered/take-status!	function:stdlib.debug_unordered/take-status!
 scc	function:stdlib.env/array-u64-addr	function:stdlib.env/array-u64-addr
 scc	function:stdlib.env/array-u8-ptr	function:stdlib.env/array-u8-ptr
 scc	function:stdlib.env/ascii-fold	function:stdlib.env/ascii-fold
@@ -49425,7 +49125,6 @@ scc	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function:stdlib.hashmap
 scc	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/clone-map
 scc	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
 scc	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains?
-scc	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/debug-Map
 scc	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/deleted
 scc	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/entry-at
 scc	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?
@@ -51122,9 +50821,6 @@ scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
 scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
 scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
 scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
-scc	macro:stdlib.debug_unordered_hook/debug-hook	macro:stdlib.debug_unordered_hook/debug-hook
-scc	macro:stdlib.debug_unordered_hook/fragment!	macro:stdlib.debug_unordered_hook/fragment!
-scc	macro:stdlib.debug_unordered_hook/fragment-at!	macro:stdlib.debug_unordered_hook/fragment-at!
 scc	macro:stdlib.eq/enum-eq-dispatch	macro:stdlib.eq/enum-eq-dispatch
 scc	macro:stdlib.eq/enum-eq-payloads	macro:stdlib.eq/enum-eq-payloads
 scc	macro:stdlib.eq/eq	macro:stdlib.eq/eq
@@ -51859,9 +51555,7 @@ unresolved-call	function:stdlib.byte_buf/bytes-length	function:stdlib.string/str
 unresolved-call	function:stdlib.byte_buf/bytes-mut-length	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/from-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/str-as-bytes	function:stdlib.string/string-length
-unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@125:25
-unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
-unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref
+unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/contains-char?	function:stdlib.string/string-length
@@ -52166,20 +51860,20 @@ unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
 unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
 unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
 unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1194:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1195:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1181:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1182:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1175:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1176:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:28
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1182:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1183:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1169:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1170:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1163:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1164:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:28
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@875:14
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@879:18
 unresolved-call	macro:stdlib.json/decode-float	unknown@1375:11
 unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11
@@ -52695,7 +52389,6 @@ unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entr
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-write-all	present
-unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/debug-Map	present
 unsafe-declaration-path	function:stdlib.io/append-file	present
 unsafe-declaration-path	function:stdlib.io/append-file-status	present
 unsafe-declaration-path	function:stdlib.io/arg	present

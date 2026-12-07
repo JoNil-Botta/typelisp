@@ -1,0 +1,4 @@
+# Direct Linux register-only clone(2) trampoline checks (non-capturing & capturing closures, alignment, futex join, -errno).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+linux_clone_trampoline|linux|0,1,2|tests/integration/linux_clone_trampoline.tl|42|-|-|-|-

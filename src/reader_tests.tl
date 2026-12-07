@@ -400,7 +400,7 @@
                 (and
                   (string.eq
                     (token.source-error-message err)
-                    "reader: mismatched delimiter: expected ')' but found ']' at 1:7")
+                    "reader: mismatched delimiter: expected ')' to close '(' at 1:1 but found ']'")
                   (= (token.span-start-line span) 1)
                   (= (token.span-start-col span) 7)))])]))
     (let
@@ -821,6 +821,105 @@
         "lexer: unterminated character literal")
       (error-ok? "ok\n@" 2 1 "lexer: unexpected character"))))
 
+;; A one-byte string, for sources a string literal cannot spell (a BOM, a byte
+;; that is not UTF-8).
+(define (reader-test-byte [byte : i64]) : String
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+    (set! (array-ref bytes 0) (cast byte : u8))
+    (unsafe
+      (string-from-bytes (ptr-cast (__tl_array-data bytes) : (Ptr u8)) 1))))
+
+;; The spanned token at `idx` of `src` starts at `line`:`col`.
+(define (spanned-token-at? [src : (& str)] [idx : i64] [line : i64] [col : i64]) : bool
+  (match (lexer.spanned-result src)
+    [(Ok toks)
+      (and
+        (= (token.spanned-token-line (array-ref toks idx)) line)
+        (= (token.spanned-token-col (array-ref toks idx)) col))]
+    [(Err _) false]))
+
+;; The token at `idx` of `src` is the `End` token at `line`:`col`.
+(define (end-token-at? [src : (& str)] [idx : i64] [line : i64] [col : i64]) : bool
+  (and
+    (spanned-token-at? src idx line col)
+    (match (lexer.spanned-result src)
+      [(Ok toks)
+        (=
+          (token.tag-ref
+            (token.spanned-token-token-ref (& (array-ref toks idx))))
+          (token.tag-end))]
+      [(Err _) false])))
+
+;; Whether `:` heads a list is decided from the tokens, never from comment text
+;; between the `(` and the `:`.
+(define (colon-head-ignores-comments-ok?) : bool
+  (and
+    (match (lexer.spanned-result "(define (main) ; returns (\n  :i64 0)")
+      [(Ok toks)
+        (and
+          (spanned-token-sym-eq? (& toks) 5 ":")
+          (spanned-token-sym-eq? (& toks) 6 "i64"))]
+      [(Err _) false])
+    (match (lexer.spanned-result "(\n;; doc\n:link x)")
+      [(Ok toks) (spanned-token-sym-eq? (& toks) 1 ":link")]
+      [(Err _) false])
+    (match (lexer.spanned-result ":head (a :b)")
+      [(Ok toks)
+        (and
+          (spanned-token-sym-eq? (& toks) 0 ":head")
+          (spanned-token-sym-eq? (& toks) 3 ":")
+          (spanned-token-sym-eq? (& toks) 4 "b"))]
+      [(Err _) false])))
+
+;; A `char` is one byte, so a multi-byte UTF-8 character is rejected at the
+;; opening quote; a single raw byte between the quotes is still a char.
+(define (non-ascii-char-literal-rejected-ok?) : bool
+  (and
+    (error-ok?
+      "'é'"
+      1
+      1
+      "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string")
+    (error-ok?
+      "(x 'é')"
+      1
+      4
+      "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string")
+    (one-apostrophe-char-ok? (reader-test-byte 255) (cast 255 : char))
+    (one-apostrophe-char-ok? (reader-test-byte 128) (cast 128 : char))))
+
+(define (byte-order-mark-named-ok?) : bool
+  (error-ok?
+    (str_cat.str-cat
+      (reader-test-byte 239)
+      (reader-test-byte 187)
+      (reader-test-byte 191)
+      "(a)")
+    1
+    1
+    "lexer: UTF-8 byte order mark is not allowed; save the file without it"))
+
+;; `End` sits just after the last token or comment, whatever whitespace
+;; follows, so an end-of-input error points at a line that exists.
+(define (end-token-after-content-ok?) : bool
+  (and
+    (end-token-at? "(a '\n" 3 1 5)
+    (end-token-at? "(a '" 3 1 5)
+    (end-token-at? "(a) ; c\n\n  " 3 1 8)
+    (end-token-at? "(a)\r\n\r\n" 3 1 4)
+    (end-token-at? "  \n" 0 1 1)
+    (end-token-at? "" 0 1 1)
+    (end-token-at? "(a\n  b)  " 4 2 5)))
+
+;; LF and CRLF each end one line; the CR of a CRLF pair is a column of its line.
+(define (crlf-line-break-ok?) : bool
+  (and
+    (spanned-token-at? "a\nb" 1 2 1)
+    (spanned-token-at? "a\r\nb" 1 2 1)
+    (spanned-token-at? "a\tb" 1 1 3)
+    (error-ok? "a\r\n@" 2 1 "lexer: unexpected character")))
+
 (define (prefixed-int-errors-ok?) : bool
   (and
     (error-ok? "0x" 1 1 "lexer: malformed integer literal")
@@ -1059,6 +1158,11 @@
         (char-literals-ok?)
         (quote-vs-apostrophe-char-ok?)
         (error-spans-ok?)
+        (colon-head-ignores-comments-ok?)
+        (non-ascii-char-literal-rejected-ok?)
+        (byte-order-mark-named-ok?)
+        (end-token-after-content-ok?)
+        (crlf-line-break-ok?)
         (percent-symbol-ok?)
         (ampersand-symbol-ok?)
         (float-token-ok?)

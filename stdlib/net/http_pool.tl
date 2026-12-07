@@ -1451,6 +1451,12 @@
 (define (pooled-response-snapshot [response : (& HttpPooledResponse)]) : exchange.HttpExchangeBodySnapshot
   (exchange.exchange-body-snapshot (& response.body)))
 
+;: Borrow the unread exchange body so a planner can check its request binding.
+(define (pooled-response-body [response : (& r HttpPooledResponse)]) : (&
+    r
+    exchange.HttpExchangeBody)
+  (& response.body))
+
 ;: Result of reading the next decoded body chunk from an `HttpPooledResponse`.
 (defenum HttpPoolBodyRead
   (:cleanup drop-pool-body-read)

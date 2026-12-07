@@ -8,6 +8,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_diagnostic as cdiag)
 (import diagnostic_explain_workflows as workflows)
+(import cli_event_core as events)
+(import cli_option_core as cli_option)
+(import stdlib.text_buf)
 
 (defenum DiagnosticExplainLookup
   (DiagnosticExplainUnknown)
@@ -1365,12 +1368,160 @@ See also:
           (return (DiagnosticExplainDetailed (render))))))
     DiagnosticExplainUnknown))
 
+;; The body under `heading` (a whole line, such as "Fix:") in a rendered
+;; explanation: the indented lines that follow it, dedented, with blank lines
+;; between them kept. Empty when the entry has no such section.
+(define (diagnostic-explain-section
+  [text : (& text str)]
+  [heading : (& heading str)])
+  (:cold) : String
+  (let
+    [length : i64 (string.string-length text)]
+    [start : i64 0]
+    [active : bool false]
+    [lines : i64 0]
+    [blanks : i64 0]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (while (< start length)
+      (let
+        [newline : i64 (string.index-of-byte text start (cast '\n' : u8))]
+        [end : i64
+          (if (< newline 0)
+            length
+            newline)]
+        [line : String (string.substring text start (- end start))]
+        (cond
+          [(not active) (set! active (string.eq (& line) heading))]
+          [(= (string.string-length (& line)) 0) (+= blanks 1)]
+          [(string.is-string-prefix-at (& line) "    " 0)
+            (when
+              (> lines 0)
+              (text_buf.append! out "\n")
+              (for [_ (iterator.range 0 blanks)]
+                (text_buf.append! out "\n")))
+            (text_buf.append!
+              out
+              (string.substring
+                (& line)
+                4
+                (- (string.string-length (& line)) 4)))
+            (+= lines 1)
+            (set! blanks 0)]
+          [else (return (text_buf.render out))])
+        (set! start (+ end 1))))
+    (text_buf.render out)))
+
+;; Append the "See also:" references of an explanation as a JSON array, one
+;; string per `;`-separated item, with line breaks folded to spaces and the
+;; closing period dropped. Returns the number of references.
+(define (diagnostic-explain-append-links!
+  [out : (&mut events.EventRecord)]
+  [text : (& str)])
+  (:cold) : i64
+  (let
+    [see-also : String
+      (string.replace (diagnostic-explain-section text "See also:") "\n" " ")]
+    [length : i64 (string.string-length (& see-also))]
+    [end : i64
+      (if (and
+        (> length 0)
+        (= (string.string-ref (& see-also) (- length 1)) '.'))
+        (- length 1)
+        length)]
+    [links : i64 0]
+    [start : i64 0]
+    (events.append out "[")
+    (while (< start end)
+      (let
+        [semicolon : i64
+          (string.index-of-byte (& see-also) start (cast ';' : u8))]
+        [stop : i64
+          (if (or (< semicolon 0) (> semicolon end))
+            end
+            semicolon)]
+        [item : String
+          (string.trim (& (string.substring (& see-also) start (- stop start))))]
+        (when
+          (> (string.string-length (& item)) 0)
+          (when (> links 0) (events.append out ","))
+          (events.json-quote out (& item))
+          (+= links 1))
+        (set! start (+ stop 1))))
+    (events.append out "]")
+    links))
+
+(define (diagnostic-explain-json-example
+  [out : (&mut events.EventRecord)]
+  [kind : (& str)]
+  [source : (& str)]) : unit
+  (events.append out "{\"kind\":")
+  (events.json-quote out kind)
+  (events.append out ",\"source\":")
+  (events.json-quote out source)
+  (events.append out "}"))
+
+;; One schema-1 `diagnostic-explanation` record, built from the same rendered
+;; entry the human form prints.
+(define (diagnostic-explain-json-record [text : (& str)])
+  (:cold) : String
+  (let
+    [title-end : i64 (string.index-of-byte text 0 (cast '\n' : u8))]
+    [colon : i64 (string.index-of-byte text 0 (cast ':' : u8))]
+    [code : String (string.substring text 0 colon)]
+    [summary : String
+      (string.substring text (+ colon 2) (- title-end (+ colon 2)))]
+    [out : events.EventRecord (events.begin-record "diagnostic-explanation")]
+    (events.string-field (&mut out) "code" (& code))
+    (events.string-field
+      (&mut out)
+      "category"
+      (& (cdiag.compiler-diagnostic-code-category (& code))))
+    (events.string-field (&mut out) "summary" (& summary))
+    (events.string-field
+      (&mut out)
+      "description"
+      (& (diagnostic-explain-section text "Description:")))
+    (events.nullable-string-field
+      (&mut out)
+      "setup"
+      (&
+        (diagnostic-explain-section text "Setup in an empty directory (shell):")))
+    (events.field (&mut out) "examples")
+    (events.append (&mut out) "[")
+    (diagnostic-explain-json-example
+      (&mut out)
+      "failing"
+      (& (diagnostic-explain-section text "Minimal failing example:")))
+    (events.append (&mut out) ",")
+    (diagnostic-explain-json-example
+      (&mut out)
+      "corrected"
+      (& (diagnostic-explain-section text "Corrected example:")))
+    (events.append (&mut out) "]")
+    (events.string-field
+      (&mut out)
+      "fix"
+      (& (diagnostic-explain-section text "Fix:")))
+    (events.field (&mut out) "links")
+    (diagnostic-explain-append-links! (&mut out) text)
+    (events.record-text out)))
+
 (define (diagnostic-explain-print-registry-row [index : i64])
   (:cold) : unit
-  (io.print-format
-    "{}: {}\n"
-    (cdiag.compiler-diagnostic-code-registry-code index)
-    (cdiag.compiler-diagnostic-code-registry-title index)))
+  (let
+    [code : String (cdiag.compiler-diagnostic-code-registry-code index)]
+    [title : String (cdiag.compiler-diagnostic-code-registry-title index)]
+    (if (events.machine?)
+      (let
+        [out : events.EventRecord (events.begin-record "diagnostic-code")]
+        (events.string-field (&mut out) "code" (& code))
+        (events.string-field
+          (&mut out)
+          "category"
+          (& (cdiag.compiler-diagnostic-code-category (& code))))
+        (events.string-field (&mut out) "summary" (& title))
+        (events.finish-record! out))
+      (io.print-format "{}: {}\n" code title))))
 
 (define (diagnostic-explain-list)
   (:cold) : i64
@@ -1402,7 +1553,7 @@ See also:
     (if (> matches 0)
       0
       (begin
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat "explain: no diagnostic codes match `" term "`\n"))
         1))))
 
@@ -1410,26 +1561,33 @@ See also:
   (:cold) : i64
   (match (diagnostic-explain-lookup (string.copy (& code)))
     [(DiagnosticExplainDetailed text)
-      (io.print-format "{}" text)
+      (if (events.machine?)
+        (events.relay! (& (diagnostic-explain-json-record (& text))))
+        (io.print-format "{}" text))
       0]
     [DiagnosticExplainUnknown
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "explain: unknown diagnostic code `" code "`\n"))
       1]))
+
+;; The options `--message-format` parsing walks past.
+(define (diagnostic-explain-cli-options)
+  (:cold) : String
+  "--list --search <term>")
 
 (define (diagnostic-explain-run-from [idx : i64] [count : i64])
   (:cold) : i64
   (cond
     [(= count (+ idx 1))
       (let
-        [arg : String (io.arg idx)]
+        [arg : String (cli_option.cli-argv idx)]
         (if (diagnostic-explain-ascii-case-eq arg "--list")
           (diagnostic-explain-list)
           (diagnostic-explain-one arg)))]
     [(= count (+ idx 2))
       (let
-        [arg : String (io.arg idx)]
-        [term : String (io.arg (+ idx 1))]
+        [arg : String (cli_option.cli-argv idx)]
+        [term : String (cli_option.cli-argv (+ idx 1))]
         (if (diagnostic-explain-ascii-case-eq arg "--search")
           (diagnostic-explain-search term)
           (begin

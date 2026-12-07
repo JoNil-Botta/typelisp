@@ -62,26 +62,32 @@
   (refs (__tl_dyn-array git_object.GitAdvertisedRef)))
 
 (defenum ResultGitAdvertisement
+  (:must-use)
   (Ok GitAdvertisement)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitCapability
+  (:must-use)
   (Ok GitCapability)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitFormat
+  (:must-use)
   (Ok git_object.GitObjectFormat)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitRef
+  (:must-use)
   (Ok git_object.GitAdvertisedRef)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitProtocolId
+  (:must-use)
   (Ok git_object.GitObjectId)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitUnit
+  (:must-use)
   (Ok)
   (Err pkt.GitProtocolError))
 
@@ -350,6 +356,7 @@
     (Ok capabilities)))
 
 (defenum ResultGitCapabilityList
+  (:must-use)
   (Ok (__tl_dyn-array GitCapability))
   (Err pkt.GitProtocolError))
 
@@ -500,6 +507,7 @@
 
 ;; --- requests ----------------------------------------------------------------
 (defenum ResultGitString
+  (:must-use)
   (Ok String)
   (Err pkt.GitProtocolError))
 
@@ -547,6 +555,7 @@
   (unborn bool))
 
 (defenum ResultGitLsRefsPlan
+  (:must-use)
   (Ok GitLsRefsPlan)
   (Err pkt.GitProtocolError))
 
@@ -603,6 +612,7 @@
   (Unborn String String))
 
 (defenum ResultGitLsRefs
+  (:must-use)
   (Ok (__tl_dyn-array GitLsRef))
   (Err pkt.GitProtocolError))
 
@@ -689,6 +699,7 @@
             [(Err _) (Err MalformedRef)]))))))
 
 (defenum ResultGitLsRef
+  (:must-use)
   (Ok GitLsRef)
   (Err pkt.GitProtocolError))
 
@@ -741,10 +752,12 @@
   (facts GitFetchFacts))
 
 (defenum ResultGitFetchPlan
+  (:must-use)
   (Ok GitFetchPlan)
   (Err pkt.GitProtocolError))
 
 (defenum ResultGitIds
+  (:must-use)
   (Ok (__tl_dyn-array git_object.GitObjectId))
   (Err pkt.GitProtocolError))
 
@@ -917,6 +930,7 @@
 
 ;; --- fetch response ----------------------------------------------------------
 (defenum GitFetchEvent
+  (:must-use)
   (Continue)
   (PackBytes String)
   (Progress String)
@@ -1148,6 +1162,7 @@
 
 ;; --- session -----------------------------------------------------------------
 (defenum GitSessionEvent
+  (:must-use)
   ;; Feed more upload-pack output, or end the input.
   (NeedInput)
   ;; Write these bytes to upload-pack, exactly once.

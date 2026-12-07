@@ -130,6 +130,29 @@ step diagnostic
 exec "{{compiler}}" run bad.tl --message-format json > events
 exit 1
 sh cd "{{dir}}" && jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | endswith("bad.tl")) and .[1].command == "run" and .[1].exit_code == 1' events >/dev/null
+step missing-source
+file expected-missing
+{"schema_version":1,"kind":"diagnostic","severity":"error","message":"compiler-load: cannot read import missing.tl","position_encoding":"utf-8","phase":null,"code":"E0301","category":"load","help":null,"primary":{"path":"missing.tl","start":{"line":1,"column":1,"byte_offset":null},"end":{"line":1,"column":1,"byte_offset":null}},"secondary":[],"notes":[],"fixes":[]}
+{"schema_version":1,"kind":"command-status","command":"run","exit_code":1}
+end-file
+exec "{{compiler}}" run --message-format json missing.tl > events
+exit 1
+stderr empty
+sh cd "{{dir}}" && tr -d '\r' < events | cmp - expected-missing
+step invalid-arguments
+file expected-arguments
+{"schema_version":1,"kind":"command-error","message":"invalid --opt-level '9'; expected 0, 1, 2, or s"}
+{"schema_version":1,"kind":"command-status","command":"run","exit_code":1}
+{"schema_version":1,"kind":"command-error","message":"run: unknown flag --bogus"}
+{"schema_version":1,"kind":"command-status","command":"run","exit_code":1}
+end-file
+exec "{{compiler}}" run main.tl --message-format json --opt-level 9 > events
+exit 1
+stderr empty
+exec "{{compiler}}" run --message-format json --bogus >> events
+exit 1
+stderr empty
+sh cd "{{dir}}" && tr -d '\r' < events | cmp - expected-arguments
 step prepare-fake-linker
 sh mkdir -p "{{dir}}/fake"
 run build "{{dir}}/fake-linker.tl" -o "{{dir}}/fake/ld{{exe}}"

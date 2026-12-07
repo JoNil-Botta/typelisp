@@ -57,6 +57,9 @@
     (random.wipe! (buf.as-mut-bytes (&mut armor)))
     (match unlock
       [(Unlocked key) key]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "SSH fixture expects an Ed25519 key")]
       [(Rejected _) (io.panic "SSH fixture credential provider failed")])))
 
 ;: Dial, pin the host and authenticate with the fixture key.

@@ -1,0 +1,8 @@
+path	required	advisory	reason
+tests/integration/c212_ssh_private_key_rsa.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	RSA credential load, KAT, tamper, cancellation and lifecycle tests.
+stdlib/tests/fixtures/openssh-private-key/rsa2048-clear.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Clear 2048-bit RSA identity in the RSA private-key test.
+stdlib/tests/fixtures/openssh-private-key/rsa2048-encrypted.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Encrypted 2048-bit RSA identity in the RSA private-key test.
+stdlib/tests/fixtures/openssh-private-key/rsa2048-public.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Expected RSA public key blob in the RSA private-key test.
+stdlib/tests/fixtures/openssh-private-key/rsa2048-sha256.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Independent rsa-sha2-256 signature vector in the RSA private-key test.
+stdlib/tests/fixtures/openssh-private-key/rsa2048-sha512.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Independent rsa-sha2-512 signature vector in the RSA private-key test.
+stdlib/tests/fixtures/openssh-private-key/gen-rsa2048.sh	@docs	-	Authoring-time generator for the RSA fixtures; never run by tests.

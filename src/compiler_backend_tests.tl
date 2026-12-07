@@ -8224,8 +8224,9 @@ high:
       ;; Case 2: %rsi <-> %rdi cross-swap around 24B SysV memory arg.
       (asm-has?
         (& swap-asm)
-        "    movq %r9, %r10\n"
+        "    movups (%r9), %xmm15\n"
         "    movups %xmm15, 0(%rsp)\n"
+        "    movq 16(%r9), %xmm15\n"
         "    movq %xmm15, 16(%rsp)\n"
         "    movq %rsi, %rdi\n")
       (asm-lacks?
@@ -8237,8 +8238,9 @@ high:
       ;; Case 3: arg 1 pointer home in %rdi must be copied before arg 0 writes %rdi.
       (asm-has?
         (& ptr-clobber-asm)
-        "    movq %rdi, %r10\n"
+        "    movups (%rdi), %xmm15\n"
         "    movups %xmm15, 0(%rsp)\n"
+        "    movq 16(%rdi), %xmm15\n"
         "    movq %xmm15, 16(%rsp)\n"
         "    movq %rdx, %rdi\n"
         "    movq $-1, %rsi\n")
@@ -8250,7 +8252,218 @@ high:
         "    movq %r8, %rcx\n"
         "    movq %r9, %rdx\n"
         "    movq $-1, %r8\n")
-      (asm-lacks? (& win64-asm) "0(%rsp)"))))
+      (asm-lacks? (& win64-asm) "0(%rsp)")
+      (compiler-backend-private-memory-saturation-ok?))))
+
+;; Regression (#10914 review): under 9-register caller-saved GP saturation
+;; (6 i64 args in %rdi..%r9 + 4 register-homed private SysV memory args in
+;; %rbx/%rax/%r10/%r11), 4B-multiple copies read directly from their GP home
+;; and non-4B-multiple copies (19B) save/restore %r10 in a disjoint XMM scratch
+;; instead of clobbering a live later memory arg pointer.
+(define (compiler-backend-private-memory-saturation-ok?) : bool
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [memory24 : ast.AstType
+      (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s24__sat"))]
+    [memory19 : ast.AstType
+      (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s19__sat"))]
+    [types24 : ast.AstTypeList
+      (ast.ast-type-cons
+        (& (I64))
+        (&
+          (ast.ast-type-cons
+            (& (I64))
+            (&
+              (ast.ast-type-cons
+                (& (I64))
+                (&
+                  (ast.ast-type-cons
+                    (& (I64))
+                    (&
+                      (ast.ast-type-cons
+                        (& (I64))
+                        (&
+                          (ast.ast-type-cons
+                            (& (I64))
+                            (&
+                              (ast.ast-type-cons
+                                (& memory24)
+                                (&
+                                  (ast.ast-type-cons
+                                    (& memory24)
+                                    (&
+                                      (ast.ast-type-cons
+                                        (& memory24)
+                                        (&
+                                          (ast.ast-type-cons
+                                            (& memory24)
+                                            (& (ast.ast-type-list-new)))))))))))))))))))))]
+    [types19 : ast.AstTypeList
+      (ast.ast-type-cons
+        (& (I64))
+        (&
+          (ast.ast-type-cons
+            (& (I64))
+            (&
+              (ast.ast-type-cons
+                (& (I64))
+                (&
+                  (ast.ast-type-cons
+                    (& (I64))
+                    (&
+                      (ast.ast-type-cons
+                        (& (I64))
+                        (&
+                          (ast.ast-type-cons
+                            (& (I64))
+                            (&
+                              (ast.ast-type-cons
+                                (& memory19)
+                                (&
+                                  (ast.ast-type-cons
+                                    (& memory19)
+                                    (&
+                                      (ast.ast-type-cons
+                                        (& memory19)
+                                        (&
+                                          (ast.ast-type-cons
+                                            (& memory19)
+                                            (& (ast.ast-type-list-new)))))))))))))))))))))]
+    [args10 : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (Var 0))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (Var 1))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (Var 2))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (Var 3))
+                        (&
+                          (ir.compiler-ir-value-seq-prepend
+                            (& (Var 4))
+                            (&
+                              (ir.compiler-ir-value-seq-prepend
+                                (& (Var 5))
+                                (&
+                                  (ir.compiler-ir-value-seq-prepend
+                                    (& (Var 6))
+                                    (&
+                                      (ir.compiler-ir-value-seq-prepend
+                                        (& (Var 7))
+                                        (&
+                                          (ir.compiler-ir-value-seq-prepend
+                                            (& (Var 8))
+                                            (&
+                                              (ir.compiler-ir-value-seq-prepend
+                                                (& (Var 9))
+                                                (&
+                                                  (ir.compiler-ir-value-seq-empty)))))))))))))))))))))))]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (reg-homes
+        "%0=%rsi %1=%rdi %2=%rcx %3=%rdx %4=%r9 %5=%r8 %6=%rbx %7=%rax %8=%r10 %9=%r11")]
+    [diag : cdiag.CompilerDiagnostic (cdiag.compiler-diagnostic-at-start "" "")]
+    [index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [sat24-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Linux
+        (Internal)
+        homes
+        (& args10)
+        (& types24)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        10
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [sat19-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Linux
+        (Internal)
+        homes
+        (& args10)
+        (& types19)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        10
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [save-r10-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& sat19-asm)
+        "    movq %r10, %xmm14\n"
+        0)]
+    [load-rbx-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& sat19-asm)
+        "    movq %rbx, %r10\n"
+        0)]
+    [m0-tail-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& sat19-asm)
+        "    movb %r10b, 18(%rsp)\n"
+        0)]
+    [restore-r10-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& sat19-asm)
+        "    movq %xmm14, %r10\n"
+        0)]
+    [m2-copy-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& sat19-asm)
+        "    movups %xmm15, 48(%rsp)\n"
+        0)]
+    (and
+      ;; 24B under 9-reg saturation reads directly from each GP home with no scratch clobber.
+      (asm-has?
+        (& sat24-asm)
+        "    movups (%rbx), %xmm15\n"
+        "    movups %xmm15, 0(%rsp)\n"
+        "    movups (%rax), %xmm15\n"
+        "    movups %xmm15, 24(%rsp)\n"
+        "    movups (%r10), %xmm15\n"
+        "    movups %xmm15, 48(%rsp)\n"
+        "    movups (%r11), %xmm15\n"
+        "    movups %xmm15, 72(%rsp)\n")
+      (asm-lacks? (& sat24-asm) "    movq %rbx, %r10\n")
+      ;; 19B under 9-reg saturation saves/restores %r10 in %xmm14 around m0 before m2 reads %r10.
+      (asm-has?
+        (& sat19-asm)
+        "    movq %r10, %xmm14\n"
+        "    movq %rbx, %r10\n"
+        "    movb %r10b, 18(%rsp)\n"
+        "    movq %xmm14, %r10\n"
+        "    movups %xmm15, 48(%rsp)\n"
+        "    movups %xmm15, 72(%rsp)\n")
+      (>= save-r10-pos 0)
+      (> load-rbx-pos save-r10-pos)
+      (> m0-tail-pos load-rbx-pos)
+      (> restore-r10-pos m0-tail-pos)
+      (> m2-copy-pos restore-r10-pos))))
 
 ;; Region- and Invalidate-wrapped scalars keep their inner type's signedness
 ;; in every backend classifier (#9688). Source cannot spell an Invalidate

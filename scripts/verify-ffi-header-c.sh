@@ -26,7 +26,7 @@ COMPILER=${TYPELISP_BIN:-${1:-}}
 WORK="$ROOT/target/verify-ffi-header-c"
 rm -rf "$WORK"
 mkdir -p "$WORK"
-FIXTURES=tests/integration
+FIXTURES=tests/integration/ffi_header_
 LINUX_LINE='linux-x86_64 (System V AMD64 psABI, LP64)'
 WINDOWS_LINE='windows-x86_64 (Microsoft x64, LLP64)'
 failures=0
@@ -51,14 +51,14 @@ while IFS='|' read -r case exports; do
         out="$WORK/$case.$target.h"
         abi="$WORK/$case.$target.abi"
         # shellcheck disable=SC2086
-        if ! "$COMPILER" header "$FIXTURES/ffi_header_$case.tl" $flags \
+        if ! "$COMPILER" header "${FIXTURES}$case.tl" $flags \
             --target "$target" --out "$out" > "$WORK/$case.$target.log" 2>&1; then
             fail "$case/$target: typelisp header failed"
             cat "$WORK/$case.$target.log" >&2
             continue
         fi
         # shellcheck disable=SC2086
-        if ! "$COMPILER" header "$FIXTURES/ffi_header_$case.tl" $flags \
+        if ! "$COMPILER" header "${FIXTURES}$case.tl" $flags \
             --target "$target" --emit-abi --out "$abi" >> "$WORK/$case.$target.log" 2>&1; then
             fail "$case/$target: typelisp header --emit-abi failed"
             cat "$WORK/$case.$target.log" >&2
@@ -74,9 +74,9 @@ while IFS='|' read -r case exports; do
             fail "$case/$target: rendered header differs from $golden"
             diff -u "$golden" "$out" >&2 || true
         fi
-        if ! cmp -s "$FIXTURES/ffi_header_$case.$target.abi" "$abi"; then
-            fail "$case/$target: ABI table differs from $FIXTURES/ffi_header_$case.$target.abi"
-            diff -u "$FIXTURES/ffi_header_$case.$target.abi" "$abi" >&2 || true
+        if ! cmp -s "${FIXTURES}$case.$target.abi" "$abi"; then
+            fail "$case/$target: ABI table differs from ${FIXTURES}$case.$target.abi"
+            diff -u "${FIXTURES}$case.$target.abi" "$abi" >&2 || true
         fi
     done
 done <<CASES_EOF

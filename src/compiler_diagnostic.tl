@@ -235,10 +235,7 @@
 (define (compiler-diagnostic-list-get
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
   [index : i64]) : CompilerDiagnostic
-  (let
-    [diagnostics : CompilerDiagnosticList
-      (owned_view.compiler-owned-reference-shared-view diagnostics)]
-    (owned_view.compiler-owned-element-view diagnostics.slots index)))
+  (owned_view.compiler-owned-element-view diagnostics.slots index))
 
 (define (compiler-diagnostic-list-ref
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
@@ -298,7 +295,7 @@
       (while (> cursor index)
         (set!
           (array-ref diagnostics.slots cursor)
-          (owned_view.compiler-owned-array-element-shared-view
+          (owned_view.compiler-owned-element-view
             diagnostics.slots
             (- cursor 1)))
         (-= cursor 1))
@@ -2229,8 +2226,8 @@
     diag
     (compiler-diagnostic-with-secondary
       (& diag)
-      (owned_view.compiler-owned-reference-shared-view span)
-      (owned_view.compiler-owned-reference-shared-view label))))
+      (compiler-diagnostic-copy-span span)
+      (compiler-diagnostic-copy-maybe-string label))))
 
 (define (compiler-diagnostic-with-macro-secondary-if-new
   [diag : CompilerDiagnostic]
@@ -2354,7 +2351,7 @@
       (compiler-diagnostic-secondary-spans diag)
       (compiler-diagnostic-notes diag)
       (compiler-diagnostic-fix-prepend
-        (owned_view.compiler-owned-reference-shared-view fix)
+        (clone-compiler-diagnostic-fix fix)
         (compiler-diagnostic-fixes diag)))
     diag))
 

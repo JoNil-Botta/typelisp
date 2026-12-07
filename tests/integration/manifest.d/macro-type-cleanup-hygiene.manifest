@@ -1,0 +1,4 @@
+# A Decls macro's type-level `(:cleanup f)` declares `f` in the output scope like the type name.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+mtch_dep_cleanup_visible|all|-|tests/integration/mtch_dep_cleanup_visible.tl|3|-|-|mtch_dep.tl|-
+mtch_dep_cleanup_internal|all|-|tests/integration/mtch_dep_cleanup_internal.tl|4|-|-|mtch_dep.tl|-

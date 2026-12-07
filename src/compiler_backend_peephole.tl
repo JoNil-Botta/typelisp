@@ -158,7 +158,7 @@
 ;; edge blocks, so they must reset the carry state before any layout-next block.
 (define (compiler-backend-peephole-prev-splits-edge?
   [function-state : be_state.CompilerBackendFunctionState]
-  [block : compiler_ir_types.CompilerIrBlock]) : bool
+  [block : (& compiler_ir_types.CompilerIrBlock)]) : bool
   (match block
     [(Block _ instrs)
       (let
@@ -220,7 +220,7 @@
               (not
                 (compiler-backend-peephole-prev-splits-edge?
                   function-state
-                  (be_state.compiler-backend-global-shared-view prev)))
+                  prev))
               (=
                 1
                 (backend_label_i64_map.get-value-or (& predcount) cur-label 0))

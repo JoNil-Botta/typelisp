@@ -56,6 +56,8 @@ write_fixture_gate fixture-gate-c 10 all 'fixture gate c' 'bootstrap-compiler,fi
 printf 'tool\thosts\tgates\tcheck\tinstall\n' > "$source/scripts/ci-host-tools.tsv"
 cp "$ROOT/scripts/ci-compiler-artifacts.tsv" "$source/scripts/ci-compiler-artifacts.tsv"
 cp "$ROOT/scripts/expand-integration-manifest.awk" "$source/scripts/expand-integration-manifest.awk"
+# The aggregate checks a re-run sibling's earlier bootstrap set with these.
+cp "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-bootstrap-transport.sh" "$source/scripts/"
 CICA_ROOT=$ROOT
 cica_recipes | cica_jq -r 'keys[]' > "$work/recipes"
 while IFS= read -r recipe; do cp "$ROOT/$recipe" "$source/$recipe"; done < "$work/recipes"
@@ -311,11 +313,11 @@ jobs_json() {
     printf '%s\n' "$@" | cica_jq -RsS --arg h "$commit" 'split("\n")|map(select(length>0)|split("|")|
       {name:.[0],run_id:1234,run_attempt:(.[1]|tonumber),head_sha:$h,status:"completed",conclusion:.[2],started_at:.[3],completed_at:.[4],runner_name:.[5]})|{jobs:.}' > "$_jj_out"
 }
-# artifacts_json OUT NAME|CREATED...
+# artifacts_json OUT NAME|CREATED[|ID]...
 artifacts_json() {
     _aj_out=$1; shift
     printf '%s\n' "$@" | cica_jq -RsS --arg h "$commit" 'split("\n")|map(select(length>0)|split("|")|
-      {name:.[0],expired:false,workflow_run:{id:1234,head_sha:$h},digest:("sha256:"+("9"*64)),created_at:.[1]})|{artifacts:.}' > "$_aj_out"
+      {name:.[0],expired:false,workflow_run:{id:1234,head_sha:$h},digest:("sha256:"+("9"*64)),created_at:.[1]}+(if .[2] then {id:(.[2]|tonumber)} else {} end))|{artifacts:.}' > "$_aj_out"
 }
 transport_set=$(printf 'fixture bootstrap set\n' | ci_compiler_artifact_sha256_stdin)
 T0=2026-10-27T00:00:00Z T5=2026-10-27T00:00:05Z T10=2026-10-27T00:00:10Z
@@ -728,21 +730,145 @@ jobs_json "$work/stale.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-lin
 artifacts_json "$work/stale.artifacts.json" "$(envelope linux-1 1)|$T5" "$(envelope linux-1 2)|$T25" "$(envelope linux-2 2)|$T25"
 # linux-1 consumed linux-2's attempt-1 set; linux-2 then failed (its envelope
 # with that export never sealed) and re-ran in attempt 2. The consumed set is
-# bound only when the re-run exported the same set contents; a re-run that
-# exported other contents, or exported none, leaves it bound to nothing.
+# bound when the re-run exported the same set contents, or else to the set
+# linux-2 exported in attempt 1 (its stage1 differs when the stage0 seed moved
+# between the attempts): that artifact alone is fetched, unpacked with the
+# consumer's checks and must hold the consumed digest and the host's stage3.s
+# and converged compiler. Without such an export the set is bound to nothing.
+# The sets here are real slim sets of the lanes' stage3.s and compiler payload,
+# served by a stub artifact API by id.
+agg_sets=$work/agg-sets
+(
+    . "$ROOT/scripts/lib-ci-local.sh"
+    . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
+    mkdir -p "$agg_sets/root/target/build-stage0" "$agg_sets/root/target/embedded-stdlib-tlci"
+    printf %s "$commit" > "$agg_sets/root/target/build-stage0/git-hash.txt"
+    printf %s "$tree" > "$agg_sets/root/target/build-stage0/tree-hash.txt"
+    printf 'image\n' > "$agg_sets/root/target/embedded-stdlib-tlci/stdlib.tlci"
+    printf 'tlch\n' > "$agg_sets/root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
+    # agg_set NAME STAGE1 STAGE3.S STAGE3: pack a set into $agg_sets/NAME.
+    agg_set() {
+        w=$agg_sets/$1-workdir
+        mkdir -p "$w/lib" "$w/stage2-object" "$w/stage3-object" "$w/stage2-embedded-stdlib"
+        printf 'image\n' > "$w/stage2-embedded-stdlib/stdlib.tlci"
+        printf 'tlch\n' > "$w/stage2-embedded-stdlib/stdlib.tlci.tlch"
+        printf 'receipt\n' > "$w/stage2-embedded-stdlib/receipt"
+        printf '#!/bin/sh\n# %s\n' "$2" > "$w/stage1"
+        cp "$4" "$w/stage2"; cp "$4" "$w/stage3"; chmod +x "$w/stage1" "$w/stage2" "$w/stage3"
+        cp "$3" "$w/stage2.s"; cp "$3" "$w/stage3.s"
+        printf 'object\n' > "$w/stage2-object/compiler.o"
+        printf 'object\n' > "$w/stage3-object/compiler.o"
+        printf 'embedded-strict\n' > "$w/stage3-route"
+        printf 'archive\n' > "$w/lib/libstd.a"
+        ci_bootstrap_transport_pack "$agg_sets/root" "$w" "$w/stage3" "$agg_sets/$1" > /dev/null
+    }
+    conv=$source_real/target/lanes/linux-2-a2-base-inputs/compiler
+    printf 'other assembly\n' > "$agg_sets/other.s"
+    cp "$conv" "$agg_sets/other-compiler"
+    printf X | dd of="$agg_sets/other-compiler" bs=1 seek=100 conv=notrunc 2>/dev/null
+    agg_set seed-a "seed a" "$source/target/bootstrap-fixpoint/stage3.s" "$conv"
+    agg_set other-stage3 "seed a" "$agg_sets/other.s" "$conv"
+    agg_set other-converged "seed a" "$source/target/bootstrap-fixpoint/stage3.s" "$agg_sets/other-compiler"
+    mkdir -p "$agg_sets/tampered"
+    cp "$agg_sets/seed-a/bootstrap-set.tar" "$agg_sets/tampered/"
+    cp "$agg_sets/other-stage3/bootstrap-set.sha256" "$agg_sets/tampered/"
+) || cica_fail 'could not pack the aggregate bootstrap sets'
+agg_bin=$work/agg-bin
+mkdir -p "$agg_bin"
+cat > "$agg_bin/gh" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+case "$2" in
+    */actions/artifacts/*/zip) id=${2%/zip}; id=${id##*/}; [ -f "$AGG_SET_IDS/$id" ] || exit 1; cat "$AGG_SET_IDS/$id" ;;
+    *) exit 1 ;;
+esac
+EOF
+cat > "$agg_bin/unzip" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+zip= dest=
+while [ "$#" -gt 0 ]; do
+    case "$1" in -d) dest=$2; shift 2 ;; -*) shift ;; *) zip=$1; shift ;; esac
+done
+set_dir=$(cat "$zip")
+cp "$set_dir/bootstrap-set.tar" "$set_dir/bootstrap-set.sha256" "$dest/"
+EOF
+chmod +x "$agg_bin/gh" "$agg_bin/unzip"
+mkdir -p "$agg_sets/ids"
+for agg_id in 1:seed-a 2:other-stage3 3:other-converged 4:tampered; do
+    printf '%s\n' "$agg_sets/${agg_id#*:}" > "$agg_sets/ids/${agg_id%%:*}"
+done
+seed_a_set=$(cat "$agg_sets/seed-a/bootstrap-set.sha256")
+other_stage3_set=$(cat "$agg_sets/other-stage3/bootstrap-set.sha256")
+other_converged_set=$(cat "$agg_sets/other-converged/bootstrap-set.sha256")
+fixture_transport_set=$transport_set
+transport_set=$seed_a_set
 build_lane linux linux-1 1 transported
 build_lane linux linux-2 2 exported
+transport_set=$fixture_transport_set
 build_lane linux linux-2 2 exported-rebuilt
+# rerun_artifacts OUT [ID [CREATED]]: the re-run listing plus linux-2's attempt-1
+# set as artifact ID, created at CREATED (default inside its attempt-1 job).
+rerun_artifacts() {
+    if [ -n "${2:-}" ]; then
+        artifacts_json "$1" "$(envelope linux-1 1)|$T5" "$(envelope linux-2 2)|$T25" "ci-bootstrap-linux-2-r1234-a1|${3:-$T5}|$2"
+    else
+        artifacts_json "$1" "$(envelope linux-1 1)|$T5" "$(envelope linux-2 2)|$T25"
+    fi
+}
+# rerun_case NAME pass|rejected ARTIFACTS CONSUMER-BUNDLE [JOBS]
+rerun_case() {
+    _rc_saved_path=$PATH
+    PATH="$agg_bin:$PATH" AGG_SET_IDS="$agg_sets/ids"; export PATH AGG_SET_IDS
+    aggregate_case "failed-producer-rerun-$1" "$2" linux success "${5:-$work/rerun.jobs.json}" "$3" \
+        "linux-1=$4@1" "linux-2=$L/linux-2-a2-exported-rebuilt/complete@2"
+    PATH=$_rc_saved_path; export PATH
+}
+rerun_artifacts "$work/rerun-export.artifacts.json" 1
+rerun_artifacts "$work/rerun-no-attempt-export.artifacts.json"
+rerun_artifacts "$work/rerun-other-stage3.artifacts.json" 2
+rerun_artifacts "$work/rerun-other-converged.artifacts.json" 3
+rerun_artifacts "$work/rerun-tampered.artifacts.json" 4
+rerun_artifacts "$work/rerun-late-export.artifacts.json" 1 "$T25"
 aggregate_case failed-producer-rerun-same-set pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported/complete@2"
-aggregate_case failed-producer-rerun-other-set rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
-    "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported-rebuilt/complete@2"
+rerun_case bound-to-consumer-attempt-export pass "$work/rerun-export.artifacts.json" "$L/linux-1-a1-transported/complete"
+grep -q "consumed set $seed_a_set is linux-2's attempt-1 export ci-bootstrap-linux-2-r1234-a1" \
+    "$source/target/aggregate/failed-producer-rerun-bound-to-consumer-attempt-export/stdout" &&
+    cica_jq -e '(.lanes|map(.transport.bound_export))==[{attempt:1,artifact:"ci-bootstrap-linux-2-r1234-a1"},null]' \
+        "$source/target/aggregate/failed-producer-rerun-bound-to-consumer-attempt-export/out/coverage.json" > /dev/null ||
+    cica_fail 'attempt-export binding not reported or not recorded in the coverage proof'
+# Rejected: no attempt-1 export; one holding another set (digest matching
+# neither the attempt-1 nor the latest export); a planted set whose recorded
+# digest is not its contents; sets sealing another stage3.s or converged
+# compiler (consumed digests rebound to them); an export created outside
+# linux-2's attempt-1 job; linux-2 not executed in attempt 1.
+rerun_case no-attempt-export rejected "$work/rerun-no-attempt-export.artifacts.json" "$L/linux-1-a1-transported/complete"
+rerun_case neither-export rejected "$work/rerun-other-stage3.artifacts.json" "$L/linux-1-a1-transported/complete"
+rerun_case tampered-attempt-export rejected "$work/rerun-tampered.artifacts.json" "$L/linux-1-a1-transported/complete"
+rerun_case late-attempt-export rejected "$work/rerun-late-export.artifacts.json" "$L/linux-1-a1-transported/complete"
+for agg_variant in other-stage3:"$other_stage3_set" other-converged:"$other_converged_set"; do
+    case_dir=$L/linux-1-a1-transported-${agg_variant%%:*}
+    rm -rf "$case_dir"
+    cp -R "$L/linux-1-a1-transported/complete" "$case_dir"
+    printf 'transported\tlinux-2\t%s\n' "${agg_variant#*:}" > "$case_dir/lane/transport.tsv"
+    rebind_files
+done
+rerun_case attempt-export-other-stage3 rejected "$work/rerun-other-stage3.artifacts.json" "$L/linux-1-a1-transported-other-stage3"
+rerun_case attempt-export-other-converged rejected "$work/rerun-other-converged.artifacts.json" "$L/linux-1-a1-transported-other-converged"
+jobs_json "$work/rerun-not-executed.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" \
+    "CI lane linux-1|2|success|$T0|$T10|runner-linux-1" "CI lane linux-2|2|success|$T20|$T30|runner-linux-2b" "$agg"
+rerun_case sibling-not-in-attempt rejected "$work/rerun-export.artifacts.json" "$L/linux-1-a1-transported/complete" "$work/rerun-not-executed.jobs.json"
 aggregate_case failed-producer-rerun-no-export rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
-for _fpr in other-set no-export; do
-    grep -q 'consumed a bootstrap set its sibling did not seal as exported' \
-        "$source/target/aggregate/failed-producer-rerun-$_fpr/stderr" ||
-        cica_fail "failed-producer re-run ($_fpr) was not rejected for the unbound set"
+for _fpr in no-attempt-export:'sealed no bootstrap set export' neither-export:'not the consumed' \
+    tampered-attempt-export:'fails the bootstrap set checks' late-attempt-export:'sealed no bootstrap set export' \
+    attempt-export-other-stage3:'other than the host' attempt-export-other-converged:'other than the host' \
+    sibling-not-in-attempt:'sealed no bootstrap set export' no-export:'sealed no bootstrap set export'; do
+    _fpr_dir=$source/target/aggregate/failed-producer-rerun-${_fpr%%:*}
+    grep -q "${_fpr#*:}" "$_fpr_dir/stderr" &&
+        grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$_fpr_dir/stderr" ||
+        cica_fail "failed-producer re-run (${_fpr%%:*}) was not rejected for the unbound set"
 done
 aggregate_case stale-attempt-envelope rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"

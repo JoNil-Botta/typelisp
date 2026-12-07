@@ -604,7 +604,7 @@ sh jq -e -s 'map(.kind) == ["tlci-image","command-status"] and all(.[]; .schema_
 # Every JSON fact matches the readable report.
 run inspect target/dev/inspect_json.tlci
 stderr empty
-sh cd "{{dir}}" && jq -r 'select(.kind == "tlci-image") | "host-platform: \(.host_platform) (\(.host_platform_id))", "image-classification: \(.image_classification)", "package-name: \(.package_name)", "producer-compiler-identity: \(.producer_compiler_identity)", "source-set-digest: \(.source_set_binding.digest)", "content-hash: \(.content_hash)", "file-size: \(.file_size)", (.sections[] | "  \(.name): offset=\(.offset)\(if has("records") then " records=\(.records)" else "" end) bytes=\(.bytes)")' relative.ndjson > facts.txt && while IFS= read -r line; do grep -qxF -- "$line" "{{stdout}}" || exit 1; done < facts.txt
+sh cd "{{dir}}" && jq -r 'select(.kind == "tlci-image") | "host-platform: \(.host_platform) (\(.host_platform_id))", "image-classification: \(.image_classification)", "package-name: \(.package_name)", "producer-compiler-identity: \(.producer_compiler_identity)", "source-set-digest: \(.source_set_binding.digest)", "content-hash: \(.content_hash)", "file-size: \(.file_size)", (.sections[] | "  \(.name): offset=\(.offset)\(if has("records") then " records=\(.records)" else "" end) bytes=\(.bytes)")' relative.ndjson > facts.raw && tr -d '\r' < facts.raw > facts.txt && while IFS= read -r line; do grep -qxF -- "$line" "{{stdout}}" || exit 1; done < facts.txt
 step refusals
 run inspect target/dev/inspect_json.tli --message-format json
 exit 1

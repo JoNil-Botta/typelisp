@@ -27,12 +27,122 @@ usage: scripts/benchmark-size-vs-clang.sh [options] [typelisp-compiler]
 Options:
   --opt-level LEVEL  TypeLisp optimizer level: 0, 1, 2 or s (default s)
   --only NAME        Measure only benchmarks/NAME
+  --self-test        Check the readelf parser on a fixture listing and exit
   -h, --help         Show this help
 
 Environment:
   TYPELISP_SIZE_VS_CLANG_OUT    Output root (default target/size-vs-clang)
   TYPELISP_SIZE_VS_CLANG_STRIP  Strip tool (default strip, then llvm-strip)
 EOF
+}
+
+# elf_metrics_parse KIND
+#   Read `@sections`, the `readelf -SW` listing, `@symbols` and the `readelf -sW`
+#   listing on stdin and print the .text, user .text, .rodata and .data sizes as
+#   four tab-separated decimal numbers. KIND is tl or c and selects the runtime
+#   helpers left out of user .text: TypeLisp's tl_*/__tl_* runtime, _tl_start,
+#   _tl_stdlib_* and _tl___global_init_stdlib_*, and C's crt entry, clone and
+#   destructor helpers. User .text sums the FUNC symbols in the .text section
+#   once per distinct address and size, so aliases do not count twice.
+elf_metrics_parse() {
+    case "$1" in
+        tl)
+            _em_exclude='^(tl_.*|__tl_.*|_tl_start|_tl_stdlib_.*|_tl___global_init_stdlib_.*)$'
+            ;;
+        c)
+            _em_exclude='^(_start|_dl_relocate_static_pie|deregister_tm_clones|register_tm_clones|__do_global_dtors_aux|frame_dummy|__libc_csu_init|__libc_csu_fini)$'
+            ;;
+    esac
+    awk -v exclude="$_em_exclude" '
+        function decimal(value, text, i) {
+            text = tolower(value)
+            sub(/^0[xX]/, "", text)
+            value = 0
+            for (i = 1; i <= length(text); i++) {
+                value = (value * 16) + index("0123456789abcdef", substr(text, i, 1)) - 1
+            }
+            return value
+        }
+        $0 == "@sections" { part = "sections"; next }
+        $0 == "@symbols" { part = "symbols"; next }
+        part == "sections" && /^[ \t]*\[[ \t]*[0-9]+\]/ {
+            if ($1 == "[") {
+                section = $2
+                sub(/\]$/, "", section)
+                name = $3
+                size = $7
+            } else {
+                section = $1
+                gsub(/[^0-9]/, "", section)
+                name = $2
+                size = $6
+            }
+            if (name == ".text" && !have_text) {
+                text_section = section + 0
+                text = decimal(size)
+                have_text = 1
+            } else if (name == ".rodata") {
+                rodata = decimal(size)
+            } else if (name == ".data") {
+                data = decimal(size)
+            }
+            next
+        }
+        part == "symbols" && have_text && $4 == "FUNC" && $7 == text_section {
+            alias = $2 ":" $3
+            if (alias in seen) next
+            seen[alias] = 1
+            name = $8
+            sub(/@.*/, "", name)
+            if (name ~ exclude) next
+            # readelf -sW prints sizes of 100000 B and more in hex.
+            user += ($3 ~ /^0[xX]/ ? decimal($3) : $3)
+        }
+        END { printf "%d\t%d\t%d\t%d\n", text + 0, user + 0, rodata + 0, data + 0 }
+    '
+}
+
+# self_test
+#   Check elf_metrics_parse on a fixture readelf listing, without building or
+#   reading any binary. GNU readelf prints symbol sizes of 100000 B and more in
+#   hex, so the fixture holds one hex and one decimal size at that boundary.
+self_test() {
+    for _st_var in $(env | sed -n 's/^\(TYPELISP_[A-Za-z0-9_]*\)=.*/\1/p'); do
+        unset "$_st_var"
+    done
+    _st_got=$(elf_metrics_parse c <<'EOF'
+@sections
+There are 4 section headers, starting at offset 0xd0f98:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        0000000000001040 001040 0cc1f1 00  AX  0   0 16
+  [ 2] .rodata           PROGBITS        00000000000ce000 0ce000 000124 00   A  0   0  8
+  [ 3] .data             PROGBITS        00000000000d0000 0cf000 000010 00  WA  0   0  8
+@symbols
+
+Symbol table '.symtab' contains 9 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000001040    38 FUNC    GLOBAL DEFAULT    1 _start
+     2: 0000000000001070 0xcbbd1 FUNC    GLOBAL DEFAULT    1 main
+     3: 00000000000ccc50 0x186a0 FUNC    LOCAL  DEFAULT    1 big_helper
+     4: 00000000000e52f0 99999 FUNC    LOCAL  DEFAULT    1 near_helper
+     5: 00000000000fd890    42 FUNC    LOCAL  DEFAULT    1 small
+     6: 00000000000fd890    42 FUNC    GLOBAL DEFAULT    1 small_alias
+     7: 00000000000ce000    16 OBJECT  LOCAL  DEFAULT    2 table
+     8: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND puts@GLIBC_2.2.5 (2)
+EOF
+)
+    # .text 0xcc1f1; user .text main 0xcbbd1 + big_helper 0x186a0 +
+    # near_helper 99999 + small 42 (small_alias shares its address and size).
+    _st_want=$(printf '836081\t1034554\t292\t16')
+    if [ "$_st_got" != "$_st_want" ]; then
+        echo "self-test: elf_metrics_parse printed '$_st_got', expected '$_st_want'" >&2
+        return 1
+    fi
+    echo "self-test: ok"
 }
 
 COMPILER=
@@ -59,6 +169,10 @@ while [ "$#" -gt 0 ]; do
         -h | --help)
             usage
             exit 0
+            ;;
+        --self-test)
+            self_test
+            exit $?
             ;;
         -*)
             echo "unknown option: $1" >&2
@@ -225,77 +339,20 @@ file_bytes() {
 
 # elf_metrics BIN KIND
 #   Print BIN's .text, user .text, .rodata and .data sizes as four tab-separated
-#   decimal numbers. KIND is tl or c and selects the runtime helpers left out of
-#   user .text: TypeLisp's tl_*/__tl_* runtime, _tl_start, _tl_stdlib_* and
-#   _tl___global_init_stdlib_*, and C's crt entry, clone and destructor helpers.
-#   User .text sums the FUNC symbols in the .text section once per distinct
-#   address and size, so aliases do not count twice. A host without an ELF
-#   reader, or a binary that is not ELF, reports zeros and the derived ratios
-#   print n/a.
+#   decimal numbers; elf_metrics_parse reads them from the readelf listings. A
+#   host without an ELF reader, or a binary that is not ELF, reports zeros and
+#   the derived ratios print n/a.
 elf_metrics() {
     if [ -z "$READELF" ]; then
         printf '0\t0\t0\t0\n'
         return 0
     fi
-    case "$2" in
-        tl)
-            _em_exclude='^(tl_.*|__tl_.*|_tl_start|_tl_stdlib_.*|_tl___global_init_stdlib_.*)$'
-            ;;
-        c)
-            _em_exclude='^(_start|_dl_relocate_static_pie|deregister_tm_clones|register_tm_clones|__do_global_dtors_aux|frame_dummy|__libc_csu_init|__libc_csu_fini)$'
-            ;;
-    esac
     {
         echo '@sections'
         "$READELF" -SW "$1" 2>/dev/null || true
         echo '@symbols'
         "$READELF" -sW "$1" 2>/dev/null || true
-    } | awk -v exclude="$_em_exclude" '
-        function decimal(value, text, i) {
-            text = tolower(value)
-            sub(/^0[xX]/, "", text)
-            value = 0
-            for (i = 1; i <= length(text); i++) {
-                value = (value * 16) + index("0123456789abcdef", substr(text, i, 1)) - 1
-            }
-            return value
-        }
-        $0 == "@sections" { part = "sections"; next }
-        $0 == "@symbols" { part = "symbols"; next }
-        part == "sections" && /^[ \t]*\[[ \t]*[0-9]+\]/ {
-            if ($1 == "[") {
-                section = $2
-                sub(/\]$/, "", section)
-                name = $3
-                size = $7
-            } else {
-                section = $1
-                gsub(/[^0-9]/, "", section)
-                name = $2
-                size = $6
-            }
-            if (name == ".text" && !have_text) {
-                text_section = section + 0
-                text = decimal(size)
-                have_text = 1
-            } else if (name == ".rodata") {
-                rodata = decimal(size)
-            } else if (name == ".data") {
-                data = decimal(size)
-            }
-            next
-        }
-        part == "symbols" && have_text && $4 == "FUNC" && $7 == text_section {
-            alias = $2 ":" $3
-            if (alias in seen) next
-            seen[alias] = 1
-            name = $8
-            sub(/@.*/, "", name)
-            if (name ~ exclude) next
-            user += $3
-        }
-        END { printf "%d\t%d\t%d\t%d\n", text + 0, user + 0, rodata + 0, data + 0 }
-    '
+    } | elf_metrics_parse "$2"
 }
 
 # ratio A B

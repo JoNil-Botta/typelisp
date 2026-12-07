@@ -31,6 +31,7 @@
 ;: Default Windows fd_set has a 32-bit count and 64 pointer-width sockets.
 (defstruct WinsockFdSet
   (count u32)
+  (padding u32)
   (sockets (Array u64 64)))
 
 ;: Windows timeval uses two 32-bit long fields.
@@ -291,8 +292,13 @@
     (= (comptime (align-of (type WinsockSockAddr))) 2)
     (= (comptime (size-of (type WinsockFdSet))) 520)
     (= (comptime (align-of (type WinsockFdSet))) 8)
+    (= (comptime (offset-of (type WinsockFdSet) count)) 0)
+    (= (comptime (offset-of (type WinsockFdSet) padding)) 4)
+    (= (comptime (offset-of (type WinsockFdSet) sockets)) 8)
     (= (comptime (size-of (type WinsockTimeval))) 8)
     (= (comptime (align-of (type WinsockTimeval))) 4)
+    (= (comptime (offset-of (type WinsockTimeval) seconds)) 0)
+    (= (comptime (offset-of (type WinsockTimeval) microseconds)) 4)
     (= (comptime (size-of (type WinsockTable))) 176)
     (= (comptime (align-of (type WinsockTable))) 8)
     (= (comptime (size-of (type u16))) 2)

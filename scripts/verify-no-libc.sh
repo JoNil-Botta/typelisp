@@ -173,20 +173,29 @@ inspect_resolver_config() {
 # Make the fixture's typed C entries discoverable through GetProcAddress on
 # its own image. It replaces a private table in this one process, then restores
 # it before releasing the lease. Production PEs export none of these entries.
-link_injected_udp() (
+link_injected_sockets() (
     cd "$WORKDIR" || exit 1
     set -- lld-link -subsystem:console -entry:_tl_start -nodefaultlib -stack:268435456
-    for entry in socket ioctl set bind close peer receive send get select error duplicate startup cleanup; do
-        set -- "$@" "-export:udp_test_$entry"
-    done
-    for entry in connect listen accept read write shutdown; do
-        set -- "$@" "-export:tcp_test_$entry"
-    done
+    case "$_stem" in
+        windows-udp-injected)
+            for entry in socket ioctl set bind close peer receive send get select error duplicate startup cleanup; do
+                set -- "$@" "-export:udp_test_$entry"
+            done
+            for entry in connect listen accept read write shutdown; do
+                set -- "$@" "-export:tcp_test_$entry"
+            done
+            ;;
+        windows-socket-core-injected)
+            for entry in startup cleanup socket ioctl error close bind listen accept select; do
+                set -- "$@" "-export:core_test_$entry"
+            done
+            ;;
+    esac
     "$@" "-out:$_stem.exe" "$_stem.obj" kernel32.lib ntdll.lib || exit 1
     status=0
     "./$_stem.exe" || status=$?
     if [ "$status" -ne 42 ]; then
-        echo "FAIL [injected UDP]: expected exit 42, got $status" >&2
+        echo "FAIL [$_stem]: expected exit 42, got $status" >&2
         exit 1
     fi
 )
@@ -242,8 +251,8 @@ inspect_winsock_capability() {
         return 1
     fi
 
-    if [ "$_stem" = windows-udp-injected ]; then
-        link_injected_udp || return 1
+    if [ "$_stem" = windows-udp-injected ] || [ "$_stem" = windows-socket-core-injected ]; then
+        link_injected_sockets || return 1
     else
         "$COMPILER" build "$_source" -o "$_exe" \
             --target windows-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
@@ -287,8 +296,28 @@ inspect_winsock_capability() {
         echo "FAIL [winsock source/package]: requests static Winsock linkage" >&2
         return 1
     fi
+    inspect_socket_inheritance "$_stem" "$_exe" "$WORKDIR/winsock-objects.txt" || return 1
     echo "ok [winsock capability]: COFF and PE use kernel32 loader imports without static Winsock linkage"
 }
+
+inspect_socket_inheritance() (
+    case "$1" in
+        windows-tcp-loopback | windows-udp-loopback | windows-socket-core-injected) ;;
+        *) exit 0 ;;
+    esac
+    _socket_imports="$2.inheritance-imports"
+    llvm-readobj --coff-imports "$2" >"$_socket_imports" || exit 1
+    if grep -Eq 'Name: (__imp_)?SetHandleInformation$' "$3" ||
+        grep -Eq 'Symbol: SetHandleInformation ' "$_socket_imports"; then
+        echo "FAIL [$1]: socket setup must not mutate inheritance" >&2
+        exit 1
+    fi
+    if ! grep -Eq 'Name: (__imp_)?GetHandleInformation$' "$3" ||
+        ! grep -Eq 'Symbol: GetHandleInformation ' "$_socket_imports"; then
+        echo "FAIL [$1]: missing native socket handle verification" >&2
+        exit 1
+    fi
+)
 
 # Cross-check the private x64 layout against the headers used by this runner.
 inspect_udp_abi() {
@@ -296,17 +325,32 @@ inspect_udp_abi() {
     "$_abi_clang" --target=x86_64-pc-windows-msvc -x c -fsyntax-only - <<'ORACLE'
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <limits.h>
 #include <stddef.h>
-_Static_assert(sizeof(SOCKET) == 8 && INVALID_SOCKET == (SOCKET)-1 && SOCKET_ERROR == -1, "SOCKET");
-_Static_assert(sizeof(int) == 4 && sizeof(u_long) == 4, "lengths");
+_Static_assert(sizeof(SOCKET) == 8 && (SOCKET)-1 > 0 &&
+               INVALID_SOCKET == (SOCKET)-1 && SOCKET_ERROR == -1, "SOCKET");
+_Static_assert(sizeof(int) == 4 && INT_MAX == 2147483647 && sizeof(u_long) == 4 &&
+               (u_long)-1 > 0 && sizeof(u_short) == 2, "lengths and option widths");
+_Static_assert(sizeof(HANDLE) == 8 && sizeof(BOOL) == 4 && (BOOL)-1 < 0 &&
+               sizeof(DWORD) == 4 && (DWORD)-1 > 0 &&
+               sizeof(LONG) == 4 && (LONG)-1 < 0 && HANDLE_FLAG_INHERIT == 1,
+               "kernel handle information and timeval widths");
 _Static_assert(sizeof(SOCKADDR_IN) == 16 && _Alignof(SOCKADDR_IN) == 4 &&
-               offsetof(SOCKADDR_IN, sin_port) == 2 && offsetof(SOCKADDR_IN, sin_addr) == 4, "IPv4");
+               offsetof(SOCKADDR_IN, sin_family) == 0 && offsetof(SOCKADDR_IN, sin_port) == 2 &&
+               offsetof(SOCKADDR_IN, sin_addr) == 4 && offsetof(SOCKADDR_IN, sin_zero) == 8, "IPv4");
 _Static_assert(sizeof(SOCKADDR_IN6) == 28 && _Alignof(SOCKADDR_IN6) == 4 &&
+               offsetof(SOCKADDR_IN6, sin6_family) == 0 && offsetof(SOCKADDR_IN6, sin6_port) == 2 &&
                offsetof(SOCKADDR_IN6, sin6_flowinfo) == 4 && offsetof(SOCKADDR_IN6, sin6_addr) == 8 &&
                offsetof(SOCKADDR_IN6, sin6_scope_id) == 24, "IPv6");
-_Static_assert(sizeof(fd_set) == 520 && offsetof(fd_set, fd_array) == 8 && FD_SETSIZE == 64, "select set");
-_Static_assert(sizeof(struct timeval) == 8 && offsetof(struct timeval, tv_usec) == 4, "timeval");
-_Static_assert(sizeof(WSAPROTOCOL_INFOW) == 628 && offsetof(WSAPROTOCOL_INFOW, iAddressFamily) == 76 &&
+_Static_assert(sizeof(fd_set) == 520 && _Alignof(fd_set) == 8 &&
+               offsetof(fd_set, fd_count) == 0 && sizeof(((fd_set *)0)->fd_count) == 4 &&
+               offsetof(fd_set, fd_array) == 8 && FD_SETSIZE == 64, "select set");
+_Static_assert(sizeof(struct timeval) == 8 && _Alignof(struct timeval) == 4 &&
+               offsetof(struct timeval, tv_sec) == 0 && offsetof(struct timeval, tv_usec) == 4,
+               "timeval");
+_Static_assert(sizeof(WSAPROTOCOL_INFOW) == 628 && _Alignof(WSAPROTOCOL_INFOW) == 4 &&
+               offsetof(WSAPROTOCOL_INFOW, iAddressFamily) == 76 &&
                offsetof(WSAPROTOCOL_INFOW, iSocketType) == 88 && offsetof(WSAPROTOCOL_INFOW, iProtocol) == 92,
                "duplicate protocol information");
 _Static_assert((unsigned)FIONBIO == 0x8004667eU && WSA_FLAG_OVERLAPPED == 1 &&
@@ -428,6 +472,7 @@ else
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_tcp_loopback.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_udp_loopback.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/no-libc/windows_udp_injected.tl || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/no-libc/windows_socket_core_injected.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_udp_abi || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_shadow || rc=1; }
     [ "$rc" -eq 0 ] && { measure_winsock_capability || rc=1; }

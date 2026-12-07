@@ -1,0 +1,5 @@
+# Safety corpus cases: a str-cat result built from arena-owned and borrowed operands stays in its arena (#9161).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+str_cat_borrowed_arena_return_reject|check-fail|tests/safety/str_cat_borrowed_arena_return_reject.tl|tests/safety/str_cat_borrowed_arena_return_reject.tl:9:5|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+str_cat_borrowed_arena_store_reject|check-fail|tests/safety/str_cat_borrowed_arena_store_reject.tl|tests/safety/str_cat_borrowed_arena_store_reject.tl:11:7|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape

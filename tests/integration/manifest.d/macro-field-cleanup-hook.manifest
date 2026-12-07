@@ -1,0 +1,5 @@
+# Macro-generated field and payload `(:cleanup hook)` keep their hook reachable (#10508).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+mfch_struct_field|all|-|tests/integration/mfch_struct_field.tl|3|-|-|-|-
+mfch_enum_payload|all|-|tests/integration/mfch_enum_payload.tl|4|-|-|-|-
+mfch_module_field|all|-|tests/integration/mfch_module_field.tl|3|-|-|mfch_gm.tl|-

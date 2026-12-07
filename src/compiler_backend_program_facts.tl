@@ -402,7 +402,7 @@
         [(LookupMissing) (No)])]))
 
 (define (compiler-backend-global-types-fill
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [ids : backend_i64_i64_map.Map]
   [values : (&mut values (__tl_dyn-array compiler_ast_types.AstType))]
   [index : i64]) : backend_i64_i64_map.Map
@@ -424,7 +424,7 @@
             (+ index 1)))])))
 
 (define (compiler-backend-global-types
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]) : be_state.CompilerBackendGlobalTypeTable
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : be_state.CompilerBackendGlobalTypeTable
   (let
     [count : i64 (compiler_ir_types.compiler-ir-global-seq-count (& globals))]
     [values : (__tl_dyn-array compiler_ast_types.AstType)
@@ -803,14 +803,17 @@
 
 (define (compiler-backend-aggregate-type-name
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : String
+  [ty : (& compiler_ast_types.AstType)]) : String
   (match ty
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (compiler-backend-nominal-name-id-display name)]
     [(Region _ inner)
       (compiler-backend-aggregate-type-name
         type-segment-bases
-        (compiler_ast_types.ast-type-segment-bases-get type-segment-bases inner))]
+        (&
+          (compiler_ast_types.ast-type-segment-bases-get
+            type-segment-bases
+            inner)))]
     [_ ""]))
 
 ;; Internal ABI transport types are nominal Struct/StructArgs values whose
@@ -1815,7 +1818,7 @@
         (cbi.compiler-builtin-backend-tl-int-to-string-id? symbol-id)))))
 
 (define (compiler-backend-validate-function-symbols-into
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [_plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
@@ -1827,7 +1830,7 @@
     0))
 
 (define (compiler-backend-validate-function-symbol-seq-into
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [_plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [seen : backend_string_i64_map.Map]
@@ -1923,7 +1926,7 @@
 
 (define (compiler-backend-validate-extern-symbols-into
   [backend-state : be_state.CompilerBackendState]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
   (compiler-backend-validate-extern-symbol-seq-into
@@ -1934,7 +1937,7 @@
 
 (define (compiler-backend-validate-extern-symbol-seq-into
   [backend-state : be_state.CompilerBackendState]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
   (for [seq-index
@@ -1974,9 +1977,9 @@
   (Ok seen))
 
 (define (compiler-backend-validate-function-symbols
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendSymbolValidation
   (let
@@ -2098,9 +2101,9 @@
     (backend_i64_i64_map.contains? referenced-functions link-symbol-id)))
 
 (define (compiler-backend-validate-program
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
@@ -2173,12 +2176,13 @@
         (string.eq
           (compiler-backend-aggregate-type-name
             type-segment-bases
-            (compiler_ast_types.ast-type-segment-bases-get
-              type-segment-bases
-              (compiler_ast_types.ast-type-list-get
-                types
-                index
-                (compiler_ast_types.ast-type-id-fallback))))
+            (&
+              (compiler_ast_types.ast-type-segment-bases-get
+                type-segment-bases
+                (compiler_ast_types.ast-type-list-get
+                  types
+                  index
+                  (compiler_ast_types.ast-type-id-fallback)))))
           ""))
       (return true))
     unit)
@@ -2269,7 +2273,7 @@
             out))])))
 
 (define (compiler-backend-phi-target-labels-for-blocks
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.BackendSymbolSeq
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : be_state.BackendSymbolSeq
   (compiler-backend-phi-target-labels
     (& blocks)
     (be_state.compiler-backend-empty-label-seq)))
@@ -2913,14 +2917,15 @@
 (define (compiler-backend-emit-switch-tables-functions-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [absolute : bool]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [sectioned? : bool
-      (be_state.compiler-backend-state-library-object?
-        program-index.backend-state)]
+      (be_state.compiler-backend-state-function-sections?
+        program-index.backend-state
+        target)]
     [current-rodata? : bool absolute]
     [out : text_buf.TextBuf
       (if sectioned?
@@ -3060,9 +3065,9 @@
         buf))))
 
 (define (compiler-backend-emit-closure-descriptors-into
-  [names : be_state.BackendSymbolSeq]
-  [_functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [_externs : compiler_ir_types.CompilerIrExternSeq]
+  [names : (& be_state.BackendSymbolSeq)]
+  [_functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf

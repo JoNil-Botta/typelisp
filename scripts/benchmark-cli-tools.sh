@@ -15,6 +15,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. "$ROOT/scripts/lib-lint-baseline.sh"
 
 TYPELISP_WINDOWS_LINK_REPRO=${TYPELISP_WINDOWS_LINK_REPRO:-1}
 export TYPELISP_WINDOWS_LINK_REPRO
@@ -530,14 +531,34 @@ verify_formatter_no_mutation() {
     done < "$CORPUS_MANIFEST"
 }
 
+# The corpus is linted in full. Recorded default-rule debt is matched against
+# the repository baseline (docs/lint-baselines.md); any other finding fails as
+# with --check.
 write_lint_runner() {
-    cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
+    if lint_baseline_select "$CORPUS_MANIFEST" "$TMPDIR_BENCH/lint-baseline.jsonl"; then
+        cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+cli=$1
+manifest=$2
+baseline=$3
+out=$4
+ROOT=$(pwd)
+. "$5"
+xargs "$cli" lint --baseline "$baseline" --baseline-root . --baseline-package typelisp \
+    --stdlib-root stdlib --stdlib-root src < "$manifest" > "$out"
+cat "$out"
+lint_baseline_clean "$out"
+EOF
+    else
+        cat > "$TMPDIR_BENCH/run-lint-corpus.sh" <<'EOF'
 #!/usr/bin/env sh
 set -eu
 cli=$1
 manifest=$2
 xargs "$cli" lint --check --stdlib-root stdlib --stdlib-root src < "$manifest"
 EOF
+    fi
     chmod +x "$TMPDIR_BENCH/run-lint-corpus.sh"
 }
 
@@ -778,7 +799,8 @@ strip_if_needed "$CHOOSER_BIN"
 
 measure_case "fmt-check" "$TMPDIR_BENCH/run-fmt-check-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
 verify_formatter_no_mutation
-measure_case "lint-check-corpus" "$TMPDIR_BENCH/run-lint-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"
+measure_case "lint-check-corpus" "$TMPDIR_BENCH/run-lint-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST" \
+    "$TMPDIR_BENCH/lint-baseline.jsonl" "$TMPDIR_BENCH/lint-corpus.stdout" "$ROOT/scripts/lib-lint-baseline.sh"
 measure_case "doc-markdown-cli-graph" "$CLI_BIN" doc src/main.tl -o "$ARTIFACTS/compiler.md" --stdlib-root stdlib --stdlib-root src
 measure_case "doc-html-cli" "$CLI_BIN" doc --html src/main.tl "$ARTIFACTS/compiler.html"
 measure_case "doc-test-corpus" "$TMPDIR_BENCH/run-doc-test-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"

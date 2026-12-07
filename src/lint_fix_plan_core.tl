@@ -303,11 +303,11 @@
           [span : diag.CompilerDiagnosticSpan edit.span]
           (cond
             [(not source.editable) (RejectedEdit (Invalid) (SyntheticSource))]
-            [(not (= source.version identity.version))
+            [(!= source.version identity.version)
               (RejectedEdit (Stale) (StaleVersion))]
             [(or
-                (not (= source.source-hash identity.source-hash))
-                (not (= source.source-hash (hash.string-key (& source.source)))))
+                (!= source.source-hash identity.source-hash)
+                (!= source.source-hash (hash.string-key (& source.source))))
               (RejectedEdit (Stale) (StaleSource))]
             [else
               (match (offset-at
@@ -524,7 +524,7 @@
                       (set! kind rejected-kind)
                       (set! reason rejected-reason)])
                   (+= edit-at 1))])
-            (if (not (= kind (Planned)))
+            (if (!= kind (Planned))
               (set! edit-count first-edit)
               unit)
             (let
@@ -571,7 +571,7 @@
           [two : LintFixResolvedEdit
             (clone-lint-fix-resolved-edit (& (array-ref edits right)))]
           (if (and
-            (not (= one.outcome-index two.outcome-index))
+            (!= one.outcome-index two.outcome-index)
             (edits-overlap?
               (clone-lint-fix-resolved-edit (& one))
               (clone-lint-fix-resolved-edit (& two))))
@@ -591,13 +591,13 @@
               (set! a.kind (Conflicting))
               (when
                 (or
-                  (not (= a.reason (OverlappingEdit)))
+                  (!= a.reason (OverlappingEdit))
                   (= reason (OverlappingEdit)))
                 (set! a.reason reason))
               (set! b.kind (Conflicting))
               (when
                 (or
-                  (not (= b.reason (OverlappingEdit)))
+                  (!= b.reason (OverlappingEdit))
                   (= reason (OverlappingEdit)))
                 (set! b.reason reason))
               (set! (array-ref outcomes one.outcome-index) a)

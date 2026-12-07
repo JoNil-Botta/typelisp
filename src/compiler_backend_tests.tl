@@ -6421,9 +6421,7 @@ high:
         (owned_view.compiler-owned-shared-view push-regs)
         untrimmed.csr-ref-mask
         backend-state)]
-    [trim-count : i64
-      (backend.compiler-backend-csr-push-reg-count
-        (owned_view.compiler-owned-shared-view trim-regs))]
+    [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
     [trimmed : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves
         body
@@ -7283,7 +7281,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         coalesced
         2
-        (Var 0)
+        (& (Var 0))
         (I64)
         (compiler-backend-program-index-build
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -7402,7 +7400,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         0
-        (I64 0)
+        (& (I64 0))
         (I64)
         index
         8
@@ -7413,7 +7411,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-assignment-table-empty)
         1
-        (I64 7)
+        (& (I64 7))
         (I64)
         index
         8
@@ -7443,7 +7441,7 @@ high:
           (ast.ast-node-pool-reader-type-segment-bases)
           int-assignments
           1
-          (Var 0)
+          (& (Var 0))
           (I64)
           index
           2
@@ -7455,7 +7453,7 @@ high:
           (ast.ast-node-pool-reader-type-segment-bases)
           float-assignments
           1
-          (Var 0)
+          (& (Var 0))
           (F64)
           index
           2
@@ -7494,7 +7492,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         slot-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I64)
         index
         2
@@ -7506,7 +7504,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         spill-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I64)
         index
         2
@@ -7518,7 +7516,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         spill-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I32)
         index
         2
@@ -7687,19 +7685,13 @@ high:
       (ir.compiler-ir-symbol-owned? memory24-id)
       (not (= group0-id group2-id))
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view group0))
+        (be_facts.compiler-backend-aggregate-type-name bases group0)
         group0-name)
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view group2))
+        (be_facts.compiler-backend-aggregate-type-name bases group2)
         group2-name)
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view memory24))
+        (be_facts.compiler-backend-aggregate-type-name bases memory24)
         memory24-name)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
@@ -7745,9 +7737,7 @@ high:
         (be_facts.compiler-backend-aggregate-type-name bases ordinary)
         "Issue6219OrdinaryFallback")
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view composite))
+        (be_facts.compiler-backend-aggregate-type-name bases composite)
         "Issue6219CompositeLeft/Issue6219CompositeRight")
       (match (ast.ast-aggregate-type-key bases (& composite))
         [(Some key) (= key composite-id)]
@@ -8781,7 +8771,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         3
-        (Var 0)
+        (& (Var 0))
         ty
         index
         4
@@ -9102,7 +9092,7 @@ high:
     (match (be_scalar.compiler-backend-emit-branch
       (regalloc.compiler-reg-assignment-table-empty)
       "global_branch_restore"
-      (Global (ci.intern "global_branch_restore_condition"))
+      (& (Global (ci.intern "global_branch_restore_condition")))
       (ir.compiler-ir-label "yes")
       (ir.compiler-ir-label "no")
       (No)
@@ -9399,12 +9389,8 @@ high:
       (= plain-key root-key)
       (not (= qualified-key opaque-key))
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view enum-qualified))
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view opaque-struct)))
+        (be_facts.compiler-backend-aggregate-type-name bases enum-qualified)
+        (be_facts.compiler-backend-aggregate-type-name bases opaque-struct))
       (match (ast.ast-aggregate-type-key bases (& struct-plain))
         [(Some key) (= key plain-key)]
         [(None) false])
@@ -9658,7 +9644,7 @@ high:
                     (match (be_scalar.compiler-backend-emit-branch
                       assignments
                       "peephole"
-                      (Var 0)
+                      (& (Var 0))
                       (ir.compiler-ir-label "then")
                       (ir.compiler-ir-label "else")
                       (No)
@@ -14095,7 +14081,7 @@ f:
     (match (be_scalar.compiler-backend-emit-branch
       assignments
       "branch"
-      (Var 0)
+      (& (Var 0))
       (ir.compiler-ir-label "then")
       (ir.compiler-ir-label "else")
       (Some (ir.compiler-ir-label "else"))
@@ -14105,7 +14091,7 @@ f:
         (match (be_scalar.compiler-backend-emit-branch
           assignments
           "branch"
-          (Var 0)
+          (& (Var 0))
           (ir.compiler-ir-label "then")
           (ir.compiler-ir-label "else")
           (Some (ir.compiler-ir-label "then"))
@@ -15026,7 +15012,7 @@ f:
       (set-state-current-phi-targets!
         backend-state
         (be_facts.compiler-backend-phi-target-labels-for-blocks
-          (compiler-backend-branch-phi-blocks)))]
+          (& (compiler-backend-branch-phi-blocks))))]
     (match (be_calls.compiler-backend-emit-compare-branch-with-phi-copies
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-branch-phi-assignments)
@@ -16408,15 +16394,57 @@ f:
       (str_cat.str-cat
         ".section .text,\"xr\",one_only,a\n.globl a\na:\n"
         plain-body
-        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_0104010004420000\n    .globl __tl_xdata_0104010004420000\n    .p2align 2\n__tl_xdata_0104010004420000:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, __tl_xdata_0104010004420000\n    .popsection\n"
         ".section .text,\"xr\",one_only,b\n.globl b\nb:\n"
         plain-body
-        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, __tl_xdata_0104010004420000\n    .popsection\n"
         "    .text\nc:\n"
         plain-body
-        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, .L_tl_xdata_0\n    .popsection\n")
-      "COMDAT functions get associative .pdata rows; plain .text keeps a plain row")
+        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, __tl_xdata_0104010004420000\n    .popsection\n")
+      "COMDAT functions get associative .pdata rows and a record named by its bytes; plain .text keeps a plain row")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  coff-function-section-budget
+  (let
+    [limit : i64 be_state.compiler-backend-coff-function-section-limit]
+    [windows : be_state.CompilerBackendTarget
+      (be_state.CompilerBackendTarget.Windows)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    ;; Every function and its closure entry at their worst case, with the
+    ;; reserve, fit one regular COFF object.
+    (test.assert-true
+      (<=
+        (+
+          1024
+          (*
+            limit
+            (+
+              be_state.compiler-backend-coff-sections-per-function
+              be_state.compiler-backend-coff-sections-per-closure-entry)))
+        32767)
+      "the budget's worst case fits a regular COFF object")
+    (be_state.compiler-backend-state-set-function-sections! state limit)
+    (test.assert-true
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program at the budget gets per-function COMDATs")
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections?
+        state
+        (be_state.CompilerBackendTarget.Linux))
+      "an ELF program keeps one .text")
+    (be_state.compiler-backend-state-set-function-sections! state (+ limit 1))
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program over the budget keeps one .text")
+    (be_state.compiler-backend-state-set-closed-executable! state true)
+    (be_state.compiler-backend-state-set-function-sections! state 1)
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a closed image keeps one .text")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -19454,25 +19482,25 @@ f:
     (and
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-dst-only-assignments)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some operand) (string.eq operand "-16(%rbp)")]
         [(No) false])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-spill-assignments -40)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some operand) (string.eq operand "-40(%rbp)")]
         [(No) false])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-register-assignments)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some _) false]
         [(No) true])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-dst-only-assignments)
-        (I64 7)
+        (& (I64 7))
         backend-state)
         [(Some _) false]
         [(No) true]))))
@@ -26465,8 +26493,8 @@ entry:
       (match (be_scalar.compiler-backend-emit-store-to-gep
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
-        (Var 0)
-        (I64 1)
+        (& (Var 0))
+        (& (I64 1))
         (& (ast.AstType.U64))
         (& (I64 9))
         (& (I64))
@@ -31775,7 +31803,7 @@ entry:
   (match (be_scalar.compiler-backend-emit-branch
     (reg-homes "%0=%r12")
     "bool_branch"
-    (Var 0)
+    (& (Var 0))
     (ir.compiler-ir-label "yes")
     (ir.compiler-ir-label "no")
     (No)
@@ -31785,7 +31813,7 @@ entry:
       (match (be_scalar.compiler-backend-emit-branch
         (reg-homes "%0=spill:-24")
         "bool_branch"
-        (Var 0)
+        (& (Var 0))
         (ir.compiler-ir-label "yes")
         (ir.compiler-ir-label "no")
         (No)
@@ -32492,14 +32520,23 @@ entry:
       (test.assert-true
         (asm-has?
           asm
-          "    .pushsection .rdata$TLAS,\"dr\"\n"
-          "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n"
+          "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
+          "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
           "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq %rax, (%rcx)\n"
           "    movq %r10, 8(%rcx)\n")
-        "COFF abort rows and skippable paths share .rdata$TLAS")]
-    [(Err _) (test.assert-true false "COFF abort-row source emits")]))
+        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+    [(Err _) (test.assert-true false "COFF abort-row source emits")])
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Windows)
+        false
+        false)
+      "    .pushsection .rdata$TLAS,\"dr\"\n"
+      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
+    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -33492,7 +33529,7 @@ entry:
 
 (define (compiler-backend-global-compare-types) : be_state.CompilerBackendGlobalTypeTable
   (be_facts.compiler-backend-global-types
-    (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0)))
+    (& (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0))))
 
 (define (compiler-backend-global-compare-binop-ok?) : bool
   (match (be_scalar.compiler-backend-emit-binop
@@ -39660,7 +39697,7 @@ entry:
         true
         busy
         busy
-        (owned_view.compiler-owned-shared-view exclude)
+        exclude
         5
         "%r8")]
     [hull-pending? : bool
@@ -39682,7 +39719,7 @@ entry:
         true
         busy
         narrow
-        (owned_view.compiler-owned-shared-view exclude)
+        exclude
         5
         "%r8")]
     [narrow-pending? : bool
@@ -39784,7 +39821,7 @@ entry:
                 true
                 mask
                 mask
-                (be_operand.compiler-backend-one-exclude "%rax")
+                (& (be_operand.compiler-backend-one-exclude "%rax"))
                 1
                 "%r8")
               "%r8")))]
@@ -40748,7 +40785,7 @@ entry:
       (Var 3)
       2
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       backend-state)))
 
 (test
@@ -41362,9 +41399,10 @@ b_keep:
           (backend.compiler-backend-sweep-record-win64!
             backend-state
             stream
-            (str_cat.str-cat
-              "very_long_sweep_function_symbol_"
-              (string.int->string i))
+            (&
+              (str_cat.str-cat
+                "very_long_sweep_function_symbol_"
+                (string.int->string i)))
             48
             1
             0
@@ -42996,7 +43034,7 @@ b_keep:
     (string.eq
       (be_scalar.compiler-backend-div-overflow-guard-asm
         (ast.ast-node-pool-reader-type-segment-bases)
-        (U64)
+        (& (ast.AstType.U64))
         "%r8"
         "%r12"
         "%r13"
@@ -48578,15 +48616,16 @@ entry:
   [symbol : String]
   [record : String]) : bool
   (let
-    [row : i64
-      (backend.compiler-backend-string-find-from
-        asm
-        (& (str_cat.str-cat "    .rva " symbol ", "))
-        0)]
+    [prefix : String (str_cat.str-cat "    .rva " symbol ", ")]
+    [row : i64 (backend.compiler-backend-string-find-from asm (& prefix) 0)]
+    ;; The row's third operand names its record, local or named by its bytes.
     [label : i64
       (if (< row 0)
         -1
-        (backend.compiler-backend-string-find-from asm ", .L_tl_xdata_" row))]
+        (backend.compiler-backend-string-find-from
+          asm
+          ", "
+          (+ row (string.string-length (& prefix)))))]
     [line-end : i64
       (if (< label 0)
         -1
@@ -49245,7 +49284,7 @@ entry:
           (ast.ast-node-pool-reader-type-segment-bases)
           assignments
           (& (array-ref destinations at))
-          (ir.compiler-ir-clone-value (& (array-ref sources at)))
+          (& (array-ref sources at))
           1
           (compiler-backend-register-group-test-type)
           index

@@ -23,8 +23,9 @@
 ;:
 ;: The implementation lives in `stdlib.str_cat_runtime` so bootstrap compiler
 ;: sources and public callers execute one checked-in macro body. Capturing raw
-;: syntax lets the implementation select borrowed helpers for owned or borrowed
-;: string variables while retaining owned-helper handling for rvalues.
+;: syntax lets the implementation select borrowed helpers for string variables
+;: and for borrowed or arena-owned operands while retaining owned-helper
+;: handling for plain String rvalues.
 (defmacro (str-cat [args : Expr ...]) : String
   `(stdlib.str_cat_runtime.str-cat-scoped ,@args))
 

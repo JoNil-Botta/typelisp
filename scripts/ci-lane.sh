@@ -42,8 +42,10 @@ set -eu
 # the complete-verification row, and OUT/coverage.json. A lane that consumed
 # its sibling's bootstrap set (scripts/lib-ci-bootstrap-transport.sh) must
 # carry a passing transported-proof receipt and name the set digest its
-# sibling sealed as exported; at most one lane per host consumes. Anything
-# else fails.
+# sibling sealed as exported: in the sibling's executed attempt, or, when
+# "Re-run failed jobs" re-ran the sibling after the consumer, in the
+# consumer's attempt, whose ci-bootstrap artifact alone is then fetched and
+# checked; at most one lane per host consumes. Anything else fails.
 #
 # The verify-* commands split a lane job's scripts/ci-verify.sh run over
 # workflow steps, so the job can upload its bootstrap set while its other
@@ -554,14 +556,28 @@ lane_aggregate() {
     # nothing the consumer restored is left unbound. The checks above already
     # matched both lanes' stage2 producer, stage3.s and converged compiler. A
     # sibling that failed after exporting and "Re-run failed jobs" executed
-    # again sealed only its new export; the consumer's set passes only when
-    # the rebuild exported the same contents, otherwise the consumer must be
-    # re-run too.
+    # again sealed a new export, whose stage1 differs whenever the stage0 seed
+    # moved between the attempts. The consumer's set is then bound either to
+    # that new export, when its contents are the same, or to the export the
+    # sibling sealed in the consumer's own attempt (lane_bind_attempt_export);
+    # otherwise the consumer must be re-run too.
     jq -e '[.[] | select(.transport.role == "transported")] | length <= 1' "$LANE_WORK/proof-lanes.json" > /dev/null ||
         lane_fail "both $_la_host lanes consumed a transported bootstrap; one must bootstrap"
+    jq -r '. as $lanes | .[] | select(.transport.role == "transported") | . as $c |
+        [$lanes[] | select(.lane == $c.transport.sibling)] | select(length == 1) | .[0] |
+        select(.attempt > $c.attempt and (.transport | .role != "exported" or .sibling != $c.lane or .set_sha256 != $c.transport.set_sha256)) |
+        [$c.lane, .lane, ($c.attempt | tostring), $c.transport.set_sha256, $c.bootstrap_parity.stage3_asm.sha256, ($c.handoffs.converged.sha256 // "")] | @tsv' \
+        "$LANE_WORK/proof-lanes.json" | tr -d '\r' > "$LANE_WORK/attempt-exports.tsv"
+    while IFS=$TAB read -r _la_consumer _la_sibling _la_bound_attempt _la_set _la_asm _la_conv; do
+        lane_bind_attempt_export "$_la_jobs" "$_la_artifacts" "$_la_sibling" "$_la_bound_attempt" "$_la_set" "$_la_asm" "$_la_conv" || continue
+        jq --arg lane "$_la_consumer" --argjson attempt "$_la_bound_attempt" --arg name "$(lane_attempt_export_name "$_la_sibling" "$_la_bound_attempt")" '
+            map(if .lane == $lane then .transport.bound_export = {attempt: $attempt, artifact: $name} else . end)' \
+            "$LANE_WORK/proof-lanes.json" > "$LANE_WORK/proof-lanes.bound" && mv "$LANE_WORK/proof-lanes.bound" "$LANE_WORK/proof-lanes.json"
+    done < "$LANE_WORK/attempt-exports.tsv"
     jq -e '. as $lanes | all(.[] | select(.transport.role == "transported");
         . as $c | [$lanes[] | select(.lane == $c.transport.sibling)] | length == 1 and
-        (.[0].transport | .role == "exported" and .sibling == $c.lane and .set_sha256 == $c.transport.set_sha256))' \
+        ((.[0].transport | .role == "exported" and .sibling == $c.lane and .set_sha256 == $c.transport.set_sha256) or
+         ($c.transport.bound_export.attempt == $c.attempt and .[0].attempt > $c.attempt)))' \
         "$LANE_WORK/proof-lanes.json" > /dev/null || {
         jq -r '.[] | "[ci-lane]   \(.lane): bootstrap \(.transport.role) \(.transport.set_sha256)"' "$LANE_WORK/proof-lanes.json" >&2
         lane_fail "a $_la_host lane consumed a bootstrap set its sibling did not seal as exported"
@@ -580,6 +596,59 @@ lane_aggregate() {
     echo "[ci-lane] $_la_host: $(awk 'END { print NR }' "$LANE_WORK/gates.tsv") gates passed in their owning lanes ($(printf '%s ' $_la_lanes)); one converged compiler"
     jq -r '.[] | select(.transport.role == "transported") | "[ci-lane] \(.lane) consumed \(.transport.sibling)'"'"'s bootstrap set \(.transport.set_sha256) and reproduced stage3.s and the converged compiler on its own runner"' \
         "$LANE_WORK/proof-lanes.json"
+}
+
+lane_attempt_export_name() {
+    printf 'ci-bootstrap-%s-r%s-a%s\n' "$1" "$GITHUB_RUN_ID" "$2"
+}
+
+# lane_bind_attempt_export JOBS ARTIFACTS SIBLING ATTEMPT SET STAGE3_ASM CONVERGED
+#   True when SIBLING executed in run attempt ATTEMPT (not as a re-run copy),
+#   uploaded exactly one live ci-bootstrap-SIBLING-rRUN-aATTEMPT during that
+#   job, and that set, fetched alone, passes the consumer's own unpack checks
+#   (its SHA256SUMS, file set, slim layout and this checkout's HEAD and tree)
+#   with content digest SET and sealed stage3.s and converged-compiler digests
+#   STAGE3_ASM and CONVERGED, the identities every lane of the host matched.
+#   Prints the reason it binds nothing.
+lane_bind_attempt_export() {
+    . "$ROOT/scripts/lib-ci-local.sh"
+    . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
+    _lbe_name=$(lane_attempt_export_name "$3" "$4")
+    _lbe_id=$(jq -rn --arg job "CI lane $3" --arg name "$_lbe_name" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$4" \
+        --slurpfile jobs "$1" --slurpfile arts "$2" "$LANE_JQ_EXECUTED"'
+        ([$jobs[0].jobs[] | select(.name == $job and .run_id == $run and .run_attempt <= $attempt)] | sort_by(.run_attempt)) as $js |
+        [$arts[0].artifacts[] | select(.name == $name and .expired == false)] as $as |
+        if ($js | length) == 0 or ([$js[].run_attempt] | unique | length) != ($js | length) or ($as | length) != 1 then empty
+        else executed($js) as $j | $as[0] as $a |
+          if $j.run_attempt == $attempt and $j.started_at != null and $j.completed_at != null and
+             $a.workflow_run.id == $run and $a.workflow_run.head_sha == $j.head_sha and
+             ($a.created_at | fromdateiso8601) >= ($j.started_at | fromdateiso8601) and
+             ($a.created_at | fromdateiso8601) <= ($j.completed_at | fromdateiso8601) and
+             ($a.id | type) == "number"
+          then $a.id else empty end end' | tr -d '\r')
+    case "$_lbe_id" in
+        '' | *[!0-9]*)
+            echo "[ci-lane] $3 sealed no bootstrap set export $_lbe_name in an executed attempt-$4 job" >&2
+            return 1 ;;
+    esac
+    _lbe_dir=$LANE_WORK/attempt-export-$3-a$4
+    rm -rf "$_lbe_dir" && mkdir -p "$_lbe_dir/download" || return 1
+    ci_bootstrap_transport_download "$_lbe_id" "$_lbe_dir/download" "$_lbe_name" || return 1
+    _lbe_sha=$(ci_bootstrap_transport_unpack "$ROOT" "$_lbe_dir/download" "$_lbe_dir/set") || {
+        echo "[ci-lane] $_lbe_name fails the bootstrap set checks" >&2
+        return 1
+    }
+    [ "$_lbe_sha" = "$5" ] || {
+        echo "[ci-lane] $_lbe_name holds set $_lbe_sha, not the consumed $5" >&2
+        return 1
+    }
+    _lbe_sealed=$_lbe_dir/set/set/sealed-outputs.sha256
+    [ "$(ci_bootstrap_transport_sealed_digest "$_lbe_sealed" bootstrap-fixpoint/stage3.s)" = "$6" ] &&
+        [ "$(ci_bootstrap_transport_sealed_digest "$_lbe_sealed" "bootstrap-fixpoint/$(cat "$_lbe_dir/set/set/converged")")" = "$7" ] || {
+        echo "[ci-lane] $_lbe_name sealed a stage3.s or converged compiler other than the host's lanes" >&2
+        return 1
+    }
+    echo "[ci-lane] consumed set $5 is $3's attempt-$4 export $_lbe_name; $3 re-ran later"
 }
 
 # lane_merge_timing HOST GATES ARGS: the host's ci-timing rows in table order,

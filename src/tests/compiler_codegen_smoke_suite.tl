@@ -76,6 +76,8 @@
       (compiler_driver_smoke_tests.compiler-driver-reader-context-smoke-main 2)]
     [(string.eq name "driver-generated-cfg")
       (compiler_driver_smoke_tests.compiler-driver-generated-cfg-smoke-main)]
+    [(string.eq name "driver-opt0-caller-arena")
+      (compiler_driver_smoke_tests.compiler-driver-opt0-caller-arena-smoke-main)]
     [(string.eq name "driver-typecheck-cache-owner")
       (if (compiler_driver_smoke_tests.compiler-driver-typecheck-cache-owner-smoke-ok?)
         42
@@ -139,6 +141,9 @@
       (compiler-smoke-suite-require-child
         "driver-generated-cfg"
         "compiler smoke suite: generated cfg isolation failed")
+      (compiler-smoke-suite-require-child
+        "driver-opt0-caller-arena"
+        "compiler smoke suite: driver opt0 caller arena failed")
       (compiler-smoke-suite-require-child
         "driver-typecheck-cache-owner"
         "compiler smoke suite: typecheck cache owner isolation failed")

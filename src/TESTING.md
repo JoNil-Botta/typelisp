@@ -966,6 +966,13 @@ opt 0, 1 and 2 (`generated_cfg_opt{0,1,2}`). Also run it with
 The consolidated codegen suite's `driver-generated-cfg` child alternates custom
 flags and Linux/Windows targets across two reusable driver states, checks that
 B leaves A's intern/pool counts intact, and reuses A after changing its flags.
+The `driver-opt0-caller-arena` child (#9171) creates a driver state in the
+process root, then runs uncached opt0 entries (success, macro-generated and
+error inputs), opt1/opt2 interactions, and a later opt0 entry inside a distinct
+caller arena. After each lower and its emit boundary, and after file-state
+release, the caller must be the current allocation owner: checked-pool
+retirement returns to a frontend-return owner only when the driver installed a
+frontend. Destroying the caller then must leave the retained state usable.
 Keep that test on the canonical driver path; a cfg string in a cache key alone
 does not supply predicates to macro expansion. The semantic-index macro checks
 also alternate the same source's cfg set and verify complete results and owner
@@ -2456,9 +2463,11 @@ roots as concurrent indefinitely.
 The ordinary phase snapshots also name the state surface, IR-label,
 load-provenance, lexer-token-buffer, reader-node-pool, and aggregate-layout
 owners. The backend snapshot adds `backend-output-home`, the retained streaming
-assembly owner. Batch mode names the exact saved entry scratch head at
+assembly owner. Batch mode names the exact entry scratch handle it created at
 `batch-pre-release` and `batch-post-release`, then emits `batch-steady` only
-after that owner is destroyed. Together these rows distinguish intended session
+after that owner is destroyed. Batch cleanup never destroys whatever arena the
+compile left current: that may be a caller or process root that holds retained
+driver state (#9171). Together these rows distinguish intended session
 roots from lower-phase storage that accidentally survives an entry.
 
 The optimizer emits four owners that it reads just before releasing them.

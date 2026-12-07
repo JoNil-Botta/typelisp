@@ -1488,6 +1488,16 @@ See also:
       (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0725))]
     [(diagnostic-explain-ascii-case-eq code "E0730")
       (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0730))]
+    [(diagnostic-explain-ascii-case-eq code "E0801")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0801))]
+    [(diagnostic-explain-ascii-case-eq code "E0802")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0802))]
+    [(diagnostic-explain-ascii-case-eq code "E0803")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0803))]
+    [(diagnostic-explain-ascii-case-eq code "E0804")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0804))]
+    [(diagnostic-explain-ascii-case-eq code "E0805")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0805))]
     [(diagnostic-explain-ascii-case-eq code "E0900")
       (DiagnosticExplainDetailed (diagnostic-explain-e0900))]
     [else DiagnosticExplainUnknown]))

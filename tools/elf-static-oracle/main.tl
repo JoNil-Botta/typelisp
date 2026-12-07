@@ -186,7 +186,7 @@
         (linker.compiler-link-origins)
         (linker.RequireDwarf))
         [(Linked) (graph.Status.Ok)]
-        [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])]
+        [(Failed failure) (graph.Status.Err failure.message)])]
     [(string.eq (io.arg 1) "--benchmark-frames")
       (benchmark-frames false (io.arg 2) (io.arg 3))]
     [(string.eq (io.arg 1) "--benchmark-dwarf-frames")
@@ -200,7 +200,7 @@
     [else
       (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3) (cli-origins) false)
         [(Linked) (graph.Status.Ok)]
-        [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
+        [(Failed failure) (graph.Status.Err failure.message)])])
     [(Ok) 0]
     [(Err e)
       (io.eprint "{}\n" e)

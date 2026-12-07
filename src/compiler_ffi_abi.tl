@@ -20,7 +20,10 @@
 ;; `:export-symbol` entry does not yet lower them per the platform C ABI.
 ;;
 ;; Layout facts come from the typechecker's inline aggregate layout
-;; (`tc-inline-aggregate-layout-for-id`); this module never computes layout.
+;; (`tc-inline-aggregate-layout-for-id`). The header declares plain C members,
+;; so a struct is admitted only when their natural C layout equals the checked
+;; one: `(:align N)` on a struct or field and zero-length array fields are
+;; rejected, and any other difference fails the table.
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.text_buf)
@@ -37,6 +40,7 @@
 (import compiler_symbols as csym)
 (import compiler_parse_core as parse_core)
 (import compiler_typecheck_core as tc)
+(import source_text_core as source_text)
 
 ;; Bump when the serialized grammar or the meaning of a record changes.
 (define ffi-abi-schema-version : i64
@@ -144,17 +148,6 @@
     (string.copy path)
     (ffi-abi-span-ast span)
     message))
-
-(define (ffi-abi-table-empty
-  [target : compiler_abi.CompilerRegTargetAbi]
-  [module : String]) : FfiAbiTable
-  (FfiAbiTable
-    ffi-abi-schema-version
-    target
-    module
-    (ffi_svec.new)
-    (ffi_struct_vec.new)
-    (ffi_export_vec.new)))
 
 ;; --- target ----------------------------------------------------------------
 (define (ffi-abi-target-name [target : (& compiler_abi.CompilerRegTargetAbi)]) : String
@@ -595,265 +588,6 @@
       (+= i 1))
     (text_buf.render buf)))
 
-;; --- parsing (fail closed: unknown tags, versions and tokens are errors) -----
-(defenum ResultFfiAbiParse
-  (Ok FfiAbiTable)
-  (Err String))
-
-(defstruct FfiAbiTokens
-  (items ffi_svec.Vec)
-  (next i64))
-
-(define (ffi-abi-split [text : (& str)] [separator : u8]) : ffi_svec.Vec
-  (let
-    [out : ffi_svec.Vec (ffi_svec.new)]
-    [start : i64 0]
-    [n : i64 (string.string-length text)]
-    (while (< start n)
-      (let
-        [end0 : i64 (string.index-of-byte text start separator)]
-        [end : i64
-          (if (< end0 0)
-            n
-            end0)]
-        (ffi_svec.push-ref!
-          (&mut out)
-          (string.substring text start (- end start)))
-        (set! start (+ end 1))))
-    out))
-
-(define (ffi-abi-token [tokens : (&mut FfiAbiTokens)]) : String
-  (if (< tokens.next tokens.items.len)
-    (let
-      [value : String
-        (string.copy (& (array-ref tokens.items.slots tokens.next)))]
-      (+= tokens.next 1)
-      value)
-    ""))
-
-(define (ffi-abi-parse-int [text : (& str)]) : i64
-  (match (string.parse-i64 text)
-    [(OkParseI64 value)
-      (if (>= value 0)
-        value
-        -1)]
-    [(ErrParseI64 _) -1]))
-
-(define (ffi-abi-parse-type [tokens : (&mut FfiAbiTokens)]) : ResultFfiAbiType
-  (let
-    [word : String (ffi-abi-token tokens)]
-    (cond
-      [(string.eq (& word) "i8") (Ok (Int 8 true))]
-      [(string.eq (& word) "i16") (Ok (Int 16 true))]
-      [(string.eq (& word) "i32") (Ok (Int 32 true))]
-      [(string.eq (& word) "i64") (Ok (Int 64 true))]
-      [(string.eq (& word) "u8") (Ok (Int 8 false))]
-      [(string.eq (& word) "u16") (Ok (Int 16 false))]
-      [(string.eq (& word) "u32") (Ok (Int 32 false))]
-      [(string.eq (& word) "u64") (Ok (Int 64 false))]
-      [(string.eq (& word) "f32") (Ok F32)]
-      [(string.eq (& word) "f64") (Ok F64)]
-      [(string.eq (& word) "bool") (Ok Bool)]
-      [(string.eq (& word) "void") (Ok Void)]
-      [(or (string.eq (& word) "ptr") (string.eq (& word) "mutptr"))
-        (match (ffi-abi-parse-type tokens)
-          [(Ok inner) (Ok (Ptr (string.eq (& word) "mutptr") (box inner)))]
-          [(Err message) (Err message)])]
-      [(string.eq (& word) "struct") (Ok (Struct (ffi-abi-token tokens)))]
-      [(string.eq (& word) "opaque") (Ok (Opaque (ffi-abi-token tokens)))]
-      [else (Err (str_cat.str-cat "unknown type token `" word "`"))])))
-
-(define (ffi-abi-line-tokens [line : (& str)]) : FfiAbiTokens
-  (FfiAbiTokens (ffi-abi-split line 32) 0))
-
-(define (ffi-abi-parse-error [line-number : i64] [message : String]) : ResultFfiAbiParse
-  (Err
-    (str_cat.str-cat
-      "ffi-abi: line "
-      (string.int->string (+ line-number 1))
-      ": "
-      message)))
-
-(define (ffi-abi-parse-target [name : (& str)] [ok : (&mut bool)]) : compiler_abi.CompilerRegTargetAbi
-  (cond
-    [(string.eq name "linux-x86_64") compiler_abi.CompilerRegTargetAbi.Linux]
-    [(string.eq name "windows-x86_64")
-      compiler_abi.CompilerRegTargetAbi.Windows]
-    [else
-      (set! (deref ok) false)
-      compiler_abi.CompilerRegTargetAbi.Linux]))
-
-;; Parse a serialized table. The result re-serializes byte for byte.
-(define (ffi-abi-table-parse [text : (& str)]) : ResultFfiAbiParse
-  (let
-    [lines : ffi_svec.Vec (ffi-abi-split text 10)]
-    [header : FfiAbiTokens
-      (ffi-abi-line-tokens (& (ffi_svec.get (& lines) 0 "")))]
-    [tag : String (ffi-abi-token (&mut header))]
-    [version : i64 (ffi-abi-parse-int (& (ffi-abi-token (&mut header))))]
-    (cond
-      [(not (string.eq (& tag) (& (ffi-abi-schema-tag))))
-        (ffi-abi-parse-error 0 "not a typelisp-ffi-abi table")]
-      [(!= version ffi-abi-schema-version)
-        (ffi-abi-parse-error 0 "unsupported schema version")]
-      [else
-        (let
-          [target-line : FfiAbiTokens
-            (ffi-abi-line-tokens (& (ffi_svec.get (& lines) 1 "")))]
-          [module-line : FfiAbiTokens
-            (ffi-abi-line-tokens (& (ffi_svec.get (& lines) 2 "")))]
-          [target-ok : bool true]
-          [target : compiler_abi.CompilerRegTargetAbi
-            (begin
-              (unless
-                (string.eq (& (ffi-abi-token (&mut target-line))) "target")
-                (set! target-ok false))
-              (ffi-abi-parse-target
-                (& (ffi-abi-token (&mut target-line)))
-                (&mut target-ok)))]
-          [_module-tag : String (ffi-abi-token (&mut module-line))]
-          [table : FfiAbiTable
-            (ffi-abi-table-empty target (ffi-abi-token (&mut module-line)))]
-          [index : i64 3]
-          (unless target-ok (return (ffi-abi-parse-error 1 "bad target line")))
-          (while (< index lines.len)
-            (let
-              [tokens : FfiAbiTokens
-                (ffi-abi-line-tokens (& (array-ref lines.slots index)))]
-              [kind : String (ffi-abi-token (&mut tokens))]
-              (cond
-                [(string.eq (& kind) "")
-                  (unless
-                    (= index (- lines.len 1))
-                    (return (ffi-abi-parse-error index "empty line")))]
-                [(string.eq (& kind) "opaque")
-                  (ffi_svec.push-ref!
-                    (&mut table.opaques)
-                    (ffi-abi-token (&mut tokens)))]
-                [(string.eq (& kind) "struct")
-                  (let
-                    [name : String (ffi-abi-token (&mut tokens))]
-                    [size : i64
-                      (ffi-abi-parse-int (& (ffi-abi-token (&mut tokens))))]
-                    [align : i64
-                      (ffi-abi-parse-int (& (ffi-abi-token (&mut tokens))))]
-                    [fields : ffi_field_vec.Vec (ffi_field_vec.new)]
-                    (+= index 1)
-                    (while (and
-                      (< index lines.len)
-                      (not (string.eq (& (array-ref lines.slots index)) "end")))
-                      (let
-                        [ft : FfiAbiTokens
-                          (ffi-abi-line-tokens
-                            (& (array-ref lines.slots index)))]
-                        [field-kind : String (ffi-abi-token (&mut ft))]
-                        [field-name : String (ffi-abi-token (&mut ft))]
-                        [offset : i64
-                          (ffi-abi-parse-int (& (ffi-abi-token (&mut ft))))]
-                        [count : i64
-                          (ffi-abi-parse-int (& (ffi-abi-token (&mut ft))))]
-                        (unless
-                          (and
-                            (string.eq (& field-kind) "field")
-                            (>= offset 0)
-                            (>= count 0))
-                          (return (ffi-abi-parse-error index "bad field line")))
-                        (match (ffi-abi-parse-type (&mut ft))
-                          [(Ok ty)
-                            (ffi_field_vec.push-ref!
-                              (&mut fields)
-                              (FfiAbiField field-name ty offset count))]
-                          [(Err message)
-                            (return (ffi-abi-parse-error index message))]))
-                      (+= index 1))
-                    (when
-                      (or (>= index lines.len) (< size 0) (< align 1))
-                      (return (ffi-abi-parse-error index "bad struct block")))
-                    (ffi_struct_vec.push-ref!
-                      (&mut table.structs)
-                      (FfiAbiStruct name size align fields)))]
-                [(string.eq (& kind) "export")
-                  (let
-                    [name : String (ffi-abi-token (&mut tokens))]
-                    [link : String (ffi-abi-token (&mut tokens))]
-                    [at-line : String
-                      (string.copy (& (ffi_svec.get (& lines) (+ index 1) "")))]
-                    [at : FfiAbiTokens (ffi-abi-line-tokens (& at-line))]
-                    [at-tag : String (ffi-abi-token (&mut at))]
-                    [l0 : i64 (ffi-abi-parse-int (& (ffi-abi-token (&mut at))))]
-                    [c0 : i64 (ffi-abi-parse-int (& (ffi-abi-token (&mut at))))]
-                    [l1 : i64 (ffi-abi-parse-int (& (ffi-abi-token (&mut at))))]
-                    [c1 : i64 (ffi-abi-parse-int (& (ffi-abi-token (&mut at))))]
-                    [path-start : i64
-                      (+
-                        (string.string-length (& at-tag))
-                        (string.string-length (& (string.int->string l0)))
-                        (string.string-length (& (string.int->string c0)))
-                        (string.string-length (& (string.int->string l1)))
-                        (string.string-length (& (string.int->string c1)))
-                        5)]
-                    [ret-line : FfiAbiTokens
-                      (ffi-abi-line-tokens
-                        (& (ffi_svec.get (& lines) (+ index 2) "")))]
-                    [ret-tag : String (ffi-abi-token (&mut ret-line))]
-                    [params : ffi_type_vec.Vec (ffi_type_vec.new)]
-                    (unless
-                      (and
-                        (string.eq (& at-tag) "at")
-                        (string.eq (& ret-tag) "ret")
-                        (>= l0 0)
-                        (>= c0 0)
-                        (>= l1 0)
-                        (>= c1 0)
-                        (<= path-start (string.string-length (& at-line))))
-                      (return (ffi-abi-parse-error index "bad export block")))
-                    (match (ffi-abi-parse-type (&mut ret-line))
-                      [(Ok ret)
-                        (set! index (+ index 3))
-                        (while (and
-                          (< index lines.len)
-                          (not
-                            (string.eq (& (array-ref lines.slots index)) "end")))
-                          (let
-                            [pt : FfiAbiTokens
-                              (ffi-abi-line-tokens
-                                (& (array-ref lines.slots index)))]
-                            (unless
-                              (string.eq (& (ffi-abi-token (&mut pt))) "param")
-                              (return
-                                (ffi-abi-parse-error index "bad param line")))
-                            (match (ffi-abi-parse-type (&mut pt))
-                              [(Ok ty)
-                                (ffi_type_vec.push-ref! (&mut params) ty)]
-                              [(Err message)
-                                (return (ffi-abi-parse-error index message))]))
-                          (+= index 1))
-                        (when
-                          (>= index lines.len)
-                          (return
-                            (ffi-abi-parse-error index "unterminated export")))
-                        (ffi_export_vec.push-ref!
-                          (&mut table.exports)
-                          (FfiAbiExport
-                            name
-                            link
-                            ret
-                            params
-                            (string.substring
-                              (& at-line)
-                              path-start
-                              (- (string.string-length (& at-line)) path-start))
-                            (FfiAbiSpan l0 c0 l1 c1)))]
-                      [(Err message)
-                        (return (ffi-abi-parse-error (+ index 2) message))]))]
-                [else
-                  (return
-                    (ffi-abi-parse-error
-                      index
-                      (str_cat.str-cat "unknown record `" kind "`")))]))
-            (+= index 1))
-          (Ok table))])))
-
 ;; --- building the table from a checked program ------------------------------
 ;; Admission positions: a type's legal C forms depend on where it appears.
 (define ffi-abi-position-param : i64
@@ -1072,15 +806,135 @@
                   ctx
                   build
                   name-id
+                  (& (ffi-abi-decl-struct-repr (& decl)))
                   (ffi-abi-c-spelling (& declared)))
                 (Err problem)))]))]))
 
-;; Record the checked layout of repr-c struct NAME-ID, already named C-NAME.
+;; The `(:repr …)` of struct declaration DECL.
+(define (ffi-abi-decl-struct-repr [decl : (& ast.AstDecl)]) : ast.AstStructRepr
+  (match decl
+    [(DefStruct _ _ repr _ _) (ast.ast-struct-repr-copy (& repr))]
+    [_ (ast.AstStructRepr.Default)]))
+
+(define (ffi-abi-explicit-align-message) : String
+  "declares (:align N): the C header has no _Alignas form yet, so C would lay it out differently")
+
+;; The size of TY in a C11 or C++11 compiler for either x86_64 target, with
+;; STRUCTS the structs recorded so far; -1 when TY has no by-value C form.
+(define (ffi-abi-c-size
+  [structs : (& ffi_struct_vec.Vec)]
+  [ty : (& FfiAbiType)]) : i64
+  (match ty
+    [(Int bits _) (/ bits 8)]
+    [(F32) 4]
+    [(F64) 8]
+    [(Bool) 1]
+    [(Ptr _ _) 8]
+    [(Struct name)
+      (let
+        [k : i64 (ffi-abi-struct-index structs (& name))]
+        (if (>= k 0)
+          (array-ref structs.slots k).size
+          -1))]
+    [_ -1]))
+
+;; The alignment of TY, as `ffi-abi-c-size`.
+(define (ffi-abi-c-align
+  [structs : (& ffi_struct_vec.Vec)]
+  [ty : (& FfiAbiType)]) : i64
+  (match ty
+    [(Struct name)
+      (let
+        [k : i64 (ffi-abi-struct-index structs (& name))]
+        (if (>= k 0)
+          (array-ref structs.slots k).align
+          -1))]
+    [_ (ffi-abi-c-size structs ty)]))
+
+(define (ffi-abi-round-up [value : i64] [align : i64]) : i64
+  (* (/ (+ value (- align 1)) align) align))
+
+;; Why the checked SIZE, ALIGN and field offsets of FIELDS differ from the
+;; natural C layout of the rendered member declarations, or "" when they agree.
+(define (ffi-abi-layout-problem
+  [structs : (& ffi_struct_vec.Vec)]
+  [fields : (& ffi_field_vec.Vec)]
+  [size : i64]
+  [align : i64]) : String
+  (let
+    [end : i64 0]
+    [c-align : i64 1]
+    [k : i64 0]
+    (while (< k fields.len)
+      (let
+        [field-size : i64
+          (ffi-abi-c-size structs (& (array-ref fields.slots k).ty))]
+        [field-align : i64
+          (ffi-abi-c-align structs (& (array-ref fields.slots k).ty))]
+        [offset : i64 (array-ref fields.slots k).offset]
+        (when
+          (or (<= field-size 0) (<= field-align 0))
+          (return
+            (str_cat.str-cat
+              "field `"
+              (& (array-ref fields.slots k).name)
+              "` has no C layout")))
+        (let
+          [c-offset : i64 (ffi-abi-round-up end field-align)]
+          (when
+            (!= c-offset offset)
+            (return
+              (str_cat.str-cat
+                "field `"
+                (& (array-ref fields.slots k).name)
+                "`: checked offset "
+                (string.int->string offset)
+                " differs from its C offset "
+                (string.int->string c-offset))))
+          (set!
+            end
+            (+
+              c-offset
+              (*
+                field-size
+                (if (> (array-ref fields.slots k).count 0)
+                  (array-ref fields.slots k).count
+                  1))))
+          (when (> field-align c-align) (set! c-align field-align))))
+      (+= k 1))
+    (cond
+      [(!= c-align align)
+        (str_cat.str-cat
+          "checked alignment "
+          (string.int->string align)
+          " differs from its C alignment "
+          (string.int->string c-align))]
+      [(!= (ffi-abi-round-up end c-align) size)
+        (str_cat.str-cat
+          "checked size "
+          (string.int->string size)
+          " differs from its C size "
+          (string.int->string (ffi-abi-round-up end c-align)))]
+      [else ""])))
+
+;; Record the checked layout of repr-c struct NAME-ID, declared with REPR and
+;; already named C-NAME. Fails when the rendered C declaration would not have
+;; exactly that layout.
 (define (ffi-abi-build-struct
   [ctx : tc.TcContext]
   [build : (&mut FfiAbiBuild)]
   [name-id : i64]
+  [repr : (& ast.AstStructRepr)]
   [c-name : String]) : ResultFfiAbiType
+  (when
+    (> (ast.ast-struct-repr-declared-align repr) 0)
+    (return
+      (Err
+        (str_cat.str-cat
+          "struct `"
+          (& c-name)
+          "` "
+          (ffi-abi-explicit-align-message)))))
   (match (tc.tc-inline-aggregate-layout-for-id ctx name-id)
     [(Err message) (Err message)]
     [(Ok layout)
@@ -1095,6 +949,14 @@
             [count : i64
               (tc.tc-inline-field-layout-list-count (& field-layouts))]
             [i : i64 0]
+            (when
+              (= count 0)
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "struct `"
+                    (& c-name)
+                    "` has no fields: C has no empty struct"))))
             (while (< i count)
               (match (tc.tc-inline-field-layout-list-ref (& field-layouts) i)
                 [(Field field-name-id field-ty offset)
@@ -1108,6 +970,10 @@
                       (tc.tc-type-without-regions
                         (tc.tc-type-strip-region
                           (tc.tc-resolve-type ctx field-ty)))]
+                    [array? : bool
+                      (match (& element)
+                        [(Array _ _) true]
+                        [_ false])]
                     [array-count : i64
                       (match (& element)
                         [(Array _ n) n]
@@ -1142,6 +1008,25 @@
                               "`: C name `"
                               field-name
                               "` collides with another field")))]
+                      [(> (ast.ast-struct-repr-field-declared-align repr i) 0)
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              "struct `"
+                              (& c-name)
+                              "` field `"
+                              declared
+                              "` "
+                              (ffi-abi-explicit-align-message))))]
+                      [(and array? (= array-count 0))
+                        (return
+                          (Err
+                            (str_cat.str-cat
+                              "struct `"
+                              (& c-name)
+                              "` field `"
+                              declared
+                              "` is a zero-length array: C has no zero-length array member")))]
                       [else
                         (match (ffi-abi-admit
                           ctx
@@ -1170,6 +1055,18 @@
                                   "`: "
                                   message)))])]))])
               (+= i 1))
+            (let
+              [problem : String
+                (ffi-abi-layout-problem (& build.structs) (& fields) size align)]
+              (unless
+                (string.eq (& problem) "")
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "struct `"
+                      (& c-name)
+                      "`: the C declaration would not have the checked layout: "
+                      problem)))))
             (ffi_struct_vec.push-ref!
               (&mut build.structs)
               (FfiAbiStruct (string.copy (& c-name)) size align fields))
@@ -1206,6 +1103,7 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
+  [source : (& str)]
   [requested : (& ffi_svec.Vec)]) : ResultFfiAbiCandidates
   (let
     [diags : cdiag.CompilerDiagnosticList
@@ -1217,6 +1115,7 @@
       (let
         [name : String (string.copy (& (array-ref requested.slots r)))]
         [found : i64 -1]
+        [second : i64 -1]
         [matches : i64 0]
         [slot : i64 0]
         (while (< slot n)
@@ -1230,6 +1129,7 @@
                   (ffi-abi-decl-export-symbol
                     (ast.ast-decl-list-ref-borrowed decls slot)))
                 (& name)))
+            (when (= matches 1) (set! second slot))
             (set! found slot)
             (+= matches 1))
           (+= slot 1))
@@ -1255,8 +1155,9 @@
           [(> matches 1)
             (cdiag.compiler-diagnostic-list-push!
               (&mut diags)
-              (cdiag.compiler-diagnostic-at-start
-                (string.copy entry-path)
+              (ffi-abi-diagnostic
+                entry-path
+                (& (ffi-abi-decl-span source decls second -1))
                 (str_cat.str-cat
                   "C export: more than one function carries (:export-symbol \""
                   name
@@ -1271,13 +1172,140 @@
       (Ok out))))
 
 ;; --- the table -----------------------------------------------------------------
-(define (ffi-abi-decl-span [decls : (& ast.AstDeclList)] [slot : i64]) : FfiAbiSpan
+;; --- source spans --------------------------------------------------------------
+;;
+;; The parser keeps no span for a whole `define`, only for its body. A problem
+;; with an export is reported at the top-level form of the entry file that holds
+;; the body, narrowed to the offending parameter of a `(define (NAME PARAM...)`
+;; form. The scan only steps over data: lists, strings, character literals,
+;; atoms and `;` comments.
+(define (ffi-abi-skip-trivia [text : (& str)] [i : i64] [n : i64]) : i64
+  (let
+    [j : i64 (source_text.source-text-skip-space text i n)]
+    (while (and (< j n) (= (string.string-ref text j) ';'))
+      (set!
+        j
+        (source_text.source-text-skip-space
+          text
+          (source_text.source-text-skip-line text j n)
+          n)))
+    j))
+
+(define (ffi-abi-close? [c : char]) : bool
+  (or (= c ')') (= c ']')))
+
+(define (ffi-abi-atom-end? [c : char]) : bool
+  (or
+    (source_text.source-text-space? c)
+    (ffi-abi-close? c)
+    (= c '(')
+    (= c '[')
+    (= c '"')
+    (= c ';')))
+
+;; Offset just past the datum that starts at I.
+(define (ffi-abi-datum-end [text : (& str)] [i : i64] [n : i64]) : i64
+  (let
+    [c : char (string.string-ref text i)]
+    (cond
+      [(or (= c '(') (= c '['))
+        (let
+          [j : i64 (ffi-abi-skip-trivia text (+ i 1) n)]
+          (while (and (< j n) (not (ffi-abi-close? (string.string-ref text j))))
+            (set! j (ffi-abi-skip-trivia text (ffi-abi-datum-end text j n) n)))
+          (if (< j n)
+            (+ j 1)
+            n))]
+      [(= c '"')
+        (let
+          [j : i64 (source_text.source-text-skip-string text i n)]
+          (if (< j n)
+            j
+            n))]
+      [(= c '\'') (source_text.source-text-skip-char-literal text i n)]
+      [else
+        (let
+          [j : i64 (+ i 1)]
+          (while (and
+            (< j n)
+            (not (ffi-abi-atom-end? (string.string-ref text j))))
+            (+= j 1))
+          j)])))
+
+(define (ffi-abi-span-of [text : (& str)] [start : i64] [end : i64]) : FfiAbiSpan
+  (let
+    [from : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset text start false)]
+    [to : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset text end false)]
+    (FfiAbiSpan from.line from.col to.line to.col)))
+
+;; The span of parameter PARAM (0-based) of the form at START..END when it is
+;; `(define (NAME PARAM...) ...)`, else of the whole form.
+(define (ffi-abi-form-span
+  [text : (& str)]
+  [start : i64]
+  [end : i64]
+  [param : i64]) : FfiAbiSpan
+  (let
+    [head : i64 (ffi-abi-skip-trivia text (+ start 1) end)]
+    [head-end : i64 (ffi-abi-datum-end text head end)]
+    [sig : i64 (ffi-abi-skip-trivia text head-end end)]
+    (if (and
+      (>= param 0)
+      (< sig end)
+      (= (string.string-ref text sig) '(')
+      (string.eq (& (string.substring text head (- head-end head))) "define"))
+      (let
+        [j : i64
+          (ffi-abi-skip-trivia
+            text
+            (ffi-abi-datum-end
+              text
+              (ffi-abi-skip-trivia text (+ sig 1) end)
+              end)
+            end)]
+        [k : i64 0]
+        (while (and
+          (< k param)
+          (< j end)
+          (not (ffi-abi-close? (string.string-ref text j))))
+          (set! j (ffi-abi-skip-trivia text (ffi-abi-datum-end text j end) end))
+          (+= k 1))
+        (if (and (< j end) (not (ffi-abi-close? (string.string-ref text j))))
+          (ffi-abi-span-of text j (ffi-abi-datum-end text j end))
+          (ffi-abi-span-of text start end)))
+      (ffi-abi-span-of text start end))))
+
+;; Where to report declaration SLOT of the entry file whose text is SOURCE: its
+;; top-level form, or parameter PARAM of it when PARAM >= 0.
+(define (ffi-abi-decl-span
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [slot : i64]
+  [param : i64]) : FfiAbiSpan
   (match (parse_core.compiler-parse-decl-span
     (& (ast.ast-node-pool-state-capture))
     decls
     slot)
-    [(Some span) (ffi-abi-span-from-ast span)]
-    [(None) (ffi-abi-span-none)]))
+    [(None) (ffi-abi-span-none)]
+    [(Some body)
+      (let
+        [n : i64 (string.string-length source)]
+        [target : i64
+          (source_text.source-text-offset-at-byte-position
+            source
+            (- (cast body.start-line : i64) 1)
+            (- (cast body.start-col : i64) 1))]
+        [start : i64 (ffi-abi-skip-trivia source 0 n)]
+        (while (and (< start n) (<= start target))
+          (let
+            [end : i64 (ffi-abi-datum-end source start n)]
+            (when
+              (> end target)
+              (return (ffi-abi-form-span source start end param)))
+            (set! start (ffi-abi-skip-trivia source end n))))
+        (ffi-abi-span-from-ast body))]))
 
 (define (ffi-abi-fn-decl-params [decl : (& ast.AstDecl)]) : ast.AstParamList
   (match decl
@@ -1323,6 +1351,7 @@
   [ctx : tc.TcContext]
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
+  [source : (& str)]
   [module : String]
   [target : compiler_abi.CompilerRegTargetAbi]
   [requested : (& ffi_svec.Vec)]) : ResultFfiAbiTable
@@ -1333,7 +1362,7 @@
         [(Program decls-box) (deref decls-box)])]
     [ctx : tc.TcContext
       (ffi-abi-entry-module-context ctx (& decls) paths entry-path)]
-    (match (ffi-abi-select-exports (& decls) paths entry-path requested)
+    (match (ffi-abi-select-exports (& decls) paths entry-path source requested)
       [(Err diags) (Err diags)]
       [(Ok candidates)
         (let
@@ -1349,10 +1378,11 @@
               [slot : i64 (array-ref candidates.slots c).slot]
               [decl : ast.AstDecl
                 (ast.ast-decl-list-get (& decls) slot (ast.ast-decl-fallback))]
-              [span : FfiAbiSpan (ffi-abi-decl-span (& decls) slot)]
+              [span : FfiAbiSpan (ffi-abi-decl-span source (& decls) slot -1)]
               [params : ast.AstParamList (ffi-abi-fn-decl-params (& decl))]
               [types : ffi_type_vec.Vec (ffi_type_vec.new)]
               [problem : String ""]
+              [problem-param : i64 -1]
               [p : i64 0]
               (while (and (< p params.len) (string.eq (& problem) ""))
                 (match (& (array-ref params.slots p))
@@ -1364,6 +1394,7 @@
                       ffi-abi-position-param)
                       [(Ok ty) (ffi_type_vec.push-ref! (&mut types) ty)]
                       [(Err message)
+                        (set! problem-param p)
                         (set!
                           problem
                           (str_cat.str-cat
@@ -1399,7 +1430,14 @@
                     (&mut diags)
                     (ffi-abi-diagnostic
                       entry-path
-                      (& span)
+                      (&
+                        (if (< problem-param 0)
+                          span
+                          (ffi-abi-decl-span
+                            source
+                            (& decls)
+                            slot
+                            problem-param)))
                       (str_cat.str-cat "C export `" name "`: " problem))))))
             (+= c 1))
           (if (> (cdiag.compiler-diagnostic-list-count diags) 0)

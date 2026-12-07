@@ -24,7 +24,13 @@ struct Vec3 {
     int32_t z;
 };
 
-#ifndef __cplusplus
+#ifdef __cplusplus
+static_assert(sizeof(Vec3) == 12, "Vec3 size");
+static_assert(alignof(Vec3) == 4, "Vec3 alignment");
+static_assert(offsetof(Vec3, x) == 0, "Vec3.x offset");
+static_assert(offsetof(Vec3, y) == 4, "Vec3.y offset");
+static_assert(offsetof(Vec3, z) == 8, "Vec3.z offset");
+#else
 _Static_assert(sizeof(Vec3) == 12, "Vec3 size");
 _Static_assert(_Alignof(Vec3) == 4, "Vec3 alignment");
 _Static_assert(offsetof(Vec3, x) == 0, "Vec3.x offset");
@@ -40,7 +46,15 @@ struct sample_rec {
     sample_rec *next;
 };
 
-#ifndef __cplusplus
+#ifdef __cplusplus
+static_assert(sizeof(sample_rec) == 40, "sample_rec size");
+static_assert(alignof(sample_rec) == 8, "sample_rec alignment");
+static_assert(offsetof(sample_rec, pos) == 0, "sample_rec.pos offset");
+static_assert(offsetof(sample_rec, scale) == 16, "sample_rec.scale offset");
+static_assert(offsetof(sample_rec, tags) == 24, "sample_rec.tags offset");
+static_assert(offsetof(sample_rec, is_live) == 28, "sample_rec.is_live offset");
+static_assert(offsetof(sample_rec, next) == 32, "sample_rec.next offset");
+#else
 _Static_assert(sizeof(sample_rec) == 40, "sample_rec size");
 _Static_assert(_Alignof(sample_rec) == 8, "sample_rec alignment");
 _Static_assert(offsetof(sample_rec, pos) == 0, "sample_rec.pos offset");

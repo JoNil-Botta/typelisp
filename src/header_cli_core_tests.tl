@@ -8,8 +8,6 @@
 (import compiler_abi)
 (import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
-(import compiler_ffi_abi as abi)
-(import ffi_header_core as header)
 (import header_cli_core as header_cli)
 
 (define (header-test-eq
@@ -142,7 +140,12 @@ struct Inner {
     double weight;
 };
 
-#ifndef __cplusplus
+#ifdef __cplusplus
+static_assert(sizeof(Inner) == 16, \"Inner size\");
+static_assert(alignof(Inner) == 8, \"Inner alignment\");
+static_assert(offsetof(Inner, tag) == 0, \"Inner.tag offset\");
+static_assert(offsetof(Inner, weight) == 8, \"Inner.weight offset\");
+#else
 _Static_assert(sizeof(Inner) == 16, \"Inner size\");
 _Static_assert(_Alignof(Inner) == 8, \"Inner alignment\");
 _Static_assert(offsetof(Inner, tag) == 0, \"Inner.tag offset\");
@@ -157,7 +160,15 @@ struct node_rec {
     uint16_t count;
 };
 
-#ifndef __cplusplus
+#ifdef __cplusplus
+static_assert(sizeof(node_rec) == 32, \"node_rec size\");
+static_assert(alignof(node_rec) == 8, \"node_rec alignment\");
+static_assert(offsetof(node_rec, next) == 0, \"node_rec.next offset\");
+static_assert(offsetof(node_rec, inner) == 8, \"node_rec.inner offset\");
+static_assert(offsetof(node_rec, bytes) == 24, \"node_rec.bytes offset\");
+static_assert(offsetof(node_rec, is_live) == 27, \"node_rec.is_live offset\");
+static_assert(offsetof(node_rec, count) == 28, \"node_rec.count offset\");
+#else
 _Static_assert(sizeof(node_rec) == 32, \"node_rec size\");
 _Static_assert(_Alignof(node_rec) == 8, \"node_rec alignment\");
 _Static_assert(offsetof(node_rec, next) == 0, \"node_rec.next offset\");
@@ -195,17 +206,17 @@ field is_live 27 0 bool
 field count 28 0 u16
 end
 export rich_probe rich_probe
-at 22 54 22 54 fixture.tl
+at 22 1 22 59 fixture.tl
 ret bool
 end
 export rich_release rich_release
-at 21 3 21 3 fixture.tl
+at 19 1 21 8 fixture.tl
 ret void
 param mutptr opaque Handle
 param i8
 end
 export rich_walk rich_walk
-at 18 3 18 20 fixture.tl
+at 16 1 18 22 fixture.tl
 ret u64
 param ptr struct node_rec
 param ptr mutptr u8
@@ -274,20 +285,6 @@ end
       false)
     (header-test-rich compiler_abi.CompilerRegTargetAbi.Linux false)
     "request order"))
-
-(test
-  header-abi-table-round-trips
-  (match (abi.ffi-abi-table-parse (& (header-test-rich-linux-abi)))
-    [(Ok table)
-      (header-test-eq
-        (abi.ffi-abi-table-serialize (& table))
-        (header-test-rich-linux-abi)
-        "re-serialized table")
-      (header-test-eq
-        (header.ffi-header-render (& table))
-        (header-test-rich-linux-header)
-        "header from parsed table")]
-    [(Err message) (io.panic message)]))
 
 (define (header-test-rejects
   [declarations : (& str)]
@@ -439,3 +436,40 @@ end
     (test.assert-true
       (not (string.contains (& out) "raw_g"))
       "unselected export")))
+
+;; The header declares plain C members, so a layout they cannot reproduce is
+;; rejected rather than rendered with a different size.
+(test
+  header-rejects-layouts-plain-c-members-cannot-spell
+  (header-test-rejects
+    "(defstruct A (:repr c) (:align 8) (x i32))\n(define (f [p : (Ptr A)]) (:export-symbol \"f\") : i64 0)"
+    "f"
+    "parameter 1: struct `A` declares (:align N)")
+  (header-test-rejects
+    "(defstruct A (:repr c) (a u8) (b u16 (:align 8)))\n(define (f [p : (Ptr A)]) (:export-symbol \"f\") : i64 0)"
+    "f"
+    "struct `A` field `b` declares (:align N)")
+  (header-test-rejects
+    "(defstruct A (:repr c) (n i32) (tail (Array u8 0)))\n(define (f [p : (Ptr A)]) (:export-symbol \"f\") : i64 0)"
+    "f"
+    "struct `A` field `tail` is a zero-length array")
+  (header-test-rejects
+    "(defstruct A (:repr c))\n(define (f [p : (Ptr A)]) (:export-symbol \"f\") : i64 0)"
+    "f"
+    "!1: parse: defstruct needs at least one field"))
+
+;; Diagnostics name the line of the offending parameter or define, not its body.
+(test
+  header-diagnostics-span-the-offending-declaration
+  (header-test-rejects
+    "(defstruct V (:repr c) (x i64))\n(define (a\n  [v : V])\n  (:export-symbol \"g_a\") : i64\n  0)"
+    "g_a"
+    "!3: C export `g_a`: parameter 1")
+  (header-test-rejects
+    "(defstruct V (:repr c) (x i64))\n(define (r)\n  (:export-symbol \"g_r\") : V\n  (V 1))"
+    "g_r"
+    "!2: C export `g_r`: result")
+  (header-test-rejects
+    "(define (c [x : i64])\n  (:export-symbol \"g_c\") : i64\n  x)\n(define (d [x : i64])\n  (:export-symbol \"g_c\") : i64\n  x)"
+    "g_c"
+    "!4: C export: more than one function"))

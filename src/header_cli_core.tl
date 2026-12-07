@@ -147,6 +147,7 @@
                         ctx
                         (& paths)
                         (& path)
+                        (& source)
                         module
                         target
                         requested)]

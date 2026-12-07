@@ -15,46 +15,46 @@ field is_live 28 0 bool
 field next 32 0 mutptr struct sample_rec
 end
 export fh_add fh_add$typelisp
-at 27 3 27 9 tests/integration/ffi_header_basic.tl
+at 25 1 27 11 tests/integration/ffi_header_basic.tl
 ret i32
 param i32
 param i32
 end
 export fh_answer fh_answer$typelisp
-at 68 3 68 3 tests/integration/ffi_header_basic.tl
+at 66 1 68 6 tests/integration/ffi_header_basic.tl
 ret i64
 end
 export fh_counter_bump fh_counter_bump$typelisp
-at 61 3 64 23 tests/integration/ffi_header_basic.tl
+at 59 1 64 25 tests/integration/ffi_header_basic.tl
 ret i64
 param mutptr opaque Counter
 end
 export fh_is_positive fh_is_positive$typelisp
-at 57 3 57 9 tests/integration/ffi_header_basic.tl
+at 55 1 57 11 tests/integration/ffi_header_basic.tl
 ret bool
 param i64
 end
 export fh_mix fh_mix$typelisp
-at 35 3 35 37 tests/integration/ffi_header_basic.tl
+at 33 1 35 39 tests/integration/ffi_header_basic.tl
 ret f64
 param f32
 param f64
 param u8
 end
 export fh_rec_fill fh_rec_fill$typelisp
-at 47 3 53 31 tests/integration/ffi_header_basic.tl
+at 45 1 53 33 tests/integration/ffi_header_basic.tl
 ret void
 param mutptr struct sample_rec
 param i32
 end
 export fh_vec_dot fh_vec_dot$typelisp
-at 39 3 43 61 tests/integration/ffi_header_basic.tl
+at 37 1 43 63 tests/integration/ffi_header_basic.tl
 ret i64
 param ptr struct Vec3
 param ptr struct Vec3
 end
 export fh_widen fh_widen$typelisp
-at 31 3 31 52 tests/integration/ffi_header_basic.tl
+at 29 1 31 54 tests/integration/ffi_header_basic.tl
 ret i64
 param i8
 param u16

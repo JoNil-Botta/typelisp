@@ -15,7 +15,8 @@
 ;;   - `typedef struct N N;` for every exported type, by name. An `(:opaque)`
 ;;     type gets only this forward declaration;
 ;;   - each `(:repr c)` struct definition in by-value dependency order, then
-;;     C11 `_Static_assert` checks of its size, alignment and field offsets;
+;;     checks of its size, alignment and field offsets: C++11 `static_assert`
+;;     under `__cplusplus`, C11 `_Static_assert` otherwise;
 ;;   - one prototype per export, by public name, with unnamed parameters and
 ;;     `(void)` for none.
 (import stdlib.string)
@@ -113,29 +114,68 @@
     (abi.ffi-abi-target-abi-line (& table.target))
     "\n * Dialects: C11, C++11\n */\n"))
 
+(define (ffi-header-assert
+  [check : (& str)]
+  [condition : String]
+  [what : String]) : String
+  (str_cat.str-cat check "(" condition ", \"" what "\");\n"))
+
+;; The layout checks of S, spelled with the dialect's CHECK and ALIGN-OF.
+(define (ffi-header-struct-checks
+  [s : (& abi.FfiAbiStruct)]
+  [check : (& str)]
+  [align-of : (& str)]) : String
+  (let
+    [buf : text_buf.TextBuf
+      (text_buf.append
+        (text_buf.append
+          (text_buf.empty)
+          (ffi-header-assert
+            check
+            (str_cat.str-cat
+              "sizeof("
+              (& s.name)
+              ") == "
+              (string.int->string s.size))
+            (str_cat.str-cat (& s.name) " size")))
+        (ffi-header-assert
+          check
+          (str_cat.str-cat
+            align-of
+            "("
+            (& s.name)
+            ") == "
+            (string.int->string s.align))
+          (str_cat.str-cat (& s.name) " alignment")))]
+    [k : i64 0]
+    (while (< k s.fields.len)
+      (set!
+        buf
+        (text_buf.append
+          buf
+          (ffi-header-assert
+            check
+            (str_cat.str-cat
+              "offsetof("
+              (& s.name)
+              ", "
+              (& (array-ref s.fields.slots k).name)
+              ") == "
+              (string.int->string (array-ref s.fields.slots k).offset))
+            (str_cat.str-cat
+              (& s.name)
+              "."
+              (& (array-ref s.fields.slots k).name)
+              " offset"))))
+      (+= k 1))
+    (text_buf.render buf)))
+
 (define (ffi-header-struct-definition [s : (& abi.FfiAbiStruct)]) : String
   (let
     [buf : text_buf.TextBuf
       (text_buf.append
         (text_buf.empty)
         (str_cat.str-cat "struct " (& s.name) " {\n"))]
-    [checks : text_buf.TextBuf
-      (text_buf.append
-        (text_buf.empty)
-        (str_cat.str-cat
-          "_Static_assert(sizeof("
-          (& s.name)
-          ") == "
-          (string.int->string s.size)
-          ", \""
-          (& s.name)
-          " size\");\n_Static_assert(_Alignof("
-          (& s.name)
-          ") == "
-          (string.int->string s.align)
-          ", \""
-          (& s.name)
-          " alignment\");\n"))]
     [k : i64 0]
     (while (< k s.fields.len)
       (set!
@@ -154,27 +194,13 @@
                 "]")
               "")
             ";\n")))
-      (set!
-        checks
-        (text_buf.append
-          checks
-          (str_cat.str-cat
-            "_Static_assert(offsetof("
-            (& s.name)
-            ", "
-            (& (array-ref s.fields.slots k).name)
-            ") == "
-            (string.int->string (array-ref s.fields.slots k).offset)
-            ", \""
-            (& s.name)
-            "."
-            (& (array-ref s.fields.slots k).name)
-            " offset\");\n")))
       (+= k 1))
     (str_cat.str-cat
       (text_buf.render buf)
-      "};\n\n#ifndef __cplusplus\n"
-      (text_buf.render checks)
+      "};\n\n#ifdef __cplusplus\n"
+      (ffi-header-struct-checks s "static_assert" "alignof")
+      "#else\n"
+      (ffi-header-struct-checks s "_Static_assert" "_Alignof")
       "#endif\n\n")))
 
 (define (ffi-header-prototype [e : (& abi.FfiAbiExport)]) : String

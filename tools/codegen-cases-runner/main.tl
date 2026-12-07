@@ -36,9 +36,25 @@
   (needs-barrier bool)
   (needs-repo-barrier bool))
 
+(defenum MaybeWorker
+  (Empty)
+  (Live thread.ThreadString))
+
+(define (cleanup-maybe-worker [slot : MaybeWorker]) : unit
+  (match slot
+    [(MaybeWorker.Empty) unit]
+    [(MaybeWorker.Live handle)
+      (match (thread.join-string handle)
+        [(thread.ThreadStringJoinOk _) unit]
+        [(thread.ThreadStringJoinErr _) unit])]))
+
+(defstruct WorkerHandle
+  (:cleanup cleanup-worker-handle)
+  (slot MaybeWorker (:cleanup cleanup-maybe-worker)))
+
 (import (vector.vector VariantJob core) as jobvec)
 (import (vector.vector exec.VariantResult core) as resvec)
-(import (vector.vector thread.ThreadString core) as thvec)
+(import (vector.vector WorkerHandle) as thvec)
 
 (defstruct FragmentWork
   (next i64)
@@ -437,7 +453,9 @@
                 (lambda () : String
                   (worker-loop)))
                 [(thread.ThreadStringSpawnOk h)
-                  (thvec.push-ref! (&mut handles) h)]
+                  (thvec.push-ref!
+                    (&mut handles)
+                    (WorkerHandle (MaybeWorker.Live h)))]
                 [(thread.ThreadStringSpawnErr _)
                   ;; If thread spawn fails, drain remaining jobs on caller thread after loop
                   unit])
@@ -456,27 +474,34 @@
                       results
                       (&mut completed)))
                   (set! decode-err true))))
-            (let
-              [nh : i64 (thvec.len (& handles))]
-              [k : i64 0]
-              (while (< k nh)
-                (let
-                  [h : thread.ThreadString
-                    (unsafe
-                      (ptr-read (ptr-offset (__tl_array-data handles.slots) k)))]
-                  (match (thread.join-string h)
-                    [(thread.ThreadStringJoinOk payload)
-                      (when
-                        (not
-                          (decode-worker-results!
-                            start
-                            end
-                            (& payload)
-                            results
-                            (&mut completed)))
-                        (set! decode-err true))]
-                    [(thread.ThreadStringJoinErr _) (set! join-err true)]))
-                (set! k (+ k 1))))))
+            (with
+              ([iter (thvec.into-iterator handles) thvec.cleanup-into-iter])
+              (let
+                [done : bool false]
+                (while (not done)
+                  (match (thvec.into-next (&mut iter))
+                    [(thvec.IntoNext.Done) (set! done true)]
+                    [(thvec.IntoNext.Item item)
+                      (let
+                        [taken : MaybeWorker
+                          (replace! item.slot (MaybeWorker.Empty))]
+                        (cleanup-worker-handle item)
+                        (match taken
+                          [(MaybeWorker.Live handle)
+                            (match (thread.join-string handle)
+                              [(thread.ThreadStringJoinOk payload)
+                                (when
+                                  (not
+                                    (decode-worker-results!
+                                      start
+                                      end
+                                      (& payload)
+                                      results
+                                      (&mut completed)))
+                                  (set! decode-err true))]
+                              [(thread.ThreadStringJoinErr _)
+                                (set! join-err true)])]
+                          [(MaybeWorker.Empty) (set! join-err true)]))]))))))
         (finalize-wave-results!
           start
           end

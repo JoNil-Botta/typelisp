@@ -10,6 +10,7 @@ WORK=target/exp/static-pe
 mkdir -p "$WORK"
 RUN=$(mktemp -d "$WORK/run.XXXXXX")
 . "$ROOT/scripts/lib-bounded-pool.sh"
+. "$ROOT/scripts/lib-coff-archive.sh"
 BOUNDED_POOL_LABEL=static-pe
 trap '
     if [ -n "${BOUNDED_POOL_PIDS:-}" ]; then
@@ -278,34 +279,11 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
     -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-archive-member.obj"
-# Some llvm-lib versions write a GNU archive even for COFF objects. Check
-# for Microsoft's second "/" member independently of the TypeLisp reader.
-write_coff_archive() (
-    prefix=$1
-    archive=$2
-    shift 2
-    cd "$RUN" || return 1
-    rm -f "$archive"
-    if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
-        "$prefix"llvm-ar --format=coff rcsD "$archive" "$@"
-    elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib "/out:$archive" "$@"
-    else
-        return 1
-    fi || return 1
-    # The first member starts at byte 8 with a 60-byte header; the size
-    # field is decimal and its payload is padded to an even boundary.
-    size=$(dd if="$archive" bs=1 skip=56 count=10 2>/dev/null | tr -d ' ')
-    case "$size" in ''|*[!0-9]*) return 1 ;; esac
-    next=$((68 + size + size % 2))
-    [ "$(dd if="$archive" bs=1 skip="$next" count=16 2>/dev/null)" = '/               ' ]
-)
-
 archive_prefix=
-if ! write_coff_archive "$archive_prefix" tls.lib tls-archive-member.obj unused-member.obj; then
+if ! write_coff_archive "$archive_prefix" "$RUN" tls.lib tls-archive-member.obj unused-member.obj; then
     found=0
     for suite in /usr/lib/llvm-*/bin; do
-        if [ -d "$suite" ] && write_coff_archive "$suite/" tls.lib tls-archive-member.obj unused-member.obj; then
+        if [ -d "$suite" ] && write_coff_archive "$suite/" "$RUN" tls.lib tls-archive-member.obj unused-member.obj; then
             archive_prefix="$suite/"
             found=1
             break
@@ -387,8 +365,9 @@ unselected_cv: retq
 .long 0
 ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/cv-unselected.s" -o "$RUN/cv-unselected.obj"
-write_coff_archive "$archive_prefix" cv-comdat.lib cv-member.obj cv-unselected.obj
+write_coff_archive "$archive_prefix" "$RUN" cv-comdat.lib cv-member.obj cv-unselected.obj
 scripts/verify-pe-codeview-lines.sh "$TL" "$ROOT/$RUN"
+scripts/verify-pe-z7-debug.sh "$TL" "$ROOT/$RUN" "$archive_prefix"
 
 # Edges are visited in reverse relocation order. The load first selects a
 # common. The independent call then extracts its strong COMDAT replacement,

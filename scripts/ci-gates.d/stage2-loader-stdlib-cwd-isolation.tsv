@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-loader-stdlib-cwd-isolation	1132	linux	stage2 loader stdlib cwd isolation	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/loader-stdlib-cwd-isolation.cases	linux-2	-	compiler,stdlib,corpus	Checks that stdlib imports never resolve to a cwd-relative stdlib/ outside the importer's tree.

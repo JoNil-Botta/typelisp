@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/loader-stdlib-cwd-isolation.cases	stage2-loader-stdlib-cwd-isolation	@corpus	Loader stdlib cwd isolation cases.

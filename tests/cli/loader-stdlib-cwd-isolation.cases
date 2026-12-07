@@ -1,0 +1,171 @@
+# Stdlib module resolution never reads the process's cwd on its own account:
+# an importer-local `stdlib/` shadows --stdlib-root, which shadows the
+# embedded stdlib, and a cwd `stdlib/` is local only to an importer rooted at
+# the cwd (#2623, #10843).
+do none
+opt -
+target linux-x86_64
+
+case cwd-decoy-stdlib-without-root-uses-embedded
+hosts linux
+file entry/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "abc"))
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file decoy/stdlib/comptime.tl
+(((
+end-file
+file decoy/stdlib/clone.tl
+(((
+end-file
+file decoy/stdlib/io.tl
+(((
+end-file
+file verify-decoy-no-root.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+# Embedded stdlib names (and the prelude's own imports) are never read from
+# the cwd when no stdlib root is configured.
+"$compiler" check ../entry/main.tl --no-prebuilt-stdlib
+"$compiler" check "$dir/entry/main.tl" --no-prebuilt-stdlib
+"$compiler" compile ../entry/main.tl --no-prebuilt-stdlib \
+    --target linux-x86_64 -o "$dir/decoy.s"
+cd "$dir"
+"$compiler" compile entry/main.tl --no-prebuilt-stdlib \
+    --target linux-x86_64 -o "$dir/clean.s"
+cmp "$dir/clean.s" "$dir/decoy.s"
+end-file
+exec sh "{{dir}}/verify-decoy-no-root.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case cwd-decoy-stdlib-loses-to-relative-and-absolute-root
+hosts linux
+file entry/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.root-sentinel))
+end-file
+file alt/string.tl
+(define (root-sentinel) : i64 7)
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file decoy/stdlib/comptime.tl
+(((
+end-file
+file verify-decoy-root.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+"$compiler" check ../entry/main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+"$compiler" check ../entry/main.tl --stdlib-root "$dir/alt" --no-prebuilt-stdlib
+"$compiler" check "$dir/entry/main.tl" --stdlib-root ../alt --no-prebuilt-stdlib
+TYPELISP_STDLIB_ROOT="$dir/alt" "$compiler" check ../entry/main.tl \
+    --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-decoy-root.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case importer-local-stdlib-shadows-root-from-another-cwd
+hosts linux
+file proj/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.local-sentinel))
+end-file
+file proj/stdlib/string.tl
+(define (local-sentinel) : i64 13)
+end-file
+file alt/string.tl
+(define (root-sentinel) : i64 7)
+end-file
+file decoy/stdlib/string.tl
+(((
+end-file
+file verify-local-shadow.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+cd "$dir/decoy"
+"$compiler" check ../proj/main.tl --no-prebuilt-stdlib
+"$compiler" check ../proj/main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+"$compiler" check "$dir/proj/main.tl" --stdlib-root "$dir/alt" \
+    --no-prebuilt-stdlib
+cd "$dir/proj"
+"$compiler" check main.tl --stdlib-root ../alt --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-local-shadow.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case stdlib-tree-entry-reads-its-own-siblings
+hosts linux
+file w/stdlib/pkg/user.tl
+(import stdlib.probe_mod)
+(define (main) : i64 probe_mod.marker)
+end-file
+file w/stdlib/probe_mod.tl
+(module stdlib.probe_mod)
+(define marker : i64 7)
+end-file
+file alt/other.tl
+(define unused : i64 0)
+end-file
+file decoy/stdlib/probe_mod.tl
+(((
+end-file
+file verify-tree.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+# A source inside a stdlib tree reaches its siblings in that tree, whatever
+# the cwd and its spelling, after a root that lacks them.
+cd "$dir/decoy"
+"$compiler" check ../w/stdlib/pkg/user.tl --no-prebuilt-stdlib
+"$compiler" check "$dir/w/stdlib/pkg/user.tl" --stdlib-root ../alt \
+    --no-prebuilt-stdlib
+cd "$dir/w"
+"$compiler" check stdlib/pkg/user.tl --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-tree.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+
+case cwd-stdlib-is-last-resort-for-unknown-modules
+hosts linux
+file entry/main.tl
+(import stdlib.cwd_only_mod)
+(define (main) : i64 cwd_only_mod.marker)
+end-file
+file work/stdlib/cwd_only_mod.tl
+(module stdlib.cwd_only_mod)
+(define marker : i64 5)
+end-file
+file verify-last-resort.sh
+set -eu
+compiler=$1
+dir=$2
+unset TYPELISP_STDLIB_ROOT
+# A module nothing else supplies still resolves from the cwd's stdlib/.
+cd "$dir/work"
+"$compiler" check ../entry/main.tl --no-prebuilt-stdlib
+end-file
+exec sh "{{dir}}/verify-last-resort.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stdout contains Type checking passed!
+stderr empty

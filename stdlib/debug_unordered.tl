@@ -9,172 +9,20 @@
 ;# print identically regardless of history or capacity. The order is computed
 ;# per formatting mode, so `{:#?}` and `{:x?}` order by their own bytes.
 ;#
-;# Only dense i64 indices are sorted; fragments are compared through shared
-;# borrows and are never cloned by the sort. Each child hook runs exactly once;
-;# its relative invocation order across entries is unspecified. The first
-;# explicit child-hook error stops the scan and is returned; final-sink
-;# failures follow the canonical emission order.
+;# Only dense i64 indices are sorted, by a three-way byte compare per field;
+;# fragments are compared through shared borrows and are never cloned. Each
+;# child hook runs exactly once; its relative invocation order across entries
+;# is unspecified. The first explicit child-hook error stops the scan and is
+;# returned; final-sink failures follow the canonical emission order.
 ;#
-;# A generated collection emits its hook through `when-debug-ready`, which
-;# keeps the hook only when every key/value type already has safe Debug: a
-;# primitive, a safe owner hook, or a safe `stdlib.debug.derive` registration
-;# made before the collection is instantiated. Other collections get no hook,
-;# so formatting them reports the ordinary missing-Debug diagnostic while
-;# programs that never format them are unaffected.
-(import stdlib.comptime)
+;# The owner hooks are emitted by `stdlib.debug_unordered_hook.debug-hook`,
+;# which imports this module into a generated collection only when it emits a
+;# hook, so a program that never loads `stdlib.format` never loads this module.
+;# Emitted code names its runtime helpers through the `debug_unordered` alias.
+;# The comptime-only `fragment!` macros live in the hook module, which is loaded
+;# with hashmap/set, so they keep their native embedded-catalog route.
 (import stdlib.format)
-(import stdlib.sort)
 (import stdlib.string)
-
-;: Emit a generated collection's Debug owner hook. `kind` is "map" (in a
-;: `hashmap` module: `debug-Map` over `Map` slots with `key`/`value` fields)
-;: or "set" (in a `set` module: `debug-Set` over `Slot.Occupied` payloads,
-;: with `V` equal to the key type). Both scan through `next-occupied` and
-;: shared borrows only. The hook is emitted only when `K` and `V` already have
-;: safe Debug: a primitive, a safe owner hook, or a safe derive registration.
-;: Raw pointers and unsafe hooks are not admitted; without the hook, formatting
-;: the collection reports missing Debug while other uses are unaffected. The
-;: generated module must import `stdlib.format` under its default alias.
-(defmacro (debug-hook [K : type] [V : type] [kind : Expr]) : Decls
-  (let
-    [ready : bool true]
-    [index : i64 0]
-    (while (if ready
-      (< index 2)
-      false)
-      (let
-        [operand : Expr
-          (if (= index 0)
-            K
-            V)]
-        [kind : String (type-kind operand)]
-        [leaf : bool
-          (match kind
-            ["unit" true]
-            ["bool" true]
-            ["char" true]
-            ["string" true]
-            ["f32" true]
-            ["f64" true]
-            ["i8" true]
-            ["i16" true]
-            ["i32" true]
-            ["i64" true]
-            ["u8" true]
-            ["u16" true]
-            ["u32" true]
-            ["u64" true]
-            [_ false])]
-        [nominal : bool
-          (match kind
-            ["struct" true]
-            ["enum" true]
-            [_ false])]
-        ;; A collection instantiated while stdlib.format is still loading
-        ;; cannot classify nominal hooks yet, so it gets no Debug hook.
-        [format-ready : bool
-          (comptime.module-value? "stdlib.format" "debug-hook-tail")]
-        [lookup : bool
-          (if nominal
-            format-ready
-            false)]
-        [tails : Expr
-          (if lookup
-            (comptime.module-value-type "stdlib.format" "debug-hook-tail")
-            operand)]
-        [info : ExprList
-          (if lookup
-            (comptime.borrowed-owner-hook operand "debug" tails)
-            (comptime.expr-list-cons
-              (comptime.expr-int 0)
-              (comptime.expr-list-empty)))]
-        [status : i64 0]
-        [owner : String
-          (comptime.string-append "stdlib.debug.generated." (type-key operand))]
-        (match (comptime.expr-list-nth info 0)
-          [(comptime.Expr.Int n) (set! status n)]
-          [_ (set! status 3)])
-        ;; Pointers are neither leaves nor nominal, and have no safe registration.
-        (match status
-          [1 (set! leaf true)]
-          [0
-            (if (comptime.module-value? owner "debug-root")
-              (if (comptime.module-value? owner "debug-root-requires-unsafe")
-                unit
-                (set! leaf true))
-              unit)]
-          [_ unit])
-        (if leaf
-          unit
-          (set! ready false))
-        (set! index (+ index 1))))
-    (if ready
-      (let
-        [map? : bool (string.eq (comptime.expr-string-value kind) "map")]
-        [owner : Expr
-          (comptime.expr-var
-            (if map?
-              "Map"
-              "Set"))]
-        [name : Expr
-          (comptime.expr-var
-            (if map?
-              "debug-Map"
-              "debug-Set"))]
-        [next : Expr (comptime.expr-var "next-occupied")]
-        [render : Expr
-          (if map?
-            `(let
-              [slot (& (array-ref collection.slots scan))]
-              (set!
-                (array-ref fragments (* count 2))
-                (stdlib.debug_unordered.fragment!
-                  ,K
-                  (__tl-project-field-name slot "key")
-                  child
-                  status))
-              (set!
-                (array-ref fragments (+ (* count 2) 1))
-                (stdlib.debug_unordered.fragment!
-                  ,V
-                  (__tl-project-field-name slot "value")
-                  child
-                  status)))
-            `(match (& (array-ref collection.slots scan))
-              [(Slot.Occupied key _)
-                (set!
-                  (array-ref fragments count)
-                  (stdlib.debug_unordered.fragment! ,K key child status))]
-              [_ unit]))]
-        [length : Expr
-          (if map?
-            `(* 2 collection.len)
-            `collection.len)]
-        [finish : Expr
-          (if map?
-            `stdlib.debug_unordered.finish-map!
-            `stdlib.debug_unordered.finish-set!)]
-        `(define (,name
-          [collection : (& collection ,owner)]
-          [sink : (&mut sink format.Formatter)]
-          [context : format.DebugContext]) : format.FormatResult
-          (let
-            [child : format.DebugContext
-              (stdlib.debug_unordered.entry-context context)]
-            [fragments : (__tl_dyn-array String)
-              (__tl_make-array String ,length)]
-            [limit : i64 (array-length (& collection.slots))]
-            [count : i64 0]
-            [status : i64 0]
-            [scan : i64 (,next collection 0)]
-            (while (if (= status 0)
-              (< scan limit)
-              false)
-              ,render
-              (set! count (+ count 1))
-              (set! scan (,next collection (+ scan 1))))
-            (,finish sink context fragments count status))))
-      `(begin))))
 
 ;: Context a builder entry passes to its children: one more indentation level.
 (define (entry-context [context : format.DebugContext]) : format.DebugContext
@@ -195,30 +43,33 @@
     (set! formatter.status 0))
   "")
 
-;: Render one child into the scratch Formatter and capture its status.
-(defmacro (fragment-at!
-  [T : type]
-  [formatter : Expr]
-  [value : Expr]
-  [context : Expr]
-  [status : Expr]) : String
-  `(begin
-    (stdlib.format.debug-child-resolved!
-      ,(comptime.type-expr T)
-      ,value
-      ,formatter
-      ,context)
-    (stdlib.debug_unordered.take-status! ,formatter ,status)))
-
-;: Render one key or value exactly as a builder entry child would, as an
-;: owned fragment. A child-hook error is recorded in the `status` place.
-(defmacro (fragment! [T : type] [value : Expr] [context : Expr] [status : Expr]) : String
-  `(stdlib.format.format-materialize-at!
-    stdlib.debug_unordered.fragment-at!
-    ,(comptime.type-expr T)
-    ,value
-    ,context
-    (&mut ,status)))
+;: Compare `left` and `right` by bytes: -1, 0, or 1. A prefix sorts first.
+(define (compare-bytes [left : (& left str)] [right : (& right str)]) : i64
+  (let
+    [left-len : i64 (string-length left)]
+    [right-len : i64 (string-length right)]
+    [limit : i64
+      (if (< left-len right-len)
+        left-len
+        right-len)]
+    [idx : i64 0]
+    [order : i64 0]
+    (while (and (= order 0) (< idx limit))
+      (let
+        [lc : i64 (cast (string-ref left idx) : i64)]
+        [rc : i64 (cast (string-ref right idx) : i64)]
+        (if (= lc rc)
+          (set! idx (+ idx 1))
+          (set!
+            order
+            (if (< lc rc)
+              -1
+              1)))))
+    (cond
+      [(!= order 0) order]
+      [(< left-len right-len) -1]
+      [(> left-len right-len) 1]
+      [else 0])))
 
 ;: Whether record `left` sorts before record `right`. A record is `stride`
 ;: consecutive fragments compared in order by their rendered bytes.
@@ -229,22 +80,15 @@
   [right : i64]) : bool
   (let
     [field : i64 0]
-    [decided : bool false]
-    [less : bool false]
-    (while (and (not decided) (< field stride))
-      (let
-        [a : (& fragments str)
-          (& (array-ref fragments (+ (* left stride) field)))]
-        [b : (& fragments str)
-          (& (array-ref fragments (+ (* right stride) field)))]
-        (if (sort.string-less-borrowed? a b)
-          (begin
-            (set! less true)
-            (set! decided true))
-          (if (sort.string-less-borrowed? b a)
-            (set! decided true)
-            (set! field (+ field 1))))))
-    less))
+    [order : i64 0]
+    (while (and (= order 0) (< field stride))
+      (set!
+        order
+        (compare-bytes
+          (& (array-ref fragments (+ (* left stride) field)))
+          (& (array-ref fragments (+ (* right stride) field)))))
+      (set! field (+ field 1)))
+    (< order 0)))
 
 ;: Stable ascending order of `count` records, as record indices. Runs of 16
 ;: use insertion sort; longer inputs merge bottom-up with O(n) i64 scratch.

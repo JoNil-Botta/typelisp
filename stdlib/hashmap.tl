@@ -73,7 +73,7 @@
 (import stdlib.checked_size)
 
 ;; lint-allow: unused-import
-(import stdlib.debug_unordered)
+(import stdlib.debug_unordered_hook)
 
 ;; lint-allow: unused-import
 (import stdlib.clone)
@@ -124,6 +124,14 @@
           module-key-k
           (comptime.string-append "." module-key-v)))]
     [module-name : comptime.Expr (comptime.expr-var module-name-text)]
+    ;; Debug prints entries ordered by their rendered bytes, never by bucket.
+    ;; A program that never loads stdlib.format never expands the hook.
+    [debug-decls : comptime.ExprList
+      (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+        (comptime.expr-list-cons
+          `(stdlib.debug_unordered_hook.debug-hook ,K ,V "map")
+          (comptime.expr-list-empty))
+        (comptime.expr-list-empty))]
     [key-module-imports : comptime.ExprList
       (match key-kind
         ["generated"
@@ -885,8 +893,8 @@
         (module ,module-name)
         (import stdlib.hash as hash_mod)
         (import stdlib.string as string_mod)
-        (import stdlib.format)
         ,@key-module-imports
+        ,@debug-decls
         ,slot-payload-decl
         (defenum GeneratedHashmapProbe
           (Found i64)
@@ -1161,9 +1169,6 @@
           (match entry
             [(EntrySome _ value) value]
             [(EntryNone) fallback]))
-        ;; Debug prints entries ordered by their rendered bytes, never by
-        ;; bucket, and only when K and V already have safe Debug.
-        (stdlib.debug_unordered.debug-hook ,K ,V "map")
         (defmacro (insert! [place : Expr] [key : Expr] [value : Expr]) : unit
           (expr-mut-call2 (expr-var ,insert-helper-name) place key value))
         (defmacro (insert-or-update! [place : Expr] [key : Expr] [value : Expr]) : unit

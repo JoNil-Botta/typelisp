@@ -27,6 +27,7 @@ blocked-call-closure	function:stdlib.crypto_random/fill-random-with!	unknown
 blocked-call-closure	function:stdlib.crypto_random/linux-random-step	unknown
 blocked-call-closure	function:stdlib.crypto_random/pointer-range-valid?	unknown
 blocked-call-closure	function:stdlib.crypto_random/wipe!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
 blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
 blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
 blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
@@ -606,9 +607,6 @@ blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	unknown
-blocked-call-closure	function:stdlib.sort/char-code-at	unknown
-blocked-call-closure	function:stdlib.sort/string-less-borrowed?	unknown
-blocked-call-closure	function:stdlib.sort/string-less?	unknown
 blocked-call-closure	function:stdlib.string/string=?	unknown
 blocked-call-closure	function:stdlib.string_utf8/encode	unknown
 blocked-call-closure	function:stdlib.sync.mutex.generated.i64/create	unknown
@@ -1070,7 +1068,7 @@ call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered
 call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
 call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
 call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
-call	function:stdlib.debug_unordered/record-less?	function:stdlib.sort/string-less-borrowed?
+call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
 call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
 call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.env/copy-c-string	function:stdlib.env/c-string-length
@@ -4538,8 +4536,6 @@ call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord
 call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode
 call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode
 call	function:stdlib.serialize/copy-string	function:stdlib.string/copy
-call	function:stdlib.sort/string-less-borrowed?	function:stdlib.sort/char-code-at
-call	function:stdlib.sort/string-less?	function:stdlib.sort/string-less-borrowed?
 call	function:stdlib.string/append	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.string/append	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat	function:stdlib.string/append
@@ -5216,10 +5212,10 @@ call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
-call	macro:stdlib.debug_unordered/debug-hook	function:stdlib.comptime/expr-list-nth
-call	macro:stdlib.debug_unordered/debug-hook	function:stdlib.comptime/module-value?
-call	macro:stdlib.debug_unordered/fragment!	function:stdlib.comptime/type-expr
-call	macro:stdlib.debug_unordered/fragment-at!	function:stdlib.comptime/type-expr
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/module-value?
+call	macro:stdlib.debug_unordered_hook/fragment!	function:stdlib.comptime/type-expr
+call	macro:stdlib.debug_unordered_hook/fragment-at!	function:stdlib.comptime/type-expr
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/comptime-error
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/expr-match
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm
@@ -6038,12 +6034,13 @@ decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_ran
 decl	function:stdlib.crypto_random/linux-random-step	function	stdlib/crypto_random.tl	160	5	ordinary	-	-	-
 decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	80	3	ordinary	-	-	-
 decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
 decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	181	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	358	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	381	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	230	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	255	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
 decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.env/array-u64-addr	function	stdlib/env.tl	463	5	unsafe	-	-	-
@@ -6583,7 +6580,7 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_33_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered:stdlib.debug_unordered/debug-hook(type_i64;type_i64;string_3_109_97_112)
+decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -7828,9 +7825,6 @@ decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord
 decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	function	tools/stdlib-safety-audit/roots.tl	9	1	ordinary	stdlib.json/extra-decls	to-json	generated:string_66_115_116_100_108_105_98_46_115_101_114_105_97_108_105_122_101_46_103_101_110_101_114_97_116_101_100_46_115_116_100_108_105_98_46_106_115_111_110_46_115_116_114_117_99_116_95_48_95_49_53_95_65_117_100_105_116_74_115_111_110_82_101_99_111_114_100:string_23_115_116_100_108_105_98_46_106_115_111_110_47_101_120_116_114_97_45_100_101_99_108_115:string_7_116_111_45_106_115_111_110:decls:stdlib.json:stdlib.json/extra-decls(type_struct_0_15_AuditJsonRecord)
 decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or	function	tools/stdlib-safety-audit/roots.tl	9	1	ordinary	stdlib.serialize/serialize	value-or	stdlib.serialize:stdlib.serialize/serialize(module_string_11_115_116_100_108_105_98_46_106_115_111_110;type_struct_0_15_AuditJsonRecord)
 decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	66	3	ordinary	-	-	-
-decl	function:stdlib.sort/char-code-at	function	stdlib/sort.tl	45	3	ordinary	-	-	-
-decl	function:stdlib.sort/string-less-borrowed?	function	stdlib/sort.tl	50	3	ordinary	-	-	-
-decl	function:stdlib.sort/string-less?	function	stdlib/sort.tl	75	3	ordinary	-	-	-
 decl	function:stdlib.string/>int	function	stdlib/string.tl	606	3	ordinary	-	-	-
 decl	function:stdlib.string/append	function	stdlib/string.tl	273	3	ordinary	-	-	-
 decl	function:stdlib.string/char-at	function	stdlib/string.tl	71	3	ordinary	-	-	-
@@ -8283,9 +8277,9 @@ decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	312	3	ordinary	-	-
 decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	112	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	133	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	122	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered/debug-hook	macro	stdlib/debug_unordered.tl	39	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered/fragment!	macro	stdlib/debug_unordered.tl	216	3	ordinary	-	-	-
-decl	macro:stdlib.debug_unordered/fragment-at!	macro	stdlib/debug_unordered.tl	205	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/debug-hook	macro	stdlib/debug_unordered_hook.tl	26	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment!	macro	stdlib/debug_unordered_hook.tl	179	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment-at!	macro	stdlib/debug_unordered_hook.tl	168	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-dispatch	macro	stdlib/eq.tl	218	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-payloads	macro	stdlib/eq.tl	172	3	ordinary	-	-	-
 decl	macro:stdlib.eq/eq	macro	stdlib/eq.tl	523	3	ordinary	-	-	-
@@ -8443,7 +8437,6 @@ decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	12
 decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1164	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1124	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1276	3	ordinary	-	-	-
-decl	macro:stdlib.sort/vec	macro	stdlib/sort.tl	86	3	ordinary	-	-	-
 decl	macro:stdlib.str_cat/str-cat	macro	stdlib/str_cat.tl	30	3	ordinary	-	-	-
 decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	154	3	ordinary	-	-	-
 decl	macro:stdlib.str_cat_runtime/str-cat-five	macro	stdlib/str_cat_runtime.tl	120	3	ordinary	-	-	-
@@ -9499,6 +9492,17 @@ operation	function:stdlib.crypto_random/wipe!	surface:<
 operation	function:stdlib.crypto_random/wipe!	surface:begin
 operation	function:stdlib.crypto_random/wipe!	surface:cast
 operation	function:stdlib.crypto_random/wipe!	surface:while
+operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+operation	function:stdlib.debug_unordered/compare-bytes	surface:while
 operation	function:stdlib.debug_unordered/emit-entry!	surface:>
 operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
 operation	function:stdlib.debug_unordered/emit-entry!	surface:if
@@ -9523,10 +9527,10 @@ operation	function:stdlib.debug_unordered/finish-set!	surface:while
 operation	function:stdlib.debug_unordered/record-less?	surface:*
 operation	function:stdlib.debug_unordered/record-less?	surface:+
 operation	function:stdlib.debug_unordered/record-less?	surface:<
+operation	function:stdlib.debug_unordered/record-less?	surface:=
 operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
 operation	function:stdlib.debug_unordered/record-less?	surface:begin
 operation	function:stdlib.debug_unordered/record-less?	surface:if
-operation	function:stdlib.debug_unordered/record-less?	surface:not
 operation	function:stdlib.debug_unordered/record-less?	surface:while
 operation	function:stdlib.debug_unordered/record-order	surface:*
 operation	function:stdlib.debug_unordered/record-order	surface:+
@@ -15535,16 +15539,6 @@ operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonR
 operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	surface:box
 operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	surface:cast
 operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	surface:while
-operation	function:stdlib.sort/char-code-at	surface:cast
-operation	function:stdlib.sort/char-code-at	surface:string-ref
-operation	function:stdlib.sort/string-less-borrowed?	surface:+
-operation	function:stdlib.sort/string-less-borrowed?	surface:<
-operation	function:stdlib.sort/string-less-borrowed?	surface:=
-operation	function:stdlib.sort/string-less-borrowed?	surface:begin
-operation	function:stdlib.sort/string-less-borrowed?	surface:if
-operation	function:stdlib.sort/string-less-borrowed?	surface:not
-operation	function:stdlib.sort/string-less-borrowed?	surface:string-length
-operation	function:stdlib.sort/string-less-borrowed?	surface:while
 operation	function:stdlib.string/>int	surface:__tl_string_to_int
 operation	function:stdlib.string/append	surface:+
 operation	function:stdlib.string/append	surface:__tl_string_length
@@ -17181,14 +17175,14 @@ operation	macro:stdlib.core_macros/unless	surface:quasiquote
 operation	macro:stdlib.core_macros/when	surface:=
 operation	macro:stdlib.core_macros/when	surface:if
 operation	macro:stdlib.core_macros/when	surface:quasiquote
-operation	macro:stdlib.debug_unordered/debug-hook	surface:+
-operation	macro:stdlib.debug_unordered/debug-hook	surface:<
-operation	macro:stdlib.debug_unordered/debug-hook	surface:begin
-operation	macro:stdlib.debug_unordered/debug-hook	surface:if
-operation	macro:stdlib.debug_unordered/debug-hook	surface:quasiquote
-operation	macro:stdlib.debug_unordered/debug-hook	surface:while
-operation	macro:stdlib.debug_unordered/fragment!	surface:quasiquote
-operation	macro:stdlib.debug_unordered/fragment-at!	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -17536,7 +17530,6 @@ operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
 operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
 operation	macro:stdlib.serialize/serialize	surface:if
 operation	macro:stdlib.serialize/serialize	surface:quasiquote
-operation	macro:stdlib.sort/vec	surface:quasiquote
 operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
@@ -18914,6 +18907,17 @@ reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-data
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-length
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:unsafe
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:while
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
 reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
 reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
 reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
@@ -18968,18 +18972,20 @@ reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
 reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:<
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:=
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:>
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:begin
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:cast
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:if
-reaches-operation	function:stdlib.debug_unordered/record-less?	surface:not
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:!=
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:*
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:+
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:-
@@ -42748,28 +42754,6 @@ reaches-operation	function:stdlib.serialize/copy-string	surface:ptr-offset
 reaches-operation	function:stdlib.serialize/copy-string	surface:string-data
 reaches-operation	function:stdlib.serialize/copy-string	surface:string-from-bytes
 reaches-operation	function:stdlib.serialize/copy-string	surface:unsafe
-reaches-operation	function:stdlib.sort/char-code-at	surface:cast
-reaches-operation	function:stdlib.sort/char-code-at	surface:string-ref
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:+
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:<
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:=
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:begin
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:cast
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:if
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:not
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:string-length
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:string-ref
-reaches-operation	function:stdlib.sort/string-less-borrowed?	surface:while
-reaches-operation	function:stdlib.sort/string-less?	surface:+
-reaches-operation	function:stdlib.sort/string-less?	surface:<
-reaches-operation	function:stdlib.sort/string-less?	surface:=
-reaches-operation	function:stdlib.sort/string-less?	surface:begin
-reaches-operation	function:stdlib.sort/string-less?	surface:cast
-reaches-operation	function:stdlib.sort/string-less?	surface:if
-reaches-operation	function:stdlib.sort/string-less?	surface:not
-reaches-operation	function:stdlib.sort/string-less?	surface:string-length
-reaches-operation	function:stdlib.sort/string-less?	surface:string-ref
-reaches-operation	function:stdlib.sort/string-less?	surface:while
 reaches-operation	function:stdlib.string/>int	surface:__tl_string_to_int
 reaches-operation	function:stdlib.string/append	surface:+
 reaches-operation	function:stdlib.string/append	surface:__tl_string_length
@@ -47564,14 +47548,14 @@ reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
 reaches-operation	macro:stdlib.core_macros/when	surface:=
 reaches-operation	macro:stdlib.core_macros/when	surface:if
 reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:+
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:<
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:begin
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:if
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered/debug-hook	surface:while
-reaches-operation	macro:stdlib.debug_unordered/fragment!	surface:quasiquote
-reaches-operation	macro:stdlib.debug_unordered/fragment-at!	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -48205,7 +48189,6 @@ reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
 reaches-operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
 reaches-operation	macro:stdlib.serialize/serialize	surface:if
 reaches-operation	macro:stdlib.serialize/serialize	surface:quasiquote
-reaches-operation	macro:stdlib.sort/vec	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
@@ -48895,6 +48878,7 @@ scc	function:stdlib.crypto_random/interruption-limit	function:stdlib.crypto_rand
 scc	function:stdlib.crypto_random/linux-random-step	function:stdlib.crypto_random/linux-random-step
 scc	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.crypto_random/pointer-range-valid?
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
+scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
 scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
 scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
 scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
@@ -50685,9 +50669,6 @@ scc	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/
 scc	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json
 scc	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or
 scc	function:stdlib.serialize/copy-string	function:stdlib.serialize/copy-string
-scc	function:stdlib.sort/char-code-at	function:stdlib.sort/char-code-at
-scc	function:stdlib.sort/string-less-borrowed?	function:stdlib.sort/string-less-borrowed?
-scc	function:stdlib.sort/string-less?	function:stdlib.sort/string-less?
 scc	function:stdlib.string/>int	function:stdlib.string/>int
 scc	function:stdlib.string/append	function:stdlib.string/append
 scc	function:stdlib.string/char-at	function:stdlib.string/char-at
@@ -51140,9 +51121,9 @@ scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
 scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
 scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
 scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
-scc	macro:stdlib.debug_unordered/debug-hook	macro:stdlib.debug_unordered/debug-hook
-scc	macro:stdlib.debug_unordered/fragment!	macro:stdlib.debug_unordered/fragment!
-scc	macro:stdlib.debug_unordered/fragment-at!	macro:stdlib.debug_unordered/fragment-at!
+scc	macro:stdlib.debug_unordered_hook/debug-hook	macro:stdlib.debug_unordered_hook/debug-hook
+scc	macro:stdlib.debug_unordered_hook/fragment!	macro:stdlib.debug_unordered_hook/fragment!
+scc	macro:stdlib.debug_unordered_hook/fragment-at!	macro:stdlib.debug_unordered_hook/fragment-at!
 scc	macro:stdlib.eq/enum-eq-dispatch	macro:stdlib.eq/enum-eq-dispatch
 scc	macro:stdlib.eq/enum-eq-payloads	macro:stdlib.eq/enum-eq-payloads
 scc	macro:stdlib.eq/eq	macro:stdlib.eq/eq
@@ -51300,7 +51281,6 @@ scc	macro:stdlib.serialize/nested-imports-for-enum	macro:stdlib.serialize/nested
 scc	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro:stdlib.serialize/nested-imports-for-enum-payloads
 scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/nested-imports-for-tuple
 scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
-scc	macro:stdlib.sort/vec	macro:stdlib.sort/vec
 scc	macro:stdlib.str_cat/str-cat	macro:stdlib.str_cat/str-cat
 scc	macro:stdlib.str_cat_runtime/str-cat	macro:stdlib.str_cat_runtime/str-cat
 scc	macro:stdlib.str_cat_runtime/str-cat-five	macro:stdlib.str_cat_runtime/str-cat-five
@@ -51878,6 +51858,8 @@ unresolved-call	function:stdlib.byte_buf/bytes-mut-length	function:stdlib.string
 unresolved-call	function:stdlib.byte_buf/from-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/str-as-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@125:25
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/contains-char?	function:stdlib.string/string-length
@@ -52043,8 +52025,6 @@ unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_Audi
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown@1476:29
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	unknown@1476:6
 unresolved-call	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	unknown@1508:16
-unresolved-call	function:stdlib.sort/char-code-at	function:stdlib.string/string-ref
-unresolved-call	function:stdlib.sort/string-less-borrowed?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.string/string=?	function:stdlib.string/eq
 unresolved-call	function:stdlib.sync.mutex.generated.i64/create-initial-ok?	unknown@264:16
 unresolved-call	function:stdlib.sync.mutex.generated.i64/create-initial-or	unknown@253:14
@@ -52184,20 +52164,20 @@ unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
 unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
 unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
 unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1189:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1190:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1168:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1168:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1176:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1177:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1170:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1171:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1182:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1182:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1184:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1184:28
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@878:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@882:18
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1194:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1195:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1181:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1182:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1175:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1176:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:28
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
 unresolved-call	macro:stdlib.json/decode-float	unknown@1375:11
 unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11

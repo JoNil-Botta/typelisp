@@ -174,6 +174,7 @@ idna_unicode12.tl
 dense_list.tl
 debug.tl
 debug_unordered.tl
+debug_unordered_hook.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl
@@ -376,6 +377,7 @@ stdlib/tests/format_debug_bytes.tl|42|-|-|-
 stdlib/tests/format_debug_length_overflow.tl|134|-|literal:format: Debug output length overflow|-
 stdlib/tests/format_primitive_debug.tl|42|-|-|-
 stdlib/tests/format_debug_unordered.tl|42|-|-|-
+stdlib/tests/format_debug_unordered_unloaded.tl|42|-|-|-
 stdlib/tests/format_exponent.tl|42|-|-|-
 stdlib/tests/format_exponent_io.tl|42|printf:1.234e4\n|literal:1E-45|-
 stdlib/tests/format_exponent_length_overflow.tl|134|-|literal:format: exponent output length overflow|-

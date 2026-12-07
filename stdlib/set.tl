@@ -27,7 +27,7 @@
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
-(import stdlib.debug_unordered)
+(import stdlib.debug_unordered_hook)
 
 ;; lint-allow: unused-import
 (import stdlib.string)
@@ -150,6 +150,14 @@
             `(define (hash-key [key : (& key ,T)]) : i64
               (key_hash.hash key))])]
       [unit-type : comptime.Expr (comptime.type-expr T)]
+      ;; Debug prints values ordered by their rendered bytes, never by bucket.
+      ;; A program that never loads stdlib.format never expands the hook.
+      [debug-decls : comptime.ExprList
+        (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+          (comptime.expr-list-cons
+            `(stdlib.debug_unordered_hook.debug-hook ,T ,T "set")
+            (comptime.expr-list-empty))
+          (comptime.expr-list-empty))]
       [string-imports : comptime.ExprList
         (match key-kind
           [1
@@ -235,7 +243,7 @@
       `(begin
         (module ,module-name)
         ,@string-imports
-        (import stdlib.format)
+        ,@debug-decls
         (defenum Slot
           (Empty)
           (Tombstone)
@@ -447,9 +455,6 @@
           (match entry
             [(Entry.Some key) key]
             [Entry.None fallback]))
-        ;; Debug prints values ordered by their rendered bytes, never by
-        ;; bucket, and only when T already has safe Debug.
-        (stdlib.debug_unordered.debug-hook ,T ,T "set")
         ;; Public set updates take a caller place. The `*-ref!` helpers are
         ;; retained only for code that already owns an explicit mutable ref.
         ;; Direct CTFE helper aliases avoid another generated-module comptime

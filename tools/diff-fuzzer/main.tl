@@ -19,8 +19,9 @@
 ;;
 ;; The negative mode (`neg`) takes a valid arena or closures seed and injects
 ;; one probe function committing exactly one named ownership violation; the
-;; checker must reject it. `neg-control` is the same program without the
-;; violation and must be accepted.
+;; checker must reject it with one of the ownership/region diagnostic codes
+;; the manifest records for that violation kind. `neg-control` is the same
+;; program without the violation and must be accepted.
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.random)
@@ -35,7 +36,8 @@
   (chunks svec.Vec)
   (hook String)
   (label String)
-  (expect i64))
+  (expect i64)
+  (codes String))
 
 ;; Expected verdicts recorded in the batch manifest.
 (define expect-run : i64
@@ -66,7 +68,8 @@
       (svec.new)
       ""
       ""
-      expect-run)))
+      expect-run
+      "-")))
 
 (define (gen-next! [g : (&mut g GenState)]) : i64
   (let
@@ -2146,6 +2149,14 @@
     [(= kind 7) "moved-owner-capture"]
     [else "send-borrowed-arena"]))
 
+;; The diagnostic codes a rejection of each violation kind may carry.
+(define (mut-expected-codes [kind : i64]) : String
+  (cond
+    [(<= kind 3) "E0205"]
+    [(= kind 6) "E0207"]
+    [(= kind 8) "E0205,E0212,E0217"]
+    [else "E0208"]))
+
 ;; Closure-capture violations (#7862) mutate a closures seed; arena
 ;; violations (#7861) mutate an arena seed.
 (define (mut-closure-family? [kind : i64]) : bool
@@ -2513,6 +2524,7 @@
     [g : GenState (gen-init seed)]
     (set! g.expect expect-reject)
     (set! g.label (mut-label (& plan)))
+    (set! g.codes (mut-expected-codes plan.kind))
     (set!
       g.hook
       (str_cat.str-cat
@@ -2684,6 +2696,8 @@
             (string.int->string has-spmd)
             "\t"
             (expect-name g.expect)
+            "\t"
+            (string.copy (& g.codes))
             "\t"
             path
             "\n")))

@@ -88,7 +88,8 @@ if [ "${1:-}" = "--_worker" ]; then
     HAS_ARENA=$8
     HAS_SPMD=$9
     EXPECT=${10}
-    SRC=${11}
+    CODES=${11}
+    SRC=${12}
 
     WORK="$OUT_DIR/work/seed_$SEED"
     RES="$OUT_DIR/results/seed_$SEED.tsv"
@@ -129,8 +130,9 @@ if [ "${1:-}" = "--_worker" ]; then
         save_failure "compiler-crash" "check=$check_rc,build0=$build0_rc"
     fi
     # Negative (mutant) seeds: the injected violation must be rejected by
-    # `check` and `build` alike with exit 1 and a diagnostic, and the same
-    # program without the violation (the control) must be accepted.
+    # `check` and `build` alike with exit 1 and one of the ownership/region
+    # diagnostic codes the manifest records for its violation kind, and the
+    # same program without the violation (the control) must be accepted.
     if [ "$EXPECT" = "reject" ]; then
         if [ "$check_rc" -eq 0 ]; then
             save_failure "accepted-mutant" "check=0,build0=$build0_rc"
@@ -141,8 +143,8 @@ if [ "${1:-}" = "--_worker" ]; then
         if [ "$check_rc" -ne 1 ]; then
             save_failure "reject-exit-code" "check=$check_rc"
         fi
-        if ! grep -q 'error' "$WORK/check.err"; then
-            save_failure "reject-no-diagnostic" "check=$check_rc"
+        if ! grep -Eq "error\[($(printf '%s' "$CODES" | tr ',' '|'))\]" "$WORK/check.err"; then
+            save_failure "reject-wrong-code" "expected=$CODES"
         fi
         ctl_rc=0
         "$COMPILER" check "${SRC%.tl}.ctl.tl" --stdlib-root "$STDLIB_ROOT" \
@@ -150,12 +152,11 @@ if [ "${1:-}" = "--_worker" ]; then
         if [ "$ctl_rc" -ge 124 ]; then
             save_failure "compiler-crash" "control=$ctl_rc"
         fi
-        status=rejected
         if [ "$ctl_rc" -ne 0 ]; then
-            status=control-invalid
+            save_failure "control-invalid" "check=$check_rc,control=$ctl_rc"
         fi
-        printf '%s\t%s\t%s\t%s\t%s\t%s\tcheck=%s,control=%s\n' \
-            "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$status" "$status" "$check_rc" "$ctl_rc" > "$RES"
+        printf '%s\t%s\t%s\t%s\trejected\trejected\tcheck=%s,control=%s\n' \
+            "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$check_rc" "$ctl_rc" > "$RES"
         rm -rf "$WORK"
         exit 0
     fi
@@ -211,8 +212,8 @@ if [ "${1:-}" = "--_worker" ]; then
     fi
 
     # 3. Run opt0, opt1, opt2, opts and verify no crash + exact exit/stdout
-    # parity. Trap seeds must trap (exit >= 128) with the same status, stdout
-    # and trap message at every level.
+    # parity. Trap seeds must trap (exit >= 128) with the runtime's trap line
+    # on stderr and the same status, stdout and trap message at every level.
     rc0=0
     run_with_timeout "$WORK/bin0" >"$WORK/run0.out" 2>"$WORK/run0.err" || rc0=$?
     rc1=0
@@ -230,6 +231,11 @@ if [ "${1:-}" = "--_worker" ]; then
     if [ "$EXPECT" = "trap" ]; then
         if [ "$rc0" -lt 128 ] || [ "$rc1" -lt 128 ] || [ "$rc2" -lt 128 ] || [ "$rcs" -lt 128 ]; then
             save_failure "trap-missing" "$rcs_all"
+        fi
+        # Any `tl: ` trap line; slice-view range traps print no
+        # file:line:col yet (#10935), so the location is not required.
+        if ! grep -q '^tl: ' "$WORK/run0.err"; then
+            save_failure "trap-no-message" "$rcs_all"
         fi
         for opt in 1 2 s; do
             if ! cmp -s "$WORK/run0.err" "$WORK/run${opt}.err"; then
@@ -393,7 +399,7 @@ GEN_BIN="$OUT_DIR/diff-fuzzer-gen"
 
 "$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases" "$CAMPAIGN"
 
-xargs -P "$JOBS" -n 6 sh "$SCRIPT_PATH" --_worker \
+xargs -P "$JOBS" -n 7 sh "$SCRIPT_PATH" --_worker \
     "$COMPILER" "$ROOT/stdlib" "$OUT_DIR" "$VERIFY_IR" "$HAS_AVX2" \
     < "$OUT_DIR/cases/manifest.tsv"
 
@@ -407,7 +413,7 @@ awk -F '\t' -v elapsed="$ELAPSED" -v verify_ir="$VERIFY_IR" -v has_avx2="$HAS_AV
     -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" '
 BEGIN {
     total = 0; pass = 0; invalid = 0; fail = 0;
-    mutants = 0; rejected = 0; accepted = 0; control_invalid = 0; mutant_fail = 0;
+    mutants = 0; rejected = 0; accepted = 0; mutant_fail = 0;
     arena_total = 0; spmd_total = 0;
 }
 {
@@ -421,7 +427,6 @@ BEGIN {
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
     else if (status == "rejected") rejected++
-    else if (status == "control-invalid") control_invalid++
     else {
         fail++
         if (mutant) mutant_fail++
@@ -440,8 +445,8 @@ END {
     printf "diff-fuzzer: compiler=%s campaign=%s verify-ir=%d avx2=%d elapsed=%ds\n", compiler, campaign, verify_ir, has_avx2, elapsed
     printf "diff-fuzzer: programs=%d valid=%d (%.2f%%) invalid=%d (%.2f%%) pass=%d fail=%d\n",
         programs, valid, valid_pct, invalid, invalid_pct, pass, fail - mutant_fail
-    printf "diff-fuzzer: mutants=%d rejected=%d accepted=%d mutant-fail=%d control-invalid=%d\n",
-        mutants, rejected, accepted, mutant_fail, control_invalid
+    printf "diff-fuzzer: mutants=%d rejected=%d accepted=%d mutant-fail=%d\n",
+        mutants, rejected, accepted, mutant_fail
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
@@ -456,10 +461,6 @@ END {
     }
     if (invalid_pct >= 5.0) {
         printf "diff-fuzzer: FAIL invalid-seed rate %.2f%% >= 5.00%%\n", invalid_pct
-        exit 1
-    }
-    if (mutants > 0 && control_invalid * 20 >= mutants) {
-        printf "diff-fuzzer: FAIL control-invalid rate %d/%d >= 5.00%%\n", control_invalid, mutants
         exit 1
     }
     if (fail > 0) {

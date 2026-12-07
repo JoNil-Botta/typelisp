@@ -34,9 +34,9 @@ Each valid seed checks:
 5. Active `tl_arena_poison_enable` execution without traps/crashes on arena,
    enums and generic seeds; enums and generic seeds also report the
    `profile.alloc-live` balance around a scoped arena and fail on a leak.
-6. Trap seeds must trap (exit >= 128) with the same exit status, stdout and
-   trap message at every optimization level; their in-bounds near misses must
-   run normally.
+6. Trap seeds must trap (exit >= 128) with the runtime's `tl: ` trap line on
+   stderr and the same exit status, stdout and trap message at
+   every optimization level; their in-bounds near misses must run normally.
 
 Generated profiles cover arithmetic/casts/match, nested `while`/`for` with
 multi-latch `continue`/`break`, `Box`, `__tl_dyn-array`
@@ -89,12 +89,15 @@ manifest label names all of it, for example
 program with the violation replaced by its valid counterpart (`seed_N.ctl.tl`
 in a batch).
 
-A mutant passes (`rejected`) when `check` and `build` both exit 1 with a
-diagnostic and its control is accepted. An accepted mutant
-(`accepted-mutant`) is a soundness finding; a crash, a non-1 exit or a
-`check`/`build` disagreement also fails. A rejected control
-(`control-invalid`) means the mutation template itself is wrong; the run fails
-when that reaches 5% of the mutants.
+A mutant passes (`rejected`) when `check` and `build` both exit 1 with one of
+the ownership/region diagnostic codes the manifest records for its violation
+kind (escape kinds `E0205`, `mut-capture-alias` `E0207`, use-after and
+moved-owner kinds `E0208`, `send-borrowed-arena` `E0205`/`E0212`/`E0217`) and
+its control is accepted. An accepted mutant (`accepted-mutant`) is a soundness
+finding; a crash, a non-1 exit, a `check`/`build` disagreement or a rejection
+with another code (`reject-wrong-code`, such as a parse or type error) also
+fails. A rejected control (`control-invalid`) means the mutation template
+itself is wrong and fails its seed.
 
 ## Optional local rustc differential oracle
 

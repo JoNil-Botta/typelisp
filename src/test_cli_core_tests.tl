@@ -1647,6 +1647,85 @@
     (tltest-stdlib-env-fixture-self-test?)
     (io.panic "test CLI stdlib/env fixture routing mismatch")))
 
+;: The stdlib path a CWD-relative or absolute PATH names under ROOT.
+(define (tltest-entry-identity-owned-path
+  [cwd : (& str)]
+  [path : String]
+  [root : String]) : String
+  (let
+    [roots : cli_svec.Vec (cli_svec.new)]
+    (cli_svec.push-ref! (&mut roots) root)
+    (compiler_load.compiler-load-stdlib-owned-path-at cwd path (& roots))))
+
+;: Every spelling of one entry under one root names the same module (#9233).
+(define (tltest-entry-identity-self-test?) : bool
+  (and
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "/w"
+        "/w/lib/stdlib/qmac.tl"
+        "lib/stdlib")
+      "stdlib/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "/w"
+        "lib/./stdlib/qmac.tl"
+        "/w/lib/stdlib/")
+      "stdlib/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "/w/lib/stdlib"
+        "qmac.tl"
+        "/w/lib/stdlib")
+      "stdlib/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "/w/other"
+        "../lib/stdlib/nested/qmac.tl"
+        "../lib/stdlib")
+      "stdlib/nested/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "C:\\w"
+        "C:\\w\\lib\\stdlib\\qmac.tl"
+        "lib\\stdlib")
+      "stdlib/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "C:/w"
+        "lib\\stdlib\\qmac.tl"
+        "C:\\w\\lib\\stdlib")
+      "stdlib/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path "" "stdlib/math.tl" "stdlib")
+      "stdlib/math.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path "/w/stdlib" "stdlib/x.tl" ".")
+      "stdlib/x.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path
+        "/w"
+        "/w/lib/stdlibx/qmac.tl"
+        "/w/lib/stdlib")
+      "/w/lib/stdlibx/qmac.tl")
+    (string.eq
+      (tltest-entry-identity-owned-path "/w" "/w/lib/mystd/qmac.tl" "lib/mystd")
+      "/w/lib/mystd/qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-canonical-module-id-from-path
+        (&
+          (tltest-entry-identity-owned-path
+            "/w/other"
+            "/w/lib/stdlib/qmac.tl"
+            "../lib/stdlib")))
+      "stdlib.qmac")))
+
+(test
+  test-cli-entry-identity-is-spelling-independent
+  (unless
+    (tltest-entry-identity-self-test?)
+    (io.panic "test CLI entry module identity depends on the entry spelling")))
+
 (define (tltest-package-integration-filter-self-test?) : bool
   (let
     [tests-prefix : String (tltest.tltest-package-tests-prefix "repo")]

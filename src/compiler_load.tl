@@ -259,6 +259,13 @@
   (module-fallback-id i64)
   (decl-owner-id i64))
 
+;; The module a loaded source falls back to when it declares none: its
+;; stdlib.<module> identity under a configured stdlib root, else the caller's.
+(defstruct CompilerLoadModuleFallback
+  (module String)
+  (module-id i64)
+  (stdlib-source? bool))
+
 (defenum ResultCompilerLoadAliasCheck
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -2379,13 +2386,19 @@
       Ok
       (Err error))))
 
-(define (compiler-load-canonical-path [path : (& str)]) : String
+;: PATH normalized and, when relative, joined onto CWD.
+(define (compiler-load-canonical-path-at [cwd : (& str)] [path : (& str)]) : String
   (let
     [normalized : String (compiler-load-normalize-path path)]
     (if (fs.path-absolute? (& normalized))
       normalized
       (compiler-load-normalize-path
-        (compiler-load-join-root-path (compiler-load-invocation-cwd) normalized)))))
+        (compiler-load-join-root-path (string.copy cwd) normalized)))))
+
+(define (compiler-load-canonical-path [path : (& str)]) : String
+  (compiler-load-canonical-path-at
+    (& compiler-load-active-session-state.invocation-paths.cwd)
+    path))
 
 (define (compiler-load-dependency-catalog-slot-for-provenance-id
   [state : (& CompilerLoadSessionState)]
@@ -12768,7 +12781,15 @@
       (compiler-load-session-state-surface-summary-load-enter!
         (owned_view.compiler-owned-shared-view load-state))]
     [source-path-id : i64 parse-identity.source-path-id]
-    [module-id-fallback-id : i64 parse-identity.module-fallback-id]
+    [module-fallback : CompilerLoadModuleFallback
+      (compiler-load-module-fallback-from-roots
+        path
+        stdlib-roots
+        module-id-fallback
+        parse-identity.module-fallback-id)]
+    [stdlib-source? : bool module-fallback.stdlib-source?]
+    [module-id-fallback-id : i64 module-fallback.module-id]
+    [module-id-fallback : String module-fallback.module]
     [source-path : String (ci.intern-str source-path-id)]
     [loaded : ResultCompilerLoadWithPaths
       (match program
@@ -12778,8 +12799,7 @@
             [effective-source-module-fallback : String
               (if (> (string.string-length source-module-fallback) 0)
                 (owned_view.compiler-owned-shared-view source-module-fallback)
-                (if (compiler-load-stdlib-source-module-import?
-                  (compiler-load-normalize-path path))
+                (if stdlib-source?
                   (owned_view.compiler-owned-shared-view module-id-fallback)
                   ""))]
             [source-module : String
@@ -14381,38 +14401,92 @@
     [base : String (fs.basename (& normalized))]
     (string.eq base "stdlib")))
 
-(define (compiler-load-stdlib-owned-path-from-roots
+;: The `stdlib/` path of PATH when it lies under a configured root named
+;: `stdlib`, else PATH. Path and roots compare as cwd-joined normalized paths,
+;: so every spelling of one file under one root names the same module. A path
+;: already spelled `stdlib/...` is a logical stdlib path (an embedded source or
+;: a canonical stdlib spelling) and is never joined onto CWD.
+(define (compiler-load-stdlib-owned-path-at
+  [cwd : (& str)]
   [path : String]
-  [stdlib-roots : (& svec.Vec)]) : String
+  [roots : (& svec.Vec)]) : String
+  (when
+    (compiler-load-stdlib-import? (& path))
+    (return (compiler-load-normalize-path (& path))))
   (let
-    [roots : svec.Vec
-      (compiler-load-roots-with-env
-        (owned_view.compiler-owned-reference-shared-view stdlib-roots))]
+    [absolute : String (compiler-load-canonical-path-at cwd (& path))]
+    [path-len : i64 (string.string-length (& absolute))]
     [i : i64 0]
-    [n : i64 (svec.len (& roots))]
+    [n : i64 (svec.len roots)]
     [found : bool false]
     [out : String ""]
     (while (and (not found) (< i n))
       (let
-        [root : String (svec.get (& roots) i "")]
-        [prefix : String (compiler-load-root-prefix root)]
+        [root : String
+          (compiler-load-canonical-path-at cwd (& (svec.get roots i "")))]
+        [prefix : String (compiler-load-root-prefix (& root))]
         [prefix-len : i64 (string.string-length prefix)]
-        [path-len : i64 (string.string-length path)]
         (if (and
           (compiler-load-stdlib-owner-root? (& root))
           (> prefix-len 0)
-          (compiler-load-string-prefix-at? path prefix 0))
+          (compiler-load-string-prefix-at? (& absolute) (& prefix) 0))
           (begin
             (set! found true)
             (set!
               out
               (str_cat.str-cat
                 "stdlib/"
-                (string.substring path prefix-len (- path-len prefix-len)))))
+                (string.substring
+                  (& absolute)
+                  prefix-len
+                  (- path-len prefix-len)))))
           (+= i 1))))
     (if found
       out
       path)))
+
+(define (compiler-load-stdlib-owned-path-from-roots
+  [path : String]
+  [stdlib-roots : (& svec.Vec)]) : String
+  (compiler-load-stdlib-owned-path-at
+    (& compiler-load-active-session-state.invocation-paths.cwd)
+    path
+    (&
+      (compiler-load-roots-with-env
+        (owned_view.compiler-owned-reference-shared-view stdlib-roots)))))
+
+;: The dotted module of a stdlib source PATH under a configured stdlib root,
+;: whatever its spelling, or "" for any other path.
+(define (compiler-load-stdlib-source-module-id-from-roots
+  [path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : String
+  (let
+    [owned : String
+      (compiler-load-stdlib-owned-path-from-roots
+        (compiler-load-normalize-path path)
+        stdlib-roots)]
+    (if (compiler-load-stdlib-source-module-import? (& owned))
+      (compiler-load-canonical-module-id-from-path (& owned))
+      "")))
+
+(define (compiler-load-module-fallback-from-roots
+  [path : (& str)]
+  [stdlib-roots : (& svec.Vec)]
+  [fallback : String]
+  [fallback-id : i64]) : CompilerLoadModuleFallback
+  (let
+    [stdlib-module : String
+      (compiler-load-stdlib-source-module-id-from-roots path stdlib-roots)]
+    (cond
+      [(= (string.string-length (& stdlib-module)) 0)
+        (CompilerLoadModuleFallback fallback fallback-id false)]
+      [(string.eq (& stdlib-module) (& fallback))
+        (CompilerLoadModuleFallback fallback fallback-id true)]
+      [else
+        (let
+          [module-id : i64
+            (compiler-load-parse-context-name-id (& stdlib-module))]
+          (CompilerLoadModuleFallback stdlib-module module-id true))])))
 
 ;; A source module's dotted identity corresponds to a path relative to
 ;; its import root. Generated modules can share that path as provenance.
@@ -15725,7 +15799,15 @@
     [entry-depth : i64 (array-ref load-state.surface-summary-load-depth 0)]
     [_ : unit (compiler-load-surface-summary-load-enter!)]
     [source-path-id : i64 parse-identity.source-path-id]
-    [module-id-fallback-id : i64 parse-identity.module-fallback-id]
+    [module-fallback : CompilerLoadModuleFallback
+      (compiler-load-module-fallback-from-roots
+        path
+        stdlib-roots
+        module-id-fallback
+        parse-identity.module-fallback-id)]
+    [stdlib-source? : bool module-fallback.stdlib-source?]
+    [module-id-fallback-id : i64 module-fallback.module-id]
+    [module-id-fallback : String module-fallback.module]
     [source-path : String (ci.intern-str source-path-id)]
     [loaded : ResultCompilerLoadWithPaths
       (match program
@@ -15735,8 +15817,7 @@
             [effective-source-module-fallback : String
               (if (> (string.string-length source-module-fallback) 0)
                 (owned_view.compiler-owned-shared-view source-module-fallback)
-                (if (compiler-load-stdlib-source-module-import?
-                  (compiler-load-normalize-path path))
+                (if stdlib-source?
                   (owned_view.compiler-owned-shared-view module-id-fallback)
                   ""))]
             [source-module : String

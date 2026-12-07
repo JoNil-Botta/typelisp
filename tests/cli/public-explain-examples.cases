@@ -53,12 +53,25 @@ sh awk -v expected="{{each}}" '{ sub(/^(dependency `[^`]+`: )?invalid package ma
 sh case "{{each}}" in E0603|E0604) CCV_expected_exit=134 ;; *) CCV_expected_exit=1 ;; esac
 test {{status}} -eq {{expected_exit}}
 sh case "{{each}}" in E0609) grep -F 'missing or invalid completion (exit 134)' "{{stderr}}" ;; esac
-sh awk -v expected="{{each}}" '/^error\[E0[12]00\]:/ && !index($0, "error[" expected "]:") { exit 1 }' "{{stderr}}"
+# Every error the failing example reports carries the explained code; the
+# error limit (E0900) follows the malformed forms (E0103) it counted.
+sh awk -v expected="{{each}}" '/error\[E[0-9][0-9][0-9][0-9]\]:/ && !index($0, "error[" expected "]:") && !(expected == "E0900" && index($0, "error[E0103]:")) { exit 1 }' "{{stderr}}"
 step repair
 exec sh "{{work}}/example.sh" "{{compiler}}" 'Corrected example'
 exit 0
 stderr not-contains error[
 sh case "{{each}}" in E0609|E0610) grep -F '1 passed; 0 failed' "{{stderr}}" ;; *) test ! -s "{{stderr}}" ;; esac
+step json
+exec "{{compiler}}" explain {{each}} --message-format json > raw-json
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw-json" > "{{dir}}/json"
+# Every field the JSON form parses out of the rendered entry is present.
+sh jq -e -s --arg code "{{each}}" 'length == 2 and all(.[]; .schema_version == 1) and .[0].kind == "diagnostic-explanation" and .[0].code == $code and all(.[0] | .category, .summary, .description, .fix; type == "string" and length > 0) and (.[0].examples | map(.kind) == ["failing", "corrected"]) and all(.[0].examples[]; .source | length > 0) and (.[0].links | length > 0) and all(.[0].links[]; length > 0) and .[1] == {"schema_version": 1, "kind": "command-status", "command": "explain", "exit_code": 0}' "{{dir}}/json" >/dev/null
+step human
+exec "{{compiler}}" explain {{each}} --message-format human > raw-human
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw-human" > "{{dir}}/human"
+same "{{dir}}/entry" "{{dir}}/human"
 
 case explain-corpus-inventory
 cwd .
@@ -74,3 +87,45 @@ sh sed -n 's/^(define (diagnostic-explain-e\([0-9][0-9][0-9][0-9]\))$/E\1/p' "{{
 same "{{dir}}/codes" "{{dir}}/entries"
 sh awk -F ' [|] ' '/^Rows are in registry order/ { exit } /^\| E/ { sub(/^\| /, "", $1); print $1 ": " $3 }' "{{root}}/docs/diagnostic-codes.md" > "{{dir}}/documented"
 same "{{dir}}/listed" "{{dir}}/documented"
+
+# Golden schema-1 records; line endings are normalized so Linux and Windows
+# compare the same bytes.
+case explain-json-golden
+file expected-explanations.ndjson
+{"schema_version":1,"kind":"diagnostic-explanation","code":"E0101","category":"parse","summary":"unbalanced delimiter","description":"A `(` or `[` is never closed, a `)` or `]` closes nothing, a closing\ndelimiter does not match the one that opened its form, or the input ends\ninside a form. The span points at the delimiter that has no partner.","setup":null,"examples":[{"kind":"failing","source":"(define (main) : i64\n  (+ 1 2)"},{"kind":"corrected","source":"(define (main) : i64\n  (+ 1 2))"}],"fix":"Close every form with the delimiter that opened it.","links":["SPEC.md, \"Lexical structure\"","SPEC.md, \"Grammar (informal)\""]}
+{"schema_version":1,"kind":"command-status","command":"explain","exit_code":0}
+{"schema_version":1,"kind":"diagnostic-explanation","code":"E0608","category":"doc","summary":"documentation example failed","description":"A documentation fence is invalid, an example did not match its declared\nresult, or a runnable example could not be built or run. Nested source\ndiagnostics keep their compiler codes.","setup":"printf '%s\\n' ';# ```tl expect-error\n;# (define (answer) : i64 42)\n;# ```' > example.tl","examples":[{"kind":"failing","source":"typelisp doc --test example.tl"},{"kind":"corrected","source":"printf '%s\\n' ';# ```tl\n;# (define (answer) : i64 42)\n;# ```' > example.tl\ntypelisp doc --test example.tl"}],"fix":"Correct the fence or example. Here the fence declares `expect-error` for\nan example that type-checks; drop the option, or use the fence options\nthat describe the expected result.","links":["typelisp doc `--help`","docs/testing-and-bootstrap.md"]}
+{"schema_version":1,"kind":"command-status","command":"explain","exit_code":0}
+end-file
+file expected-error.ndjson
+{"schema_version":1,"kind":"command-error","message":"explain: unknown diagnostic code `E9999`\n"}
+{"schema_version":1,"kind":"command-status","command":"explain","exit_code":1}
+end-file
+file expected-search.ndjson
+{"schema_version":1,"kind":"diagnostic-code","code":"E0900","category":"driver","summary":"error limit reached"}
+{"schema_version":1,"kind":"command-status","command":"explain","exit_code":0}
+end-file
+cwd .
+step explanations
+exec sh -c '"$1" explain e0101 --message-format json && "$1" explain --message-format json E0608' sh "{{compiler}}" > raw
+exit 0
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw" > "{{dir}}/actual"
+same "{{dir}}/expected-explanations.ndjson" "{{dir}}/actual"
+step unknown-code
+exec "{{compiler}}" explain E9999 --message-format json > raw
+exit 1
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw" > "{{dir}}/actual"
+same "{{dir}}/expected-error.ndjson" "{{dir}}/actual"
+step search
+exec "{{compiler}}" explain --search 'error limit' --message-format json > raw
+exit 0
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw" > "{{dir}}/actual"
+same "{{dir}}/expected-search.ndjson" "{{dir}}/actual"
+step bad-format
+run explain E0101 --message-format yaml
+exit 1
+stdout empty
+stderr contains --message-format requires human or json

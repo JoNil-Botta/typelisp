@@ -14,7 +14,7 @@ scripts/verify-linux-stack-combinations.sh	stage2-linux-stack-protection	-	Entry
 scripts/verify-linux-stack-edges.sh	stage2-linux-stack-protection	-	Linux stack failure, host and unwind witnesses.
 scripts/check-crypto-stack-scrub.sh	stage2-crypto-stack-residue	@corpus	Actual interval analysis and emitted-code residue probes.
 scripts/verify-crypto-stack-scrub.sh	stage2-crypto-stack-residue	@corpus	Both-host native coverage and pinned negative execution.
-scripts/ci-affected-paths.d/*	stage2-public-tool-affected-map	-	The affected-map audit verifies the reviewed path inventory and fallback behavior.
+scripts/ci-affected-paths.d/*	ci-affected-selector-self-test	-	The selector self-test verifies the reviewed path inventory and fallback behavior.
 scripts/verify-addr-taken-matrix.sh	stage2-addr-taken-matrix	-	Native address-taken-local matrix runner.
 scripts/run-bounded-batch.ps1	stage2-ownership-model	-	Windows multi-worker Job Object batch runner for verify-ownership-model.sh.
 scripts/build-stdlib-sysroot.sh	bootstrap-compiler,stage2-codegen-target-parity	@compiler	Prebuilt stdlib sysroot build and deterministic archive script.

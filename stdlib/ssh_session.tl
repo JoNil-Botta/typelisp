@@ -189,6 +189,7 @@
 
 ;: Configuration result before any channel message has been emitted.
 (defenum Setup
+  (:must-use)
   (Ready Session)
   (InvalidConfiguration))
 

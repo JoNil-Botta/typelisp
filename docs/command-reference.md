@@ -38,7 +38,7 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, lint, run, test, new, init, clean, and cache
+                                   doc, explain, lint, run, test, new, init, clean, and cache
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -321,9 +321,9 @@ Options:
 
 ```text
 Usage:
-    typelisp explain <code>
-    typelisp explain --list
-    typelisp explain --search <term>
+    typelisp explain <code> [--message-format <human|json>]
+    typelisp explain --list [--message-format <human|json>]
+    typelisp explain --search <term> [--message-format <human|json>]
 
 Summary:
     Explain, list, or search TypeLisp diagnostic codes. Code lookup is
@@ -332,6 +332,7 @@ Summary:
 Options:
     --list                         List diagnostic codes
     --search <term>                Search diagnostic explanations
+    --message-format <human|json> Write schema-1 NDJSON with json
 ```
 
 ## typelisp fmt

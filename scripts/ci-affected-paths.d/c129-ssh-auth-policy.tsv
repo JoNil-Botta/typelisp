@@ -1,5 +1,5 @@
 path	required	advisory	reason
-stdlib/ssh_auth_policy.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-selfhost-verifier	@stdlib	SSH public-key policy and transition model are exercised through the public module on both targets.
+stdlib/ssh_auth_policy.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-selfhost-verifier,stage2-ssh-ipc-git-must-use	@stdlib	SSH public-key policy and transition model are exercised through the public module on both targets.
 stdlib/tests/ssh_auth_policy_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Userauth public transition and budget fixture.
 stdlib/tests/ssh_auth_policy_reference.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Independent userauth planner and transcript fixture.
 tests/integration/manifest.d/c129-ssh-auth-policy.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Userauth fixtures are pinned at all three optimization levels on Linux and Windows.

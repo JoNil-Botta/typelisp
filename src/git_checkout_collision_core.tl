@@ -72,15 +72,18 @@
   (sealed GitCollisionBuilder (:opaque)))
 
 (defenum GitCollisionStart
+  (:must-use)
   (Ok GitCollisionBuilder)
   (Err GitCollisionError))
 
 (defenum GitCollisionInsert
+  (:must-use)
   (DirectoryAdded GitCollisionParent)
   (FileAdded)
   (Err GitCollisionError))
 
 (defenum GitCollisionTighten
+  (:must-use)
   (Ok)
   (Err GitCollisionError))
 

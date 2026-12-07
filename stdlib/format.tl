@@ -316,6 +316,20 @@
   (DebugLowerHex)
   (DebugUpperHex))
 
+;: Debug integer modes named for generated code in modules that do not import
+;: stdlib.format; qualified variant names resolve only through an import.
+;: Functions rather than values, so stdlib.format needs no module initializer.
+(define (debug-mode-decimal) : DebugIntegerMode
+  (DebugDecimal))
+
+;: Lower-hexadecimal Debug integer mode for generated code.
+(define (debug-mode-lower-hex) : DebugIntegerMode
+  (DebugLowerHex))
+
+;: Upper-hexadecimal Debug integer mode for generated code.
+(define (debug-mode-upper-hex) : DebugIntegerMode
+  (DebugUpperHex))
+
 ;: Immutable options shared by primitive and custom Debug.
 ;:
 ;: `format-options.alternate` is the pretty/alternate intent. Keeping the
@@ -2865,7 +2879,7 @@
               root-context))]
         `(let
           [sink (stdlib.format.formatter-borrow ,formatter)]
-          [root-context : stdlib.format.DebugContext ,context]
+          [root-context ,context]
           (when (stdlib.format.debug-formatter-ready? sink) ,body)
           ""))]
     [_ (comptime.comptime-error "format: internal Debug capture is malformed")]))
@@ -2893,9 +2907,9 @@
       (let
         [mode : comptime.Expr
           (match (comptime.expr-string-value selector-expr)
-            ["x?" `stdlib.format.DebugLowerHex]
-            ["X?" `stdlib.format.DebugUpperHex]
-            [_ `stdlib.format.DebugDecimal])]
+            ["x?" `(stdlib.format.debug-mode-lower-hex)]
+            ["X?" `(stdlib.format.debug-mode-upper-hex)]
+            [_ `(stdlib.format.debug-mode-decimal)])]
         [context : comptime.Expr
           `(stdlib.format.DebugContext
             (stdlib.format.DebugOptions

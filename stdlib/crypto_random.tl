@@ -44,6 +44,7 @@
 
 ;: Result of filling a complete mutable byte range from a cryptographic source.
 (defenum ResultFillRandom
+  (:must-use)
   (OkFillRandom)
   (ErrFillRandom CryptoRandomError))
 
@@ -52,6 +53,7 @@
 ;: This surface lets deterministic tests exercise the completion loop without
 ;: turning deterministic randomness into a mode of the production OS API.
 (defenum CryptoRandomHostStep
+  (:must-use)
   (CryptoRandomHostFilled i64)
   (CryptoRandomHostInterrupted)
   (CryptoRandomHostFailure CryptoRandomError))

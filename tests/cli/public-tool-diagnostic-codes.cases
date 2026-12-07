@@ -345,7 +345,7 @@ file read.tl
       [path : String (io.arg 1)]
       [name : (__tl_dyn-array u8) (io.c-string path)]
       [fd : i64
-        (io.io-win-create-file
+        (io.windows-create-file
           (io.array-const-ptr name)
           0x40000000
           7

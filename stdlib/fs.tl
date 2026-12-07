@@ -214,17 +214,17 @@
 (cfg
   windows
   (unsafe
-    (extern (fs-win-create-directory [arg0 : (Ptr u8)] [arg1 : i64]) : i32 (:symbol "CreateDirectoryA"))))
+    (extern (fs-win-create-directory [arg0 : (Ptr u16)] [arg1 : i64]) : i32 (:symbol "CreateDirectoryW"))))
 
 (cfg
   windows
   (unsafe
-    (extern (fs-win-remove-directory [arg0 : (Ptr u8)]) : i32 (:symbol "RemoveDirectoryA"))))
+    (extern (fs-win-remove-directory [arg0 : (Ptr u16)]) : i32 (:symbol "RemoveDirectoryW"))))
 
 (cfg
   windows
   (unsafe
-    (extern (fs-win-delete-file [arg0 : (Ptr u8)]) : i32 (:symbol "DeleteFileA"))))
+    (extern (fs-win-delete-file [arg0 : (Ptr u16)]) : i32 (:symbol "DeleteFileW"))))
 
 (cfg windows (extern (fs-win-get-last-error) : i32 (:symbol "GetLastError")))
 
@@ -259,26 +259,26 @@
   windows
   (unsafe
     (extern (fs-win-get-file-attributes-ex
-      [arg0 : (Ptr u8)]
+      [arg0 : (Ptr u16)]
       [arg1 : i32]
-      [arg2 : (MutPtr u8)]) : i32 (:symbol "GetFileAttributesExA"))))
+      [arg2 : (MutPtr u8)]) : i32 (:symbol "GetFileAttributesExW"))))
 
 (cfg
   windows
   (unsafe
-    (extern (fs-win-find-first-file [arg0 : (Ptr u8)] [arg1 : (MutPtr u8)]) : i64 (:symbol "FindFirstFileA"))))
+    (extern (fs-win-find-first-file [arg0 : (Ptr u16)] [arg1 : (MutPtr u8)]) : i64 (:symbol "FindFirstFileW"))))
 
 (cfg
   windows
   (unsafe
-    (extern (fs-win-find-next-file [arg0 : i64] [arg1 : (MutPtr u8)]) : i32 (:symbol "FindNextFileA"))))
+    (extern (fs-win-find-next-file [arg0 : i64] [arg1 : (MutPtr u8)]) : i32 (:symbol "FindNextFileW"))))
 
 (cfg
   windows
   (unsafe
     (extern (fs-win-find-close [arg0 : i64]) : i32 (:symbol "FindClose"))))
 
-;: Windows `_mkdir` replacement via CreateDirectoryA; ERROR_FILE_EXISTS (80)
+;: Windows `_mkdir` replacement via CreateDirectoryW; ERROR_FILE_EXISTS (80)
 ;: and ERROR_ALREADY_EXISTS (183) map to EEXIST (17) so building over an
 ;: existing directory keeps the prior behavior (see the freestanding
 ;: errno-mapping fix).
@@ -286,10 +286,19 @@
   windows
   (unsafe
     (define (fs-windows-mkdir [path : (Ptr u8)]) : i32
-      (if (=
-        (unsafe
-          (fs-win-create-directory path 0))
-        (cast 0 : i32))
+      (if (let
+        [wide : (__tl_dyn-array u16)
+          (unsafe
+            (io.windows-extended-path path))]
+        (or
+          (= (array-length wide) 0)
+          (=
+            (unsafe
+              (fs-win-create-directory
+                (unsafe
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+                0))
+            (cast 0 : i32))))
         (begin
           (let
             [code : i64 (cast (fs-win-get-last-error) : i64)]
@@ -298,20 +307,27 @@
           (cast -1 : i32))
         (cast 0 : i32)))))
 
-;: Windows `_unlink` replacement via DeleteFileA, retrying transient failures.
+;: Windows `_unlink` replacement via DeleteFileW, retrying transient failures.
 (cfg
   windows
   (unsafe
     (define (fs-windows-unlink [path : (Ptr u8)]) : i32
       (let
+        [wide : (__tl_dyn-array u16)
+          (unsafe
+            (io.windows-extended-path path))]
         [attempt : i64 1]
         [done : bool false]
         [result : i32 (cast -1 : i32)]
         (while (not done)
-          (if (=
-            (unsafe
-              (fs-win-delete-file path))
-            (cast 0 : i32))
+          (if (or
+            (= (array-length wide) 0)
+            (=
+              (unsafe
+                (fs-win-delete-file
+                  (unsafe
+                    (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
+              (cast 0 : i32)))
             (let
               [code : i64 (cast (fs-win-get-last-error) : i64)]
               (if (and
@@ -329,15 +345,23 @@
               (set! done true))))
         result))))
 
-;: Windows `_rmdir` replacement via RemoveDirectoryA.
+;: Windows `_rmdir` replacement via RemoveDirectoryW.
 (cfg
   windows
   (unsafe
     (define (fs-windows-rmdir [path : (Ptr u8)]) : i32
-      (if (=
-        (unsafe
-          (fs-win-remove-directory path))
-        (cast 0 : i32))
+      (if (let
+        [wide : (__tl_dyn-array u16)
+          (unsafe
+            (io.windows-extended-path path))]
+        (or
+          (= (array-length wide) 0)
+          (=
+            (unsafe
+              (fs-win-remove-directory
+                (unsafe
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
+            (cast 0 : i32))))
         (begin
           (let
             [code : i64 (cast (fs-win-get-last-error) : i64)]
@@ -359,9 +383,9 @@
   windows
   (unsafe
     (extern (fs-win-move-file-ex
-      [arg0 : (Ptr u8)]
-      [arg1 : (Ptr u8)]
-      [arg2 : i32]) : i32 (:symbol "MoveFileExA"))))
+      [arg0 : (Ptr u16)]
+      [arg1 : (Ptr u16)]
+      [arg2 : i32]) : i32 (:symbol "MoveFileExW"))))
 
 (cfg
   windows
@@ -381,11 +405,15 @@
 (cfg
   windows
   (unsafe
-    (extern (fs-win-get-full-path-name
-      [path : (Ptr u16)]
-      [capacity : u32]
-      [full-path : (MutPtr u16)]
-      [file-part : (MutPtr (Ptr u16))]) : u32 (:symbol "GetFullPathNameW"))))
+    (extern (fs-win-wide-char-to-multi-byte
+      [codepage : u32]
+      [flags : u32]
+      [wide : (Ptr u16)]
+      [wide-length : i32]
+      [bytes : (MutPtr u8)]
+      [capacity : i32]
+      [default-char : i64]
+      [used-default : i64]) : i32 (:symbol "WideCharToMultiByte"))))
 
 (cfg
   windows
@@ -695,21 +723,36 @@
               (cast 0 : u32)))]
         (fs-windows-nt-create-result-from-status status handle)))))
 
-;: Windows `rename` replacement via MoveFileExA with MOVEFILE_REPLACE_EXISTING,
+;: Windows `rename` replacement via MoveFileExW with MOVEFILE_REPLACE_EXISTING,
 ;: retrying transient failures.
 (cfg
   windows
   (unsafe
     (define (fs-windows-rename [source : (Ptr u8)] [destination : (Ptr u8)]) : i32
       (let
+        [wide-source : (__tl_dyn-array u16)
+          (unsafe
+            (io.windows-extended-path source))]
+        [wide-destination : (__tl_dyn-array u16)
+          (if (= (array-length wide-source) 0)
+            (__tl_make-array u16 0)
+            (unsafe
+              (io.windows-extended-path destination)))]
         [attempt : i64 1]
         [done : bool false]
         [result : i32 (cast -1 : i32)]
         (while (not done)
-          (if (=
-            (unsafe
-              (fs-win-move-file-ex source destination (cast 1 : i32)))
-            (cast 0 : i32))
+          (if (or
+            (= (array-length wide-destination) 0)
+            (=
+              (unsafe
+                (fs-win-move-file-ex
+                  (unsafe
+                    (ptr-cast (__tl_array-data wide-source) : (Ptr u16)))
+                  (unsafe
+                    (ptr-cast (__tl_array-data wide-destination) : (Ptr u16)))
+                  (cast 1 : i32)))
+              (cast 0 : i32)))
             (let
               [code : i64 (cast (fs-win-get-last-error) : i64)]
               (if (and
@@ -759,53 +802,36 @@
   windows
   (unsafe
     (define (fs-windows-legacy-atomic-replace
-      [source : (Ptr u8)]
-      [destination : (Ptr u8)]) : i64
+      [source : (Ptr u16)]
+      [destination : (Ptr u16)]) : i64
       (unsafe
         (if (= (fs-win-move-file-ex source destination (cast 9 : i32)) 0)
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           0)))))
 
-;; Legacy file and directory APIs interpret paths using the current file-API
-;; codepage. Resolve the full name to measure its Win32 UTF-16 path budget.
+;: Return the UTF-16 units, terminator included, of the full Win32 path that
+;: `path` names in the file-API code page, or zero when it does not resolve.
 (cfg
   windows
   (define (windows-full-path-units [path : (& str)]) : i64
     (unsafe
       (let
         [bytes : (__tl_dyn-array u8) (io.c-string path)]
-        [ptr : (Ptr u8) (io.array-const-ptr bytes)]
-        [codepage : u32
-          (cast
-            (if (= (fs-win-are-file-apis-ansi) 0)
-              1
-              0)
-            : u32)]
-        [units : i64 (fs-windows-rename-path-units codepage ptr)]
-        (when (<= units 0) (return 0))
-        (let
-          [wide : (__tl_dyn-array u16) (__tl_make-array u16 units)]
-          [wide-ptr : (MutPtr u16) (__tl_array-data wide)]
-          (unless
-            (=
-              (cast
-                (fs-win-multi-byte-to-wide-char
-                  codepage
-                  8
-                  ptr
-                  -1
-                  wide-ptr
-                  (cast units : i32))
-                : i64)
-              units)
-            (return 0))
-          (cast
-            (fs-win-get-full-path-name
-              (ptr-cast wide-ptr : (Ptr u16))
-              0
-              (int->ptr (cast 0 : u64) : (MutPtr u16))
-              (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16))))
-            : i64))))))
+        [wide : (__tl_dyn-array u16)
+          (io.windows-extended-path (io.array-const-ptr bytes))]
+        [units : i64 (array-length wide)]
+        (cond
+          [(<= units 1) 0]
+          ;; `\\?\UNC\` stands for the two leading separators of `\\server`.
+          [(and
+              (> units 8)
+              (= (array-ref wide 4) (cast 85 : u16))
+              (= (array-ref wide 5) (cast 78 : u16))
+              (= (array-ref wide 6) (cast 67 : u16))
+              (= (array-ref wide 7) (cast 92 : u16)))
+            (- units 6)]
+          [(= (array-ref wide 2) (cast 63 : u16)) (- units 4)]
+          [else units])))))
 
 ;; Both native statuses are captured at their calls. A primary rename error
 ;; survives cleanup. A negative status reports a close failure after commit.
@@ -815,8 +841,8 @@
     (define (fs-windows-finish-atomic-replace
       [rename-error : i64]
       [close-error : i64]
-      [source : (Ptr u8)]
-      [destination : (Ptr u8)]) : i64
+      [source : (Ptr u16)]
+      [destination : (Ptr u16)]) : i64
       (unsafe
         (cond
           [(= rename-error 0) (- 0 close-error)]
@@ -830,15 +856,15 @@
   windows
   (unsafe
     (define (fs-windows-replace-with-info
-      [source : (Ptr u8)]
-      [destination : (Ptr u8)]
+      [source : (Ptr u16)]
+      [destination : (Ptr u16)]
       [info : (MutPtr FsWindowsRenameInfo)]
       [size : i64]) : i64
       (unsafe
         (let
           ;; FILE_FLAG_OPEN_REPARSE_POINT renames the source directory entry
           ;; even when it is a symbolic link.
-          [handle : i64 (fs-win-create-file source 0x10000 7 0 3 0x200000 0)]
+          [handle : i64 (io.io-win-create-file source 0x10000 7 0 3 0x200000 0)]
           (when
             (= handle -1)
             (return (fs-windows-nonzero-status (fs-windows-last-error-status))))
@@ -863,83 +889,7 @@
               source
               destination)))))))
 
-(cfg
-  windows
-  (unsafe
-    (define (fs-windows-rename-path-units [codepage : u32] [path : (Ptr u8)]) : i64
-      (let
-        [units : i64
-          (unsafe
-            (cast
-              (fs-win-multi-byte-to-wide-char
-                codepage
-                (cast 8 : u32)
-                path
-                -1
-                (int->ptr (cast 0 : u64) : (MutPtr u16))
-                0)
-              : i64))]
-        (cond
-          [(= units 0)
-            (- 0 (fs-windows-nonzero-status (fs-windows-last-error-status)))]
-          [(> units fs-windows-rename-max-units)
-            (- 0 io.io-status-name-too-long)]
-          [else units])))))
-
-(cfg
-  windows
-  (unsafe
-    (define (fs-windows-replace-full-path
-      [source : (Ptr u8)]
-      [destination : (Ptr u8)]
-      [path : (Ptr u16)]) : i64
-      (unsafe
-        (let
-          [no-path : (MutPtr u16) (int->ptr (cast 0 : u64) : (MutPtr u16))]
-          [no-part : (MutPtr (Ptr u16))
-            (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16)))]
-          [capacity : i64
-            (cast (fs-win-get-full-path-name path 0 no-path no-part) : i64)]
-          (when
-            (= capacity 0)
-            (return (fs-windows-nonzero-status (fs-windows-last-error-status))))
-          (when
-            (> capacity fs-windows-rename-max-units)
-            (return io.io-status-name-too-long))
-          (let
-            [name-offset : i64
-              (comptime (offset-of (type FsWindowsRenameInfo) first-unit))]
-            [size : i64 (+ name-offset (* 2 capacity))]
-            [storage : (__tl_dyn-array u64)
-              (__tl_make-array u64 (/ (+ size 7) 8))]
-            [info : (MutPtr FsWindowsRenameInfo)
-              (ptr-cast
-                (__tl_array-data storage)
-                : (MutPtr FsWindowsRenameInfo))]
-            [name : (MutPtr u16)
-              (ptr-cast
-                (ptr-offset (ptr-cast info : (MutPtr u8)) name-offset)
-                : (MutPtr u16))]
-            [full-units : i64
-              (cast
-                (fs-win-get-full-path-name
-                  path
-                  (cast capacity : u32)
-                  name
-                  no-part)
-                : i64)]
-            (when
-              (= full-units 0)
-              (return
-                (fs-windows-nonzero-status (fs-windows-last-error-status))))
-            ;; The process cwd can change between the sizing and resolving calls.
-            (when (>= full-units capacity) (return io.io-status-name-too-long))
-            ;; FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
-            (set! (deref info).flags (cast 3 : u32))
-            (set! (deref info).root-directory 0)
-            (set! (deref info).name-bytes (cast (* 2 full-units) : u32))
-            (fs-windows-replace-with-info source destination info size)))))))
-
+;; Both paths take the extended-length form, so neither is limited to MAX_PATH.
 (cfg
   windows
   (unsafe
@@ -948,36 +898,51 @@
       [destination : (Ptr u8)]) : i64
       (unsafe
         (let
-          ;; Match the A APIs' ANSI/OEM mode. MB_ERR_INVALID_CHARS rejects
-          ;; malformed input, and -1 includes the terminator in sizing.
-          [codepage : u32
-            (cast
-              (if (= (fs-win-are-file-apis-ansi) 0)
-                1
-                0)
-              : u32)]
-          [source-units : i64 (fs-windows-rename-path-units codepage source)]
-          (when (< source-units 0) (return (- 0 source-units)))
+          [wide-source : (__tl_dyn-array u16)
+            (unsafe
+              (io.windows-extended-path source))]
+          (when
+            (= (array-length wide-source) 0)
+            (return (fs-windows-nonzero-status (fs-windows-last-error-status))))
           (let
-            [units : i64 (fs-windows-rename-path-units codepage destination)]
-            (when (< units 0) (return (- 0 units)))
+            [wide : (__tl_dyn-array u16)
+              (unsafe
+                (io.windows-extended-path destination))]
+            (when
+              (= (array-length wide) 0)
+              (return
+                (fs-windows-nonzero-status (fs-windows-last-error-status))))
             (let
-              [wide : (__tl_dyn-array u16) (__tl_make-array u16 units)]
-              [wide-ptr : (MutPtr u16) (__tl_array-data wide)]
-              [converted : i32
-                (fs-win-multi-byte-to-wide-char
-                  codepage
-                  (cast 8 : u32)
-                  destination
-                  -1
-                  wide-ptr
-                  (cast units : i32))]
-              (if (= converted 0)
-                (fs-windows-nonzero-status (fs-windows-last-error-status))
-                (fs-windows-replace-full-path
-                  source
-                  destination
-                  (ptr-cast wide-ptr : (Ptr u16)))))))))))
+              [units : i64 (array-length wide)]
+              [name-offset : i64
+                (comptime (offset-of (type FsWindowsRenameInfo) first-unit))]
+              [size : i64 (+ name-offset (* 2 units))]
+              [storage : (__tl_dyn-array u64)
+                (__tl_make-array u64 (/ (+ size 7) 8))]
+              [info : (MutPtr FsWindowsRenameInfo)
+                (ptr-cast
+                  (__tl_array-data storage)
+                  : (MutPtr FsWindowsRenameInfo))]
+              [name : (MutPtr u16)
+                (ptr-cast
+                  (ptr-offset (ptr-cast info : (MutPtr u8)) name-offset)
+                  : (MutPtr u16))]
+              [i : i64 0]
+              (while (< i units)
+                (ptr-write! (ptr-offset name i) (array-ref wide i))
+                (+= i 1))
+              ;; FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+              (set! (deref info).flags (cast 3 : u32))
+              (set! (deref info).root-directory 0)
+              ;; The name length excludes the terminator.
+              (set! (deref info).name-bytes (cast (* 2 (- units 1)) : u32))
+              (fs-windows-replace-with-info
+                (unsafe
+                  (ptr-cast (__tl_array-data wide-source) : (Ptr u16)))
+                (unsafe
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+                info
+                size))))))))
 
 ;: Convert a zero-success C result into the current host error code.
 (define (status-from-result [result : i64]) : i64
@@ -1126,7 +1091,7 @@
         [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
         [handle : i64
           (unsafe
-            (fs-win-create-file
+            (io.windows-create-file
               (io.array-const-ptr path-bytes)
               0xc0000000
               7
@@ -1263,17 +1228,22 @@
 (define fs-read-dir-buffer-size : i64
   32768)
 
-;: Size of the Windows `WIN32_FIND_DATAA` structure used by FindFirstFileA.
+;: Size of the Windows `WIN32_FIND_DATAW` structure used by FindFirstFileW.
 (define fs-windows-find-data-size : i64
-  320)
+  592)
 
-;: Offset of `cFileName` within `WIN32_FIND_DATAA`.
+;: Offset of `cFileName` within `WIN32_FIND_DATAW`.
 (define fs-windows-find-data-name-offset : i64
   44)
 
-;: Byte capacity of `WIN32_FIND_DATAA.cFileName` including its terminator.
+;: Byte capacity of `WIN32_FIND_DATAW.cFileName` including its terminator.
 (define fs-windows-find-data-name-capacity : i64
-  260)
+  520)
+
+;: Byte capacity for a `cFileName` converted to the file-API code page: at most
+;: three bytes per UTF-16 unit before the terminator.
+(define fs-windows-find-name-byte-capacity : i64
+  778)
 
 ;: Byte offset of `d_name` within a Linux `linux_dirent64` record.
 (define fs-linux-dirent-name-offset : i64
@@ -1581,19 +1551,34 @@
       io.io-status-io-error
       status)))
 
-;: Build the `path\*` search pattern expected by FindFirstFileA.
+;: Build the `path\*` search pattern expected by FindFirstFileW.
 (cfg
   windows
   (define (fs-windows-read-dir-pattern [path : String]) : String
     (str_cat.str-cat path "\\*")))
 
-;: Return a pointer to `WIN32_FIND_DATAA.cFileName`.
+;: Convert `WIN32_FIND_DATAW.cFileName` into `name` in the file-API code page.
+;: Returns the converted byte count including the terminator, or zero.
 (cfg
   windows
   (unsafe
-    (define (fs-windows-find-data-name [data : (MutPtr u8)]) : (Ptr u8)
+    (define (fs-windows-find-data-name
+      [data : (MutPtr u8)]
+      [name : (MutPtr u8)]) : i64
       (unsafe
-        (ptr-cast (ptr-offset data fs-windows-find-data-name-offset) : (Ptr u8))))))
+        (cast
+          (fs-win-wide-char-to-multi-byte
+            (io.windows-file-api-codepage)
+            (cast 0 : u32)
+            (ptr-cast
+              (ptr-offset data fs-windows-find-data-name-offset)
+              : (Ptr u16))
+            -1
+            name
+            (cast fs-windows-find-name-byte-capacity : i32)
+            0
+            0)
+          : i64)))))
 
 ;: Return the Windows host status code for opening and closing a directory scan.
 (cfg
@@ -1602,13 +1587,19 @@
     (let
       [pattern : String (fs-windows-read-dir-pattern path)]
       [pattern-bytes : (__tl_dyn-array u8) (io.c-string pattern)]
+      [wide : (__tl_dyn-array u16)
+        (unsafe
+          (io.windows-extended-path (io.array-const-ptr pattern-bytes)))]
       [data : (__tl_dyn-array u8)
         (__tl_make-array u8 fs-windows-find-data-size)]
       [handle : i64
-        (unsafe
-          (fs-win-find-first-file
-            (io.array-const-ptr pattern-bytes)
-            (io.array-ptr data)))]
+        (if (= (array-length wide) 0)
+          -1
+          (unsafe
+            (fs-win-find-first-file
+              (unsafe
+                (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+              (io.array-ptr data))))]
       (if (= handle -1)
         (fs-windows-nonzero-status (fs-windows-last-error-status))
         (if (=
@@ -1625,15 +1616,23 @@
     (let
       [pattern : String (fs-windows-read-dir-pattern path)]
       [pattern-bytes : (__tl_dyn-array u8) (io.c-string pattern)]
+      [wide : (__tl_dyn-array u16)
+        (unsafe
+          (io.windows-extended-path (io.array-const-ptr pattern-bytes)))]
       [data : (__tl_dyn-array u8)
         (__tl_make-array u8 fs-windows-find-data-size)]
+      [name : (__tl_dyn-array u8)
+        (__tl_make-array u8 fs-windows-find-name-byte-capacity)]
       [out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
       [handle : i64
-        (unsafe
-          (fs-win-find-first-file
-            (io.array-const-ptr pattern-bytes)
-            (io.array-ptr data)))]
+        (if (= (array-length wide) 0)
+          -1
+          (unsafe
+            (fs-win-find-first-file
+              (unsafe
+                (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+              (io.array-ptr data))))]
       (if (= handle -1)
         (DirectoryError
           (fs-windows-nonzero-status (fs-windows-last-error-status)))
@@ -1644,9 +1643,11 @@
             (if (unsafe
               (read-dir-append-bounded-entry!
                 (&mut out)
+                (io.array-const-ptr name)
                 (unsafe
-                  (fs-windows-find-data-name (io.array-ptr data)))
-                fs-windows-find-data-name-capacity
+                  (fs-windows-find-data-name
+                    (io.array-ptr data)
+                    (io.array-ptr name)))
                 separator))
               (if (=
                 (unsafe
@@ -1990,9 +1991,18 @@
         [data : (__tl_dyn-array u8)
           (__tl_make-array u8 fs-windows-file-attribute-data-size)]
         [dataptr : (MutPtr u8) (io.array-ptr data)]
-        [ok : i32
+        [wide : (__tl_dyn-array u16)
           (unsafe
-            (fs-win-get-file-attributes-ex path (cast 0 : i32) dataptr))]
+            (io.windows-extended-path path))]
+        [ok : i32
+          (if (= (array-length wide) 0)
+            (cast 0 : i32)
+            (unsafe
+              (fs-win-get-file-attributes-ex
+                (unsafe
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+                (cast 0 : i32)
+                dataptr)))]
         (if (= ok (cast 0 : i32))
           (let
             [status : i64 (fs-windows-metadata-error-status)]
@@ -2043,7 +2053,7 @@
       (unsafe
         (let
           ;; FILE_FLAG_BACKUP_SEMANTICS permits a metadata-only directory open.
-          [handle : i64 (fs-win-create-file ptr 0 7 0 3 0x02000000 0)]
+          [handle : i64 (io.windows-create-file ptr 0 7 0 3 0x02000000 0)]
           (when
             (= handle -1)
             (return
@@ -2659,7 +2669,7 @@
 
 ;: Create `path` as a directory, returning a structured status.
 ;:
-;: Linux uses mode `0700`; Windows calls kernel32 `CreateDirectoryA`.
+;: Linux uses mode `0700`; Windows calls kernel32 `CreateDirectoryW`.
 (define (try-mkdir [path : (& path str)]) : io.ResultIoUnit
   (let
     [path-text : String (string.copy path)]
@@ -2721,7 +2731,7 @@
           ;; DELETE access, share all, OPEN_EXISTING, OPEN_REPARSE_POINT.
           [handle : i64
             (unsafe
-              (fs-win-create-file
+              (io.windows-create-file
                 (io.array-const-ptr path-bytes)
                 0x10000
                 7
@@ -2778,7 +2788,7 @@
 ;: Rename `source` to `destination`, returning a structured status.
 ;:
 ;: Host replacement behavior is target-defined: Linux follows `rename(2)`;
-;: Windows uses MoveFileExA with replacement enabled.
+;: Windows uses MoveFileExW with replacement enabled.
 (define (try-rename
   [source : (& source str)]
   [destination : (& destination str)]) : io.ResultIoUnit
@@ -2802,9 +2812,9 @@
 ;:
 ;: Linux uses `rename(2)`. Windows uses FileRenameInfoEx with POSIX semantics
 ;: so readers sharing delete keep their old bytes and new opens see the
-;: replacement. Paths use the active Windows file-API codepage, with temporary
-;: wide paths in a scoped arena. An unsupported information class (error 87)
-;: falls back to MoveFileExA, which can fail if the destination is open.
+;: replacement. Paths use the active Windows file-API codepage and become
+;: extended-length wide paths. An unsupported information class (error 87)
+;: falls back to MoveFileExW, which can fail if the destination is open.
 ;: Callers are responsible for flushing file data. Atomic visibility does not
 ;: imply power-loss durability of the directory entry.
 (define (try-atomic-replace
@@ -4087,7 +4097,7 @@
             fs-windows-find-data-name-offset
             fs-windows-find-data-name-capacity)
           fs-windows-find-data-size)
-        "WIN32_FIND_DATAA name field fits allocated storage")
+        "WIN32_FIND_DATAW name field fits allocated storage")
       (fs-test-assert-true
         (<=
           (+ fs-windows-file-attributes-offset 4)

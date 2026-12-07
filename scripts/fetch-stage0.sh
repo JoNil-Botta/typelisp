@@ -29,7 +29,7 @@ Options:
 Defaults:
   tag:        ${TYPELISP_STAGE0_TAG:-stage0-latest}
   output-dir: ${TYPELISP_STAGE0_DIR:-target/stage0}
-  repo:       ${TYPELISP_STAGE0_REPO:-JoNil-Botta/typelisp}
+  repo:       ${TYPELISP_STAGE0_REPO:-JoNil/typelisp}
 
 The downloaded binary is written as:
   target/stage0/typelisp      on Linux
@@ -66,7 +66,7 @@ fi
 REQUESTED_TAG=$TAG
 REQUIRE_SUMS=0
 [ "$TAG" != stage0-latest ] || REQUIRE_SUMS=1
-REPO=${TYPELISP_STAGE0_REPO:-JoNil-Botta/typelisp}
+REPO=${TYPELISP_STAGE0_REPO:-JoNil/typelisp}
 API_TOKEN=${TYPELISP_STAGE0_API_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}
 
 if [ -z "$AT_COMMIT" ]; then

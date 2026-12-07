@@ -173,14 +173,21 @@ not-match \(extern|\(import[[:space:]]+stdlib\.(ffi|runtime)
 case sha256-shape
 source {{work}}/sha256.tl
 opt 0 1 2
-in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_schedule_pointer_bang
-contains $64
+# the scratch wipe takes its word count; each caller pins its own bound
+in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_words_pointer_bang
 match ^[[:space:]]+movl %[a-z0-9]+, (-?[0-9]+)?\(%[a-z0-9]+(,%[a-z0-9]+,[1248])?\)$
 metric backward-branches >= 1
+# the fixed big-endian load loop and the four-trip sixteen-round loop
+in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_block_rounds_bang
+metric backward-branches >= 2
+# a buffered block runs the bulk rounds, then wipes its 16-word block copy
+# and its scratch
 in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_compress_bang
-contains $64
-metric backward-branches >= 3
-match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_schedule_pointer_bang$
+contains $16
+match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_compress_block_pointer_bang$
+count >= 2 ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_words_pointer_bang$
+in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_update_from_pointer_bang
+match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_words_pointer_bang$
 if-fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_state_bang
   in fn _tl_stdlib_crypto_sha256_stdlib_crypto_sha256_wipe_state_bang
   contains $8

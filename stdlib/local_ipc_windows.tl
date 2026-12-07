@@ -811,8 +811,11 @@
           (slots.lease-acquire (& pipe-table) token true))]
       (if (= slot slots.lease-claimed)
         (begin
-          (unsafe
-            (slot-close! (slots.token-slot token)))
+          (let
+            [_close-status
+              (unsafe
+                (slot-close! (slots.token-slot token)))]
+            unit)
           slots.lease-stale)
         slot))))
 
@@ -823,8 +826,11 @@
     (if (unsafe
       (slots.lease-release! (& pipe-table) slot))
       (begin
-        (unsafe
-          (slot-close! slot))
+        (let
+          [_close-status
+            (unsafe
+              (slot-close! slot))]
+          unit)
         unit)
       unit)))
 

@@ -1,0 +1,2 @@
+# A kernel-accepted connection survives an accept deadline passing during child setup (#10893).
+net_accept_deadline|all|0,1,2|tests/integration/net_accept_deadline.tl|42|-|-|stdlib/net_windows_tcp.tl stdlib/net_windows.tl stdlib/net_linux.tl stdlib/net.tl|stage-stdlib

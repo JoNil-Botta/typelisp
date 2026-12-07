@@ -235,10 +235,7 @@
 (define (compiler-diagnostic-list-get
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
   [index : i64]) : CompilerDiagnostic
-  (let
-    [diagnostics : CompilerDiagnosticList
-      (owned_view.compiler-owned-reference-shared-view diagnostics)]
-    (owned_view.compiler-owned-element-view diagnostics.slots index)))
+  (owned_view.compiler-owned-element-view diagnostics.slots index))
 
 (define (compiler-diagnostic-list-ref
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
@@ -298,7 +295,7 @@
       (while (> cursor index)
         (set!
           (array-ref diagnostics.slots cursor)
-          (owned_view.compiler-owned-array-element-shared-view
+          (owned_view.compiler-owned-element-view
             diagnostics.slots
             (- cursor 1)))
         (-= cursor 1))
@@ -664,15 +661,14 @@
         (string.eq code "E0506")
         (string.eq code "E0507"))
       "comptime"]
-    [(or
-      (string.is-string-prefix-at code "E07" 0)
-      (string.is-string-prefix-at code "E08" 0))
-      (for [index (iterator.range 61 (compiler-diagnostic-code-registry-count))]
+    [else
+      ;; Tool, driver, emission and link codes carry their category in their
+      ;; command registry row.
+      (for [index (iterator.range 41 (compiler-diagnostic-code-registry-count))]
         (let
           [entry (compiler-diagnostic-command-registry-entry index)]
           (when (string.eq code (& entry.code)) (return entry.category))))
-      "typecheck"]
-    [else "typecheck"]))
+      "typecheck"]))
 
 (define (compiler-diagnostic-source-read-failure?
   [diag : (& CompilerDiagnostic)]) : bool
@@ -2229,8 +2225,8 @@
     diag
     (compiler-diagnostic-with-secondary
       (& diag)
-      (owned_view.compiler-owned-reference-shared-view span)
-      (owned_view.compiler-owned-reference-shared-view label))))
+      (compiler-diagnostic-copy-span span)
+      (compiler-diagnostic-copy-maybe-string label))))
 
 (define (compiler-diagnostic-with-macro-secondary-if-new
   [diag : CompilerDiagnostic]
@@ -2354,7 +2350,7 @@
       (compiler-diagnostic-secondary-spans diag)
       (compiler-diagnostic-notes diag)
       (compiler-diagnostic-fix-prepend
-        (owned_view.compiler-owned-reference-shared-view fix)
+        (clone-compiler-diagnostic-fix fix)
         (compiler-diagnostic-fixes diag)))
     diag))
 
@@ -2453,18 +2449,53 @@
     (- col 1)
     0))
 
+;; Byte `idx` of `line-text` continues a UTF-8 character, so it takes no column
+;; of its own when the line is drawn.
+(define (compiler-diagnostic-continuation-byte-at?
+  [line-text : (& str)]
+  [idx : i64]) : bool
+  (and
+    (>= idx 0)
+    (< idx (string.string-length line-text))
+    (= (bit-and (cast (string.string-ref line-text idx) : i64) 192) 128)))
+
+;; The caret line's lead-in up to 1-based byte column `col` of `line-text`,
+;; drawn as the terminal draws the line: a tab stays a tab and each UTF-8
+;; character is one space (continuation bytes add none). Columns past the end
+;; of the line are one space each. Reported columns stay byte columns.
+(define (compiler-diagnostic-caret-padding [line-text : (& str)] [col : i64])
+  (:cold) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [length : i64 (string.string-length line-text)]
+    (for [idx (iterator.range 0 (compiler-diagnostic-column-padding col))]
+      (cond
+        [(and (< idx length) (= (string.string-ref line-text idx) '\t'))
+          (text_buf.append! out "\t")]
+        [(compiler-diagnostic-continuation-byte-at? line-text idx) unit]
+        [else (text_buf.append! out " ")]))
+    (text_buf.render out)))
+
+;; Carets under a one-line span: one per UTF-8 character of `line-text` it
+;; covers (continuation bytes add none), at least one. A span over several
+;; lines marks only its start.
 (define (compiler-diagnostic-span-width
-  [span : (& span CompilerDiagnosticSpan)]) : i64
+  [span : (& span CompilerDiagnosticSpan)]
+  [line-text : (& str)]) : i64
   (if (=
     (compiler-diagnostic-span-start-line span)
     (compiler-diagnostic-span-end-line span))
     (let
-      [raw-width : i64
-        (-
-          (compiler-diagnostic-span-end-col span)
-          (compiler-diagnostic-span-start-col span))]
-      (if (> raw-width 0)
-        raw-width
+      [width : i64 0]
+      (for [idx
+        (iterator.range
+          (- (compiler-diagnostic-span-start-col span) 1)
+          (- (compiler-diagnostic-span-end-col span) 1))]
+        (unless
+          (compiler-diagnostic-continuation-byte-at? line-text idx)
+          (+= width 1)))
+      (if (> width 0)
+        width
         1))
     1))
 
@@ -2595,12 +2626,13 @@
         [gutter : String (compiler-diagnostic-line-gutter line)]
         [blank : String (compiler-diagnostic-blank-gutter line)]
         [padding : String
-          (compiler-diagnostic-repeat
-            " "
-            (compiler-diagnostic-column-padding
-              (compiler-diagnostic-span-start-col span)))]
+          (compiler-diagnostic-caret-padding
+            (& line-text)
+            (compiler-diagnostic-span-start-col span))]
         [underline : String
-          (compiler-diagnostic-repeat "^" (compiler-diagnostic-span-width span))]
+          (compiler-diagnostic-repeat
+            "^"
+            (compiler-diagnostic-span-width span (& line-text)))]
         (str_cat.str-cat
           (str_cat.str-cat gutter " | " (str_cat.str-cat line-text "\n"))
           (str_cat.str-cat

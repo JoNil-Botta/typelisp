@@ -32,10 +32,12 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultSurfaceTypecheckFactBytes
+    (:must-use)
     (Ok (__tl_dyn-array u8))
     (Err String)))
 
 (defenum ResultSurfaceTypecheckFacts
+  (:must-use)
   (Ok SurfaceTypecheckFacts)
   (Err String))
 
@@ -57,6 +59,7 @@
   (next-clone-call-index i64))
 
 (defenum ResultSurfaceTypecheckFactsBuilder
+  (:must-use)
   (Ok SurfaceTypecheckFactsBuilder)
   (Err String))
 

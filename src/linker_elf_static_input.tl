@@ -7,6 +7,7 @@
 (import linker_elf_static_dwarf_profile as dwarf)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
+(import linker_explain as explain)
 (import compiler_eh_frame as eh)
 (import stdlib.arena)
 (import stdlib.byte_buf)
@@ -206,6 +207,14 @@
         (unless
           (= group.flags 1)
           (return (Err "unsupported ELF section group")))
+        (when
+          (and g.explain.enabled (names.contains-borrowed? signatures (& key)))
+          (explain.note!
+            (&mut g.explain)
+            explain.symbol-group-loser
+            (& key)
+            -1
+            g.sections.len))
         (unless
           (names.insert-if-absent-ref! signatures key 1)
           (for [j (iterator.range 0 group.member-count)]
@@ -311,7 +320,12 @@
             ;; enter the image, with or without GC.
             (when
               (or (array-ref discard i) (= class 0))
-              (graph.discard! g (- g.sections.len 1)))
+              (graph.discard!
+                g
+                (- g.sections.len 1)
+                (if (array-ref discard i)
+                  (gc.GroupLoser)
+                  (gc.NotAllocated))))
             ;; GNU ld keeps an SHF_GNU_RETAIN section of a selected input.
             (when
               (retain-root? s.flags class)
@@ -767,7 +781,11 @@
           scratch
           (elf.read-object bytes (& (compiler-request g.sections.len))))]
       (match parsed
-        [(ReadObject obj) (consume! g signatures (& obj) strip-debug)]
+        [(ReadObject obj)
+          (explain.open-input! (&mut g.explain) -1 -1 "" g.sections.len)
+          (try (consume! g signatures (& obj) strip-debug))
+          (explain.close-input! (&mut g.explain) g.sections.len)
+          (Ok)]
         [(ReadFailed error) (read-error g (& error) "" -1 0)]))))
 
 ;; Heap keys are (archive pass * hint count + index). Demands introduced
@@ -932,6 +950,7 @@
         [_ (Err (ar.error-message path (& error)))])]
     [(ReadArchive lib)
       (let
+        [file : i64 (explain.file! (&mut g.explain) path)]
         [count : i64 (array-length lib.hints)]
         [states : (__tl_dyn-array MemberState)
           (__tl_make-array MemberState (array-length lib.members))]
@@ -973,76 +992,120 @@
               [name : (& input str)
                 (string.substring-view bytes hint.name-offset hint.name-size)]
               [prior : i64 (graph.global g name)]
-              (when
-                (and
-                  (not state.loaded)
-                  (demand? g prior)
-                  (or
-                    (= prior graph.undefined)
-                    (not state.probed)
-                    (eligible? state name)))
-                (let
-                  [m : (& lib ar.ArMember)
-                    (& (array-ref lib.members hint.target.ordinal))]
-                  ;; Each member's copy and parse end with its scratch phase.
-                  [phase (arena.phase scratch)]
-                  [raw
-                    (in-arena
-                      scratch
-                      (member-bytes bytes m.content-offset m.content-size))]
-                  [parsed
-                    (in-arena
-                      scratch
-                      (elf.read-object
-                        (& raw)
-                        (& (compiler-request g.sections.len))))]
-                  (match parsed
-                    [(ReadFailed error)
-                      (return
-                        (read-error
-                          g
-                          (& error)
-                          path
-                          hint.target.ordinal
-                          m.content-offset))]
-                    [(ReadObject obj)
-                      (when
-                        (and (!= prior graph.undefined) (not state.probed))
-                        (probe-definitions!
-                          state
-                          (slice-view previous 0 count)
-                          (& lib)
-                          bytes
-                          m.content-offset
-                          (& obj)))
-                      (when
-                        (or (= prior graph.undefined) (eligible? state name))
-                        (let
-                          [start : i64 g.symbols.len]
-                          (match (consume! g signatures (& obj) strip-debug)
-                            [(Ok) unit]
-                            [(Err reason)
+              [ordinal : i64 hint.target.ordinal]
+              (cond
+                [state.loaded
+                  (explain.note!
+                    (&mut g.explain)
+                    explain.member-already-loaded
+                    name
+                    file
+                    ordinal)]
+                [(not (demand? g prior))
+                  (explain.note!
+                    (&mut g.explain)
+                    explain.member-satisfied
+                    name
+                    file
+                    ordinal)]
+                [(and
+                    (!= prior graph.undefined)
+                    state.probed
+                    (not (eligible? state name)))
+                  (explain.note!
+                    (&mut g.explain)
+                    explain.member-not-defined
+                    name
+                    file
+                    ordinal)]
+                [else
+                  (let
+                    [m : (& lib ar.ArMember)
+                      (& (array-ref lib.members hint.target.ordinal))]
+                    ;; Each member's copy and parse end with its scratch phase.
+                    [phase (arena.phase scratch)]
+                    [raw
+                      (in-arena
+                        scratch
+                        (member-bytes bytes m.content-offset m.content-size))]
+                    [parsed
+                      (in-arena
+                        scratch
+                        (elf.read-object
+                          (& raw)
+                          (& (compiler-request g.sections.len))))]
+                    (match parsed
+                      [(ReadFailed error)
+                        (return
+                          (read-error
+                            g
+                            (& error)
+                            path
+                            hint.target.ordinal
+                            m.content-offset))]
+                      [(ReadObject obj)
+                        (when
+                          (and (!= prior graph.undefined) (not state.probed))
+                          (probe-definitions!
+                            state
+                            (slice-view previous 0 count)
+                            (& lib)
+                            bytes
+                            m.content-offset
+                            (& obj)))
+                        (if (or
+                          (= prior graph.undefined)
+                          (eligible? state name))
+                          (let
+                            [start : i64 g.symbols.len]
+                            (explain.open-input!
+                              (&mut g.explain)
+                              file
+                              ordinal
+                              (string.substring-view
+                                bytes
+                                m.name-offset
+                                m.name-size)
+                              g.sections.len)
+                            (match (consume! g signatures (& obj) strip-debug)
+                              [(Ok)
+                                (explain.close-input!
+                                  (&mut g.explain)
+                                  g.sections.len)]
+                              [(Err reason)
+                                (return
+                                  (Err
+                                    (ar.diagnostic
+                                      path
+                                      hint.target.ordinal
+                                      -1
+                                      m.content-offset
+                                      reason)))])
+                            (when
+                              (< (graph.global g name) 0)
                               (return
                                 (Err
                                   (ar.diagnostic
                                     path
-                                    hint.target.ordinal
-                                    -1
-                                    m.content-offset
-                                    reason)))])
-                          (when
-                            (< (graph.global g name) 0)
-                            (return
-                              (Err
-                                (ar.diagnostic
-                                  path
-                                  lib.index-member
-                                  (% key count)
-                                  hint.name-offset
-                                  (cat.str-cat
-                                    "runtime archive index names missing definition: "
-                                    (string.copy name))))))
-                          (set! state.loaded true)
-                          (schedule! (&mut q) g start key)))])
-                  (arena.rewind-safe! phase))))))
+                                    lib.index-member
+                                    (% key count)
+                                    hint.name-offset
+                                    (cat.str-cat
+                                      "runtime archive index names missing definition: "
+                                      (string.copy name))))))
+                            (set! state.loaded true)
+                            (explain.note!
+                              (&mut g.explain)
+                              explain.member-loaded
+                              name
+                              file
+                              ordinal)
+                            (schedule! (&mut q) g start key))
+                          (explain.note!
+                            (&mut g.explain)
+                            explain.member-not-defined
+                            name
+                            file
+                            ordinal))])
+                    (arena.rewind-safe! phase))]))))
         (Ok))]))

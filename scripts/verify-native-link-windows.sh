@@ -390,8 +390,12 @@ cp "$LINK_LIB_DIR/ffi_add7.lib" "$WORKDIR/foreign-first.lib"
 LINK_SEARCH=$(to_windows_path "$LINK_LIB_DIR")
 LINK_SEARCH_METADATA=$(printf '%s' "$LINK_SEARCH" | sed 's/\\/\\\\/g; s/"/\\"/g')
 
+# The internal PE linker takes a COFF native library found in a search path;
+# a raw linker argument keeps these links on the selected host linker. The
+# dash form passes through Git Bash unconverted.
 echo "[windows-native-link] build --direct --link-lib"
 if ! "$COMPILER" build \
+    --link-arg -NOLOGO \
     --direct "$LINK_SRC" --target windows-x86_64 -o "$LINK_BIN" \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link.stdout" 2> "$WORKDIR/build-link.stderr"; then
@@ -418,6 +422,7 @@ assert_empty "$WORKDIR/built-link.stderr"
 echo "[windows-native-link] run --direct --link-lib"
 set +e
 "$COMPILER" run \
+    --link-arg -NOLOGO \
     --direct "$LINK_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link.stdout" 2> "$WORKDIR/run-link.stderr"
@@ -445,6 +450,7 @@ fi
 
 echo "[windows-native-link] build --direct extern function pointer"
 if ! "$COMPILER" build \
+    --link-arg -NOLOGO \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 -o "$LINK_FNPTR_BIN" \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link-fnptr.stdout" 2> "$WORKDIR/build-link-fnptr.stderr"; then
@@ -471,6 +477,7 @@ assert_empty "$WORKDIR/built-link-fnptr.stderr"
 echo "[windows-native-link] run --direct extern function pointer"
 set +e
 "$COMPILER" run \
+    --link-arg -NOLOGO \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link-fnptr.stdout" 2> "$WORKDIR/run-link-fnptr.stderr"
@@ -501,6 +508,7 @@ fi
 
 echo "[windows-native-link] build --direct extern link metadata"
 if ! "$COMPILER" build \
+    --link-arg -NOLOGO \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 -o "$LINK_METADATA_BIN" \
     --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/build-link-metadata.stdout" 2> "$WORKDIR/build-link-metadata.stderr"; then
@@ -527,6 +535,7 @@ assert_empty "$WORKDIR/built-link-metadata.stderr"
 echo "[windows-native-link] run --direct extern link metadata"
 set +e
 "$COMPILER" run \
+    --link-arg -NOLOGO \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/run-link-metadata.stdout" 2> "$WORKDIR/run-link-metadata.stderr"
 run_link_metadata_status=$?
@@ -547,6 +556,7 @@ fi
 
 echo "[windows-native-link] public build --link-lib"
 if ! "$COMPILER" build "$LINK_SRC" --target windows-x86_64 -o "$PUBLIC_LINK_BIN" \
+    --link-arg -NOLOGO \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/public-build-link.stdout" 2> "$WORKDIR/public-build-link.stderr"; then
     sed 's/^/  /' "$WORKDIR/public-build-link.stdout" >&2 || true
@@ -571,6 +581,7 @@ assert_empty "$WORKDIR/public-built-link.stderr"
 echo "[windows-native-link] public run --link-lib"
 set +e
 "$COMPILER" run "$LINK_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
+    --link-arg -NOLOGO \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/public-run-link.stdout" 2> "$WORKDIR/public-run-link.stderr"
 public_run_link_status=$?
@@ -591,6 +602,7 @@ fi
 
 echo "[windows-native-link] public build extern link metadata"
 if ! "$COMPILER" build "$LINK_METADATA_SRC" --target windows-x86_64 \
+    --link-arg -NOLOGO \
     -o "$PUBLIC_LINK_METADATA_BIN" --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/public-build-link-metadata.stdout" 2> "$WORKDIR/public-build-link-metadata.stderr"; then
     sed 's/^/  /' "$WORKDIR/public-build-link-metadata.stdout" >&2 || true
@@ -615,6 +627,7 @@ assert_empty "$WORKDIR/public-built-link-metadata.stderr"
 echo "[windows-native-link] public run extern link metadata"
 set +e
 "$COMPILER" run "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
+    --link-arg -NOLOGO \
     > "$WORKDIR/public-run-link-metadata.stdout" 2> "$WORKDIR/public-run-link-metadata.stderr"
 public_run_link_metadata_status=$?
 set -e
@@ -695,14 +708,11 @@ EOF
 (define archive-base : i64 40)
 (define (archive-answer) : i64 (ffi_add7 (- archive-base 5)))
 EOF
-    cat > "$ARCHIVE_APP_PKG/typelisp.pkg" <<'EOF'
-(package
-  (name "archive_app")
-  (version "0.1.0")
-  (kind bin)
-  (dependencies
-    (archive_lib "../archive-lib")))
-EOF
+    # $1 is the consumer's optional link clause.
+    write_archive_app_manifest() {
+        printf '(package\n  (name "archive_app")\n  (version "0.1.0")\n  (kind bin)\n  (dependencies\n    (archive_lib "../archive-lib"))%s)\n' \
+            "$1" > "$ARCHIVE_APP_PKG/typelisp.pkg"
+    }
     cat > "$ARCHIVE_APP_PKG/src/main.tl" <<'EOF'
 (import archive_lib.src.lib as archive_lib)
 (define (main) : i64 (+ (archive_lib.archive-answer) (- archive_lib.archive-base 40)))
@@ -757,56 +767,77 @@ EOF
         inspect_msvc_archive
     fi
 
-    # Auto-discovery may legitimately fall back to LLD. Exercise the installed
-    # MSVC toolchain explicitly for the consumer that requires link.exe.
+    # check_archive_consumer ROUTE REASON LINKER: a clean consumer build links
+    # the package archive and the declared native library with LINKER, whose
+    # link plan states REASON ("" for the internal linker), and the image runs.
+    check_archive_consumer() {
+        route=$1
+        rm -rf "$ARCHIVE_APP_PKG/target"
+        if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
+            --target windows-x86_64 --opt-level 0 --message-format json \
+            > "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" \
+            2> "$ARCHIVE_WORKDIR/build-consumer-$route.stderr"; then
+            sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >&2 || true
+            sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer-$route.stderr" >&2 || true
+            fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME, $route)"
+        fi
+        # JSON mode keeps artifact progress on stderr.
+        printf 'Fresh %s\nBuilt %s\n' "$(cygpath -m "$ARCHIVE_LIB")" "$(cygpath -m "$ARCHIVE_APP")" \
+            > "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr"
+        diff -u --strip-trailing-cr "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr" \
+            "$ARCHIVE_WORKDIR/build-consumer-$route.stderr"
+        # The wrapper's native requirement must reach the consumer link and
+        # select the intended linker.
+        jq -e --arg reason "$2" --arg linker "$3" -s '
+            any(.[]; .kind == "link-plan" and
+                (.external_reason // "") == $reason and
+                any(.inputs[]; .kind == "archive" and (.value | endswith("archive_lib.lib"))) and
+                any(.inputs[]; .kind == "library" and .value == "ffi_add7" and
+                    (.declared_by | endswith("field `windows-libraries`")))) and
+            ([.[] | select(.kind == "native-tool" and .role == "linker")] |
+                length == 1 and
+                all(.[]; .exit_code == 0 and
+                    (.tool | ascii_downcase | gsub("\\\\"; "/") | split("/") | last |
+                        rtrimstr(".exe")) == $linker))
+        ' "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >/dev/null || {
+            cat "$ARCHIVE_WORKDIR/build-consumer-$route.stdout" >&2
+            fail "archive consumer did not use $3 ($ARCHIVE_SMOKE_NAME, $route)"
+        }
+        [ -x "$ARCHIVE_APP" ] || fail "archive package consumer did not write $ARCHIVE_APP ($route)"
+
+        set +e
+        "$ARCHIVE_APP" > "$ARCHIVE_WORKDIR/consumer-$route.stdout" 2> "$ARCHIVE_WORKDIR/consumer-$route.stderr"
+        archive_consumer_status=$?
+        set -e
+        if [ "$archive_consumer_status" -ne 42 ]; then
+            sed 's/^/  /' "$ARCHIVE_WORKDIR/consumer-$route.stdout" >&2 || true
+            sed 's/^/  /' "$ARCHIVE_WORKDIR/consumer-$route.stderr" >&2 || true
+            fail "archive package consumer expected exit 42, got $archive_consumer_status ($route)"
+        fi
+        assert_empty "$ARCHIVE_WORKDIR/consumer-$route.stdout"
+        assert_empty "$ARCHIVE_WORKDIR/consumer-$route.stderr"
+    }
+
+    # By default the internal PE linker takes the package archive and the
+    # COFF library in its search path; a denied host linker proves that no
+    # host linker ran.
+    write_archive_app_manifest ''
+    (
+        TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe
+        export TYPELISP_WINDOWS_LINK
+        check_archive_consumer internal '' typelisp-static-pe-v1
+    )
+
+    # A raw linker argument selects the host linker. Auto-discovery may
+    # legitimately fall back to LLD, so exercise the installed MSVC toolchain
+    # explicitly for the consumer that requires link.exe.
     if [ "$EXPECTED_LINKER" = link ]; then
         printf '%s\n' "$MSVC_ARCHIVE_ENV" > "$ARCHIVE_WORKDIR/msvc.env"
         export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
     fi
-
-    if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
-        --target windows-x86_64 --opt-level 0 --message-format json \
-        > "$ARCHIVE_WORKDIR/build-consumer.stdout" \
-        2> "$ARCHIVE_WORKDIR/build-consumer.stderr"; then
-        sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer.stdout" >&2 || true
-        sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer.stderr" >&2 || true
-        fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME)"
-    fi
-    # JSON mode keeps artifact progress on stderr.
-    printf 'Fresh %s\nBuilt %s\n' "$(cygpath -m "$ARCHIVE_LIB")" "$(cygpath -m "$ARCHIVE_APP")" \
-        > "$ARCHIVE_WORKDIR/build-consumer.expected.stderr"
-    diff -u --strip-trailing-cr "$ARCHIVE_WORKDIR/build-consumer.expected.stderr" \
-        "$ARCHIVE_WORKDIR/build-consumer.stderr"
-    # The wrapper's native requirement must reach the consumer link and
-    # select the intended external linker.
-    jq -e --arg linker "$EXPECTED_LINKER" -s '
-        any(.[]; .kind == "link-plan" and
-            .external_reason == "native library: ffi_add7" and
-            any(.inputs[]; .kind == "archive" and (.value | endswith("archive_lib.lib"))) and
-            any(.inputs[]; .kind == "library" and .value == "ffi_add7" and
-                (.declared_by | endswith("field `windows-libraries`")))) and
-        ([.[] | select(.kind == "native-tool" and .role == "linker")] |
-            length == 1 and
-            all(.[]; .exit_code == 0 and
-                (.tool | ascii_downcase | gsub("\\\\"; "/") | split("/") | last |
-                    rtrimstr(".exe")) == $linker))
-    ' "$ARCHIVE_WORKDIR/build-consumer.stdout" >/dev/null || {
-        cat "$ARCHIVE_WORKDIR/build-consumer.stdout" >&2
-        fail "archive consumer did not use $EXPECTED_LINKER ($ARCHIVE_SMOKE_NAME)"
-    }
-    [ -x "$ARCHIVE_APP" ] || fail "archive package consumer did not write $ARCHIVE_APP"
-
-    set +e
-    "$ARCHIVE_APP" > "$ARCHIVE_WORKDIR/consumer.stdout" 2> "$ARCHIVE_WORKDIR/consumer.stderr"
-    archive_consumer_status=$?
-    set -e
-    if [ "$archive_consumer_status" -ne 42 ]; then
-        sed 's/^/  /' "$ARCHIVE_WORKDIR/consumer.stdout" >&2 || true
-        sed 's/^/  /' "$ARCHIVE_WORKDIR/consumer.stderr" >&2 || true
-        fail "archive package consumer expected exit 42, got $archive_consumer_status"
-    fi
-    assert_empty "$ARCHIVE_WORKDIR/consumer.stdout"
-    assert_empty "$ARCHIVE_WORKDIR/consumer.stderr"
+    write_archive_app_manifest '
+  (link (windows-args "/NOLOGO"))'
+    check_archive_consumer host 'native linker argument: /NOLOGO' "$EXPECTED_LINKER"
     cmp "$LINK_LIB_DIR/ffi_add7.lib" "$FOREIGN_LIB"
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 )

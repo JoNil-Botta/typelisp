@@ -1,0 +1,63 @@
+typelisp-ffi-abi 1
+target windows-x86_64
+module ffi_header_basic
+opaque Counter
+struct Vec3 12 4
+field x 0 0 i32
+field y 4 0 i32
+field z 8 0 i32
+end
+struct sample_rec 40 8
+field pos 0 0 struct Vec3
+field scale 16 0 f64
+field tags 24 4 u8
+field is_live 28 0 bool
+field next 32 0 mutptr struct sample_rec
+end
+export fh_add fh_add$typelisp
+at 25 3 25 9 tests/integration/ffi_header_basic.tl
+ret i32
+param i32
+param i32
+end
+export fh_answer fh_answer$typelisp
+at 66 3 66 3 tests/integration/ffi_header_basic.tl
+ret i64
+end
+export fh_counter_bump fh_counter_bump$typelisp
+at 59 3 62 23 tests/integration/ffi_header_basic.tl
+ret i64
+param mutptr opaque Counter
+end
+export fh_is_positive fh_is_positive$typelisp
+at 55 3 55 9 tests/integration/ffi_header_basic.tl
+ret bool
+param i64
+end
+export fh_mix fh_mix$typelisp
+at 33 3 33 37 tests/integration/ffi_header_basic.tl
+ret f64
+param f32
+param f64
+param u8
+end
+export fh_rec_fill fh_rec_fill$typelisp
+at 45 3 51 31 tests/integration/ffi_header_basic.tl
+ret void
+param mutptr struct sample_rec
+param i32
+end
+export fh_vec_dot fh_vec_dot$typelisp
+at 37 3 41 61 tests/integration/ffi_header_basic.tl
+ret i64
+param ptr struct Vec3
+param ptr struct Vec3
+end
+export fh_widen fh_widen$typelisp
+at 29 3 29 52 tests/integration/ffi_header_basic.tl
+ret i64
+param i8
+param u16
+param u32
+param i64
+end

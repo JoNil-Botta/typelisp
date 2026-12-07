@@ -108,7 +108,7 @@
         (cond
           [(not (thread-api-wait-ready? (thread_i64.wait-for (& worker) 5000)))
             31]
-          [(not (= (thread-api-join-i64-code (thread_i64.join worker)) 42)) 33]
+          [(!= (thread-api-join-i64-code (thread_i64.join worker)) 42) 33]
           [else
             ;; Defense-in-depth: raw unsafe task-* calls reject stale/copied tokens.
             (match (unsafe
@@ -130,7 +130,7 @@
                     32]
                   [(match (unsafe
                       (thread.task-join token thread.task-kind-i64))
-                      [(thread.ThreadTaskJoinOk value _ _) (not (= value 42))]
+                      [(thread.ThreadTaskJoinOk value _ _) (!= value 42)]
                       [(thread.ThreadTaskJoinErr _) true])
                     33]
                   [(not
@@ -365,7 +365,7 @@
                 [(thread.ThreadTaskJoinOk value _ _) value]
                 [(thread.ThreadTaskJoinErr _) -1])]
             [waited : i64 (thread-api-join-i64-code (thread_i64.join waiter))]
-            (cond [(not (= joined 42)) 68] [(not (= waited 1)) 69] [else 42]))])]))
+            (cond [(!= joined 42) 68] [(!= waited 1) 69] [else 42]))])]))
 
 ;; Set by the full-registry task if it ever runs.
 (define thread-api-full-task-ran : i64

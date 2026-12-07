@@ -45,10 +45,14 @@
       (net.NetReply step buffer calls))))
 
 ;: The real socket adapter, with every limit check reading the injected clock.
+;: On Windows the platform factory loads the Winsock table first.
 (define (native-adapter) : net.NetAdapter
   (cfg
     windows
-    (net.NetAdapter 0 now-ms native-dispatch)
+    (let
+      [loaded (sockets.adapter)]
+      (test.assert-i64-eq loaded.context 0 "Winsock table loaded")
+      (net.NetAdapter 0 now-ms native-dispatch))
     (unsafe
       (sockets.adapter-with-host (sys.Host (sys.Kernel) now-ms)))))
 

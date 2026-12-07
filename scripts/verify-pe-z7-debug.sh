@@ -22,8 +22,15 @@ for tool in clang-cl lld-link llvm-dlltool llvm-pdbutil llvm-symbolizer llvm-rea
 done
 mkdir -p "$DIR/native" "$DIR/crt" "$DIR/no-tools"
 
+# MSVC-style tools take dash options: under Git Bash, MSYS rewrites an
+# argument such as /c into a path. Paths go in arguments of their own so MSYS
+# converts them for the Windows tools.
 cc() {
-    clang-cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /O1 /Gy /GS- "$@"
+    clang-cl --target=x86_64-pc-windows-msvc -nologo -c -Z7 -O1 -Gy -GS- "$@"
+}
+# A path for a Windows tool's environment, which MSYS does not reliably convert.
+native_path() {
+    if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
 }
 # C sources are test input written here: the repository holds no C files.
 cat > "$DIR/z7.c" <<'SRC'
@@ -43,8 +50,8 @@ __declspec(noinline) int z7_answer(int k) {
 
 int z7_unused(int z) { return z * 3; }
 SRC
-cc /Zl "$DIR/z7.c" "/Fo$DIR/native/z7.obj"
-cc "$DIR/z7.c" "/Fo$DIR/crt/z7.obj"
+cc -Zl "$DIR/z7.c" -o "$DIR/native/z7.obj"
+cc "$DIR/z7.c" -o "$DIR/crt/z7.obj"
 for lib in native crt; do
     write_coff_archive "$PREFIX" "$DIR/$lib" z7.lib z7.obj || fail "could not archive $lib/z7.obj"
 done
@@ -91,28 +98,35 @@ clang --target=x86_64-pc-windows-msvc -c "$DIR/stub/stub.s" -o "$DIR/stub/stub.o
 for name in libcmt oldnames; do
     write_coff_archive "$PREFIX" "$DIR/stub" "$name.lib" stub.obj || fail "could not archive $name.lib"
 done
-# lld-link stands in for link.exe without a Windows SDK: a first pass lists
-# the system functions the host command needs, which become stub kernel32
-# and ntdll import libraries. The second pass must link.
-printf '#!/bin/sh\nexec lld-link /errorlimit:0 "$@"\n' > "$DIR/stub/lld-link-all"
-chmod +x "$DIR/stub/lld-link-all"
+# lld-link stands in for link.exe without a Windows SDK. Each failed pass
+# lists undefined system functions (at most lld-link's error limit), which
+# join a stub kernel32 import library; the link must succeed once they stop
+# being new. The environment takes Windows paths for the Windows tools.
+LINK=$(command -v lld-link) || fail 'lld-link is required'
 host_link() {
-    (cd "$DIR" && LIB="$DIR/stub" TYPELISP_WINDOWS_LINK="$DIR/stub/lld-link-all" \
+    (cd "$DIR" && LIB=$(native_path "$DIR/stub") TYPELISP_WINDOWS_LINK=$(native_path "$LINK") \
         "$TL" build crt.tl --no-prebuilt-stdlib --target windows-x86_64 -o host/app.exe) > "$DIR/host.log" 2>&1
 }
 for dll in kernel32 ntdll; do
     printf 'LIBRARY %s.dll\nEXPORTS\n' "$dll" > "$DIR/stub/$dll.def"
     llvm-dlltool -m i386:x86-64 -d "$DIR/stub/$dll.def" -l "$DIR/stub/$dll.lib" || fail "llvm-dlltool failed for $dll"
 done
-if ! host_link; then
+: > "$DIR/stub/imports"
+until host_link; do
     grep -F 'Windows host linker selected for' "$DIR/host.log" | grep -F '/DEFAULTLIB:libcmt.lib' >/dev/null ||
         { cat "$DIR/host.log" >&2; fail 'the non-/Zl library did not defer to the host linker'; }
-    sed -n 's/^lld-link: error: undefined symbol: \([A-Za-z0-9_]*\)$/\1/p' "$DIR/host.log" | sort -u \
-        >> "$DIR/stub/kernel32.def"
+    sed -n 's/^lld-link\(\.exe\)\{0,1\}: error: undefined symbol: \([A-Za-z0-9_]*\)\r\{0,1\}$/\2/p' "$DIR/host.log" |
+        sort -u > "$DIR/stub/missing"
+    sort -u "$DIR/stub/imports" "$DIR/stub/missing" > "$DIR/stub/next"
+    if cmp -s "$DIR/stub/imports" "$DIR/stub/next"; then
+        cat "$DIR/host.log" >&2
+        fail 'the non-/Zl library did not link through the host linker'
+    fi
+    mv "$DIR/stub/next" "$DIR/stub/imports"
+    { printf 'LIBRARY kernel32.dll\nEXPORTS\n'; cat "$DIR/stub/imports"; } > "$DIR/stub/kernel32.def"
     llvm-dlltool -m i386:x86-64 -d "$DIR/stub/kernel32.def" -l "$DIR/stub/kernel32.lib" ||
         fail 'llvm-dlltool failed for kernel32'
-    host_link || { cat "$DIR/host.log" >&2; fail 'the non-/Zl library did not link through the host linker'; }
-fi
+done
 [ -s "$DIR/host/app.exe" ] || fail 'the host linker wrote no image'
 
 # An import library is a native library the internal linker reads itself.
@@ -153,7 +167,7 @@ if grep -F 'z7_unused' "$PDB.dump"; then fail 'collected z7_unused is described 
 # the TPI and IPI streams byte for byte except their hash stream's MSF index
 # (bytes 20-21 of the header), which depends on each writer's stream order,
 # and the hash streams byte for byte.
-(cd "$DIR/native" && lld-link /nologo /dll /noentry /nodefaultlib /debug /out:ref.dll /pdb:ref.pdb z7.obj) ||
+(cd "$DIR/native" && lld-link -nologo -dll -noentry -nodefaultlib -debug -out:ref.dll -pdb:ref.pdb z7.obj) ||
     fail 'lld-link could not produce the reference PDB'
 export_stream() {
     llvm-pdbutil export --stream="$2" --out="$3" "$1" >/dev/null || fail "llvm-pdbutil could not export stream $2 of $1"

@@ -14,7 +14,7 @@ write_coff_archive() (
     if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
         "$prefix"llvm-ar --format=coff rcsD "$archive" "$@"
     elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib "/out:$archive" "$@"
+        "$prefix"llvm-lib "-out:$archive" "$@"
     else
         return 1
     fi || return 1

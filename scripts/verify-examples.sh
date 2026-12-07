@@ -7,6 +7,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. "$ROOT/scripts/lib-lint-baseline.sh"
 
 # Compile-only stage1 artifacts do not have the public `build` host action, so
 # verify examples through explicit compile -> assemble -> link -> run using the
@@ -100,12 +101,30 @@ for source in "$ROOT/examples/"*.tl; do
 
     echo "[$name] checking format and source conventions"
     "$COMPILER" fmt --check "$source"
-    "$COMPILER" lint "$source" --check \
-        --deprecated-string-concat \
-        --redundant-function-name \
-        --redundant-begin \
-        --prefer-dotted-field \
-        --name-case
+    # Recorded default-rule debt (docs/lint-baselines.md) is matched; any other
+    # finding still fails as with --check.
+    printf 'examples/%s.tl\n' "$name" > "$WORKDIR/$name.lint-files"
+    if lint_baseline_select "$WORKDIR/$name.lint-files" "$WORKDIR/$name.lint-baseline.jsonl"; then
+        "$COMPILER" lint "examples/$name.tl" \
+            --baseline "$WORKDIR/$name.lint-baseline.jsonl" --baseline-root . --baseline-package typelisp \
+            --deprecated-string-concat \
+            --redundant-function-name \
+            --redundant-begin \
+            --prefer-dotted-field \
+            --name-case > "$WORKDIR/$name.lint.stdout"
+        cat "$WORKDIR/$name.lint.stdout"
+        lint_baseline_clean "$WORKDIR/$name.lint.stdout" || {
+            echo "[$name] lint finding(s) outside $LINT_BASELINE" >&2
+            exit 1
+        }
+    else
+        "$COMPILER" lint "$source" --check \
+            --deprecated-string-concat \
+            --redundant-function-name \
+            --redundant-begin \
+            --prefer-dotted-field \
+            --name-case
+    fi
 
     if library_example "$name"; then
         input=$source

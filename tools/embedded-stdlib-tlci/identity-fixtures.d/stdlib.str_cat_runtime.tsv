@@ -2,3 +2,8 @@
 stdlib.str_cat_runtime/str-cat-pack	3	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.str_cat_runtime/str-cat	1	variadic	expr	tests/integration/tlci_identity_public_gaps.tl	ok	default	assembly
 stdlib.str_cat_runtime/str-cat-scoped	1	variadic	expr	tests/integration/stdlib_serialize_json.tl	ok	default	assembly
+stdlib.str_cat_runtime/str-cat-one	1	fixed	expr	tests/integration/str_cat_borrowed_operands.tl	ok	default	assembly
+stdlib.str_cat_runtime/str-cat-part	1	fixed	expr	tests/integration/str_cat_borrowed_operands.tl	ok	default	assembly
+stdlib.str_cat_runtime/str-cat-three	3	fixed	expr	tests/integration/str_cat_borrowed_operands.tl	ok	default	assembly
+stdlib.str_cat_runtime/str-cat-four	4	fixed	expr	tests/integration/str_cat_borrowed_operands.tl	ok	default	assembly
+stdlib.str_cat_runtime/str-cat-five	5	fixed	expr	tests/integration/str_cat_borrowed_operands.tl	ok	default	assembly

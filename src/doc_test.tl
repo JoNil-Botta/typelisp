@@ -254,75 +254,31 @@
     (doc_error_vec.push-ref! (&mut out) err)
     out))
 
-(define (doc-test-error-list-append-all-from
-  [errors : doc_error_vec.Vec]
-  [more : (& more doc_error_vec.Vec)]
-  [index : i64])
-  (:cold) : doc_error_vec.Vec
-  (if (>= index (doc-test-error-list-count more))
-    errors
-    (doc-test-error-list-append-all-from
-      (doc-test-error-list-append errors (doc-test-error-list-ref more index))
-      more
-      (+ index 1))))
-
 (define (doc-test-error-list-append-all
   [errors : doc_error_vec.Vec]
-  [more : doc_error_vec.Vec])
+  [more : (& more doc_error_vec.Vec)])
   (:cold) : doc_error_vec.Vec
-  (doc-test-error-list-append-all-from errors more 0))
-
-(define (doc-test-line-number [line : DocTestLine])
-  (:cold) : i64
-  (match line
-    [(Line line-number _) line-number]))
+  (let
+    [out : doc_error_vec.Vec errors]
+    (for [index (iterator.range 0 (doc-test-error-list-count more))]
+      (doc_error_vec.push-ref! (&mut out) (doc-test-error-list-ref more index)))
+    out))
 
 (define (doc-test-line-text [line : DocTestLine])
   (:cold) : String
   (match line
     [(Line _ text) text]))
 
-(define (doc-test-example-index [example : (& DocTestExample)])
-  (:cold) : i64
-  (match example
-    [(Example index _ _ _) index]))
-
-(define (doc-test-example-source-line [example : (& DocTestExample)])
-  (:cold) : i64
-  (match example
-    [(Example _ source-line _ _) source-line]))
-
-(define (doc-test-example-expectation [example : (& DocTestExample)])
-  (:cold) : (& DocTestExpectation)
-  (match example
-    [(Example _ _ expectation _) expectation]))
-
 (define (doc-test-example-code [example : DocTestExample])
   (:cold) : String
   (match example
     [(Example _ _ _ code) code]))
-
-(define (doc-test-error-line [err : (& DocTestError)])
-  (:cold) : i64
-  (match err
-    [(Error line-number _) line-number]))
-
-(define (doc-test-error-message [err : DocTestError])
-  (:cold) : String
-  (match err
-    [(Error _ message) message]))
 
 (define (doc-test-expectation-error? [expectation : (& DocTestExpectation)])
   (:cold) : bool
   (match expectation
     [(Error) true]
     [(or (Pass) (Run _ _ _)) false]))
-
-(define (doc-test-expectation-run? [expectation : DocTestExpectation])
-  (:cold) : bool
-  (match expectation
-    [(Run _ _ _) true]
-    [_ false]))
 
 (define (doc-test-expectation-run-exit [expectation : (& DocTestExpectation)])
   (:cold) : i64
@@ -341,9 +297,6 @@
   (match expectation
     [(Run _ _ expected-stderr) (string.copy expected-stderr)]
     [_ ""]))
-
-(define (doc-test-space? [c : char]) : bool
-  (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
 
 (define (doc-test-inline-space? [c : char]) : bool
   (or (= c ' ') (= c '\t')))
@@ -381,14 +334,10 @@
   (:cold) : String
   (doc-test-trim-right (doc-test-trim-left text)))
 
-(define (doc-test-char-code [c : char])
-  (:cold) : i64
-  (cast c : i64))
-
 (define (doc-test-decimal-digit-value [c : char])
   (:cold) : i64
   (let
-    [code : i64 (doc-test-char-code c)]
+    [code : i64 (cast c : i64)]
     (if (and (>= code 48) (<= code 57))
       (- code 48)
       -1)))
@@ -482,7 +431,7 @@
     [blank : bool true]
     (while (< i n)
       (if blank
-        (if (doc-test-space? (string.string-ref text i))
+        (if (source_text.source-text-space? (string.string-ref text i))
           (+= i 1)
           (begin
             (set! blank false)
@@ -498,7 +447,7 @@
     [keep : bool true]
     (while keep
       (if (< i n)
-        (if (doc-test-space? (string.string-ref text i))
+        (if (source_text.source-text-space? (string.string-ref text i))
           (set! keep false)
           (+= i 1))
         (set! keep false)))
@@ -531,7 +480,7 @@
         true
         (let
           [c : char (string.string-ref text head-len)]
-          (or (doc-test-space? c) (= c '(') (= c ')')))))
+          (or (source_text.source-text-space? c) (= c '(') (= c ')')))))
     false))
 
 (define (doc-test-supported-item-declaration? [line : String]) : bool
@@ -932,11 +881,6 @@
   (:cold) : i64
   (match report
     [(Report count _ _) count]))
-
-(define (doc-test-run-report-failures [report : (& DocTestRunReport)]) : (&
-    doc_run_failure_vec.Vec)
-  (match report
-    [(Report _ failures _) failures]))
 
 (define (doc-test-run-report-advisories [report : (& report DocTestRunReport)]) : String
   (match report
@@ -1898,9 +1842,9 @@
   [stdlib-roots : (& doc_svec.Vec)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
-  (if (doc-test-expectation-run?
-    (match (& example)
-      [(Example _ _ expectation _) (doc-test-expectation-copy expectation)]))
+  (if (match (& example)
+    [(Example _ _ (Run _ _ _) _) true]
+    [_ false])
     (doc-test-run-runnable-example-with-roots
       (string.copy path)
       example
@@ -2043,17 +1987,6 @@
             stdlib-roots
             (&mut advisories-out))]
         (Report count failures (doc-test-join-advisories (& advisories-out))))]))
-
-(define (doc-test-typecheck-source-with-roots
-  [path : String]
-  [source : String]
-  [stdlib-roots : doc_svec.Vec])
-  (:cold) : DocTestRunReport
-  (doc-test-typecheck-source-with-roots-and-cfg
-    path
-    source
-    stdlib-roots
-    (compiler_check_core.compiler-check-language-cfgs)))
 
 (define (doc-test-typecheck-source-with-roots-and-cfg
   [path : String]
@@ -2401,28 +2334,18 @@
                   target
                   (target_cfg.compiler-target-user-cfgs names)))))])]))
 
-(define (doc-test-run-report-status [report : (& DocTestRunReport)])
-  (:cold) : i64
-  (if (doc-test-run-report-ok? report)
-    0
-    1))
-
 ;; Render every failure as `path:line: ...`, one per line, in extraction order.
-(define (doc-test-run-failures-render-from
-  [failures : (& doc_run_failure_vec.Vec)]
-  [index : i64])
-  (:cold) : String
-  (if (>= index (doc-test-run-failure-list-count failures))
-    ""
-    (str_cat.str-cat
-      (doc-test-run-failure-render
-        (doc-test-run-failure-list-ref failures index))
-      "\n"
-      (doc-test-run-failures-render-from failures (+ index 1)))))
-
 (define (doc-test-run-failures-render [failures : (& doc_run_failure_vec.Vec)])
   (:cold) : String
-  (doc-test-run-failures-render-from failures 0))
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [index (iterator.range 0 (doc-test-run-failure-list-count failures))]
+      (text_buf.append!
+        out
+        (doc-test-run-failure-render
+          (doc-test-run-failure-list-ref failures index)))
+      (text_buf.append! out "\n"))
+    (text_buf.render out)))
 
 ;; Human-readable report text. Success renders the
 ;; `Doc tests passed: N example(s)` line; failure renders the

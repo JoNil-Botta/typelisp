@@ -2022,7 +2022,7 @@ file coverage_scale.tl
 (define (main) : i64 (+ (g (V0)) (h (V1))))
 end-file
 step lint-covered-match-arm-scale
-run lint "{{dir}}/coverage_scale.tl" --covered-match-arm --format flat
+run lint "{{dir}}/coverage_scale.tl" --format flat
 exit 0
 stdout contains coverage_scale.tl:7:6: covered match arm: arms 1 to 2 (lines 5 to 6) together already match every value this arm matches
 stdout contains coverage_scale.tl:2010:6: covered match arm: arms 1 to 2 (lines 2008 to 2009) together already match every value this arm matches

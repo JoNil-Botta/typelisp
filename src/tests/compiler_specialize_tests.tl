@@ -346,9 +346,7 @@
     [owner : spec.SpecOwnerContext
       (spec.spec-owner-context-new pools intern-state)]
     [combined : spec.SpecSubst
-      (spec.SpecSubst
-        (spec.spec-type-subst-new)
-        (spec.spec-value-subst-shared-view subs))]
+      (spec.SpecSubst (spec.spec-type-subst-new) (deref subs))]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     (spec_ci.intern-compat-state-install! intern-state)
@@ -1719,7 +1717,7 @@
         "generated-key")]
     [registry : spec.GenRegistry
       (spec.gen-registry-insert-with-owner
-        (& (spec.gen-registry-empty))
+        (spec.gen-registry-empty)
         key
         (ast.ast-place-shared-view decl))]
     (match (spec.gen-registry-lookup-with-owner registry key)

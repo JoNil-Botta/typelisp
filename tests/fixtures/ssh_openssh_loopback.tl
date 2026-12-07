@@ -37,6 +37,10 @@
     [(OkTimeMs milliseconds) milliseconds]
     [_ (io.panic "SSH fixture monotonic clock unavailable")]))
 
+; Fixtures importing this one move the shared deadline through here.
+(define (extend-deadline! [milliseconds : i64]) : unit
+  (set! deadline (+ (now) milliseconds)))
+
 (define (expired? [_context : i64]) : bool
   (>= (now) deadline))
 

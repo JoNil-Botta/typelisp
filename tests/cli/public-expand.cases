@@ -316,3 +316,156 @@ stdout contains macro: inspection_lib/imported
 stdout contains inspection_lib.tl
 stdout after ^expansion:$
 next-line ^33$
+
+# `--message-format json` answers with one schema-1 `macro-expansion` record
+# (#6952). Paths are relative to the invocation directory or the import root
+# that holds them, so the record is byte-identical for any input spelling,
+# checkout location and host.
+case expand-json-nested
+file nested.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 3)]
+      (when (> i 0)
+        (set! total (+ total i))))
+    total))
+end-file
+file nested.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"nested.tl","line":7,"column":8},"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}},"frames":[{"depth":1,"macro":"stdlib.core_macros/for","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":6,"column":5,"byte_offset":78},"end":{"line":8,"column":35,"byte_offset":162}}},{"depth":2,"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}}}],"expansion":"(if (> i 0)\n  (begin\n    (set! total (+ total i)))\n  unit)","truncated":false,"max_bytes":65536}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand nested.tl --at 7:8 --message-format json
+stderr empty
+same "{{dir}}/nested.ndjson" "{{stdout}}"
+run expand --message-format json "{{dir}}/nested.tl" --at 7:8
+stderr empty
+same "{{dir}}/nested.ndjson" "{{stdout}}"
+# The readable report is unchanged by an explicit human format.
+run expand nested.tl --at 7:8 --message-format human
+stderr empty
+stdout contains   2. stdlib.core_macros/when at nested.tl:7:7-8:34
+
+# An imported macro: its defining source is reported below the import root,
+# whether the root is spelled relative or absolute. Rendered string literals
+# keep their escapes and non-ASCII text.
+case expand-json-imported
+file library/inspection_lib.tl
+(defmacro (label [x : Expr]) : Expr
+  `(if ,x "tab\t \"é\"" "none"))
+end-file
+file roots.tl
+(import inspection_lib)
+(define (greeting) : String (inspection_lib.label true))
+(define (main) : i64 0)
+end-file
+file roots.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"roots.tl","line":2,"column":30},"macro":"inspection_lib/label","defined_in":"library/inspection_lib.tl","call_site":{"path":"roots.tl","start":{"line":2,"column":29,"byte_offset":52},"end":{"line":2,"column":56,"byte_offset":79}},"frames":[{"depth":1,"macro":"inspection_lib/label","defined_in":"library/inspection_lib.tl","call_site":{"path":"roots.tl","start":{"line":2,"column":29,"byte_offset":52},"end":{"line":2,"column":56,"byte_offset":79}}}],"expansion":"(if true\n  \"tab\\t \\\"é\\\"\"\n  \"none\")","truncated":false,"max_bytes":65536}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand roots.tl --at 2:30 --stdlib-root library --message-format json
+stderr empty
+same "{{dir}}/roots.ndjson" "{{stdout}}"
+run expand "{{dir}}/roots.tl" --at 2:30 --stdlib-root "{{dir}}/library" --message-format json
+stderr empty
+same "{{dir}}/roots.ndjson" "{{stdout}}"
+# From a sibling directory, paths climb with `..`; never absolute.
+sh mkdir -p "{{dir}}/sub"
+cwd {{dir}}/sub
+run expand ../roots.tl --at 2:30 --stdlib-root ../library --message-format json
+stderr empty
+sh jq -e -s '.[0].query.path == "../roots.tl" and .[0].call_site.path == "../roots.tl" and .[0].defined_in == "inspection_lib.tl" and ([.[0].frames[].call_site.path, (.[0].segments[] | select(.source) | .source.path)] | unique) == ["../roots.tl"]' "{{stdout}}" >/dev/null
+run expand "{{dir}}/roots.tl" --stdlib-root ../library --message-format json
+stderr empty
+sh jq -e -s '.[0].kind == "macro-invocations" and .[0].query.path == "../roots.tl" and (.[0].invocations | map(.call_site.path)) == ["../roots.tl"]' "{{stdout}}" >/dev/null
+cwd {{dir}}
+# Truncation at --max-bytes is explicit.
+run expand roots.tl --at 2:30 --stdlib-root library --max-bytes 8 --message-format json
+stderr empty
+sh jq -e -s 'map(.kind) == ["macro-expansion","command-status"] and .[0].truncated == true and .[0].max_bytes == 8 and .[0].expansion == "(if true" and .[1].exit_code == 0' "{{stdout}}" >/dev/null
+
+# Diagnostics of an expansion that does not typecheck follow the record, and
+# refusals are command errors; stdout carries only the event stream.
+case expand-json-refusals
+file bad.tl
+(defmacro (add-text [n : Expr]) : Expr
+  `(+ ,n "text"))
+
+(define (main) : i64
+  (add-text 1))
+end-file
+file plain.tl
+(define (main) : i64
+  (+ 1 2))
+end-file
+cwd {{dir}}
+run expand bad.tl --at 5:4 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["macro-expansion","diagnostic","command-status"] and all(.[]; .schema_version == 1) and .[0].macro == "add-text" and .[0].defined_in == "bad.tl" and .[0].expansion == "(+ 1 \"text\")" and .[1].severity == "error" and .[2].exit_code == 1' "{{stdout}}" >/dev/null
+run expand plain.tl --at 2:4 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "expand: no macro invocation at plain.tl:2:4\n"' "{{stdout}}" >/dev/null
+run expand missing.tl --at 1:1 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | startswith("expand: cannot read '"'"'missing.tl'"'"'"))' "{{stdout}}" >/dev/null
+run expand bad.tl --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "expand: --at <line>:<column> is required\n"' "{{stdout}}" >/dev/null
+run expand bad.tl --at 5:4 --message-format json --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "typelisp: duplicate --message-format\n"' "{{stdout}}" >/dev/null
+run expand bad.tl --at 5:4 --message-format yaml
+exit 1
+stderr contains typelisp: --message-format requires human or json
+
+# `inspect --message-format json` answers with one `tlci-image` record holding
+# the facts of the readable report. Module interfaces and sysroots keep a
+# readable report only and refuse the machine format.
+case inspect-json
+file typelisp.pkg
+(package
+  (name "inspect_json")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(define answer : i64 42)
+(defmacro (twice [e : Expr]) : Expr `(+ ,e ,e))
+end-file
+cwd {{dir}}
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+test -s "{{dir}}/target/dev/inspect_json.tlci"
+test -s "{{dir}}/target/dev/inspect_json.tli"
+step tlci
+exec "{{compiler}}" inspect target/dev/inspect_json.tlci --message-format json > "{{dir}}/relative.ndjson"
+exec "{{compiler}}" inspect --message-format json "{{dir}}/target/dev/inspect_json.tlci" > "{{dir}}/absolute.ndjson"
+same "{{dir}}/relative.ndjson" "{{dir}}/absolute.ndjson"
+sh jq -e -s 'map(.kind) == ["tlci-image","command-status"] and all(.[]; .schema_version == 1) and .[0].path == "target/dev/inspect_json.tlci" and (.[0].host_platform | startswith("x86_64-")) and .[0].image_classification == "code-bearing" and .[0].package_name == "inspect_json" and .[0].package_version == "0.1.0" and .[0].metadata_version == "v1" and .[0].source_set_binding.state == "bound" and .[0].source_set_binding.schema_version == 1 and (.[0].source_set_binding.digest | test("^-?[0-9]+$")) and (.[0].content_hash | test("^-?[0-9]+$")) and (.[0].surface_sections | map(.name)) == ["package-identity","frontend-ast","frontend-facts"] and (.[0].sections | map(.name)) == ["compiler-build-hash","metadata","rodata","code","fixups","entries","symbols","imports"] and (.[0].sections | map(has("records"))) == [false,false,false,false,true,true,true,true] and .[0].embedded_loader_macro_count == null and .[1].exit_code == 0' "{{dir}}/relative.ndjson" >/dev/null
+# Every JSON fact matches the readable report.
+run inspect target/dev/inspect_json.tlci
+stderr empty
+sh cd "{{dir}}" && jq -r 'select(.kind == "tlci-image") | "host-platform: \(.host_platform) (\(.host_platform_id))", "image-classification: \(.image_classification)", "package-name: \(.package_name)", "producer-compiler-identity: \(.producer_compiler_identity)", "source-set-digest: \(.source_set_binding.digest)", "content-hash: \(.content_hash)", "file-size: \(.file_size)", (.sections[] | "  \(.name): offset=\(.offset)\(if has("records") then " records=\(.records)" else "" end) bytes=\(.bytes)")' relative.ndjson > facts.txt && while IFS= read -r line; do grep -qxF -- "$line" "{{stdout}}" || exit 1; done < facts.txt
+step refusals
+run inspect target/dev/inspect_json.tli --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "inspect: --message-format json supports .tlci images; .tli and sysroot inspection are human-only\n" and .[1].exit_code == 1' "{{stdout}}" >/dev/null
+run inspect sysroot --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("human-only"))' "{{stdout}}" >/dev/null
+run inspect target/dev/inspect_json.tli --message-format human
+stderr empty
+stdout contains inspect_json

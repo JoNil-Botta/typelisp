@@ -9,6 +9,10 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.byte_buf)
+(import stdlib.iterator)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import cli_event_core as events)
 (import cli_option_core as cli_option)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_driver_core)
@@ -72,17 +76,18 @@
           -1
           (+ (* line 4294967296) col))))))
 
+;; The option table, shared with the dispatcher's `--message-format` scan.
+(define (selfhost-expand-cli-options)
+  (:cold) : String
+  "--at <line:column> --max-bytes <n> --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace")
+
 ;; Parse the `expand` config from arguments starting at `start`. `count` is
 ;; `(arg-count)`.
 (define (selfhost-expand-config-from [start : i64] [count : i64])
   (:cold) : ResultSelfhostExpandConfig
   (let
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "expand"
-        "--at <line:column> --max-bytes <n> --stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace"
-        start
-        count)]
+      (cli_option.cli-args "expand" (selfhost-expand-cli-options) start count)]
     [input-path : String ""]
     [has-input : bool false]
     [position : i64 -1]
@@ -171,17 +176,113 @@
 (define (selfhost-expand-report-diagnostics
   [diagnostics : cdiag.CompilerDiagnosticList])
   (:cold) : unit
+  (if (events.machine?)
+    (compiler_driver_core.compiler-driver-emit-diagnostics! (& diagnostics))
+    (let
+      [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
+      [index : i64 0]
+      [sources : cdiag.CompilerDiagnosticSources
+        (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
+      (while (< index count)
+        (io.print-error
+          (compiler_driver_core.compiler-driver-render-source-diagnostic-from
+            (&mut sources)
+            (cdiag.compiler-diagnostic-list-get diagnostics index)))
+        (set! index (+ index 1))))))
+
+;; --- machine output ----------------------------------------------------------
+(define (selfhost-expand-json-position
+  [out : (&mut out events.EventRecord)]
+  [source : (& source cdiag.CompilerDiagnosticSource)]
+  [line : i64]
+  [col : i64])
+  (:cold) : unit
+  (cdiag.diagnostic-json-position
+    out
+    line
+    col
+    (cdiag.diagnostic-json-byte-offset source line col)))
+
+;; The selected macro, the path that defines it, and its call-site span in
+;; the inspected source (1-based, exclusive end).
+(define (selfhost-expand-json-frame
+  [out : (&mut out events.EventRecord)]
+  [cwd : (& cwd str)]
+  [roots : (& roots svec.Vec)]
+  [path : (& path str)]
+  [source : (& source cdiag.CompilerDiagnosticSource)]
+  [frame : (& frame expand.CompilerExpandFrame)])
+  (:cold) : unit
+  (events.string-field out "macro" (& frame.macro-name))
+  (events.nullable-string-field
+    out
+    "defined_in"
+    (&
+      (if (string.eq (& frame.module-path) "")
+        ""
+        (cli_option.cli-portable-path (& frame.module-path) cwd roots))))
+  (events.field out "call_site")
+  (events.append out "{\"path\":")
+  (events.json-quote out path)
+  (events.field out "start")
+  (selfhost-expand-json-position out source frame.start-line frame.start-col)
+  (events.field out "end")
+  (selfhost-expand-json-position out source frame.end-line frame.end-col)
+  (events.append out "}"))
+
+;: The `macro-expansion` record: the query, the selected invocation, its
+;: frames from the outermost invocation inward, and the checked expansion.
+(define (selfhost-expand-record
+  [config : (& config SelfhostExpandConfig)]
+  [source : (& source cdiag.CompilerDiagnosticSource)]
+  [frames : (& frames expand.CompilerExpandFrames)]
+  [text : (& text str)]
+  [truncated : bool])
+  (:cold) : events.EventRecord
   (let
-    [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
-    [index : i64 0]
-    [sources : cdiag.CompilerDiagnosticSources
-      (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
-    (while (< index count)
-      (io.print-error
-        (compiler_driver_core.compiler-driver-render-source-diagnostic-from
-          (&mut sources)
-          (cdiag.compiler-diagnostic-list-get diagnostics index)))
-      (set! index (+ index 1)))))
+    [cwd : (& config str) (& config.paths.cwd)]
+    [roots : (& config svec.Vec) (& config.options.stdlib-bindings)]
+    [path : String
+      (cli_option.cli-portable-path (& config.input-path) cwd roots)]
+    [out : events.EventRecord (events.begin-record "macro-expansion")]
+    (events.string-field (&mut out) "position_encoding" "utf-8")
+    (events.field (&mut out) "query")
+    (events.append (&mut out) "{\"path\":")
+    (events.json-quote (&mut out) (& path))
+    (events.int-field (&mut out) "line" config.line)
+    (events.int-field (&mut out) "column" config.col)
+    (events.append (&mut out) "}")
+    (selfhost-expand-json-frame
+      (&mut out)
+      cwd
+      roots
+      (& path)
+      source
+      (& (expand.compiler-expand-frame-ref frames (- frames.len 1))))
+    (events.field (&mut out) "frames")
+    (events.append (&mut out) "[")
+    (for [index (iterator.range 0 frames.len)]
+      (when (> index 0) (events.append (&mut out) ","))
+      (events.append (&mut out) "{\"depth\":")
+      (events.append (&mut out) (string.int->string (+ index 1)))
+      (selfhost-expand-json-frame
+        (&mut out)
+        cwd
+        roots
+        (& path)
+        source
+        (& (expand.compiler-expand-frame-ref frames index)))
+      (events.append (&mut out) "}"))
+    (events.append (&mut out) "]")
+    (events.string-field (&mut out) "expansion" text)
+    (events.field (&mut out) "truncated")
+    (events.append
+      (&mut out)
+      (if truncated
+        "true"
+        "false"))
+    (events.int-field (&mut out) "max_bytes" config.max-bytes)
+    out))
 
 ;: The readable report: the selected invocation, its frames from the outermost
 ;: invocation inward, and the checked expansion.
@@ -248,54 +349,72 @@
   (:cold) : i64
   (match (io.try-read-file (& config.input-path))
     [(ErrIoBytes error)
-      (io.print-error
-        (str_cat.str-cat
-          "expand: cannot read '"
-          config.input-path
-          "': "
-          (io.error-message error)
-          "\n"))
+      (events.report-error
+        (&
+          (str_cat.str-cat
+            "expand: cannot read '"
+            config.input-path
+            "': "
+            (io.error-message error)
+            "\n")))
       1]
     [(OkIoBytes contents)
-      (match (expand.compiler-expand-source-at
-        (owned_view.compiler-owned-shared-view config.input-path)
-        (byte_buf.to-string contents)
-        (owned_view.compiler-owned-shared-view config.options.stdlib-bindings)
-        (target_cfg.compiler-target-cfgs-with-names
-          config.options.values.target
-          (owned_view.compiler-owned-shared-view config.options.values.cfgs))
-        config.line
-        config.col
-        config.max-bytes)
-        [(Expanded frames text truncated diagnostics)
-          (io.print-format
-            "{}"
-            (selfhost-expand-report
-              (owned_view.compiler-owned-shared-view config.input-path)
-              frames
-              text
-              truncated
-              config.max-bytes))
-          (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
-            (begin
-              (selfhost-expand-report-diagnostics diagnostics)
-              1)
-            0)]
-        [(NotFound diagnostics)
-          (selfhost-expand-report-diagnostics diagnostics)
-          (io.print-error
-            (str_cat.str-cat
-              "expand: no macro invocation at "
-              config.input-path
-              ":"
-              (string.int->string config.line)
-              ":"
-              (string.int->string config.col)
-              "\n"))
-          1]
-        [(Failed diagnostics)
-          (selfhost-expand-report-diagnostics diagnostics)
-          1])]))
+      (let
+        [text : String (byte_buf.to-string contents)]
+        [source : cdiag.CompilerDiagnosticSource
+          (if (events.machine?)
+            (cdiag.compiler-diagnostic-source-index (string.copy (& text)))
+            (cdiag.compiler-diagnostic-source-unavailable))]
+        (match (expand.compiler-expand-source-at
+          (owned_view.compiler-owned-shared-view config.input-path)
+          text
+          (owned_view.compiler-owned-shared-view config.options.stdlib-bindings)
+          (target_cfg.compiler-target-cfgs-with-names
+            config.options.values.target
+            (owned_view.compiler-owned-shared-view config.options.values.cfgs))
+          config.line
+          config.col
+          config.max-bytes)
+          [(Expanded frames expansion truncated diagnostics)
+            (if (events.machine?)
+              (when
+                (events.enabled?)
+                (events.finish-record!
+                  (selfhost-expand-record
+                    (& config)
+                    (& source)
+                    (& frames)
+                    (& expansion)
+                    truncated)))
+              (io.print-format
+                "{}"
+                (selfhost-expand-report
+                  (owned_view.compiler-owned-shared-view config.input-path)
+                  frames
+                  expansion
+                  truncated
+                  config.max-bytes)))
+            (if (> (cdiag.compiler-diagnostic-list-count diagnostics) 0)
+              (begin
+                (selfhost-expand-report-diagnostics diagnostics)
+                1)
+              0)]
+          [(NotFound diagnostics)
+            (selfhost-expand-report-diagnostics diagnostics)
+            (events.report-error
+              (&
+                (str_cat.str-cat
+                  "expand: no macro invocation at "
+                  config.input-path
+                  ":"
+                  (string.int->string config.line)
+                  ":"
+                  (string.int->string config.col)
+                  "\n")))
+            1]
+          [(Failed diagnostics)
+            (selfhost-expand-report-diagnostics diagnostics)
+            1]))]))
 
 (define (selfhost-expand-run-from [start : i64] [count : i64])
   (:cold) : i64
@@ -305,5 +424,5 @@
         (compiler_load.compiler-command-session-enter (& config.paths))
         (selfhost-expand-run config))]
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (events.report-error (& (str_cat.str-cat message "\n")))
       1]))

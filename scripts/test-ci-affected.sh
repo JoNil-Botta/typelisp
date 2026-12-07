@@ -10,6 +10,13 @@ work=$(mktemp -d "$ROOT/target/exp/ci-affected-test/run.XXXXXX")
 selector="$ROOT/scripts/ci-affected.sh"
 TAB=$(printf '\t')
 fail() { echo "ci-affected self-test: $* (evidence: $work)" >&2; exit 1; }
+# Run every case in a developer machine's environment: a hosted lane's runner
+# and pool tuning (GITHUB_ACTIONS, worker counts, local cache and scope inputs)
+# would otherwise reach the selector, and a planted control could then be
+# rejected for the wrong reason. Cases that need one set it themselves.
+unset GITHUB_ACTIONS TYPELISP_BIN TYPELISP_STAGE0_DIR TYPELISP_INLINE_TEST_WORKERS \
+    TYPELISP_BUILD_INVARIANCE_WORKERS TYPELISP_INTEGRATION_WORKERS TYPELISP_COMPILE_MANIFEST_WORKERS \
+    TYPELISP_CI_LOCAL_CACHE TYPELISP_CI_LOCAL_SCOPE_PATHS TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES
 has_gate() { grep -Fx "$2" "$1" >/dev/null || fail "missing $2 in $1${3:+ for $3}"; }
 case "$work" in
     "$ROOT/target/exp/ci-affected-test/run."??????) ;;
@@ -1126,6 +1133,8 @@ break.txt" "$work/newline-file.txt"
 cmp "$work/drift.ids" "$work/empty.ids" || fail 'base-only drift entered selection'
 printf 'unknown/path\tnot-a-real-gate\t-\tinvalid test row\n' >> "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 expect_rejected invalid-map "$fixture_selector" --base "$base" --run
+grep -F 'unknown gate or group: not-a-real-gate' "$work/invalid-map.err" > /dev/null ||
+    fail 'invalid map rejection lost its diagnostic'
 cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 printf 'path\trequired\tadvisory\treason\ntests/*\tstage2-safety-corpus\t-\tduplicate test row\n' > "$repo/scripts/ci-affected-paths.d/zz-dup.tsv"
 expect_rejected duplicate-map "$fixture_selector" --base "$base"

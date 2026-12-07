@@ -395,8 +395,8 @@ LINK_SEARCH_METADATA=$(printf '%s' "$LINK_SEARCH" | sed 's/\\/\\\\/g; s/"/\\"/g'
 # dash form passes through Git Bash unconverted.
 echo "[windows-native-link] build --direct --link-lib"
 if ! "$COMPILER" build \
-    --link-arg -NOLOGO \
     --direct "$LINK_SRC" --target windows-x86_64 -o "$LINK_BIN" \
+    --link-arg -NOLOGO \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link.stdout" 2> "$WORKDIR/build-link.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link.stdout" >&2 || true
@@ -422,8 +422,8 @@ assert_empty "$WORKDIR/built-link.stderr"
 echo "[windows-native-link] run --direct --link-lib"
 set +e
 "$COMPILER" run \
-    --link-arg -NOLOGO \
     --direct "$LINK_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
+    --link-arg -NOLOGO \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link.stdout" 2> "$WORKDIR/run-link.stderr"
 run_link_status=$?
@@ -450,8 +450,8 @@ fi
 
 echo "[windows-native-link] build --direct extern function pointer"
 if ! "$COMPILER" build \
-    --link-arg -NOLOGO \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 -o "$LINK_FNPTR_BIN" \
+    --link-arg -NOLOGO \
     --stdlib-root "$ROOT/stdlib" --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/build-link-fnptr.stdout" 2> "$WORKDIR/build-link-fnptr.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link-fnptr.stdout" >&2 || true
@@ -477,8 +477,8 @@ assert_empty "$WORKDIR/built-link-fnptr.stderr"
 echo "[windows-native-link] run --direct extern function pointer"
 set +e
 "$COMPILER" run \
-    --link-arg -NOLOGO \
     --direct "$LINK_FNPTR_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
+    --link-arg -NOLOGO \
     --link-search "$LINK_SEARCH" --link-lib ffi_add7 \
     > "$WORKDIR/run-link-fnptr.stdout" 2> "$WORKDIR/run-link-fnptr.stderr"
 run_link_fnptr_status=$?
@@ -508,8 +508,8 @@ fi
 
 echo "[windows-native-link] build --direct extern link metadata"
 if ! "$COMPILER" build \
-    --link-arg -NOLOGO \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 -o "$LINK_METADATA_BIN" \
+    --link-arg -NOLOGO \
     --stdlib-root "$ROOT/stdlib" \
     > "$WORKDIR/build-link-metadata.stdout" 2> "$WORKDIR/build-link-metadata.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-link-metadata.stdout" >&2 || true
@@ -535,8 +535,8 @@ assert_empty "$WORKDIR/built-link-metadata.stderr"
 echo "[windows-native-link] run --direct extern link metadata"
 set +e
 "$COMPILER" run \
-    --link-arg -NOLOGO \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
+    --link-arg -NOLOGO \
     > "$WORKDIR/run-link-metadata.stdout" 2> "$WORKDIR/run-link-metadata.stderr"
 run_link_metadata_status=$?
 set -e

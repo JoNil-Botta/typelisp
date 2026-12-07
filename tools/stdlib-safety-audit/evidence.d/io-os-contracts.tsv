@@ -48,10 +48,6 @@ extern:stdlib.fs/fs-win-get-file-information	abi-callback	-	-
 extern:stdlib.fs/fs-win-get-file-information	lifetime-ownership	-	-
 extern:stdlib.fs/fs-win-get-file-information	memory-validity	-	-
 extern:stdlib.fs/fs-win-get-file-information	resource-state	-	-
-extern:stdlib.fs/fs-win-get-full-path-name	abi-callback	-	-
-extern:stdlib.fs/fs-win-get-full-path-name	lifetime-ownership	-	-
-extern:stdlib.fs/fs-win-get-full-path-name	memory-validity	-	-
-extern:stdlib.fs/fs-win-get-full-path-name	untrusted-input	-	-
 extern:stdlib.fs/fs-win-get-last-error	abi-callback	-	-
 extern:stdlib.fs/fs-win-get-last-error	resource-state	-	-
 extern:stdlib.fs/fs-win-lock-file-ex	abi-callback	-	-
@@ -314,14 +310,6 @@ function:stdlib.fs/fs-windows-rename	abi-callback	-	-
 function:stdlib.fs/fs-windows-rename	memory-validity	-	-
 function:stdlib.fs/fs-windows-rename	resource-state	-	-
 function:stdlib.fs/fs-windows-rename	untrusted-input	-	-
-function:stdlib.fs/fs-windows-rename-path-units	abi-callback	-	-
-function:stdlib.fs/fs-windows-rename-path-units	lifetime-ownership	-	-
-function:stdlib.fs/fs-windows-rename-path-units	memory-validity	-	-
-function:stdlib.fs/fs-windows-rename-path-units	untrusted-input	fixture|tests/integration/windows_atomic_replace.tl|          (test.assert-i64-eq units 3 "surrogate pair plus terminator")	-
-function:stdlib.fs/fs-windows-replace-full-path	abi-callback	-	-
-function:stdlib.fs/fs-windows-replace-full-path	lifetime-ownership	-	-
-function:stdlib.fs/fs-windows-replace-full-path	memory-validity	-	-
-function:stdlib.fs/fs-windows-replace-full-path	untrusted-input	-	-
 function:stdlib.fs/fs-windows-replace-with-info	abi-callback	-	-
 function:stdlib.fs/fs-windows-replace-with-info	lifetime-ownership	-	-
 function:stdlib.fs/fs-windows-replace-with-info	memory-validity	-	-

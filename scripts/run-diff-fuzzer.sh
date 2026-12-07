@@ -21,6 +21,7 @@ Options:
   --verify-ir         Enable --verify-ir checks (default)
   --no-verify-ir      Disable --verify-ir checks
   --out-dir DIR       Disposable output directory (default: target/exp/diff-fuzzer)
+  --campaign NAME     classic|valid|neg|all (default: all)
   -h, --help          Show this help
 EOF
 }
@@ -86,7 +87,8 @@ if [ "${1:-}" = "--_worker" ]; then
     KIND=$7
     HAS_ARENA=$8
     HAS_SPMD=$9
-    SRC=${10}
+    EXPECT=${10}
+    SRC=${11}
 
     WORK="$OUT_DIR/work/seed_$SEED"
     RES="$OUT_DIR/results/seed_$SEED.tsv"
@@ -101,8 +103,11 @@ if [ "${1:-}" = "--_worker" ]; then
         for f in "$WORK"/*.out "$WORK"/*.err; do
             [ -f "$f" ] && cp "$f" "$FAIL_DIR/"
         done
-        printf 'seed=%s kind=%s arena=%s spmd=%s reason=%s detail=%s\n' \
-            "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$reason" "$detail" > "$FAIL_DIR/failure.txt"
+        if [ -f "${SRC%.tl}.ctl.tl" ]; then
+            cp "${SRC%.tl}.ctl.tl" "$FAIL_DIR/seed_$SEED.ctl.tl"
+        fi
+        printf 'seed=%s kind=%s arena=%s spmd=%s expect=%s reason=%s detail=%s\n' \
+            "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$EXPECT" "$reason" "$detail" > "$FAIL_DIR/failure.txt"
         printf '%s\t%s\t%s\t%s\tfail\t%s\t%s\n' \
             "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$reason" "$detail" > "$RES"
         rm -rf "$WORK"
@@ -123,6 +128,38 @@ if [ "${1:-}" = "--_worker" ]; then
        [ "$check_rc" -eq 124 ] || [ "$build0_rc" -eq 124 ]; then
         save_failure "compiler-crash" "check=$check_rc,build0=$build0_rc"
     fi
+    # Negative (mutant) seeds: the injected violation must be rejected by
+    # `check` and `build` alike with exit 1 and a diagnostic, and the same
+    # program without the violation (the control) must be accepted.
+    if [ "$EXPECT" = "reject" ]; then
+        if [ "$check_rc" -eq 0 ]; then
+            save_failure "accepted-mutant" "check=0,build0=$build0_rc"
+        fi
+        if [ "$check_rc" -ne "$build0_rc" ]; then
+            save_failure "check-build-mismatch" "check=$check_rc,build0=$build0_rc"
+        fi
+        if [ "$check_rc" -ne 1 ]; then
+            save_failure "reject-exit-code" "check=$check_rc"
+        fi
+        if ! grep -q 'error' "$WORK/check.err"; then
+            save_failure "reject-no-diagnostic" "check=$check_rc"
+        fi
+        ctl_rc=0
+        "$COMPILER" check "${SRC%.tl}.ctl.tl" --stdlib-root "$STDLIB_ROOT" \
+            >"$WORK/control.out" 2>"$WORK/control.err" || ctl_rc=$?
+        if [ "$ctl_rc" -ge 124 ]; then
+            save_failure "compiler-crash" "control=$ctl_rc"
+        fi
+        status=rejected
+        if [ "$ctl_rc" -ne 0 ]; then
+            status=control-invalid
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\tcheck=%s,control=%s\n' \
+            "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$status" "$status" "$check_rc" "$ctl_rc" > "$RES"
+        rm -rf "$WORK"
+        exit 0
+    fi
+
     if [ "$check_rc" -ne 0 ] && [ "$build0_rc" -eq 0 ]; then
         save_failure "check-build-mismatch" "check=$check_rc,build0=0"
     fi
@@ -136,7 +173,7 @@ if [ "${1:-}" = "--_worker" ]; then
         exit 0
     fi
 
-    # 2. Build opt1 and opt2 (fusing --verify-ir compile + native link when enabled).
+    # 2. Build opt1, opt2 and opts (fusing --verify-ir compile + native link when enabled).
     if [ "$VERIFY_IR" -eq 1 ]; then
         v0_rc=0
         "$COMPILER" compile "$SRC" --verify-ir --opt-level 0 \
@@ -146,7 +183,7 @@ if [ "${1:-}" = "--_worker" ]; then
             save_failure "verify-ir-opt0-fail" "rc=$v0_rc"
         fi
 
-        for opt in 1 2; do
+        for opt in 1 2 s; do
             vrc=0
             "$COMPILER" compile "$SRC" --verify-ir --opt-level "$opt" \
                 --backend-mode scalar --stdlib-root "$STDLIB_ROOT" \
@@ -162,7 +199,7 @@ if [ "${1:-}" = "--_worker" ]; then
             fi
         done
     else
-        for opt in 1 2; do
+        for opt in 1 2 s; do
             brc=0
             "$COMPILER" build "$SRC" --opt-level "$opt" --backend-mode scalar \
                 --stdlib-root "$STDLIB_ROOT" -o "$WORK/bin${opt}" \
@@ -173,35 +210,53 @@ if [ "${1:-}" = "--_worker" ]; then
         done
     fi
 
-    # 3. Run opt0, opt1, opt2 and verify no crash + exact exit/stdout parity.
+    # 3. Run opt0, opt1, opt2, opts and verify no crash + exact exit/stdout
+    # parity. Trap seeds must trap (exit >= 128) with the same status, stdout
+    # and trap message at every level.
     rc0=0
     run_with_timeout "$WORK/bin0" >"$WORK/run0.out" 2>"$WORK/run0.err" || rc0=$?
     rc1=0
     run_with_timeout "$WORK/bin1" >"$WORK/run1.out" 2>"$WORK/run1.err" || rc1=$?
     rc2=0
     run_with_timeout "$WORK/bin2" >"$WORK/run2.out" 2>"$WORK/run2.err" || rc2=$?
+    rcs=0
+    run_with_timeout "$WORK/bins" >"$WORK/runs.out" 2>"$WORK/runs.err" || rcs=$?
+    rcs_all="rc0=$rc0,rc1=$rc1,rc2=$rc2,rcs=$rcs"
 
-    if [ "$rc0" -eq 124 ] || [ "$rc1" -eq 124 ] || [ "$rc2" -eq 124 ]; then
-        save_failure "runtime-timeout" "rc0=$rc0,rc1=$rc1,rc2=$rc2"
+    if [ "$rc0" -eq 124 ] || [ "$rc1" -eq 124 ] || [ "$rc2" -eq 124 ] || [ "$rcs" -eq 124 ]; then
+        save_failure "runtime-timeout" "$rcs_all"
     fi
 
-    if [ "$rc0" -ge 128 ] || [ "$rc1" -ge 128 ] || [ "$rc2" -ge 128 ]; then
-        if [ "$HAS_ARENA" -eq 1 ]; then
-            save_failure "arena-poison-crash" "rc0=$rc0,rc1=$rc1,rc2=$rc2"
+    if [ "$EXPECT" = "trap" ]; then
+        if [ "$rc0" -lt 128 ] || [ "$rc1" -lt 128 ] || [ "$rc2" -lt 128 ] || [ "$rcs" -lt 128 ]; then
+            save_failure "trap-missing" "$rcs_all"
         fi
-        save_failure "runtime-crash" "rc0=$rc0,rc1=$rc1,rc2=$rc2"
+        for opt in 1 2 s; do
+            if ! cmp -s "$WORK/run0.err" "$WORK/run${opt}.err"; then
+                save_failure "trap-message-mismatch" "opt0-vs-opt${opt}"
+            fi
+        done
+    elif [ "$rc0" -ge 128 ] || [ "$rc1" -ge 128 ] || [ "$rc2" -ge 128 ] || [ "$rcs" -ge 128 ]; then
+        if [ "$HAS_ARENA" -eq 1 ]; then
+            save_failure "arena-poison-crash" "$rcs_all"
+        fi
+        save_failure "runtime-crash" "$rcs_all"
     fi
 
-    if ! grep -q '^out=' "$WORK/run0.out" || \
-       ! grep -q '^out=' "$WORK/run1.out" || \
-       ! grep -q '^out=' "$WORK/run2.out"; then
-        save_failure "missing-output" "rc0=$rc0,rc1=$rc1,rc2=$rc2"
+    for opt in 0 1 2 s; do
+        if ! grep -q '^out=' "$WORK/run${opt}.out"; then
+            save_failure "missing-output" "$rcs_all"
+        fi
+    done
+    if grep -q '^leak=' "$WORK/run0.out"; then
+        save_failure "alloc-leak" "$rcs_all"
     fi
 
-    if [ "$rc0" -ne "$rc1" ] || [ "$rc0" -ne "$rc2" ] || \
+    if [ "$rc0" -ne "$rc1" ] || [ "$rc0" -ne "$rc2" ] || [ "$rc0" -ne "$rcs" ] || \
        ! cmp -s "$WORK/run0.out" "$WORK/run1.out" || \
-       ! cmp -s "$WORK/run0.out" "$WORK/run2.out"; then
-        save_failure "opt-parity-mismatch" "rc0=$rc0,rc1=$rc1,rc2=$rc2"
+       ! cmp -s "$WORK/run0.out" "$WORK/run2.out" || \
+       ! cmp -s "$WORK/run0.out" "$WORK/runs.out"; then
+        save_failure "opt-parity-mismatch" "$rcs_all"
     fi
 
     # 4. SPMD scalar vs avx2 parity (on SPMD seeds when host has AVX2).
@@ -257,6 +312,7 @@ COMPILER=${TYPELISP_BIN:-"$ROOT/target/stage0/typelisp"}
 JOBS=$(detect_jobs)
 VERIFY_IR=1
 OUT_DIR="$ROOT/target/exp/diff-fuzzer"
+CAMPAIGN=all
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -288,6 +344,10 @@ while [ "$#" -gt 0 ]; do
             OUT_DIR=${2:?missing value for --out-dir}
             shift 2
             ;;
+        --campaign)
+            CAMPAIGN=${2:?missing value for --campaign}
+            shift 2
+            ;;
         -h | --help)
             usage
             exit 0
@@ -303,6 +363,7 @@ done
 case "$SEEDS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --seeds must be a positive integer" >&2; exit 2 ;; esac
 case "$SEED_START" in '' | *[!0-9]*) echo "diff-fuzzer: --seed-start must be a non-negative integer" >&2; exit 2 ;; esac
 case "$JOBS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --jobs must be a positive integer" >&2; exit 2 ;; esac
+case "$CAMPAIGN" in classic | valid | neg | all) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, neg or all" >&2; exit 2 ;; esac
 
 case "$COMPILER" in
     /*) ;;
@@ -330,9 +391,9 @@ GEN_BIN="$OUT_DIR/diff-fuzzer-gen"
     --stdlib-root "$ROOT/stdlib" \
     -o "$GEN_BIN"
 
-"$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases"
+"$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases" "$CAMPAIGN"
 
-xargs -P "$JOBS" -n 5 sh "$SCRIPT_PATH" --_worker \
+xargs -P "$JOBS" -n 6 sh "$SCRIPT_PATH" --_worker \
     "$COMPILER" "$ROOT/stdlib" "$OUT_DIR" "$VERIFY_IR" "$HAS_AVX2" \
     < "$OUT_DIR/cases/manifest.tsv"
 
@@ -343,21 +404,28 @@ SUMMARY="$OUT_DIR/summary.tsv"
 find "$OUT_DIR/results" -type f -name 'seed_*.tsv' | LC_ALL=C sort | xargs cat > "$SUMMARY"
 
 awk -F '\t' -v elapsed="$ELAPSED" -v verify_ir="$VERIFY_IR" -v has_avx2="$HAS_AVX2" \
-    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" '
+    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" '
 BEGIN {
     total = 0; pass = 0; invalid = 0; fail = 0;
+    mutants = 0; rejected = 0; accepted = 0; control_invalid = 0; mutant_fail = 0;
     arena_total = 0; spmd_total = 0;
 }
 {
     total++
     status = $5
     reason = $6
+    mutant = ($2 ~ /^neg-/)
+    if (mutant) mutants++
     if ($3 == "1") arena_total++
     if ($4 == "1") spmd_total++
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
+    else if (status == "rejected") rejected++
+    else if (status == "control-invalid") control_invalid++
     else {
         fail++
+        if (mutant) mutant_fail++
+        if (reason == "accepted-mutant") accepted++
         reasons[reason]++
         if (fail <= 20) {
             fail_samples[fail] = "seed=" $1 " kind=" $2 " reason=" reason " (" $7 ")"
@@ -365,12 +433,15 @@ BEGIN {
     }
 }
 END {
-    valid = pass + fail
-    valid_pct = (total > 0) ? (100.0 * valid / total) : 0.0
-    invalid_pct = (total > 0) ? (100.0 * invalid / total) : 0.0
-    printf "diff-fuzzer: compiler=%s verify-ir=%d avx2=%d elapsed=%ds\n", compiler, verify_ir, has_avx2, elapsed
-    printf "diff-fuzzer: total=%d valid=%d (%.2f%%) invalid=%d (%.2f%%) pass=%d fail=%d\n",
-        total, valid, valid_pct, invalid, invalid_pct, pass, fail
+    programs = total - mutants
+    valid = programs - invalid
+    valid_pct = (programs > 0) ? (100.0 * valid / programs) : 0.0
+    invalid_pct = (programs > 0) ? (100.0 * invalid / programs) : 0.0
+    printf "diff-fuzzer: compiler=%s campaign=%s verify-ir=%d avx2=%d elapsed=%ds\n", compiler, campaign, verify_ir, has_avx2, elapsed
+    printf "diff-fuzzer: programs=%d valid=%d (%.2f%%) invalid=%d (%.2f%%) pass=%d fail=%d\n",
+        programs, valid, valid_pct, invalid, invalid_pct, pass, fail - mutant_fail
+    printf "diff-fuzzer: mutants=%d rejected=%d accepted=%d mutant-fail=%d control-invalid=%d\n",
+        mutants, rejected, accepted, mutant_fail, control_invalid
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
@@ -385,6 +456,10 @@ END {
     }
     if (invalid_pct >= 5.0) {
         printf "diff-fuzzer: FAIL invalid-seed rate %.2f%% >= 5.00%%\n", invalid_pct
+        exit 1
+    }
+    if (mutants > 0 && control_invalid * 20 >= mutants) {
+        printf "diff-fuzzer: FAIL control-invalid rate %d/%d >= 5.00%%\n", control_invalid, mutants
         exit 1
     }
     if (fail > 0) {

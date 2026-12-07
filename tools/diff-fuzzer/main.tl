@@ -1,9 +1,9 @@
 ;; diff-fuzzer - seeded, reproducible TypeLisp differential fuzzer generator.
 ;;
 ;; usage:
-;;   diff-fuzzer <seed> [--mode
-;;     <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup>]
-;;   diff-fuzzer --batch <seed-start> <count> <out-dir>
+;;   diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|
+;;     closures|views|cleanup|enums|traps|generic|neg|neg-control>]
+;;   diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|neg|all]
 ;;
 ;; Emits valid, bounded, deterministic TypeLisp programs exercising arithmetic,
 ;; if/match, nested while/for with continue/break (including multi-latch loops),
@@ -13,7 +13,14 @@
 ;; (scalar, reference and &mut captures, immediate invocation, struct-field
 ;; function values), nested slice views with explicit (& view) weakening,
 ;; implicit cleanups (with across early-return/if/match/loop, let discharge),
-;; and SPMD foreach/spmd-reduce kernels.
+;; SPMD foreach/spmd-reduce kernels, enums with owning payloads moved through
+;; match arms, runtime traps (division, shift count, bounds) and comptime-type
+;; template functions over owned and borrowed arguments.
+;;
+;; The negative mode (`neg`) takes a valid arena or closures seed and injects
+;; one probe function committing exactly one named ownership violation; the
+;; checker must reject it. `neg-control` is the same program without the
+;; violation and must be accepted.
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.random)
@@ -25,7 +32,18 @@
 
 (defstruct GenState
   (seed i64)
-  (chunks svec.Vec))
+  (chunks svec.Vec)
+  (hook String)
+  (label String)
+  (expect i64))
+
+;; Expected verdicts recorded in the batch manifest.
+(define expect-run : i64
+  0)
+(define expect-trap : i64
+  1)
+(define expect-reject : i64
+  2)
 
 (define (gen-init [seed : i64]) : GenState
   (let
@@ -43,7 +61,12 @@
     [d1 : random.RandomDraw (random.next s0)]
     [d2 : random.RandomDraw (random.next (random.draw-state d1))]
     [d3 : random.RandomDraw (random.next (random.draw-state d2))]
-    (GenState (random.state-seed (random.draw-state d3)) (svec.new))))
+    (GenState
+      (random.state-seed (random.draw-state d3))
+      (svec.new)
+      ""
+      ""
+      expect-run)))
 
 (define (gen-next! [g : (&mut g GenState)]) : i64
   (let
@@ -64,6 +87,11 @@
 (define (emit-ln! [g : (&mut g GenState)] [text : String]) : unit
   (svec.push-ref! (&mut g.chunks) text)
   (svec.push-ref! (&mut g.chunks) "\n"))
+
+(define (emit-hook! [g : (&mut g GenState)]) : unit
+  (when
+    (> (string.string-length (& g.hook)) 0)
+    (emit-ln! g (string.copy (& g.hook)))))
 
 (define (gen-render [g : (& g GenState)]) : String
   (let
@@ -757,6 +785,7 @@
         " "
         (string.int->string base-b)
         ")]"))
+    (emit-hook! g)
     (emit-ln! g "    (with-arena outer")
     (emit-ln! g "      (let")
     (emit-ln!
@@ -1082,6 +1111,7 @@
     (emit-ln!
       g
       (str_cat.str-cat "    [base : i64 " (string.int->string base) "]"))
+    (emit-hook! g)
     (emit-ln!
       g
       (str_cat.str-cat
@@ -1396,6 +1426,1129 @@
       "    (report-out (bit-and (+ (+ e1 e2) (+ (+ m l) (+ nn dd))) 1048575) (+ hits (* drift 1000)))")
     (emit-ln! g "    (bit-and drift 63)))")))
 
+;; Replace every occurrence of `old` in `text` with `new` (`new` must not
+;; contain `old`).
+(define (subst [text : String] [old : (& old str)] [new : (& new str)]) : String
+  (let
+    [out : String text]
+    (while (string.contains (& out) old)
+      (set! out (string.replace out (string.copy old) (string.copy new))))
+    out))
+
+(define (pick-str [violate : bool] [bad : String] [good : String]) : String
+  (if violate
+    bad
+    good))
+
+;; Profile 9: enums with owning payloads (String, Box, struct, nested Box enum)
+;; moved through match arms, catch-all binders, early returns and struct
+;; envelopes; the allocation balance must return to zero.
+(define (emit-profile-enums [g : (&mut g GenState)]) : unit
+  (emit-ln! g "(import stdlib.iterator)")
+  (emit-ln! g "(import stdlib.profile)")
+  (emit-ln! g "(import stdlib.string)")
+  (emit-report-helper g)
+  (emit-ln! g "(defstruct EHolder (text String) (n i64))")
+  (emit-ln!
+    g
+    "(defenum Payload (Text String) (Boxed (Box i64)) (Rec EHolder) (Pair String (Box i64)) (Nested (Box Payload)) (Nothing))")
+  (emit-ln! g "(defstruct Envelope (tag i64) (body Payload))")
+  (emit-ln! g "")
+  (emit-ln!
+    g
+    "(define (sink-str [s : String]) : i64 (string.string-length (& s)))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (sink-holder [h : EHolder]) : i64")
+  (emit-ln!
+    g
+    "  (match h [(EHolder t k) (bit-and (+ (sink-str t) k) 1048575)]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (make-payload [k : i64] [v : i64]) : Payload")
+  (emit-ln! g "  (cond")
+  (emit-ln! g "    [(= (% k 6) 0) (Text (string.int->string v))]")
+  (emit-ln! g "    [(= (% k 6) 1) (Boxed (box v))]")
+  (emit-ln!
+    g
+    "    [(= (% k 6) 2) (Rec (EHolder (string.int->string (* v 3)) v))]")
+  (emit-ln!
+    g
+    "    [(= (% k 6) 3) (Pair (string.int->string (+ v 7)) (box (- v 1)))]")
+  (emit-ln!
+    g
+    "    [(= (% k 6) 4) (Nested (box (Text (string.int->string v))))]")
+  (emit-ln! g "    [else (Nothing)]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (consume [p : Payload]) : i64")
+  (emit-ln! g "  (match p")
+  (emit-ln! g "    [(Text s) (sink-str s)]")
+  (emit-ln! g "    [(Boxed b) (bit-and (deref b) 1048575)]")
+  (emit-ln! g "    [(Rec h) (sink-holder h)]")
+  (emit-ln! g "    [(Pair s b) (bit-and (+ (sink-str s) (deref b)) 1048575)]")
+  (emit-ln!
+    g
+    "    [(Nested inner) (bit-and (+ 100 (consume (deref inner))) 1048575)]")
+  (emit-ln! g "    [(Nothing) 0]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (peek [p : (& Payload)]) : i64")
+  (emit-ln! g "  (match p")
+  (emit-ln! g "    [(Text s) (string.string-length s)]")
+  (emit-ln! g "    [(Boxed b) (bit-and (deref b) 1048575)]")
+  (emit-ln! g "    [(Rec h) h.n]")
+  (emit-ln! g "    [(Pair s b) (bit-and (deref b) 1048575)]")
+  (emit-ln! g "    [(Nested inner) (bit-and (+ 50 (peek inner)) 1048575)]")
+  (emit-ln! g "    [(Nothing) 1]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (rewrap [p : Payload] [d : i64]) : Payload")
+  (emit-ln! g "  (match p")
+  (emit-ln! g "    [(Text s) (Rec (EHolder s d))]")
+  (emit-ln! g "    [(Boxed b) (Pair (string.int->string d) b)]")
+  (emit-ln! g "    [(Rec h) (match h [(EHolder t k) (Pair t (box (+ k d)))])]")
+  (emit-ln! g "    [(Pair s b) (Nested (box (Text s)))]")
+  (emit-ln! g "    [(Nested inner) (deref inner)]")
+  (emit-ln! g "    [(Nothing) (Boxed (box d))]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (wrap-nested [p : Payload]) : Payload")
+  (emit-ln! g "  (match p [(Nothing) (Nothing)] [_ (Nested (box p))]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (unwrap [p : Payload]) : Payload")
+  (emit-ln! g "  (match p [(Nested inner) (deref inner)] [_ p]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (open-env [e : Envelope]) : Payload")
+  (emit-ln! g "  (match e [(Envelope t b) (rewrap b t)]))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (route [p : Payload] [lim : i64]) : i64")
+  (emit-ln! g "  (match p")
+  (emit-ln! g "    [(Text s)")
+  (emit-ln! g "      (when (> (string.string-length (& s)) lim)")
+  (emit-ln! g "        (return (sink-str s)))")
+  (emit-ln! g "      (sink-str (string.append (& s) \"!\"))]")
+  (emit-ln! g "    [(Pair s b)")
+  (emit-ln! g "      (when (> (deref b) lim)")
+  (emit-ln! g "        (return (bit-and (deref b) 1048575)))")
+  (emit-ln! g "      (+ (sink-str s) 1)]")
+  (emit-ln! g "    [_ (consume p)]))")
+  (emit-ln! g "")
+  (let
+    [rounds : i64 (gen-range! g 3 14)]
+    [k0 : i64 (gen-range! g 0 6)]
+    [k1 : i64 (gen-range! g 1 40)]
+    [chain : i64 (gen-range! g 1 6)]
+    [lim : i64 (gen-range! g 1 12)]
+    [final : i64 (gen-range! g 0 4)]
+    [step : i64 1]
+    (emit-ln! g "(define (enum-round [i : i64]) : i64")
+    (emit-ln! g "  (let")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    [p0 : Payload (make-payload (+ i "
+        (string.int->string k0)
+        ") (+ i "
+        (string.int->string k1)
+        "))]"))
+    (while (<= step chain)
+      (let
+        [op : i64 (gen-range! g 0 5)]
+        [d : String (string.int->string (gen-range! g 1 30))]
+        [prev : String (str_cat.str-cat "p" (string.int->string (- step 1)))]
+        [call : String
+          (cond
+            [(= op 0)
+              (str_cat.str-cat
+                "(rewrap "
+                (string.copy (& prev))
+                " "
+                (string.copy (& d))
+                ")")]
+            [(= op 1)
+              (str_cat.str-cat "(wrap-nested " (string.copy (& prev)) ")")]
+            [(= op 2) (str_cat.str-cat "(unwrap " (string.copy (& prev)) ")")]
+            [(= op 3)
+              (str_cat.str-cat
+                "(open-env (Envelope "
+                (string.copy (& d))
+                " "
+                (string.copy (& prev))
+                "))")]
+            [else
+              (str_cat.str-cat
+                "(match "
+                (string.copy (& prev))
+                " [(Boxed b) (Boxed (box (+ (deref b) "
+                (string.copy (& d))
+                ")))] [(Text s) (Text s)] [_ (rewrap "
+                (string.copy (& prev))
+                " "
+                (string.copy (& d))
+                ")])")])]
+        (emit-ln!
+          g
+          (str_cat.str-cat
+            "    [p"
+            (string.int->string step)
+            " : Payload "
+            call
+            "]"))
+        (+= step 1)))
+    (let
+      [last : String (str_cat.str-cat "p" (string.int->string chain))]
+      (emit-ln!
+        g
+        (str_cat.str-cat "    [pk : i64 (peek (& " (string.copy (& last)) "))]"))
+      (emit-ln!
+        g
+        (cond
+          [(= final 0)
+            (str_cat.str-cat
+              "    (bit-and (+ pk (consume "
+              last
+              ")) 1048575)))")]
+          [(= final 1)
+            (str_cat.str-cat
+              "    (bit-and (+ pk (route "
+              last
+              " "
+              (string.int->string lim)
+              ")) 1048575)))")]
+          [(= final 2)
+            (str_cat.str-cat
+              "    (bit-and (+ pk (consume (unwrap (wrap-nested "
+              last
+              ")))) 1048575)))")]
+          [else
+            (str_cat.str-cat
+              "    (bit-and (+ pk (match "
+              (string.copy (& last))
+              " [(Pair s b) (+ (sink-str s) (deref b))] [_ (consume "
+              (string.copy (& last))
+              ")])) 1048575)))")])))
+    (emit-ln! g "")
+    (emit-ln! g "(extern (tl_arena_poison_enable) : unit)")
+    (emit-ln! g "")
+    (emit-ln! g "(define (main) : i64")
+    (emit-ln! g "  (tl_arena_poison_enable)")
+    (emit-ln! g "  (let [before : i64 (profile.alloc-live)] [acc : i64 0]")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    (for [i (iterator.range 0 "
+        (string.int->string rounds)
+        ")]"))
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "      (set! acc (bit-and (+ (* acc 3) "
+        (if (= (gen-range! g 0 2) 0)
+          "(with-arena er (enum-round i))"
+          "(with-scratch (enum-round i))")
+        ") 1048575)))"))
+    (emit-ln! g "    (let [after : i64 (profile.alloc-live)]")
+    (emit-ln! g "      (report-out acc (- after before))")
+    (emit-ln! g "      (when (!= after before) (write-str \"leak=1\\n\"))")
+    (emit-ln! g "      (bit-and acc 63))))")))
+
+(define (trap-kind-name [kind : i64]) : String
+  (cond
+    [(= kind 0) "div-zero"]
+    [(= kind 1) "rem-zero"]
+    [(= kind 2) "div-min-neg1"]
+    [(= kind 3) "shl-count"]
+    [(= kind 4) "shr-negative"]
+    [(= kind 5) "array-index"]
+    [(= kind 6) "array-negative"]
+    [(= kind 7) "slice-range"]
+    [(= kind 8) "slice-index"]
+    [(= kind 9) "dyn-array-write"]
+    [else "array-write"]))
+
+;; Profile 10: wrapping i64/i32/u8 arithmetic, then one runtime trap (integer
+;; division/remainder, shift count, array/slice/dyn-array bounds) or its
+;; in-bounds near miss. Exit status and output must match at every opt level.
+(define (emit-profile-traps [g : (&mut g GenState)]) : unit
+  (emit-ln! g "(import stdlib.iterator)")
+  (emit-report-helper g)
+  (let
+    [kind : i64 (gen-range! g 0 11)]
+    [trap : bool (> (gen-range! g 0 4) 0)]
+    [len : i64 (gen-range! g 3 9)]
+    [loops : i64 (gen-range! g 2 11)]
+    [x : i64 (gen-range! g 1 999)]
+    [y : i64 (gen-range! g 1 999)]
+    [off : String
+      (if trap
+        "1"
+        "0")]
+    [ls : String (string.int->string loops)]
+    [ns : String (string.int->string len)]
+    [elems : text_buf.TextBuf (text_buf.empty)]
+    [i : i64 0]
+    (set!
+      g.expect
+      (if trap
+        expect-trap
+        expect-run))
+    (set!
+      g.label
+      (str_cat.str-cat
+        "traps."
+        (trap-kind-name kind)
+        (if trap
+          ".trap"
+          ".miss")))
+    (while (< i len)
+      (text_buf.append!
+        elems
+        (str_cat.str-cat " " (string.int->string (gen-range! g 1 500))))
+      (+= i 1))
+    (emit-ln! g "(define (wrap-mix [x : i64] [y : i64]) : i64")
+    (emit-ln! g "  (let")
+    (emit-ln! g "    [a : i64 (* (+ 4611686018427387000 x) (+ 3 y))]")
+    (emit-ln!
+      g
+      "    [b : i64 (cast (* (cast (+ 65000 x) : i32) (cast (+ 40000 y) : i32)) : i64)]")
+    (emit-ln!
+      g
+      "    [c : i64 (cast (+ (cast (+ 200 x) : u8) (cast (+ 100 y) : u8)) : i64)]")
+    (emit-ln!
+      g
+      "    [d : i64 (- (- (neg 9223372036854775807) (bit-and x 1)) y)]")
+    (emit-ln! g "    (bit-xor (bit-xor a b) (bit-xor c d))))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (main) : i64")
+    (emit-ln! g "  (let")
+    (emit-ln! g "    [t : i64 0]")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    [acc : i64 (wrap-mix "
+        (string.int->string x)
+        " "
+        (string.int->string y)
+        ")]"))
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    [arr : (Array i64 "
+        (string.copy (& ns))
+        ") (array"
+        (text_buf.render elems)
+        ")]"))
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    [xs : (__tl_dyn-array i64) (__tl_make-array i64 "
+        (string.copy (& ns))
+        ")]"))
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    (for [i (iterator.range 0 "
+        (string.copy (& ls))
+        ")]"))
+    (emit-ln! g "      (set! t (+ t 1))")
+    (emit-ln! g "      (set! acc (bit-xor acc (* i 7))))")
+    (emit-ln! g "    (report-out acc t)")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    (let [r : i64 "
+        (cond
+          [(= kind 0)
+            (str_cat.str-cat
+              "(/ acc (- t (- "
+              (string.copy (& ls))
+              " (- 1 "
+              (string.copy (& off))
+              "))))")]
+          [(= kind 1)
+            (str_cat.str-cat
+              "(% acc (- t (- "
+              (string.copy (& ls))
+              " (- 1 "
+              (string.copy (& off))
+              "))))")]
+          [(= kind 2)
+            (str_cat.str-cat
+              "(/ (- (neg 9223372036854775807) 1) (- (- "
+              (string.copy (& ls))
+              " t) (- 2 "
+              (string.copy (& off))
+              ")))")]
+          [(= kind 3)
+            (str_cat.str-cat
+              "(shl (bit-and acc 65535) (+ t (- (+ 63 "
+              (string.copy (& off))
+              ") "
+              (string.copy (& ls))
+              ")))")]
+          [(= kind 4)
+            (str_cat.str-cat
+              "(shr (bit-and acc 65535) (- t (+ "
+              (string.copy (& ls))
+              " "
+              (string.copy (& off))
+              ")))")]
+          [(= kind 5)
+            (str_cat.str-cat
+              "(let [s : i64 0] (for [j (iterator.range 0 (+ "
+              (string.copy (& ns))
+              " (* "
+              (string.copy (& off))
+              " (+ (- t "
+              (string.copy (& ls))
+              ") 1))))] (set! s (bit-and (+ s (array-ref arr j)) 1048575))) s)")]
+          [(= kind 6)
+            (str_cat.str-cat
+              "(array-ref arr (- t (+ "
+              (string.copy (& ls))
+              " "
+              (string.copy (& off))
+              ")))")]
+          [(= kind 7)
+            (str_cat.str-cat
+              "(echo (slice-view arr 1 (+ (* "
+              (string.copy (& off))
+              " (+ (- t "
+              (string.copy (& ls))
+              ") 1)) (- "
+              (string.copy (& ns))
+              " 1))))")]
+          [(= kind 8)
+            (str_cat.str-cat
+              "(array-ref (slice-view arr 1 (- "
+              (string.copy (& ns))
+              " 1)) (+ (- t "
+              (string.copy (& ls))
+              ") (- "
+              (string.copy (& ns))
+              " (- 2 "
+              (string.copy (& off))
+              "))))")]
+          [(= kind 9)
+            (str_cat.str-cat
+              "(begin (set! (array-ref xs (+ (- t "
+              (string.copy (& ls))
+              ") (- "
+              (string.copy (& ns))
+              " (- 1 "
+              (string.copy (& off))
+              ")))) 5) (array-length xs))")]
+          [else
+            (str_cat.str-cat
+              "(begin (set! (array-ref arr (+ (- t "
+              (string.copy (& ls))
+              ") (- "
+              (string.copy (& ns))
+              " (- 1 "
+              (string.copy (& off))
+              ")))) 5) (array-ref arr 0))")])
+        "]"))
+    (emit-ln! g "      (report-out r (array-length xs))")
+    (emit-ln! g "      (bit-and r 63))))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (echo [view : (& view (Slice i64))]) : i64")
+    (emit-ln! g "  (let [n : i64 (array-length view)]")
+    (emit-ln! g "    (if (> n 0) (array-ref view (- n 1)) 0)))")))
+
+;; Emit one `[name : ty expr]` let binding line.
+(define (emit-bind!
+  [g : (&mut g GenState)]
+  [name : (& name str)]
+  [ty : (& ty str)]
+  [expr : String]) : unit
+  (emit-ln!
+    g
+    (str_cat.str-cat
+      "    ["
+      (string.copy name)
+      " : "
+      (string.copy ty)
+      " "
+      expr
+      "]")))
+
+;; Profile 11: comptime-type template functions over owned (moved) and
+;; borrowed (&, &mut) arguments, instantiated at i64, String, a struct and
+;; a Box; the allocation balance must return to zero.
+(define (emit-profile-generic [g : (&mut g GenState)]) : unit
+  (emit-ln! g "(import stdlib.profile)")
+  (emit-ln! g "(import stdlib.string)")
+  (emit-report-helper g)
+  (emit-ln! g "(defstruct GHolder (text String) (n i64))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (g-take [comptime T : type] [x : T]) : T x)")
+  (emit-ln!
+    g
+    "(define (g-pick [comptime T : type] [a : T] [b : T] [first : bool]) : T (if first a b))")
+  (emit-ln!
+    g
+    "(define (g-peek [comptime T : type] [x : (& T)] [f : (-> (& T) i64)]) : i64 (f x))")
+  (emit-ln!
+    g
+    "(define (g-bump [comptime T : type] [x : (&mut T)] [f : (-> (&mut T) i64)]) : i64 (f x))")
+  (emit-ln!
+    g
+    "(define (g-twice [comptime T : type] [x : T] [f : (-> T T)]) : T (f (f x)))")
+  (emit-ln! g "(define (g-addn [comptime k : i64] [x : i64]) : i64 (+ x k))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (g-hlen [h : (& GHolder)]) : i64")
+  (emit-ln! g "  (bit-and (+ h.n (string.string-length (& h.text))) 1048575))")
+  (emit-ln! g "")
+  (emit-ln! g "(define (g-hinc [h : (&mut GHolder)]) : i64")
+  (emit-ln! g "  (set! h.n (bit-and (+ h.n 3) 1048575))")
+  (emit-ln! g "  h.n)")
+  (emit-ln! g "")
+  (emit-ln! g "(define (g-hgrow [h : GHolder]) : GHolder")
+  (emit-ln!
+    g
+    "  (match h [(GHolder t k) (GHolder (string.append (& t) \"g\") (+ k 1))]))")
+  (emit-ln! g "")
+  (emit-ln!
+    g
+    "(define (g-sgrow [s : String]) : String (string.append (& s) \"s\"))")
+  (emit-ln!
+    g
+    "(define (g-bgrow [b : (Box i64)]) : (Box i64) (set! (deref b) (bit-and (+ (deref b) 5) 1048575)) b)")
+  (emit-ln!
+    g
+    "(define (g-inc [x : i64]) : i64 (bit-and (+ (* x 3) 1) 1048575))")
+  (emit-ln! g "")
+  (let
+    [count : i64 (gen-range! g 4 13)]
+    [i : i64 0]
+    [names : text_buf.TextBuf (text_buf.empty)]
+    (emit-ln! g "(define (g-run) : i64")
+    (emit-ln! g "  (let")
+    (while (< i count)
+      (let
+        [ty : i64 (gen-range! g 0 4)]
+        [op : i64 (gen-range! g 0 5)]
+        [c1 : String (string.int->string (gen-range! g 1 900))]
+        [c2 : String (string.int->string (gen-range! g 1 900))]
+        [first : String
+          (if (= (gen-range! g 0 2) 0)
+            "true"
+            "false")]
+        [id : String (string.int->string i)]
+        [v : String (str_cat.str-cat "v" (string.copy (& id)))]
+        [t : String (str_cat.str-cat "t" (string.copy (& id)))]
+        [o : String (str_cat.str-cat "o" id)]
+        (cond
+          [(= ty 0)
+            (emit-bind!
+              g
+              (& v)
+              "i64"
+              (cond
+                [(= op 0) (str_cat.str-cat "(g-take (type i64) " c1 ")")]
+                [(= op 1)
+                  (str_cat.str-cat
+                    "(g-pick (type i64) "
+                    c1
+                    " "
+                    c2
+                    " "
+                    first
+                    ")")]
+                [(= op 2) (str_cat.str-cat "(g-twice (type i64) " c1 " g-inc)")]
+                [else (str_cat.str-cat "(g-addn " c1 " " c2 ")")]))]
+          [(= ty 1)
+            (emit-bind!
+              g
+              (& t)
+              "String"
+              (cond
+                [(= op 0)
+                  (str_cat.str-cat
+                    "(g-take (type String) (string.int->string "
+                    c1
+                    "))")]
+                [(= op 1)
+                  (str_cat.str-cat
+                    "(g-pick (type String) (string.int->string "
+                    c1
+                    ") (string.int->string "
+                    c2
+                    ") "
+                    first
+                    ")")]
+                [else
+                  (str_cat.str-cat
+                    "(g-twice (type String) (string.int->string "
+                    c1
+                    ") g-sgrow)")]))
+            (emit-bind!
+              g
+              (& v)
+              "i64"
+              (str_cat.str-cat "(string.string-length (& " t "))"))]
+          [(= ty 2)
+            (emit-bind!
+              g
+              (& o)
+              "GHolder"
+              (str_cat.str-cat
+                "(GHolder (string.int->string "
+                (string.copy (& c1))
+                ") "
+                c2
+                ")"))
+            (cond
+              [(= op 2)
+                (emit-bind!
+                  g
+                  (& v)
+                  "i64"
+                  (str_cat.str-cat "(g-peek (type GHolder) (& " o ") g-hlen)"))]
+              [(= op 3)
+                (emit-bind!
+                  g
+                  (& v)
+                  "i64"
+                  (str_cat.str-cat
+                    "(+ (g-bump (type GHolder) (&mut "
+                    (string.copy (& o))
+                    ") g-hinc) (g-peek (type GHolder) (& "
+                    o
+                    ") g-hlen))"))]
+              [else
+                (emit-bind!
+                  g
+                  (& t)
+                  "GHolder"
+                  (cond
+                    [(= op 0) (str_cat.str-cat "(g-take (type GHolder) " o ")")]
+                    [(= op 1)
+                      (str_cat.str-cat
+                        "(g-pick (type GHolder) "
+                        o
+                        " (GHolder \"x\" "
+                        c1
+                        ") "
+                        first
+                        ")")]
+                    [else
+                      (str_cat.str-cat "(g-twice (type GHolder) " o " g-hgrow)")]))
+                (emit-bind!
+                  g
+                  (& v)
+                  "i64"
+                  (str_cat.str-cat "(g-hlen (& " t "))"))])]
+          [else
+            (emit-bind!
+              g
+              (& o)
+              "(Box i64)"
+              (str_cat.str-cat "(box " (string.copy (& c1)) ")"))
+            (emit-bind!
+              g
+              (& t)
+              "(Box i64)"
+              (cond
+                [(= op 0) (str_cat.str-cat "(g-take (type (Box i64)) " o ")")]
+                [(= op 1)
+                  (str_cat.str-cat
+                    "(g-pick (type (Box i64)) "
+                    o
+                    " (box "
+                    c2
+                    ") "
+                    first
+                    ")")]
+                [else
+                  (str_cat.str-cat "(g-twice (type (Box i64)) " o " g-bgrow)")]))
+            (emit-bind! g (& v) "i64" (str_cat.str-cat "(deref " t ")"))])
+        (text_buf.append! names (str_cat.str-cat " " v))
+        (+= i 1)))
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    [vals : (Array i64 "
+        (string.int->string count)
+        ") (array"
+        (text_buf.render names)
+        ")]"))
+    (emit-ln! g "    [acc : i64 0]")
+    (emit-ln!
+      g
+      "    (for [v (& vals)] (set! acc (bit-and (+ (* acc 7) (deref v)) 1048575)))")
+    (emit-ln! g "    acc))")
+    (emit-ln! g "")
+    (emit-ln! g "(extern (tl_arena_poison_enable) : unit)")
+    (emit-ln! g "")
+    (emit-ln! g "(define (main) : i64")
+    (emit-ln! g "  (tl_arena_poison_enable)")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "  (let [before : i64 (profile.alloc-live)] [acc : i64 "
+        (if (= (gen-range! g 0 2) 0)
+          "(with-arena gr (g-run))]"
+          "(with-scratch (g-run))]")))
+    (emit-ln! g "    [after : i64 (profile.alloc-live)]")
+    (emit-ln! g "    (report-out acc (- after before))")
+    (emit-ln! g "    (when (!= after before) (write-str \"leak=1\\n\"))")
+    (emit-ln! g "    (bit-and acc 63)))")))
+
+;; Negative (mutation) mode: a valid arena or closures seed plus one injected
+;; probe function that commits exactly one named violation. The same plan with
+;; the violation removed is the control program and must be accepted.
+(defstruct MutPlan
+  (kind i64)
+  (variant i64)
+  (ctx i64)
+  (k i64)
+  (scoped i64))
+
+(define mut-kind-count : i64
+  9)
+
+(define (mut-variant-count [kind : i64]) : i64
+  (cond [(= kind 0) 3] [(= kind 1) 2] [(= kind 4) 3] [(= kind 5) 2] [else 4]))
+
+(define (mut-plan [seed : i64]) : MutPlan
+  (let
+    [m : GenState (gen-init (+ seed 7777777))]
+    [kind : i64 (gen-range! (&mut m) 0 mut-kind-count)]
+    [variant : i64 (gen-range! (&mut m) 0 (mut-variant-count kind))]
+    [ctx : i64 (gen-range! (&mut m) 0 7)]
+    [k : i64 (gen-range! (&mut m) 2 9)]
+    [scoped : i64 (gen-range! (&mut m) 0 2)]
+    ;; Contexts whose control program is itself invalid fall back to plain:
+    ;; a channel/thread inside a lambda needs a spanning owner proof, and no
+    ;; lambda may capture an owner allocated under an enclosing with-arena,
+    ;; nor may a closure made there be stored globally or spawned.
+    (MutPlan
+      kind
+      variant
+      (if (or
+        (and (= kind 8) (= ctx 4))
+        (and
+          (= ctx 5)
+          (or
+            (= kind 7)
+            (and (= kind 2) (= variant 2))
+            (and (= kind 8) (= variant 3)))))
+        0
+        ctx)
+      k
+      scoped)))
+
+(define (mut-kind-name [kind : i64]) : String
+  (cond
+    [(= kind 0) "escape-return"]
+    [(= kind 1) "escape-field"]
+    [(= kind 2) "escape-closure"]
+    [(= kind 3) "escape-callee-store"]
+    [(= kind 4) "use-after-destroy"]
+    [(= kind 5) "use-after-rewind"]
+    [(= kind 6) "mut-capture-alias"]
+    [(= kind 7) "moved-owner-capture"]
+    [else "send-borrowed-arena"]))
+
+;; Closure-capture violations (#7862) mutate a closures seed; arena
+;; violations (#7861) mutate an arena seed.
+(define (mut-closure-family? [kind : i64]) : bool
+  (or (= kind 2) (= kind 6) (= kind 7)))
+
+;; with-scratch clones a by-value result out, so the by-value ByteBuf result
+;; variant (escape-return v1) always uses with-arena.
+(define (mut-uses-scope? [plan : (& plan MutPlan)]) : bool
+  (or
+    (and (<= plan.kind 3) (not (and (= plan.kind 0) (= plan.variant 1))))
+    (and (= plan.kind 8) (or (= plan.variant 1) (= plan.variant 3)))))
+
+(define (mut-label [plan : (& plan MutPlan)]) : String
+  (str_cat.str-cat
+    "neg-"
+    (mut-kind-name plan.kind)
+    ".v"
+    (string.int->string plan.variant)
+    (cond
+      [(= plan.ctx 0) ".plain"]
+      [(= plan.ctx 1) ".if"]
+      [(= plan.ctx 2) ".loop"]
+      [(= plan.ctx 3) ".match"]
+      [(= plan.ctx 4) ".lambda"]
+      [(= plan.ctx 5) ".outer-arena"]
+      [else ".guard"])
+    (cond
+      [(not (mut-uses-scope? plan)) ""]
+      [(= plan.scoped 0) ".scratch"]
+      [else ".arena"])))
+
+;; Helper declarations a variant needs (both mutant and control).
+(define (mut-decls [kind : i64] [variant : i64] [violate : bool]) : String
+  (cond
+    [(and (= kind 0) (= variant 0))
+      (pick-str
+        violate
+        "(define (mut-leak [n : i64]) : String\n  @W(return (string.int->string n)) 0)\n  \"\")"
+        "(define (mut-leak [n : i64]) : String\n  @W(string.string-length (& (string.int->string n))))\n  (string.int->string n))")]
+    [(and (= kind 1) (= variant 1)) "(defstruct MutCell (b (Box i64)) (n i64))"]
+    [(and (= kind 2) (= variant 1))
+      (str_cat.str-cat
+        "(defstruct MutFn (f (-> i64)))\n"
+        (pick-str
+          violate
+          "(define (mut-mk [x : i64]) : (-> i64)\n  @W(let [ms : MutFn (MutFn (lambda () : i64 x))] ms.f)))"
+          "(define (mut-mk [x : i64]) : (-> i64)\n  (let [ms : MutFn (MutFn (lambda () : i64 x))] ms.f))"))]
+    [(and (= kind 2) (= variant 2))
+      "(define (mut-zero) : i64 0)\n(define mut-slot : (-> i64) mut-zero)\n(define (mut-keep-fn [f : (-> i64)]) : i64\n  (set! mut-slot f)\n  0)"]
+    [(= kind 3)
+      (str_cat.str-cat
+        "(define mut-kept : String \"\")\n(define (mut-keep [t : String]) : i64\n  (set! mut-kept t)\n  0)\n"
+        (cond
+          [(= variant 1)
+            "(define (mut-stash [dst : (&mut MutHolder)] [t : String]) : unit\n  (set! dst.text t))"]
+          [(= variant 2)
+            "(define mut-gbox : (Box i64) (box 0))\n(define (mut-keep-box [b : (Box i64)]) : i64\n  (set! mut-gbox b)\n  0)\n(define (mut-peek-box [b : (Box i64)]) : i64 (deref b))"]
+          [(= variant 3)
+            "(define (mut-apply [f : (-> String i64)] [t : String]) : i64 (f t))"]
+          [else ""]))]
+    [(and (= kind 6) (= variant 1))
+      "(define (mut-sum2 [v : (& (Array i64 2))]) : i64 (+ (array-ref v 0) (array-ref v 1)))"]
+    [(and (= kind 7) (= variant 1))
+      "(define (mut-consume-h [h : MutHolder]) : i64 (mut-hlen (& h)))"]
+    [else ""]))
+
+(define (mut-channel [body : String]) : String
+  (str_cat.str-cat
+    "(match (muttexts.create 1) [(muttexts.CreateErr _) 1] [(muttexts.CreateOk mowned) (with ([mch mowned muttexts.release]) "
+    body
+    ")])"))
+
+(define (mut-send [value : String]) : String
+  (str_cat.str-cat
+    "(match (muttexts.send (& mch) "
+    value
+    ") [(muttexts.SendOk) 0] [_ 2])"))
+
+(define (mut-spawn [value : String]) : String
+  (str_cat.str-cat
+    "(match (mutthr.spawn (lambda () : i64 "
+    value
+    ")) [(mutthr.I64SpawnErr _) 1] [(mutthr.I64SpawnOk mw) (match (mutthr.join mw) [(mutthr.I64JoinOk mjv) mjv] [(mutthr.I64JoinErr _) 2])])"))
+
+;; The i64 probe expression holding the violation (or its control).
+(define (mut-site [kind : i64] [variant : i64] [violate : bool]) : String
+  (cond
+    [(= kind 0)
+      (cond
+        [(= variant 0) "(string.string-length (& (mut-leak n)))"]
+        [(= variant 1)
+          (pick-str
+            violate
+            "(let [mb : byte_buf.ByteBuf (with-arena mr (byte_buf.push (byte_buf.new) (cast n : u8)))] (byte_buf.len (& mb)))"
+            "(let [mb : i64 (with-arena mr (byte_buf.len (& (byte_buf.push (byte_buf.new) (cast n : u8)))))] mb)")]
+        [else
+          (pick-str
+            violate
+            "(let [mr : (& mh MutHolder) @W(let [mh : MutHolder (MutHolder (string.int->string n) n)] (& mh)))] mr.n)"
+            "(let [mr : i64 @W(let [mh : MutHolder (MutHolder (string.int->string n) n)] (mut-hlen (& mh))))] mr)")])]
+    [(= kind 1)
+      (if (= variant 0)
+        (str_cat.str-cat
+          "(let [mh : MutHolder (MutHolder \"\" @K)] @W(set! mh."
+          (pick-str
+            violate
+            "text (string.int->string n)"
+            "n (mut-measure (string.int->string n))")
+          ") 0) (mut-hlen (& mh)))")
+        (str_cat.str-cat
+          "(let [mc : MutCell (MutCell (box @K) 0)] @W(set! mc."
+          (pick-str violate "b (box n)" "n (deref (box n))")
+          ") 0) (+ mc.n (deref mc.b)))"))]
+    [(= kind 2)
+      (cond
+        [(= variant 0)
+          (str_cat.str-cat
+            "(let [mk : (-> i64) (lambda () : i64 @K)] @W(let [ml : i64 (string.string-length (& (string.int->string n)))] (set! mk "
+            (pick-str violate "(lambda () : i64 ml)" "(lambda () : i64 @K)")
+            ")) 0) (mk))")]
+        [(= variant 1) "(let [mf : (-> i64) (mut-mk n)] (mf))"]
+        [(= variant 2)
+          (pick-str
+            violate
+            "(begin @W(let [ml : i64 (string.string-length (& (string.int->string n)))] (mut-keep-fn (lambda () : i64 ml)))) (mut-slot))"
+            "(begin (let [ml : i64 @W(string.string-length (& (string.int->string n))))] (mut-keep-fn (lambda () : i64 ml))) (mut-slot))")]
+        [else
+          (pick-str
+            violate
+            "(let [mk : (-> i64) @W(let [ml : i64 (string.string-length (& (string.int->string n)))] (lambda () : i64 ml)))] (mk))"
+            "(let [mk : (-> i64) (let [ml : i64 @W(string.string-length (& (string.int->string n))))] (lambda () : i64 ml))] (mk))")])]
+    [(= kind 3)
+      (cond
+        [(= variant 0)
+          (str_cat.str-cat
+            "@W("
+            (pick-str violate "mut-keep" "mut-measure")
+            " (string.int->string n)))")]
+        [(= variant 1)
+          (pick-str
+            violate
+            "(let [mh : MutHolder (MutHolder \"\" @K)] @W(mut-stash (&mut mh) (string.int->string n)) 0) (mut-hlen (& mh)))"
+            "(let [mh : MutHolder (MutHolder \"\" @K)] (mut-stash (&mut mh) (string.int->string n)) @W0) (mut-hlen (& mh)))")]
+        [(= variant 2)
+          (str_cat.str-cat
+            "(+ @W("
+            (pick-str violate "mut-keep-box" "mut-peek-box")
+            " (box n))) (deref mut-gbox))")]
+        [else
+          (str_cat.str-cat
+            "@W(mut-apply "
+            (pick-str violate "mut-keep" "mut-measure")
+            " (string.int->string n)))")])]
+    [(= kind 4)
+      (let
+        [tail : String
+          (cond
+            [(= variant 0) "[mt : String (in-arena mo (string.int->string n))]"]
+            [(= variant 1) "[mb : (Box i64) (in-arena mo (box n))]"]
+            [else
+              "[mh : MutHolder (in-arena mo (MutHolder (string.int->string n) n))] [mhr : (& mh MutHolder) (& mh)]"])]
+        [use : String
+          (cond
+            [(= variant 0) "(string.string-length (& mt))"]
+            [(= variant 1) "(deref mb)"]
+            [else "(mut-hlen mhr)"])]
+        (if violate
+          (str_cat.str-cat
+            "(let [mo : arena.Arena (arena.make)] "
+            tail
+            " (arena.destroy-safe! mo) "
+            use
+            ")")
+          (str_cat.str-cat
+            "(let [mo : arena.Arena (arena.make)] "
+            tail
+            " [mr : i64 "
+            use
+            "] (arena.destroy-safe! mo) mr)")))]
+    [(= kind 5)
+      (let
+        [bind : String
+          (if (= variant 0)
+            "[mb : (Box i64) (in-arena mo (box n))]"
+            "[mt : String (in-arena mo (string.int->string n))]")]
+        [use : String
+          (if (= variant 0)
+            "(deref mb)"
+            "(string.string-length (& mt))")]
+        (str_cat.str-cat
+          "(let [mo : arena.Arena (arena.make)] [mp (arena.phase mo)] "
+          bind
+          (if violate
+            (str_cat.str-cat
+              " (arena.rewind-safe! mp) (let [mr : i64 "
+              use
+              "] (arena.destroy-safe! mo) mr))")
+            (str_cat.str-cat
+              " [mr : i64 "
+              use
+              "] (arena.rewind-safe! mp) (arena.destroy-safe! mo) mr)"))))]
+    [(= kind 6)
+      (str_cat.str-cat
+        "(let [mvs : (Array i64 2) (array n @K)] [mex : (&mut mvs (Array i64 2)) (&mut mvs)] [mf : (-> i64) (lambda () : i64 (set! (array-ref mex 0) (bit-and (+ (array-ref mex 0) 1) 1048575)) (array-ref mex 0))] "
+        (cond
+          [(= variant 0)
+            (pick-str
+              violate
+              "[mr : i64 (array-ref mvs 1)] (+ mr (mf)))"
+              "[mx : i64 (mf)] [mr : i64 (array-ref mvs 1)] (+ mr mx))")]
+          [(= variant 1)
+            (pick-str
+              violate
+              "[mr : i64 (mut-sum2 (& mvs))] (+ mr (mf)))"
+              "[mx : i64 (mf)] [mr : i64 (mut-sum2 (& mvs))] (+ mr mx))")]
+          [(= variant 2)
+            (pick-str
+              violate
+              "(set! (array-ref mvs 1) n) (mf))"
+              "(mf) (set! (array-ref mvs 1) n) (array-ref mvs 0))")]
+          [else
+            (pick-str
+              violate
+              "[mc : (Array i64 2) mvs] (+ (array-ref mc 1) (mf)))"
+              "[mx : i64 (mf)] [mc : (Array i64 2) mvs] (+ (array-ref mc 1) mx))")]))]
+    [(= kind 7)
+      (cond
+        [(= variant 0)
+          (str_cat.str-cat
+            "(let [ms : String (string.int->string n)] [mt : String "
+            (pick-str violate "ms" "(string.copy (& ms))")
+            "] [mf : (-> i64) (lambda () : i64 (string.string-length (& ms)))] (+ (mf) (string.string-length (& mt))))")]
+        [(= variant 1)
+          (str_cat.str-cat
+            "(let [mh : MutHolder (MutHolder (string.int->string n) n)] [ml : i64 (mut-consume-h "
+            (pick-str violate "mh" "(MutHolder (string.copy (& mh.text)) mh.n)")
+            ")] [mf : (-> i64) (lambda () : i64 (mut-hlen (& mh)))] (+ (mf) ml))")]
+        [(= variant 2)
+          (str_cat.str-cat
+            "(let [mb : (Box i64) (box n)] [mb2 : (Box i64) "
+            (pick-str violate "mb" "(box (deref mb))")
+            "] [mf : (-> i64) (lambda () : i64 (deref mb))] (+ (mf) (deref mb2)))")]
+        [else
+          (str_cat.str-cat
+            "(let [ms : String (string.int->string n)] [mw : MutHolder (MutHolder "
+            (pick-str violate "ms" "(string.copy (& ms))")
+            " n)] [mf : (-> i64) (lambda () : i64 (string.string-length (& ms)))] (+ (mf) (mut-hlen (& mw))))")])]
+    [else
+      (cond
+        [(= variant 0)
+          (str_cat.str-cat
+            "(let [mo : arena.Arena "
+            (pick-str violate "(arena.make)" "(arena.make-atomic)")
+            "] "
+            (mut-channel (mut-send "(in-arena mo (string.int->string n))"))
+            ")")]
+        [(= variant 1)
+          (str_cat.str-cat
+            "(let [mo : arena.Arena (arena.make-atomic)] "
+            (mut-channel
+              (str_cat.str-cat
+                "@W"
+                (mut-send
+                  (pick-str
+                    violate
+                    "(string.int->string n)"
+                    "(in-arena mo (string.int->string n))"))
+                ")"))
+            ")")]
+        [(= variant 2)
+          (str_cat.str-cat
+            "(let [mo : arena.Arena (arena.make-atomic)] "
+            (mut-channel
+              (str_cat.str-cat
+                "(let [mm : String (in-arena mo (string.int->string n))] [msr : muttexts.SendResult (muttexts.send (& mch) mm)] "
+                (pick-str violate "(arena.destroy-safe! mo) " "")
+                "(match msr [(muttexts.SendOk) 0] [_ 2]))"))
+            ")")]
+        [else
+          (if violate
+            (str_cat.str-cat
+              "@W(let [mn : i64 (string.string-length (& (string.int->string n)))] "
+              (mut-spawn "mn")
+              "))")
+            (str_cat.str-cat
+              "(let [mn : i64 @W(string.string-length (& (string.int->string n))))] "
+              (mut-spawn "mn")
+              ")"))])]))
+
+(define (mut-wrap [ctx : i64] [site : String]) : String
+  (cond
+    [(= ctx 0) site]
+    [(= ctx 1) (str_cat.str-cat "(if (> n @K) " site " (+ n @K))")]
+    [(= ctx 2)
+      (str_cat.str-cat
+        "(let [macc : i64 0] (for [mi (iterator.range 0 @K)] (set! macc (bit-and (+ macc "
+        site
+        ") 1048575))) macc)")]
+    [(= ctx 3)
+      (str_cat.str-cat
+        "(match (mut-classify n) [(MutSome mv) (bit-and (+ mv "
+        site
+        ") 1048575)] [(MutNone) @K])")]
+    [(= ctx 4) (str_cat.str-cat "((lambda () : i64 " site "))")]
+    [(= ctx 5) (str_cat.str-cat "(with-arena mouter " site ")")]
+    [else (str_cat.str-cat "(begin (when (< n 0) (return @K)) " site ")")]))
+
+(define (emit-mutant-imports! [g : (&mut g GenState)] [plan : (& plan MutPlan)]) : unit
+  (emit-ln! g "(import stdlib.arena)")
+  (emit-ln! g "(import stdlib.byte_buf)")
+  (emit-ln! g "(import stdlib.iterator)")
+  (emit-ln! g "(import stdlib.string)")
+  (when
+    (= plan.kind 8)
+    (emit-ln! g "(import stdlib.sync)")
+    (emit-ln! g "(import (sync.channel String) as muttexts)")
+    (emit-ln! g "(import stdlib.thread)")
+    (emit-ln! g "(import (thread.handle i64) as mutthr)")))
+
+(define (emit-mutant!
+  [g : (&mut g GenState)]
+  [plan : (& plan MutPlan)]
+  [violate : bool]) : unit
+  (let
+    [w : String
+      (if (= plan.scoped 0)
+        "(with-scratch "
+        "(with-arena mr ")]
+    [k : String (string.int->string plan.k)]
+    [decls : String (mut-decls plan.kind plan.variant violate)]
+    [probe : String
+      (str_cat.str-cat
+        "(define (mut-probe [n : i64]) : i64\n  "
+        (mut-wrap plan.ctx (mut-site plan.kind plan.variant violate))
+        ")")]
+    (emit-ln! g "")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        ";; injected "
+        (if violate
+          "mutant: "
+          "control: ")
+        (mut-label plan)))
+    (emit-ln! g "(defstruct MutHolder (text String) (n i64))")
+    (emit-ln! g "(defenum MutOpt (MutSome i64) (MutNone))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (mut-classify [n : i64]) : MutOpt")
+    (emit-ln! g "  (if (> n 0) (MutSome n) (MutNone)))")
+    (emit-ln! g "")
+    (emit-ln! g "(define (mut-hlen [h : (& MutHolder)]) : i64")
+    (emit-ln! g "  (+ h.n (string.string-length (& h.text))))")
+    (emit-ln! g "")
+    (emit-ln!
+      g
+      "(define (mut-measure [t : String]) : i64 (string.string-length (& t)))")
+    (emit-ln! g "")
+    (emit-ln! g (subst (subst decls "@W" (& w)) "@K" (& k)))
+    (emit-ln! g "")
+    (emit-ln! g (subst (subst probe "@W" (& w)) "@K" (& k)))))
+
+(define (generate-negative [seed : i64] [violate : bool]) : GenState
+  (let
+    [plan : MutPlan (mut-plan seed)]
+    [g : GenState (gen-init seed)]
+    (set! g.expect expect-reject)
+    (set! g.label (mut-label (& plan)))
+    (set!
+      g.hook
+      (str_cat.str-cat
+        "    [mutv : i64 (mut-probe "
+        (string.int->string plan.k)
+        ")]"))
+    (emit-mutant-imports! (&mut g) (& plan))
+    (if (mut-closure-family? plan.kind)
+      (emit-profile-closures (&mut g))
+      (emit-profile-arena (&mut g)))
+    (emit-mutant! (&mut g) (& plan) violate)
+    g))
+
+(define profile-neg : i64
+  12)
+(define profile-neg-control : i64
+  13)
+
+;; `classic` keeps the original nine-profile seed mapping; `valid` cycles the
+;; twelve valid profiles; `neg` mutates every seed; `all` mutates every fourth
+;; seed and cycles the valid profiles over the rest.
+(define (profile-for-campaign [seed : i64] [campaign : (& campaign str)]) : i64
+  (let
+    [s : i64
+      (if (< seed 0)
+        (neg seed)
+        seed)]
+    (cond
+      [(string.eq campaign "valid") (% s 12)]
+      [(string.eq campaign "neg") profile-neg]
+      [(string.eq campaign "all")
+        (if (= (% s 4) 3)
+          profile-neg
+          (% (- s (/ s 4)) 12))]
+      [else (% s 9)])))
+
 (define (profile-for-seed [seed : i64] [mode : (& mode str)]) : i64
   (cond
     [(string.eq mode "arith") 0]
@@ -1407,12 +2560,12 @@
     [(string.eq mode "closures") 6]
     [(string.eq mode "views") 7]
     [(string.eq mode "cleanup") 8]
-    [else
-      (%
-        (if (< seed 0)
-          (neg seed)
-          seed)
-        9)]))
+    [(string.eq mode "enums") 9]
+    [(string.eq mode "traps") 10]
+    [(string.eq mode "generic") 11]
+    [(string.eq mode "neg") profile-neg]
+    [(string.eq mode "neg-control") profile-neg-control]
+    [else (profile-for-campaign seed "classic")]))
 
 (define (profile-name [profile : i64]) : String
   (cond
@@ -1424,22 +2577,45 @@
     [(= profile 5) "mixed"]
     [(= profile 6) "closures"]
     [(= profile 7) "views"]
-    [else "cleanup"]))
+    [(= profile 8) "cleanup"]
+    [(= profile 9) "enums"]
+    [(= profile 10) "traps"]
+    [(= profile 11) "generic"]
+    [else "neg"]))
+
+(define (generate-state [seed : i64] [profile : i64]) : GenState
+  (if (>= profile profile-neg)
+    (generate-negative seed (= profile profile-neg))
+    (let
+      [g : GenState (gen-init seed)]
+      (cond
+        [(= profile 0) (emit-profile-arith (&mut g))]
+        [(= profile 1) (emit-profile-loops (&mut g))]
+        [(= profile 2) (emit-profile-borrow (&mut g))]
+        [(= profile 3) (emit-profile-arena (&mut g))]
+        [(= profile 4) (emit-profile-spmd (&mut g))]
+        [(= profile 5) (emit-profile-mixed (&mut g) (= (% (/ seed 6) 2) 0))]
+        [(= profile 6) (emit-profile-closures (&mut g))]
+        [(= profile 7) (emit-profile-views (&mut g))]
+        [(= profile 8) (emit-profile-cleanup (&mut g))]
+        [(= profile 9) (emit-profile-enums (&mut g))]
+        [(= profile 10) (emit-profile-traps (&mut g))]
+        [else (emit-profile-generic (&mut g))])
+      (when
+        (= (string.string-length (& g.label)) 0)
+        (set! g.label (profile-name profile)))
+      g)))
 
 (define (generate-program [seed : i64] [profile : i64]) : String
   (let
-    [g : GenState (gen-init seed)]
-    (cond
-      [(= profile 0) (emit-profile-arith (&mut g))]
-      [(= profile 1) (emit-profile-loops (&mut g))]
-      [(= profile 2) (emit-profile-borrow (&mut g))]
-      [(= profile 3) (emit-profile-arena (&mut g))]
-      [(= profile 4) (emit-profile-spmd (&mut g))]
-      [(= profile 5) (emit-profile-mixed (&mut g) (= (% (/ seed 6) 2) 0))]
-      [(= profile 6) (emit-profile-closures (&mut g))]
-      [(= profile 7) (emit-profile-views (&mut g))]
-      [else (emit-profile-cleanup (&mut g))])
+    [g : GenState (generate-state seed profile)]
     (gen-render (& g))))
+
+(define (expect-name [expect : i64]) : String
+  (cond
+    [(= expect expect-trap) "trap"]
+    [(= expect expect-reject) "reject"]
+    [else "run"]))
 
 (define (is-decimal-int? [text : (& text str)]) : bool
   (let
@@ -1455,17 +2631,24 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir>\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|neg|all]\n")
   2)
 
-(define (run-batch [seed-start : i64] [count : i64] [out-dir : String]) : i64
+(define (write-text [path : (& path str)] [text : (& text str)]) : unit
+  (io.write-file path (byte_buf.str-as-bytes text)))
+
+(define (run-batch
+  [seed-start : i64]
+  [count : i64]
+  [out-dir : String]
+  [campaign : (& campaign str)]) : i64
   (let
     [manifest : text_buf.TextBuf (text_buf.empty)]
     [i : i64 0]
     (while (< i count)
       (let
         [seed : i64 (+ seed-start i)]
-        [profile : i64 (profile-for-seed seed "auto")]
+        [profile : i64 (profile-for-campaign seed campaign)]
         [has-arena : i64
           (if (or (= profile 3) (= profile 5))
             1
@@ -1474,24 +2657,33 @@
           (if (or (= profile 4) (and (= profile 5) (= (% (/ seed 6) 2) 0)))
             1
             0)]
-        [src : String (generate-program seed profile)]
-        [path : String
+        [g : GenState (generate-state seed profile)]
+        [src : String (gen-render (& g))]
+        [stem : String
           (str_cat.str-cat
             (string.copy out-dir)
             "/seed_"
-            (string.int->string seed)
-            ".tl")]
-        (io.write-file (& path) (byte_buf.str-as-bytes (& src)))
+            (string.int->string seed))]
+        [path : String (str_cat.str-cat (string.copy (& stem)) ".tl")]
+        (write-text (& path) (& src))
+        (when
+          (= profile profile-neg)
+          (let
+            [control : String (generate-program seed profile-neg-control)]
+            [cpath : String (str_cat.str-cat (string.copy (& stem)) ".ctl.tl")]
+            (write-text (& cpath) (& control))))
         (text_buf.append!
           manifest
           (str_cat.str-cat
             (string.int->string seed)
             "\t"
-            (profile-name profile)
+            (string.copy (& g.label))
             "\t"
             (string.int->string has-arena)
             "\t"
             (string.int->string has-spmd)
+            "\t"
+            (expect-name g.expect)
             "\t"
             path
             "\n")))
@@ -1499,27 +2691,37 @@
     (let
       [manifest-path : String (str_cat.str-cat out-dir "/manifest.tsv")]
       [rendered : String (text_buf.render manifest)]
-      (io.write-file (& manifest-path) (byte_buf.str-as-bytes (& rendered))))
+      (write-text (& manifest-path) (& rendered)))
     0))
 
 (define (main) : i64
   (let
     [argc : i64 (io.arg-count)]
     (cond
-      [(= argc 5)
+      [(or (= argc 5) (= argc 6))
         (let
           [flag : String (io.arg 1)]
           [start-s : String (io.arg 2)]
           [count-s : String (io.arg 3)]
           [out-dir : String (io.arg 4)]
+          [campaign : String
+            (if (= argc 6)
+              (io.arg 5)
+              "classic")]
           (if (and
             (string.eq (& flag) "--batch")
             (is-decimal-int? (& start-s))
-            (is-decimal-int? (& count-s)))
+            (is-decimal-int? (& count-s))
+            (or
+              (string.eq (& campaign) "classic")
+              (string.eq (& campaign) "valid")
+              (string.eq (& campaign) "neg")
+              (string.eq (& campaign) "all")))
             (run-batch
               (string.>int (& start-s))
               (string.>int (& count-s))
-              out-dir)
+              out-dir
+              (& campaign))
             (usage)))]
       [(= argc 2)
         (let

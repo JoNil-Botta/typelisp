@@ -1,7 +1,10 @@
 ;; Run from the repository root. Pass the path to a compiler built with
 ;; compiler-build-identity, compile-profile, dependency-tlci-verification and
 ;; embedded-stdlib-tlci, then the path to a copy of the producer and consumer
-;; fixtures under target/exp.
+;; fixtures. Every case must dispatch natively. Each route's consumer assembly
+;; is saved as `<case>.native.s` / `<case>.source.s` beside the fixtures for
+;; the gate's function-body comparison.
+(import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.str_cat)
@@ -96,7 +99,19 @@
           ""
           "")
         (io.panic
-          (str_cat.str-cat "unexpected runtime result for " fixture.name "\n"))))))
+          (str_cat.str-cat "unexpected runtime result for " fixture.name "\n")))
+      (let
+        [assembly : byte_buf.ByteBuf
+          (io.read-file
+            (str_cat.str-cat
+              fixtures
+              "/consumer/target/dev/quasiquote_consumer.s"))]
+        [route : String
+          (if forced-source?
+            ".source.s"
+            ".native.s")]
+        [saved : String (str_cat.str-cat fixtures "/" fixture.name route)]
+        (io.write-file (& saved) (byte_buf.as-bytes (& assembly)))))))
 
 (define (main) : i64
   (unless
@@ -109,22 +124,25 @@
       (__tl_make-array
         (QuasiquoteCase "resource" "native_expr_results")
         (QuasiquoteCase "resource-module" "native_module_results")
-        (QuasiquoteCase "resource-splice" "")
-        (QuasiquoteCase "resource-body" "")
-        (QuasiquoteCase "in-arena" "")
-        (QuasiquoteCase "with-arena" "")
-        (QuasiquoteCase "with-scratch" "")
-        (QuasiquoteCase "with-escape" "")
+        (QuasiquoteCase "resource-splice" "native_expr_results")
+        (QuasiquoteCase "resource-body" "native_expr_results")
+        (QuasiquoteCase "in-arena" "native_decls_results")
+        (QuasiquoteCase "with-arena" "native_expr_results")
+        (QuasiquoteCase "with-scratch" "native_expr_results")
+        (QuasiquoteCase "with-escape" "native_expr_results")
         (QuasiquoteCase "while" "native_expr_results")
         (QuasiquoteCase "comptime" "native_expr_results")
         (QuasiquoteCase "lambda" "native_expr_results")
-        (QuasiquoteCase "foreach" "")
-        (QuasiquoteCase "foreach-two" "")
-        (QuasiquoteCase "foreach-active" "")
-        (QuasiquoteCase "lane-value" "")
-        (QuasiquoteCase "reduce" "")
-        (QuasiquoteCase "scan" "")
-        (QuasiquoteCase "compact" ""))]
+        (QuasiquoteCase "foreach" "native_expr_results")
+        (QuasiquoteCase "foreach-two" "native_expr_results")
+        (QuasiquoteCase "foreach-active" "native_expr_results")
+        (QuasiquoteCase "lane-value" "native_expr_results")
+        (QuasiquoteCase "reduce" "native_expr_results")
+        (QuasiquoteCase "scan" "native_expr_results")
+        (QuasiquoteCase "compact" "native_expr_results")
+        (QuasiquoteCase "foreach-capture" "native_expr_results")
+        (QuasiquoteCase "with-arena-capture" "native_expr_results")
+        (QuasiquoteCase "broadcast" "native_expr_results"))]
     (for [fixture (& cases)]
       (verify-route (& compiler) (& fixtures) fixture false)
       (verify-route (& compiler) (& fixtures) fixture true))

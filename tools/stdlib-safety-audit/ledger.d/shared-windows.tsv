@@ -730,6 +730,11 @@ blocked-call-closure	macro:stdlib.serialize/nested-imports	unknown
 blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum	unknown
 blocked-call-closure	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown
 blocked-call-closure	macro:stdlib.serialize/nested-imports-for-tuple	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-five	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-four	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-one	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-part	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-three	unknown
 blocked-call-closure	macro:stdlib.text_buf_borrowed/borrowed	unknown
 blocked-call-closure	macro:stdlib.thread/handle	unknown
 blocked-call-closure	macro:stdlib.vector.generated.String/pop!	unknown
@@ -5419,11 +5424,16 @@ call	macro:stdlib.serialize/serialize	function:stdlib.comptime/string-append
 call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-int
 call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-five	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-four	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-one	function:stdlib.comptime/expr-type
 call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-part	function:stdlib.comptime/expr-type
 call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-int
 call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-three	function:stdlib.comptime/expr-type
 call	macro:stdlib.text_buf_family/text-buf-owned-store-write!	function:stdlib.comptime/expr-let-scope
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
@@ -8430,10 +8440,15 @@ decl	macro:stdlib.serialize/nested-imports-for-enum	macro	stdlib/serialize.tl	12
 decl	macro:stdlib.serialize/nested-imports-for-enum-payloads	macro	stdlib/serialize.tl	1164	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/nested-imports-for-tuple	macro	stdlib/serialize.tl	1124	3	ordinary	-	-	-
 decl	macro:stdlib.serialize/serialize	macro	stdlib/serialize.tl	1276	3	ordinary	-	-	-
-decl	macro:stdlib.str_cat/str-cat	macro	stdlib/str_cat.tl	29	3	ordinary	-	-	-
-decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	52	3	ordinary	-	-	-
-decl	macro:stdlib.str_cat_runtime/str-cat-pack	macro	stdlib/str_cat_runtime.tl	23	3	ordinary	-	-	-
-decl	macro:stdlib.str_cat_runtime/str-cat-scoped	macro	stdlib/str_cat_runtime.tl	88	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat/str-cat	macro	stdlib/str_cat.tl	30	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	154	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-five	macro	stdlib/str_cat_runtime.tl	120	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-four	macro	stdlib/str_cat_runtime.tl	95	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-one	macro	stdlib/str_cat_runtime.tl	50	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-pack	macro	stdlib/str_cat_runtime.tl	24	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-part	macro	stdlib/str_cat_runtime.tl	60	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-scoped	macro	stdlib/str_cat_runtime.tl	191	3	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-three	macro	stdlib/str_cat_runtime.tl	74	3	ordinary	-	-	-
 decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	194	3	ordinary	-	-	-
 decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	547	3	ordinary	-	-	-
 decl	macro:stdlib.sync/channel	macro	stdlib/sync.tl	11	3	ordinary	-	-	-
@@ -17402,14 +17417,28 @@ operation	macro:stdlib.serialize/serialize	surface:if
 operation	macro:stdlib.serialize/serialize	surface:quasiquote
 operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
 operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
 operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
 operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
 operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
 operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
 operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
 operation	macro:stdlib.string/string-bytes-copy!	surface:quasiquote
 operation	macro:stdlib.string/string-bytes-eq	surface:quasiquote
 operation	macro:stdlib.sync/channel	surface:quasiquote
@@ -48425,14 +48454,28 @@ reaches-operation	macro:stdlib.serialize/serialize	surface:if
 reaches-operation	macro:stdlib.serialize/serialize	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
 reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
 reaches-operation	macro:stdlib.string/string-bytes-copy!	surface:quasiquote
 reaches-operation	macro:stdlib.string/string-bytes-eq	surface:quasiquote
 reaches-operation	macro:stdlib.sync/channel	surface:quasiquote
@@ -51564,8 +51607,13 @@ scc	macro:stdlib.serialize/nested-imports-for-tuple	macro:stdlib.serialize/neste
 scc	macro:stdlib.serialize/serialize	macro:stdlib.serialize/serialize
 scc	macro:stdlib.str_cat/str-cat	macro:stdlib.str_cat/str-cat
 scc	macro:stdlib.str_cat_runtime/str-cat	macro:stdlib.str_cat_runtime/str-cat
+scc	macro:stdlib.str_cat_runtime/str-cat-five	macro:stdlib.str_cat_runtime/str-cat-five
+scc	macro:stdlib.str_cat_runtime/str-cat-four	macro:stdlib.str_cat_runtime/str-cat-four
+scc	macro:stdlib.str_cat_runtime/str-cat-one	macro:stdlib.str_cat_runtime/str-cat-one
 scc	macro:stdlib.str_cat_runtime/str-cat-pack	macro:stdlib.str_cat_runtime/str-cat-pack
+scc	macro:stdlib.str_cat_runtime/str-cat-part	macro:stdlib.str_cat_runtime/str-cat-part
 scc	macro:stdlib.str_cat_runtime/str-cat-scoped	macro:stdlib.str_cat_runtime/str-cat-scoped
+scc	macro:stdlib.str_cat_runtime/str-cat-three	macro:stdlib.str_cat_runtime/str-cat-three
 scc	macro:stdlib.string/string-bytes-copy!	macro:stdlib.string/string-bytes-copy!
 scc	macro:stdlib.string/string-bytes-eq	macro:stdlib.string/string-bytes-eq
 scc	macro:stdlib.sync/channel	macro:stdlib.sync/channel
@@ -52392,6 +52440,20 @@ unresolved-call	macro:stdlib.serialize/nested-imports	unknown@1253:22
 unresolved-call	macro:stdlib.serialize/nested-imports-for-enum	unknown@1224:30
 unresolved-call	macro:stdlib.serialize/nested-imports-for-enum-payloads	unknown@1170:14
 unresolved-call	macro:stdlib.serialize/nested-imports-for-tuple	unknown@1126:22
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@122:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@125:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@128:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@131:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@134:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@100:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@103:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@106:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@97:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-one	unknown@50:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-part	unknown@60:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@76:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@79:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@82:21
 unresolved-call	macro:stdlib.text_buf_borrowed/borrowed	unknown@85:9
 unresolved-call	macro:stdlib.thread/handle	unknown@91:13
 unresolved-call	macro:stdlib.vector.generated.String/pop!	unknown@906:22

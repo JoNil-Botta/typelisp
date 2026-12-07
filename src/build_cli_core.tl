@@ -4,6 +4,7 @@
 (import package_lock_controls_core as lock_controls)
 (import compiler_check_core)
 (import package_profile_core as pkg_profile)
+(import package_dep_core)
 
 ;; build_cli_core.tl - Selfhost build command logic.
 ;;
@@ -147,7 +148,22 @@
 (defstruct BuildPackageGraphNode
   (manifest-path String)
   (manifest load.CompilerPkgManifest)
-  (provenance BuildPackageSourceProvenance))
+  (provenance BuildPackageSourceProvenance)
+  ;; False for a node that only test-only aliases request. Such a node may be
+  ;; built for the root's validation subphases but never enters production
+  ;; catalogs or link inputs.
+  (production bool))
+
+;; How a graph node validates its test material (inline tests and doctests)
+;; while `build` emits it.
+(defenum BuildPackageValidation
+  ;; The command root checks test material against its resolved
+  ;; test-validation view.
+  (ValidateRoot load.CompilerPkgDeps)
+  ;; An acquired library checks test material against its production view.
+  ;; Its test-only declarations belong to its own validation as a command
+  ;; root, so a library that declares any skips that check here.
+  (ValidateAcquired))
 
 (defstruct BuildPackageArtifactPaths
   (runtime String)
@@ -286,7 +302,8 @@
   (resolved load.ResolvedCompilerConfig)
   (graph-options cli_option.CliCompileOptions)
   (lock-policy BuildPackageLockPolicy)
-  (manifest load.CompilerPkgManifest))
+  (manifest load.CompilerPkgManifest)
+  (dependency-context package_dep_core.PackageDepContext))
 
 (defenum ResultBuildPackageWorkerConfig
   (Ok BuildPackageWorkerConfig)
@@ -554,7 +571,7 @@
         (str_cat.str-cat
           "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
-            --locked --update-lock --resolved-dep <alias> <path>
+            --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
@@ -587,6 +604,8 @@
     [graph-debug : bool false]
     [lock-policy : BuildPackageLockPolicy (Default)]
     [resolved-deps : load.CompilerPkgDepList (load.compiler-pkg-dep-list-empty)]
+    [dependency-context : package_dep_core.PackageDepContext
+      (package_dep_core.PackageDepContext.NormalContext)]
     [manifest : load.CompilerPkgManifest
       (load.CompilerPkgManifest
         ""
@@ -728,7 +747,24 @@
               (& resolved-deps)
               (load.CompilerPkgDep
                 (cli_option.cli-args-value-at (& args) 1)
-                (cli_option.cli-args-value-at (& args) 2))))]
+                (cli_option.cli-args-value-at (& args) 2)
+                (match (package_dep_core.package-dep-activation-from-names
+                  (& (cli_option.cli-args-value-at (& args) 3))
+                  (& (cli_option.cli-args-value-at (& args) 4)))
+                  [(Ok activation) activation]
+                  [(Err message)
+                    (return
+                      (Err
+                        (str_cat.str-cat
+                          "build: invalid worker dependency: "
+                          message)))]))))]
+        [(string.eq args.name "--dependency-context")
+          (match (package_dep_core.package-dep-context-parse
+            (& (cli_option.cli-args-value (& args))))
+            [(Ok context) (set! dependency-context context)]
+            [(Err message)
+              (return
+                (Err (str_cat.str-cat "build: invalid worker option: " message)))])]
         [(string.eq args.name "--worker-edit-input")
           (set!
             manifest.source-text
@@ -970,7 +1006,8 @@
                 origins)
               graph-options
               lock-policy
-              manifest)))])))
+              manifest
+              dependency-context)))])))
 
 (define (build-load-manifest [manifest-path : String])
   (:cold) : ResultBuildManifest
@@ -1038,7 +1075,7 @@
     profile
     (& manifest-dir)
     (& name)
-    (build-package-target-cfg target)))
+    (build_run_core.source-tool-backend-target-cfg target)))
 
 (define (build-package-tli-path-profile
   [manifest-dir : (& str)]
@@ -1522,44 +1559,28 @@
   [alias : String]
   [path : String])
   (:cold) : ResultBuildGitDependency
-  (let
-    [n : i64 (string.string-length path)]
-    [hash : i64 (build-string-index-from (& path) '#' 0 n)]
-    (if (<= hash 0)
+  (match (package_dep_core.package-dep-source-from-location (& path))
+    [(Ok (PackageDepGit git))
+      (if (load.compiler-load-github-pin-kind-valid?
+        (string.copy (& git.pin-kind)))
+        (Ok (BuildGitDependency git.remote git.pin-kind git.pin-value))
+        (Err
+          (build-package-failure
+            DependencyGraph
+            (string.copy manifest-dir)
+            (build-git-dep-error alias "has invalid pin kind"))))]
+    [(Ok (PackageDepPath _))
       (Err
         (build-package-failure
           DependencyGraph
           (string.copy manifest-dir)
-          (build-git-dep-error alias "has invalid normalized path")))
-      (let
-        [remote : String (string.substring (& path) 0 hash)]
-        [pin : String (string.substring (& path) (+ hash 1) (- n (+ hash 1)))]
-        [pin-len : i64 (string.string-length pin)]
-        [eq : i64 (build-string-index-from (& pin) '=' 0 pin-len)]
-        (if (<= eq 0)
-          (Err
-            (build-package-failure
-              DependencyGraph
-              (string.copy manifest-dir)
-              (build-git-dep-error alias "has invalid pin")))
-          (let
-            [kind : String (string.substring (& pin) 0 eq)]
-            [value : String
-              (string.substring (& pin) (+ eq 1) (- pin-len (+ eq 1)))]
-            [kind-for-check : String (string.copy (& kind))]
-            (if (= (string.string-length value) 0)
-              (Err
-                (build-package-failure
-                  DependencyGraph
-                  (string.copy manifest-dir)
-                  (build-git-dep-error alias "has empty pin")))
-              (if (load.compiler-load-github-pin-kind-valid? kind-for-check)
-                (Ok (BuildGitDependency remote kind value))
-                (Err
-                  (build-package-failure
-                    DependencyGraph
-                    (string.copy manifest-dir)
-                    (build-git-dep-error alias "has invalid pin kind")))))))))))
+          (build-git-dep-error alias "has invalid normalized path")))]
+    [(Err message)
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy manifest-dir)
+          (build-git-dep-error alias message)))]))
 
 (define (build-git-dep-pin-kind
   [alias : String]
@@ -2857,6 +2878,8 @@
   [dep : load.CompilerPkgDep])
   (:cold) : ResultBuildResolvedPkgDep
   (let
+    [activation : package_dep_core.PackageDepActivation
+      (package_dep_core.clone-package-dep-activation (& dep.activation))]
     [path : String dep.path]
     [alias : String dep.alias]
     [path-for-kind : String (string.copy (& path))]
@@ -2878,9 +2901,13 @@
               lock-policy))]
         (Ok
           (BuildResolvedPkgDep
-            (load.CompilerPkgDep alias resolved.dep-root)
+            (load.CompilerPkgDep
+              alias
+              resolved.dep-root
+              (package_dep_core.clone-package-dep-activation (& activation)))
             (Some resolved.lock-entry))))
-      (Ok (BuildResolvedPkgDep (load.CompilerPkgDep alias path) (No))))))
+      (Ok
+        (BuildResolvedPkgDep (load.CompilerPkgDep alias path activation) (No))))))
 
 (define (build-package-lock-entry-list-add
   [entries : package_lock_entry_vec.Vec]
@@ -2891,15 +2918,31 @@
     [(Some entry)
       (package_lock_core.package-lock-entry-list-insert entries entry)]))
 
+(define (build-package-dep-active?
+  [dep : (& load.CompilerPkgDep)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : bool
+  (package_dep_core.package-dep-active?
+    (& dep.activation)
+    context
+    (& (target_cfg.compiler-target-name target))))
+
+;; `--locked` validates the lock against every declared remote dependency
+;; before any source or cache work. An active dependency needs its exact row.
+;; An inactive dependency needs no row, but a row it has must still match its
+;; declared source and pin. Any other row is surplus.
 (define (build-package-preflight-lock
   [policy : BuildPackageLockPolicy]
   [manifest-dir : (& str)]
   [state : (& BuildPackageLockState)]
-  [deps : (& load.CompilerPkgDepList)])
+  [deps : (& load.CompilerPkgDepList)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
   (:cold) : ResultBuildPackageString
   (unless (build-package-lock-policy-locked? policy) (return (Ok "")))
   (let
-    [remote-count : i64 0]
+    [matched : i64 0]
     (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
       (let
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
@@ -2911,24 +2954,87 @@
                 (build-parse-git-dependency
                   manifest-dir
                   (string.copy (& dep.alias))
-                  dep.path))]
-            [_
-              (try
-                (build-package-require-lock-entry
-                  manifest-dir
-                  (& state.entries)
-                  (& dep.alias)
-                  (& git-dep)))]
-            (+= remote-count 1)))))
+                  (string.copy (& dep.path))))]
+            (if (build-package-dep-active?
+              (& dep)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg (& target)))
+              (let
+                [_
+                  (try
+                    (build-package-require-lock-entry
+                      manifest-dir
+                      (& state.entries)
+                      (& dep.alias)
+                      (& git-dep)))]
+                (+= matched 1))
+              (match (build-package-lock-matching-entry
+                (& state.entries)
+                (& dep.alias)
+                (& git-dep))
+                [(Some _) (+= matched 1)]
+                [(No) unit]))))))
     ;; Manifest and lock parsing both enforce unique aliases. Once each remote
     ;; matched, any remaining lock row is surplus (including a local alias).
-    (if (= remote-count (package_lock_entry_vec.len (& state.entries)))
+    (if (= matched (package_lock_entry_vec.len (& state.entries)))
       (Ok "")
       (Err
         (build-package-failure
           LockMismatch
           (string.copy (& state.path))
           "build: package lock is stale; run with --update-lock to refresh typelisp.lock")))))
+
+;; Keep the matching lock rows of declared remote dependencies that this
+;; command does not activate. They are never resolved, fetched, or checked
+;; against the cache here; the rewritten lock simply does not drop them.
+(define (build-package-retain-inactive-lock-rows
+  [manifest-dir : (& str)]
+  [state : (& BuildPackageLockState)]
+  [deps : (& load.CompilerPkgDepList)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg]
+  [resolved : BuildResolvedPkgDeps])
+  (:cold) : ResultBuildResolvedPkgDeps
+  (let
+    [out : BuildResolvedPkgDeps resolved]
+    (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+      (let
+        [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
+        (when
+          (and
+            (load.compiler-load-github-dependency-path? (& dep.path))
+            (not
+              (build-package-dep-active?
+                (& dep)
+                (package_dep_core.clone-package-dep-context (& context))
+                (target_cfg.clone-compiler-target-cfg (& target)))))
+          (let
+            [git-dep
+              (try
+                (build-parse-git-dependency
+                  manifest-dir
+                  (string.copy (& dep.alias))
+                  (string.copy (& dep.path))))]
+            (match (build-package-lock-matching-entry
+              (& state.entries)
+              (& dep.alias)
+              (& git-dep))
+              [(No) unit]
+              [(Some entry)
+                (match (package_lock_core.package-lock-entry-list-insert
+                  out.lock-entries
+                  entry)
+                  [(Ok entries)
+                    (set! out.lock-entries entries)
+                    (set! out.has-remote true)]
+                  [(Err message)
+                    (return
+                      (Err
+                        (build-package-failure
+                          DependencyGraph
+                          (build-package-lock-path (string.copy manifest-dir))
+                          message)))])])))))
+    (Ok out)))
 
 (define (build-package-maybe-write-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -3002,81 +3108,116 @@
               [(No) false]
               [(Some _) true])))))))
 
+;; Whether a manifest declares any test-only dependency, for any target.
+(define (build-package-declares-test-only? [deps : (& load.CompilerPkgDeps)])
+  (:cold) : bool
+  (for [index
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+      (when dep.activation.test-only (return true))))
+  false)
+
+(define (build-package-manifest-with-deps
+  [manifest : load.CompilerPkgManifest]
+  [deps : load.CompilerPkgDeps])
+  (:cold) : load.CompilerPkgManifest
+  (let
+    [out : load.CompilerPkgManifest manifest]
+    (set! out.deps deps)
+    out))
+
+;; Select the root's active direct dependencies for one context and requested
+;; target before any path, lock, cache, or Git work, then resolve only those.
+;; The returned manifest carries the resolved active view in manifest order.
 (define (build-package-resolve-manifest-deps
   [paths : (&mut cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
   [manifest : (& load.CompilerPkgManifest)]
-  [lock-policy : BuildPackageLockPolicy])
+  [lock-policy : BuildPackageLockPolicy]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
   (:cold) : ResultBuildManifest
   ;; The rebuilt manifest takes the caller's field views.
   (let
     [manifest : load.CompilerPkgManifest
       (owned_view.compiler-owned-reference-shared-view manifest)]
-    (match manifest.kind
-      [(CompilerPkgKindLib)
-        ;; Libraries have no normal dependency resolution or lock contract.
-        ;; Validate again here so a future acquired/binary manifest format cannot
-        ;; bypass source-manifest validation and trigger a nested fetch.
-        (match (load.compiler-pkg-manifest-first-library-dependency manifest)
-          [(NoDependency) (Ok manifest)]
-          [(Dependency dep)
-            (Err
-              (build-package-failure
-                DependencyPolicy
-                manifest-path
-                (str_cat.str-cat
-                  "build: "
-                  (load.compiler-pkg-library-dependency-message
-                    (string.copy (& manifest.name))
-                    dep.alias))))])]
-      [(CompilerPkgKindBin)
-        (let
-          [manifest-dir : String
-            (load.compiler-load-dirname (string.copy (& manifest-path)))]
-          [lock-state
-            (try
-              (build-load-package-lock
-                (& paths.lock-controls)
-                (& manifest-path)
-                (& manifest.source-text)
-                (& manifest.lock-input)))]
-          [_
-            (try
-              (build-package-preflight-lock
-                lock-policy
-                (& manifest-dir)
-                (& lock-state)
-                (& manifest.deps.ordered)))]
-          [resolved
+    [active : load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.clone-package-dep-context (& context))
+        (target_cfg.clone-compiler-target-cfg (& target)))]
+    ;; Libraries have no normal dependency resolution. Validate again here so a
+    ;; future acquired/binary manifest format cannot bypass source-manifest
+    ;; validation and trigger a nested fetch.
+    (match (load.compiler-pkg-manifest-first-library-dependency manifest)
+      [(Dependency dep)
+        (return
+          (Err
+            (build-package-failure
+              DependencyPolicy
+              manifest-path
+              (str_cat.str-cat
+                "build: "
+                (load.compiler-pkg-library-dependency-message
+                  (string.copy (& manifest.name))
+                  dep.alias)))))]
+      [(NoDependency) unit])
+    ;; A library outside its own test validation selects nothing and has no
+    ;; lock contract to load.
+    (when
+      (and
+        (build-package-kind-lib?
+          (load.clone-compiler-pkg-kind (& manifest.kind)))
+        (= (load.compiler-pkg-deps-count (& active)) 0))
+      (return (Ok (build-package-manifest-with-deps manifest active))))
+    (let
+      [manifest-dir : String
+        (load.compiler-load-dirname (string.copy (& manifest-path)))]
+      [lock-state
+        (try
+          (build-load-package-lock
+            (& paths.lock-controls)
+            (& manifest-path)
+            (& manifest.source-text)
+            (& manifest.lock-input)))]
+      [_
+        (try
+          (build-package-preflight-lock
+            lock-policy
+            (& manifest-dir)
+            (& lock-state)
+            (& manifest.deps.ordered)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target))))]
+      [resolved
+        (try
+          (build-package-retain-inactive-lock-rows
+            (& manifest-dir)
+            (& lock-state)
+            (& manifest.deps.ordered)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target))
             (try
               (build-package-resolve-deps-with-lock
                 (&mut paths.fetched-sources)
-                manifest-dir
+                (string.copy (& manifest-dir))
                 (& lock-state.entries)
                 lock-policy
-                (load.compiler-pkg-deps-list manifest.deps)
-                0))]
-          (let
-            [_
-              (try
-                (build-package-maybe-write-lock
-                  (& paths.lock-controls)
-                  lock-policy
-                  lock-state
-                  (& resolved)))]
-            (Ok
-              (load.CompilerPkgManifest
-                manifest.name
-                manifest.version
-                manifest.kind
-                manifest.entry
-                (load.compiler-pkg-deps-from-list resolved.deps)
-                manifest.link
-                manifest.settings
-                manifest.source-digest
-                manifest.source-text
-                manifest.entry-boundary
-                manifest.lock-input))))])))
+                (load.compiler-pkg-deps-list active)
+                0))))]
+      [_
+        (try
+          (build-package-maybe-write-lock
+            (& paths.lock-controls)
+            lock-policy
+            lock-state
+            (& resolved)))]
+      (Ok
+        (build-package-manifest-with-deps
+          manifest
+          (load.compiler-pkg-deps-from-list resolved.deps))))))
 
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String
@@ -3190,6 +3331,7 @@
   [resolved-dep : load.CompilerPkgDep])
   (:cold) : ResultBuildPackageGraphNode
   (let
+    [production : bool (not declared-dep.activation.test-only)]
     [provenance : BuildPackageSourceProvenance
       (build-package-dep-provenance manifest-dir declared-dep (& resolved-dep))]
     [dep-manifest-path : String
@@ -3229,7 +3371,11 @@
             ;; dependency-free invariant is checked when the node enters
             ;; the graph below.
             (Ok
-              (BuildPackageGraphNode dep-manifest-path dep-manifest provenance))))])))
+              (BuildPackageGraphNode
+                dep-manifest-path
+                dep-manifest
+                provenance
+                production))))])))
 
 (define (build-package-acquired-library-dependency-message
   [node : (& node BuildPackageGraphNode)]
@@ -3276,25 +3422,33 @@
   [declared-deps : (& load.CompilerPkgDepList)]
   [resolved-deps : (& load.CompilerPkgDepList)]
   [index : i64]
+  [production-pass : bool]
   [state : BuildPackageGraphState])
   (:cold) : ResultBuildPackageGraphState
   (if (>= index (load.compiler-pkg-dep-list-count resolved-deps))
     (Ok state)
     (let
-      [node
-        (try
-          (build-package-load-dep-node
-            paths
-            (& manifest-dir)
-            (load.compiler-pkg-dep-list-at declared-deps index)
-            (load.compiler-pkg-dep-list-at resolved-deps index)))]
-      [next-state (try (build-package-graph-add-node node state))]
+      [declared : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at declared-deps index)]
+      [next-state
+        (if (= production-pass declared.activation.test-only)
+          state
+          (try
+            (build-package-graph-add-node
+              (try
+                (build-package-load-dep-node
+                  paths
+                  (& manifest-dir)
+                  declared
+                  (load.compiler-pkg-dep-list-at resolved-deps index)))
+              state)))]
       (build-package-graph-add-deps
         paths
         manifest-dir
         declared-deps
         resolved-deps
         (+ index 1)
+        production-pass
         next-state))))
 
 (define (build-package-dependency-graph
@@ -3313,6 +3467,18 @@
           root-path
           1)
         (build-package-graph-node-vec-with-capacity 4))]
+    ;; Normal aliases enter first, so a package that a normal and a test-only
+    ;; alias both request is one production node built once.
+    [production
+      (try
+        (build-package-graph-add-deps
+          paths
+          (string.copy (& root-dir))
+          (& declared-deps.ordered)
+          (& resolved-deps.ordered)
+          0
+          true
+          initial))]
     [state
       (try
         (build-package-graph-add-deps
@@ -3321,7 +3487,8 @@
           (& declared-deps.ordered)
           (& resolved-deps.ordered)
           0
-          initial))]
+          false
+          production))]
     (Ok (BuildPackageGraph state.order))))
 
 (define (build-mkdir-ok? [path : (& path str)])
@@ -3725,6 +3892,7 @@
 
 (define (build-package-graph-link-inputs
   [force-source? : bool]
+  [production-only? : bool]
   [nodes : (& BuildPackageGraphNodeVec)]
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
@@ -3745,43 +3913,46 @@
           (build-package-runtime-artifact-path
             (&
               (build-package-graph-node-artifact-paths (& node) profile target)))]
-        (match (& node.provenance)
-          [(Local) unit]
-          [(Fetched _ checkout-root _)
-            (match (build-package-validate-fetched-native-link
-              checkout-root
-              (& node.manifest))
-              [(Err failure) (return (Err failure))]
-              [(Ok _) unit])])
-        (set!
-          out
-          (let
-            [manifest-inputs : build_run_core.SourceToolLinkInputs
-              (build-package-manifest-link-inputs
-                (& node.manifest.link)
-                (&
-                  (load.compiler-load-dirname
-                    (owned_view.compiler-owned-shared-view node.manifest-path)))
-                (& owner)
-                target)]
-            [node-inputs : build_run_core.SourceToolLinkInputs
-              (if force-source?
-                manifest-inputs
-                (build_run_core.source-tool-link-inputs-merge-with
+        ;; Validation-only nodes never reach the production link.
+        (when
+          (or node.production (not production-only?))
+          (match (& node.provenance)
+            [(Local) unit]
+            [(Fetched _ checkout-root _)
+              (match (build-package-validate-fetched-native-link
+                checkout-root
+                (& node.manifest))
+                [(Err failure) (return (Err failure))]
+                [(Ok _) unit])])
+          (set!
+            out
+            (let
+              [manifest-inputs : build_run_core.SourceToolLinkInputs
+                (build-package-manifest-link-inputs
+                  (& node.manifest.link)
                   (&
-                    (build_run_core.source-tool-link-inputs-add-origin
-                      (build_run_core.source-tool-link-inputs-from-archives
-                        (process.args-single
-                          (owned_view.compiler-owned-shared-view archive)))
-                      "archive"
-                      archive
-                      (& owner)))
-                  (& manifest-inputs)
-                  true))]
-            (build_run_core.source-tool-link-inputs-merge-with
-              (& out)
-              (& node-inputs)
-              false)))
+                    (load.compiler-load-dirname
+                      (owned_view.compiler-owned-shared-view node.manifest-path)))
+                  (& owner)
+                  target)]
+              [node-inputs : build_run_core.SourceToolLinkInputs
+                (if force-source?
+                  manifest-inputs
+                  (build_run_core.source-tool-link-inputs-merge-with
+                    (&
+                      (build_run_core.source-tool-link-inputs-add-origin
+                        (build_run_core.source-tool-link-inputs-from-archives
+                          (process.args-single
+                            (owned_view.compiler-owned-shared-view archive)))
+                        "archive"
+                        archive
+                        (& owner)))
+                    (& manifest-inputs)
+                    true))]
+              (build_run_core.source-tool-link-inputs-merge-with
+                (& out)
+                (& node-inputs)
+                false))))
         (-= index 1)))
     (Ok out)))
 
@@ -3834,17 +4005,23 @@
         ;; Graph construction already canonicalizes and deduplicates node
         ;; roots. Only direct manifest requests need comparison here so
         ;; their aliases and duplicate request telemetry stay intact.
-        (if (build-package-catalog-deps-contain-root?
-          deps
-          direct-count
-          (& manifest-dir)
-          root)
+        ;; Validation-only nodes never enter a production catalog.
+        (if (or
+          (not node.production)
+          (build-package-catalog-deps-contain-root?
+            deps
+            direct-count
+            (& manifest-dir)
+            root))
           unit
           (set!
             deps
             (load.compiler-pkg-dep-list-push
               (& deps)
-              (load.CompilerPkgDep node.manifest.name root))))))
+              (load.CompilerPkgDep
+                node.manifest.name
+                root
+                (package_dep_core.package-dep-activation-default)))))))
     deps))
 
 (define (build-package-tlci-owner-stdlib-path?
@@ -5177,12 +5354,6 @@
         [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
         (Ok (build-package-bytes-sha256-hex (& bytes))))]))
 
-(define (build-package-target-cfg [target : be_state.CompilerBackendTarget])
-  (:cold) : target_cfg.CompilerTargetCfg
-  (match target
-    [(Linux) (target_cfg.CompilerTargetCfg.Linux)]
-    [(Windows) (target_cfg.CompilerTargetCfg.Windows)]))
-
 (define (build-package-collect-dep-tli-fields!
   [manifest-dir : (& str)]
   [deps : (& load.CompilerPkgDeps)]
@@ -5224,7 +5395,7 @@
                     buf
                     (build-package-collect-dep-tli-fields!
                       (& dep-dir)
-                      (& dep-manifest.deps)
+                      (& (load.compiler-pkg-deps-normal (& dep-manifest.deps)))
                       profile
                       visited
                       buf))
@@ -7666,7 +7837,8 @@
         [let-facts : tc_core.TcCheckedLetBindingFactState
           (tc_core.tc-job-state-checked-let-binding-facts job)]
         [target-triple : String
-          (tli_cli.tli-sysroot-target-triple (build-package-target-cfg target))]
+          (tli_cli.tli-sysroot-target-triple
+            (build_run_core.source-tool-backend-target-cfg target))]
         [stage : BuildPackageStagePaths
           (match (build-package-stage-paths-with-tli
             (string.copy (& output-dir))
@@ -8036,7 +8208,9 @@
     (graph-cfgs cfg_core.CompilerCfgSnapshot)
     (graph-roots cli_svec.Vec)
     (invocation cli_option.CompilerInvocationPaths)
-    (interface-only bool)))
+    (interface-only bool)
+    (validation-deps load.CompilerPkgDeps)
+    (validate-tests bool)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -8205,7 +8379,7 @@
   (define (build-package-emit-one-with-surface
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
-    (match (build-package-emit-attempt request true)
+    (match (build-package-emit-attempt request request.validate-tests)
       [(Finished status) status]
       [(Preflight inline-sources doctests)
         (let
@@ -8215,7 +8389,7 @@
               (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
               (string.copy (& request.manifest-dir))
               (string.copy (& request.manifest.name))
-              (load.clone-compiler-pkg-deps (& request.manifest.deps))
+              (load.clone-compiler-pkg-deps (& request.validation-deps))
               (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
               (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
               (& request.graph-roots)
@@ -8231,7 +8405,11 @@
                   (& request.resolved)
                   (string.copy (& request.manifest-path))
                   (clone-build-package-lock-policy (& request.lock-policy))
-                  (& request.manifest)
+                  ;; The worker receives the exact validation view.
+                  (&
+                    (build-package-manifest-with-deps
+                      (load.clone-compiler-pkg-manifest (& request.manifest))
+                      (load.clone-compiler-pkg-deps (& request.validation-deps))))
                   (& request.graph-cfgs)
                   (& request.graph-roots)
                   (& request.invocation))]
@@ -8522,7 +8700,8 @@
     [catalog-deps : load.CompilerPkgDepList]
     [producer-identity : String]
     [announce : bool]
-    [interface-only : bool])
+    [interface-only : bool]
+    [validation : BuildPackageValidation])
     (:cold) : i64
     (if (events.enabled?)
       (let
@@ -8547,7 +8726,8 @@
             catalog-deps
             producer-identity
             announce
-            interface-only)]
+            interface-only
+            validation)]
         (build-package-finish-job!
           (& name)
           (& path)
@@ -8565,7 +8745,8 @@
         catalog-deps
         producer-identity
         announce
-        interface-only))))
+        interface-only
+        validation))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -8580,9 +8761,35 @@
     [catalog-deps : load.CompilerPkgDepList]
     [producer-identity : String]
     [announce : bool]
-    [interface-only : bool])
+    [interface-only : bool]
+    [validation : BuildPackageValidation])
     (:cold) : i64
     (let
+      [production-deps : load.CompilerPkgDeps
+        (build_run_core.source-tool-package-deps-view
+          (& manifest.deps)
+          (package_dep_core.PackageDepContext.NormalContext)
+          (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+      [validate-tests : bool
+        (match (& validation)
+          [(ValidateRoot _) true]
+          [(ValidateAcquired)
+            (not (build-package-declares-test-only? (& manifest.deps)))])]
+      [validation-deps : load.CompilerPkgDeps
+        (match validation
+          [(ValidateRoot deps) deps]
+          [(ValidateAcquired)
+            (load.clone-compiler-pkg-deps (& production-deps))])]
+      [catalog-deps : load.CompilerPkgDepList
+        (load.compiler-pkg-deps-list
+          (build_run_core.source-tool-package-deps-view
+            (& (load.compiler-pkg-deps-from-list catalog-deps))
+            (package_dep_core.PackageDepContext.NormalContext)
+            (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))]
+      ;; Emission, archives, public TLCI, link inputs, and freshness see only
+      ;; the production view.
+      [manifest : load.CompilerPkgManifest
+        (build-package-manifest-with-deps manifest production-deps)]
       [target : be_state.CompilerBackendTarget
         (build_run_core.source-tool-backend-target
           (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
@@ -8751,12 +8958,14 @@
                   lock-policy
                   (cfg_core.compiler-cfg-snapshot-from-env
                     (load.compiler-pkg-graph-cfgs
-                      (build-package-target-cfg target)
+                      (build_run_core.source-tool-backend-target-cfg target)
                       (& graph-options.cfgs)
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
                   invocation
-                  interface-only)))))))))
+                  interface-only
+                  validation-deps
+                  validate-tests)))))))))
 
 (cfg
   (not
@@ -8772,7 +8981,8 @@
     [_catalog-deps : load.CompilerPkgDepList]
     [_producer-identity : String]
     [_announce : bool]
-    [_interface-only : bool])
+    [_interface-only : bool]
+    [_validation : BuildPackageValidation])
     (:cold) : i64
     (events.report-error
       "build: package emission requires checked frontend surface support")
@@ -9065,7 +9275,8 @@
       (& (load.compiler-load-serial-test-session-state))
       1
       (byte_buf.new)
-      (events.machine?))))
+      (events.machine?)
+      (& manifest.deps))))
 
 (define (build-package-run-doctest-worker
   [resolved : (& load.ResolvedCompilerConfig)]
@@ -9139,7 +9350,8 @@
                 catalog-deps
                 producer-identity
                 true
-                false))))
+                false
+                (ValidateAcquired)))))
         (begin
           (events.report-error
             "build: package worker can only build staticlib packages")
@@ -9192,15 +9404,18 @@
   [deps : load.CompilerPkgDepList]
   [built : (& built build_string_i64_map.Map)])
   (:cold) : bool
+  ;; A node waits only on its production dependencies. An acquired library's
+  ;; test-only declarations are never part of its consumer's graph.
   (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
     (let
-      [dep-manifest-path : String
-        (build-package-dep-manifest-path
-          (& manifest-dir)
-          (& (load.compiler-pkg-dep-list-at deps index)))]
-      (match (build_string_i64_map.get built dep-manifest-path)
-        [(LookupFound _) unit]
-        [(LookupMissing) (return false)])))
+      [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
+      (unless
+        dep.activation.test-only
+        (match (build_string_i64_map.get
+          built
+          (build-package-dep-manifest-path (& manifest-dir) (& dep)))
+          [(LookupFound _) unit]
+          [(LookupMissing) (return false)]))))
   true)
 
 (define (build-package-node-ready?
@@ -9597,7 +9812,8 @@
                       (load.compiler-pkg-deps-list manifest.deps)
                       (owned_view.compiler-owned-shared-view producer-identity)
                       announce
-                      interface-only)]
+                      interface-only
+                      (ValidateAcquired))]
                   (events.set-cache-remote! (events.CacheRemote "" false))
                   result))])]
         (if (= node-status 0)
@@ -9940,11 +10156,15 @@
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
+    ;; The graph holds the root's test-validation view. Production emission,
+    ;; catalogs, and link inputs later narrow it to the normal view.
     (match (build-package-resolve-manifest-deps
       (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (& manifest)
-      lock-policy)
+      lock-policy
+      (package_dep_core.PackageDepContext.TestContext)
+      (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))
       [(Err failure)
         (build-package-print-failure failure)
         1]
@@ -9952,7 +10172,11 @@
         (match (build-package-dependency-graph
           (& graph-options.paths)
           (string.copy (& normalized-path))
-          (& manifest.deps)
+          (&
+            (build_run_core.source-tool-package-deps-view
+              (& manifest.deps)
+              (package_dep_core.PackageDepContext.TestContext)
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))
           (& resolved-manifest.deps))
           [(Err failure)
             (build-package-print-failure failure)
@@ -10048,6 +10272,7 @@
       [(Ok _)
         (match (build-package-graph-link-inputs
           graph-options.paths.force-dependency-source
+          true
           (& nodes)
           (pkg_profile.clone-package-profile (& resolved.values.profile))
           target)
@@ -10058,6 +10283,12 @@
             (let
               [manifest-dir : String
                 (load.compiler-load-dirname (& normalized-path))]
+              [production-deps : load.CompilerPkgDeps
+                (build_run_core.source-tool-package-deps-view
+                  (& resolved-manifest.deps)
+                  (package_dep_core.PackageDepContext.NormalContext)
+                  (target_cfg.clone-compiler-target-cfg
+                    (& resolved.values.target)))]
               (build-package-emit-one-mode
                 tools
                 normalized-path
@@ -10069,10 +10300,12 @@
                 (build-package-graph-catalog-deps
                   (& nodes)
                   manifest-dir
-                  (load.compiler-pkg-deps-list resolved-manifest.deps))
+                  (load.compiler-pkg-deps-list production-deps))
                 producer-identity
                 announce
-                false))])])))
+                false
+                (ValidateRoot
+                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))))])])))
 
 (define (build-package-emit
   [manifest-path : String]
@@ -10387,6 +10620,7 @@
           graph-options
           (& tools)
           lock-policy
+          (package_dep_core.PackageDepContext.NormalContext)
           producer-identity))]))
 
 (define (build-package-deps-only-emit-resolved
@@ -10395,6 +10629,7 @@
   [graph-options : cli_option.CliCompileOptions]
   [tools : (& native_tools.SourceToolBindings)]
   [lock-policy : BuildPackageLockPolicy]
+  [context : package_dep_core.PackageDepContext]
   [producer-identity : String]) : i64
   (let
     [sysroot-error : String
@@ -10413,7 +10648,9 @@
       (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (& manifest)
-      lock-policy)
+      lock-policy
+      (package_dep_core.clone-package-dep-context (& context))
+      (target_cfg.clone-compiler-target-cfg (& graph-options.target)))
       [(Err failure)
         (build-package-print-failure failure)
         1]
@@ -10421,7 +10658,11 @@
         (match (build-package-dependency-graph
           (& graph-options.paths)
           (string.copy (& normalized-path))
-          (& manifest.deps)
+          (&
+            (build_run_core.source-tool-package-deps-view
+              (& manifest.deps)
+              context
+              (target_cfg.clone-compiler-target-cfg (& graph-options.target))))
           (& resolved-manifest.deps))
           [(Err failure)
             (build-package-print-failure failure)
@@ -10505,6 +10746,7 @@
           config.graph-options
           (& config.tools)
           config.lock-policy
+          config.dependency-context
           producer))]))
 
 (define (build-package-deps-only-run-from

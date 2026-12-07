@@ -1441,8 +1441,13 @@ coverage	macro:stdlib.math/pow	unreviewed
 coverage	macro:stdlib.math/sqrt	unreviewed
 coverage	macro:stdlib.str_cat/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat	unreviewed
+coverage	macro:stdlib.str_cat_runtime/str-cat-five	unreviewed
+coverage	macro:stdlib.str_cat_runtime/str-cat-four	unreviewed
+coverage	macro:stdlib.str_cat_runtime/str-cat-one	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-pack	unreviewed
+coverage	macro:stdlib.str_cat_runtime/str-cat-part	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-scoped	unreviewed
+coverage	macro:stdlib.str_cat_runtime/str-cat-three	unreviewed
 coverage	struct:AuditJsonRecord	unreviewed
 coverage	struct:LedgerToken	unreviewed
 coverage	struct:stdlib.comptime/ExprBindingClause	unreviewed

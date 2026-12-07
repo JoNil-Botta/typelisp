@@ -941,7 +941,8 @@
 
 ;; `str-cat-scoped` must preserve every operand node while selecting the
 ;; borrowed fixed-arity helper only when every expression is a literal or
-;; variable. Refs #5656.
+;; variable; any other call goes to the type-classifying fixed-arity macro.
+;; Refs #5656, #9161.
 (define (producer-test-scoped-cat-result-ok?
   [pools : ast.AstNodePoolContext]
   [nodes : (__tl_dyn-array i64)]
@@ -952,15 +953,16 @@
       (match (producer-test-expr-get (& pools) node)
         [(Call callee args)
           (let
-            [expected-base : String
-              (cond
-                [(<= count 3) "stdlib.string.concat3"]
-                [(= count 4) "stdlib.string.concat4"]
-                [else "stdlib.string.concat5"])]
             [expected : String
-              (if borrowed
-                (str_cat.str-cat expected-base "-borrowed")
-                expected-base)]
+              (cond
+                [(and borrowed (<= count 3)) "stdlib.string.concat3-borrowed"]
+                [borrowed
+                  (if (= count 4)
+                    "stdlib.string.concat4-borrowed"
+                    "stdlib.string.concat5-borrowed")]
+                [(<= count 3) "str-cat-three"]
+                [(= count 4) "str-cat-four"]
+                [else "str-cat-five"])]
             [expected-count : i64
               (if (= count 2)
                 3
@@ -3907,16 +3909,16 @@
         (and
           (string.eq
             default-report
-            "package.multi/multi\ttemplate-node:in-arena\n")
+            "package.multi/multi\ttemplate-pattern:unsupported\n")
           (=
             (producer-test-string-count
               full-report
-              "package.multi/multi\tblocked\ttemplate-node:in-arena\n")
+              "package.multi/multi\tblocked\ttemplate-pattern:unsupported\n")
             1)
           (=
             (producer-test-string-count
               full-report
-              "package.multi/multi\tblocked\ttemplate-node:with-arena\n")
+              "package.multi/multi\tblocked\ttemplate-match-arm:unsupported-pattern\n")
             1)
           (=
             (producer-test-string-count
@@ -3980,7 +3982,7 @@
     [captures : compiler_tlci_native_producer.TlciNativeMacroCaptures
       (compiler_tlci_native_producer.tlci-native-macro-captures-new)]
     (match (parse_core.parse-ast-source
-      "(module package.multi)\n(defmacro (multi [value : Expr]) : Expr `(begin (in-arena a value) (with-arena a value) ,value))\n")
+      "(module package.multi)\n(defmacro (multi [value : Expr]) : Expr `(begin (match value [(Some 1) 0]) (match value [(or A B) 0]) ,value))\n")
       [(Err _) false]
       [(Ok program)
         (match program

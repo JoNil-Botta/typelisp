@@ -167,47 +167,15 @@
         (doc-expand-structural-name ctx session name-id)]
       [else (str_cat.str-cat "<id:" (string.int->string name-id) ">")])))
 
-(define (doc-import-form-list-mut-contains-from?
-  [forms : (&mut forms doc_import_form_vec.Vec)]
-  [form : (& form str)])
-  (:cold) : bool
-  (let
-    [view : (& forms (Slice String)) (doc_import_form_vec.view forms)]
-    (for [index (iterator.range 0 (doc_import_form_vec.len forms))]
-      (when (string.eq (& (array-ref view index)) form) (return true))))
-  false)
-
-(define (doc-import-form-list-mut-contains?
-  [forms : (&mut forms doc_import_form_vec.Vec)]
-  [form : (& form str)])
-  (:cold) : bool
-  (doc-import-form-list-mut-contains-from? forms form))
-
 (define (doc-import-form-list-push-unique!
   [forms : (&mut forms doc_import_form_vec.Vec)]
   [form : String])
   (:cold) : unit
-  (if (doc-import-form-list-mut-contains? forms form)
-    unit
-    (doc_import_form_vec.push-ref! forms form)))
-
-(define (doc-import-form-list-source-from
-  [forms : (& forms doc_import_form_vec.Vec)]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (let
-      [view : (& forms (Slice String)) (doc_import_form_vec.view forms)]
-      (str_cat.str-cat
-        (string.copy (& (array-ref view index)))
-        "\n"
-        (doc-import-form-list-source-from forms (+ index 1) count)))))
-
-(define (doc-import-form-list-source [forms : doc_import_form_vec.Vec])
-  (:cold) : String
-  (doc-import-form-list-source-from forms 0 (doc_import_form_vec.len (& forms))))
+  (let
+    [view : (& forms (Slice String)) (doc_import_form_vec.view forms)]
+    (for [index (iterator.range 0 (doc_import_form_vec.len forms))]
+      (when (string.eq (& (array-ref view index)) (& form)) (return unit))))
+  (doc_import_form_vec.push-ref! forms form))
 
 (define (doc-import-alias-string
   [ctx : DocExpandContext]
@@ -216,10 +184,6 @@
   (match alias
     [(Some name) (doc-expand-source-name ctx name)]
     [(No) ""]))
-
-(define (doc-symbol-text [ctx : DocExpandContext] [name-id : i64])
-  (:cold) : String
-  (doc-expand-name-text ctx name-id))
 
 (define (doc-ast-type-id-source [ctx : DocExpandContext] [ty-id : i64])
   (:cold) : String
@@ -234,45 +198,40 @@
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     (for [index (iterator.range 0 (ast.ast-type-list-len (& types)))]
-      (text_buf.append!
-        out
-        (if (= index 0)
-          ""
-          " "))
+      (when (> index 0) (text_buf.append! out " "))
       (text_buf.append!
         out
         (doc-ast-type-id-source ctx (ast.ast-type-list-get (& types) index 0))))
     (text_buf.render out)))
 
-(define (doc-ast-lifetime-list-source-from
+(define (doc-ast-lifetime-items-source
   [ctx : DocExpandContext]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
-  [index : i64]
-  [count : i64])
+  [lifetimes : (& lifetimes ast.AstLifetimeList)])
   (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (if (= index 0)
-        ""
-        " ")
-      (doc-symbol-text
-        ctx
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      (doc-ast-lifetime-list-source-from ctx lifetimes (+ index 1) count))))
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [index (iterator.range 0 (ast.ast-lifetime-list-len lifetimes))]
+      (when (> index 0) (text_buf.append! out " "))
+      (text_buf.append!
+        out
+        (doc-expand-name-text
+          ctx
+          (ast.ast-lifetime-list-get
+            lifetimes
+            index
+            (ast.ast-lifetime-fallback)))))
+    (text_buf.render out)))
 
 (define (doc-ast-lifetime-list-source
   [ctx : DocExpandContext]
   [lifetimes : ast.AstLifetimeList])
   (:cold) : String
-  (let
-    [count : i64 (ast.ast-lifetime-list-len (& lifetimes))]
-    (if (= count 0)
-      ""
-      (str_cat.str-cat
-        " (:lifetimes "
-        (doc-ast-lifetime-list-source-from ctx (& lifetimes) 0 count)
-        ")"))))
+  (if (= (ast.ast-lifetime-list-len (& lifetimes)) 0)
+    ""
+    (str_cat.str-cat
+      " (:lifetimes "
+      (doc-ast-lifetime-items-source ctx (& lifetimes))
+      ")")))
 
 (define (doc-ast-type-source [ctx : DocExpandContext] [ty : ast.AstType])
   (:cold) : String
@@ -330,74 +289,59 @@
     [(Region region elem)
       (str_cat.str-cat
         "(Region "
-        (doc-symbol-text ctx region)
+        (doc-expand-name-text ctx region)
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
     [(Invalidate lifetime elem)
       (str_cat.str-cat
         "(:invalidate "
-        (doc-symbol-text ctx lifetime)
+        (doc-expand-name-text ctx lifetime)
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
     [(Ref lifetime elem)
       (str_cat.str-cat
         "(& "
-        (doc-symbol-text ctx lifetime)
+        (doc-expand-name-text ctx lifetime)
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
     [(MutRef lifetime elem)
       (str_cat.str-cat
         "(&mut "
-        (doc-symbol-text ctx lifetime)
+        (doc-expand-name-text ctx lifetime)
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
-    [(or (Enum name) (Struct name) (Var name)) (doc-symbol-text ctx name)]
+    [(or (Enum name) (Struct name) (Var name)) (doc-expand-name-text ctx name)]
     [(or (EnumArgs name args) (StructArgs name args) (VarArgs name args))
       (let
         [lifetimes : ast.AstLifetimeList (deref args)]
         (str_cat.str-cat
           "("
-          (doc-symbol-text ctx name)
+          (doc-expand-name-text ctx name)
           " "
-          (doc-ast-lifetime-list-source-from
-            ctx
-            (& lifetimes)
-            0
-            (ast.ast-lifetime-list-len (& lifetimes)))
+          (doc-ast-lifetime-items-source ctx (& lifetimes))
           ")"))]
     [(Ptr elem) (str_cat.str-cat "(Ptr " (doc-ast-type-id-source ctx elem) ")")]
     [(MutPtr elem)
       (str_cat.str-cat "(MutPtr " (doc-ast-type-id-source ctx elem) ")")]))
 
-(define (doc-expand-escape-string-loop
-  [text : (& text str)]
-  [index : i64]
-  [count : i64]
-  [out : String])
+(define (doc-expand-escape-string [text : (& text str)])
   (:cold) : String
-  (if (>= index count)
-    out
-    (let
-      [c : char (string.string-ref text index)]
-      [code : i64 (cast c : i64)]
-      [piece : String
-        (cond
-          [(= code 34) "\\\""]
-          [(= code 92) "\\\\"]
-          [else (string.substring text index 1)])]
-      (doc-expand-escape-string-loop
-        text
-        (+ index 1)
-        count
-        (str_cat.str-cat out piece)))))
-
-(define (doc-expand-escape-string [text : String])
-  (:cold) : String
-  (doc-expand-escape-string-loop text 0 (string.string-length text) ""))
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [index (iterator.range 0 (string.string-length text))]
+      (let
+        [c : char (string.string-ref text index)]
+        (text_buf.append!
+          out
+          (cond
+            [(= c '"') "\\\""]
+            [(= c '\\') "\\\\"]
+            [else (string.substring text index 1)]))))
+    (text_buf.render out)))
 
 (define (doc-ast-literal-source [ctx : DocExpandContext] [lit : ast.AstLiteral])
   (:cold) : String
@@ -447,38 +391,23 @@
     [(Ann inner _) (doc-ast-expr-source ctx inner)]
     [_ "..."]))
 
-(define (doc-macro-import-example-push!
-  [examples : (&mut examples doc_macro_import_example_vec.Vec)]
-  [alias : String]
-  [form : String])
-  (:cold) : unit
-  (doc_macro_import_example_vec.push-ref!
-    examples
-    (DocMacroImportExample alias form)))
-
-(define (doc-macro-import-example-find-from
-  [examples : (& examples doc_macro_import_example_vec.Vec)]
-  [alias : String]
-  [index : i64])
-  (:cold) : String
-  (if (< index 0)
-    ""
-    (let
-      [view : (& examples (Slice DocMacroImportExample))
-        (doc_macro_import_example_vec.view examples)]
-      [example : (& examples DocMacroImportExample) (& (array-ref view index))]
-      (if (string.eq (& example.alias) alias)
-        (string.copy (& example.form))
-        (doc-macro-import-example-find-from examples alias (- index 1))))))
-
 (define (doc-macro-import-example-find
   [examples : (& examples doc_macro_import_example_vec.Vec)]
-  [alias : String])
+  [alias : (& alias str)])
   (:cold) : String
-  (doc-macro-import-example-find-from
-    (& examples)
-    alias
-    (- (doc_macro_import_example_vec.len (& examples)) 1)))
+  (let
+    [view : (& examples (Slice DocMacroImportExample))
+      (doc_macro_import_example_vec.view examples)]
+    [index : i64 (- (doc_macro_import_example_vec.len examples) 1)]
+    (while (>= index 0)
+      (let
+        [example : (& examples DocMacroImportExample)
+          (& (array-ref view index))]
+        (when
+          (string.eq (& example.alias) alias)
+          (return (string.copy (& example.form)))))
+      (-= index 1)))
+  "")
 
 (define (doc-macro-import-form
   [ctx : DocExpandContext]
@@ -504,10 +433,11 @@
     [(Import decl-meta (Spec kind _ _ alias _))
       (match kind
         [(Macro call-id _)
-          (doc-macro-import-example-push!
+          (doc_macro_import_example_vec.push-ref!
             examples
-            (doc-import-alias-string ctx alias)
-            (doc-macro-import-form ctx call-id alias))]
+            (DocMacroImportExample
+              (doc-import-alias-string ctx alias)
+              (doc-macro-import-form ctx call-id alias)))]
         [_ unit])]
     [(Unsafe inner-box)
       (doc-macro-import-examples-from-decl ctx inner-box examples)]
@@ -526,25 +456,15 @@
       (ast.ast-decl-list-ref-borrowed decls index)
       examples)))
 
-(define (doc-macro-import-examples-from-decls
-  [ctx : DocExpandContext]
-  [decls : (& ast.AstDeclList)])
-  (:cold) : doc_macro_import_example_vec.Vec
-  (let
-    [examples : doc_macro_import_example_vec.Vec
-      (doc_macro_import_example_vec.new)]
-    (doc-macro-import-examples-from-decls-into ctx decls (&mut examples))
-    examples))
-
-(define (doc-generated-target-example-find-from
+(define (doc-generated-target-example-find
   [examples : (& examples doc_generated_target_example_vec.Vec)]
-  [target : (& target str)]
-  [count : i64])
+  [target : (& target str)])
   (:cold) : String
   (let
     [view : (& examples (Slice DocGeneratedTargetExample))
       (doc_generated_target_example_vec.view examples)]
-    (for [index (iterator.range 0 count)]
+    (for [index
+      (iterator.range 0 (doc_generated_target_example_vec.len examples))]
       (let
         [example : (& examples DocGeneratedTargetExample)
           (& (array-ref view index))]
@@ -553,27 +473,19 @@
           (return (string.copy (& example.form)))))))
   "")
 
-(define (doc-generated-target-example-find
-  [examples : (& examples doc_generated_target_example_vec.Vec)]
-  [target : (& target str)])
-  (:cold) : String
-  (doc-generated-target-example-find-from
-    examples
-    target
-    (doc_generated_target_example_vec.len examples)))
-
 (define (doc-generated-target-example-add!
   [examples : (&mut examples doc_generated_target_example_vec.Vec)]
   [target : String]
   [form : String])
   (:cold) : unit
-  (if (or
-    (= (string.string-length target) 0)
-    (= (string.string-length form) 0)
-    (>
-      (string.string-length (doc-generated-target-example-find examples target))
-      0))
-    unit
+  (unless
+    (or
+      (= (string.string-length target) 0)
+      (= (string.string-length form) 0)
+      (>
+        (string.string-length
+          (doc-generated-target-example-find examples target))
+        0))
     (doc_generated_target_example_vec.push-ref!
       examples
       (DocGeneratedTargetExample target form))))
@@ -594,7 +506,7 @@
                 [form : String
                   (doc-macro-import-example-find
                     macro-examples
-                    (doc-import-alias-string ctx alias))]
+                    (& (doc-import-alias-string ctx alias)))]
                 (doc-generated-target-example-add!
                   targets
                   (doc-expand-source-name ctx target-module)
@@ -627,21 +539,6 @@
       (ast.ast-decl-list-ref-borrowed decls index)
       macro-examples
       targets)))
-
-(define (doc-generated-target-examples-from-decls
-  [ctx : DocExpandContext]
-  [decls : (& ast.AstDeclList)]
-  [macro-examples : doc_macro_import_example_vec.Vec])
-  (:cold) : doc_generated_target_example_vec.Vec
-  (let
-    [targets : doc_generated_target_example_vec.Vec
-      (doc_generated_target_example_vec.new)]
-    (doc-generated-target-examples-from-decls-into
-      ctx
-      decls
-      macro-examples
-      (&mut targets))
-    targets))
 
 (define (doc-ast-maybe-type-source
   [ctx : DocExpandContext]
@@ -680,30 +577,24 @@
             (ast.AstParam.Param 0 (Unit) false)))))
     (text_buf.render out)))
 
-(define (doc-ast-macro-type-kind-items-source-from
-  [ctx : DocExpandContext]
-  [kinds : (& kinds ast.AstMacroTypeKindList)]
-  [index : i64])
-  (:cold) : String
-  (if (>= index (ast.ast-macro-type-kind-list-len kinds))
-    ""
-    (str_cat.str-cat
-      " "
-      (doc-expand-source-name
-        ctx
-        (ast.ast-macro-type-kind-list-get kinds index 0))
-      (doc-ast-macro-type-kind-items-source-from ctx kinds (+ index 1)))))
-
 (define (doc-ast-macro-type-kind-constraint-source
   [ctx : DocExpandContext]
   [kinds : (& kinds ast.AstMacroTypeKindList)])
   (:cold) : String
   (if (ast.ast-macro-type-kind-list-empty? kinds)
     ""
-    (str_cat.str-cat
-      " (:kind"
-      (doc-ast-macro-type-kind-items-source-from ctx kinds 0)
-      ")")))
+    (let
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (text_buf.append! out " (:kind")
+      (for [index (iterator.range 0 (ast.ast-macro-type-kind-list-len kinds))]
+        (text_buf.append! out " ")
+        (text_buf.append!
+          out
+          (doc-expand-source-name
+            ctx
+            (ast.ast-macro-type-kind-list-get kinds index 0))))
+      (text_buf.append! out ")")
+      (text_buf.render out))))
 
 (define (doc-ast-macro-param-source
   [ctx : DocExpandContext]
@@ -792,34 +683,25 @@
           (ast.ast-struct-repr-field-declared-align repr index))))
     (text_buf.render out)))
 
-(define (doc-ast-variant-payload-source-from
-  [ctx : DocExpandContext]
-  [fields : (& fields ast.AstTypeList)]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      " "
-      (doc-ast-type-id-source ctx (ast.ast-type-list-get (& fields) index 0))
-      (doc-ast-variant-payload-source-from ctx fields (+ index 1) count))))
-
 (define (doc-ast-variant-source
   [ctx : DocExpandContext]
   [variant : ast.AstVariantDef])
   (:cold) : String
   (match variant
     [(Def name fields _)
-      (str_cat.str-cat
-        "\n  ("
-        (doc-expand-source-name ctx name)
-        (doc-ast-variant-payload-source-from
-          ctx
-          fields
-          0
-          (ast.ast-type-list-len (& fields)))
-        ")")]))
+      (let
+        [out : text_buf.TextBuf (text_buf.empty)]
+        (text_buf.append! out "\n  (")
+        (text_buf.append! out (doc-expand-source-name ctx name))
+        (for [index (iterator.range 0 (ast.ast-type-list-len (& fields)))]
+          (text_buf.append! out " ")
+          (text_buf.append!
+            out
+            (doc-ast-type-id-source
+              ctx
+              (ast.ast-type-list-get (& fields) index 0))))
+        (text_buf.append! out ")")
+        (text_buf.render out))]))
 
 (define (doc-ast-variant-list-source
   [ctx : DocExpandContext]
@@ -1017,23 +899,6 @@
       [(Unsafe inner-box) (doc-ast-decl-item ctx (deref inner-box))]
       [_ (No)])))
 
-(define (doc-ast-generated-decl-item
-  [ctx : DocExpandContext]
-  [decl : ast.AstDecl])
-  (:cold) : DocMaybeItem
-  (match (ast.ast-decl-generated-meta decl)
-    [(Some _ _ _ _) (doc-ast-decl-item ctx decl)]
-    [(No) (No)]))
-
-(define (doc-generated-import-item [form : String])
-  (:cold) : doc_extract.DocItem
-  (Item
-    (GeneratedImport)
-    "import"
-    "Concrete generated-module import that produced this API."
-    form
-    0))
-
 (define (doc-generated-flush-module!
   [module-name : (& str)]
   [items : (& items doc_item_vec.Vec)]
@@ -1050,7 +915,14 @@
         (let
           [out : doc_item_vec.Vec
             (doc_item_vec.with-capacity (+ (doc_item_vec.len items) 1))]
-          (doc_item_vec.push-ref! (&mut out) (doc-generated-import-item form))
+          (doc_item_vec.push-ref!
+            (&mut out)
+            (Item
+              (GeneratedImport)
+              "import"
+              "Concrete generated-module import that produced this API."
+              form
+              0))
           (for [item (doc_item_vec.view items)]
             (doc_item_vec.push-ref! (&mut out) (doc_extract.doc-item-copy item)))
           (doc_module_vec.push-ref!
@@ -1093,13 +965,16 @@
           (set! items (doc_item_vec.new))
           (set! has-generated false)]
         [_
-          (match (doc-ast-generated-decl-item
-            ctx
-            (ast.ast-decl-list-ref decls index))
-            [(No) unit]
-            [(Some item)
-              (doc_item_vec.push-ref! (&mut items) item)
-              (set! has-generated true)])]))
+          (let
+            [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
+            (match (ast.ast-decl-generated-meta decl)
+              [(Some _ _ _ _)
+                (match (doc-ast-decl-item ctx decl)
+                  [(No) unit]
+                  [(Some item)
+                    (doc_item_vec.push-ref! (&mut items) item)
+                    (set! has-generated true)])]
+              [(No) unit]))]))
     (doc-generated-flush-module!
       current-module
       items
@@ -1121,7 +996,11 @@
     [ctx : DocExpandContext
       (doc-expand-context-from-pools-and-intern-state pools intern-state)]
     [macro-examples : doc_macro_import_example_vec.Vec
-      (doc-macro-import-examples-from-decls ctx decls)]
+      (doc_macro_import_example_vec.new)]
+    (doc-macro-import-examples-from-decls-into
+      ctx
+      (& decls)
+      (&mut macro-examples))
     (match (compiler_typecheck_api.typecheck-compiler-doc-expand-program-with-paths-and-load-state-and-job-state-and-pools-and-intern-state
       load-state
       job-state
@@ -1135,10 +1014,12 @@
           [(Program expanded-decls)
             (let
               [targets : doc_generated_target_example_vec.Vec
-                (doc-generated-target-examples-from-decls
-                  ctx
-                  expanded-decls
-                  macro-examples)]
+                (doc_generated_target_example_vec.new)]
+              (doc-generated-target-examples-from-decls-into
+                ctx
+                expanded-decls
+                (& macro-examples)
+                (&mut targets))
               (Ok
                 (doc-generated-modules-from-expanded-decls
                   ctx
@@ -1244,11 +1125,17 @@
             (set! cursor n)))))
     (DocImportFormScan forms has-macro)))
 
-(define (doc-expanded-example-source [forms : doc_import_form_vec.Vec])
+(define (doc-expanded-example-source
+  [forms : (& forms doc_import_form_vec.Vec)])
   (:cold) : String
-  (str_cat.str-cat
-    "(module typelisp.docs.generated_examples)\n"
-    (doc-import-form-list-source forms)))
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [view : (& forms (Slice String)) (doc_import_form_vec.view forms)]
+    (text_buf.append! out "(module typelisp.docs.generated_examples)\n")
+    (for [index (iterator.range 0 (doc_import_form_vec.len forms))]
+      (text_buf.append! out (string.copy (& (array-ref view index))))
+      (text_buf.append! out "\n"))
+    (text_buf.render out)))
 
 (define (doc-expanded-generated-modules-from-source-docs-with-state-and-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1275,7 +1162,7 @@
             (ci.intern-compat-state-install! intern-state)
             (let
               [path : String (str_cat.str-cat source-path ".doc-examples.tl")]
-              [source : String (doc-expanded-example-source scan.forms)]
+              [source : String (doc-expanded-example-source (& scan.forms))]
               [loaded : compiler_load.ResultCompilerLoadWithPaths
                 (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
                   (compiler_load.compiler-load-serial-test-session-state)

@@ -17,7 +17,10 @@
     template-lane-value
     template-reduce
     template-scan
-    template-compact)
+    template-compact
+    template-foreach-capture
+    template-with-arena-capture
+    template-broadcast)
   (import fixture.src.lib as fixture))
 (cfg (any template-in-arena template-with-escape) (import stdlib.arena))
 
@@ -145,3 +148,29 @@
       [out : (Array i64 2) (make-array i64 2)]
       (fixture.compact-value out)
       (+ 39 (array-ref out 1)))))
+
+(cfg
+  template-foreach-capture
+  (define (main) : i64
+    (let
+      [i : i64 14]
+      [out : (Array i64 3) (make-array i64 3)]
+      (fixture.foreach-capture out i)
+      (+ (array-ref out 0) (array-ref out 1) (array-ref out 2)))))
+
+(cfg
+  template-with-arena-capture
+  (define (main) : i64
+    (let
+      [r : i64 40]
+      (fixture.with-arena-capture r))))
+
+(cfg
+  template-broadcast
+  (define (main) : i64
+    (let
+      [xs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref xs 0) 21)
+      (fixture.broadcast-value out xs)
+      (array-ref out 0))))

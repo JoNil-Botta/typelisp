@@ -350,11 +350,52 @@ To enable Bash completion for these commands, run
 `source scripts/typelisp-cache-completion.sh` from the repository checkout.
 
 Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
-must be dependency-free: if it declares `(dependencies ...)`, validation stops
-at the first alias before resolving a local path or fetching a Git source. Move
-that dependency into the consuming `bin` manifest, combine the libraries, or
-use `(link ...)` when the input is a native library rather than a TypeLisp
+must be free of normal dependencies: if it declares one, validation stops at
+the first such alias before resolving a local path or fetching a Git source.
+Move that dependency into the consuming `bin` manifest, combine the libraries,
+or use `(link ...)` when the input is a native library rather than a TypeLisp
 package. The compiler-owned standard library is not a package dependency.
+
+### Test-only and target-specific dependencies
+
+A dependency source may carry a `(context test)` qualifier, a
+`(targets ...)` qualifier naming `linux-x86_64` or `windows-x86_64`, or both:
+
+```lisp
+(dependencies
+  (core "../core")
+  (test-kit (github "owner/test-kit" (rev "0123...")) (context test))
+  (linux-io "../linux-io" (targets linux-x86_64))
+  (windows-test "../windows-test" (context test) (targets windows-x86_64)))
+```
+
+Leave both out for a normal dependency on every target; spelling
+`(context normal)` or naming both targets is rejected. The target is the
+TypeLisp target selected by `--target` or the manifest, not the host. The
+`dev` profile and `cfg test` never activate a dependency.
+
+Every command first selects the dependencies active for its target and phase.
+An inactive dependency is never resolved, fetched, built, or linked, so its
+path may be absent:
+
+| Phase | Active dependencies |
+| --- | --- |
+| `build`/`run` emission, archives, public `tli`/`tlci`, link, freshness; plain `doc` | normal |
+| `test`, `test --check`, `doc --test`, inline tests and doctests in `build` and `check`, `lint` | normal and test-only |
+| entry checking in `check` and `test` | normal |
+
+Import a test-only dependency from test material under `cfg test`, for example
+`(cfg test (import test-kit.src.lib as kit))`. A production entry that imports
+it fails to resolve the alias. A `staticlib` may declare test-only
+dependencies for its own `test`, `check`, and `build` validation. When an
+application acquires that library, its test-only declarations are ignored and
+its inline tests are validated only when the library is itself the root.
+
+`typelisp.lock` stays at version 1 and records active remote dependencies. A
+command keeps the existing entry of a declared remote dependency that it does
+not activate, provided the entry still matches the declaration, and never
+fetches or checks the cache for it. `--locked` requires entries only for
+active remote dependencies.
 
 Macro-free packages use a metadata-only image. Macro-defining packages include
 one deterministic registration-table record per package-owned macro. Supported
@@ -594,9 +635,9 @@ An external edit that races the final comparison and OS replacement requires
 coordination by the editor. The filesystem flushes staged files. Directory entries have no
 sudden-power-loss durability guarantee.
 
-Every dependency package must be a dependency-free static library. The graph
-is therefore exactly one level deep, with every normal edge and remote pin
-visible in the executable root manifest. Direct libraries may build
+Every dependency package must be a static library without normal
+dependencies. The graph is therefore exactly one level deep, with every
+normal edge and remote pin visible in the executable root manifest. Direct libraries may build
 concurrently where the host supports it. A package build holds its libraries' profile artifacts
 through catalog admission and linking. Inside a package build, an import
 whose leading segment is a dependency alias, such as `(import math.src.lib)`,

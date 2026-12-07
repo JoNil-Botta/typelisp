@@ -148,19 +148,9 @@
 (define (format-token-text [tok : FormatToken])
   (:cold) : String
   (match tok
-    [(LParen) "("]
-    [(RParen) ")"]
-    [(LBracket) "["]
-    [(RBracket) "]"]
-    [(Colon) ":"]
-    [(Quote) "'"]
-    [(Backtick) "`"]
-    [(Dot) "."]
-    [(Comma) ","]
-    [(CommaAt) ",@"]
     [(or (Int text) (Symbol text) (String text) (Char text) (Comment text))
       text]
-    [(End) ""]))
+    [_ (format-token-fixed-text (& tok))]))
 
 (define (format-token-fixed-text [tok : (& FormatToken)])
   (:cold) : String
@@ -196,20 +186,12 @@
       (let
         [c : char (string.string-ref stream.source pos)]
         (when (= c '\n') (return false))
-        (unless (fmt-is-space c) (return true))))
+        (unless (lexer.is-space c) (return true))))
     false))
 
 (define (format-token-count [stream : (& stream FormatTokenStream)])
   (:cold) : i64
   stream.count)
-
-(define (fmt-position-line [pos : FormatPosition])
-  (:cold) : i64
-  pos.line)
-
-(define (fmt-position-col [pos : FormatPosition])
-  (:cold) : i64
-  pos.col)
 
 (define (format-source-error-message [err : FormatSourceError])
   (:cold) : String
@@ -249,48 +231,25 @@
         (+= i 1)))
     (FormatPosition line col)))
 
+(define (fmt-point-span [pos : FormatPosition])
+  (:cold) : FormatSourceSpan
+  (FormatSourceSpan pos.line pos.col pos.line pos.col))
+
 (define (fmt-source-error-at [src : (& src str)] [idx : i64] [message : String])
   (:cold) : FormatSourceError
-  (let
-    [pos : FormatPosition (fmt-source-position-at src idx)]
-    (FormatSourceError
-      message
-      (FormatSourceSpan
-        (fmt-position-line pos)
-        (fmt-position-col pos)
-        (fmt-position-line pos)
-        (fmt-position-col pos)))))
+  (FormatSourceError message (fmt-point-span (fmt-source-position-at src idx))))
 
 (define (format-token-span [stream : (& stream FormatTokenStream)] [idx : i64])
   (:cold) : FormatSourceSpan
-  (let
-    [pos : FormatPosition
-      (fmt-source-position-at stream.source (format-token-start stream idx))]
-    (FormatSourceSpan
-      (fmt-position-line pos)
-      (fmt-position-col pos)
-      (fmt-position-line pos)
-      (fmt-position-col pos))))
+  (fmt-point-span
+    (fmt-source-position-at stream.source (format-token-start stream idx))))
 
-(define (fmt-is-digit [c : char])
-  (:cold) : bool
-  (and (>= c '0') (<= c '9')))
-
-(define (fmt-is-hex-digit [c : char])
-  (:cold) : bool
-  (or (fmt-is-digit c) (and (>= c 'a') (<= c 'f')) (and (>= c 'A') (<= c 'F'))))
-
-(define (fmt-is-alpha [c : char])
-  (:cold) : bool
-  (or (and (>= c 'A') (<= c 'Z')) (and (>= c 'a') (<= c 'z'))))
-
-(define (fmt-is-space [c : char])
-  (:cold) : bool
-  (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
-
-(define (fmt-is-symbol-punct [c : char])
+(define (fmt-is-symbol-char [c : char])
   (:cold) : bool
   (or
+    (and (>= c 'A') (<= c 'Z'))
+    (and (>= c 'a') (<= c 'z'))
+    (lexer.is-digit c)
     (= c '-')
     (= c '+')
     (= c '*')
@@ -305,10 +264,6 @@
     (= c '.')
     (= c '%')
     (= c '&')))
-
-(define (fmt-is-symbol-char [c : char])
-  (:cold) : bool
-  (or (fmt-is-alpha c) (fmt-is-digit c) (fmt-is-symbol-punct c)))
 
 ;; Caller must prove `idx` is within the original source string bounds.
 (defmacro (fmt-source-byte-bounds-proven [data : Expr] [idx : Expr]) : char
@@ -338,18 +293,18 @@
           [c : char (cast i : char)]
           [mask : i64
             (+
-              (if (fmt-is-space c)
+              (if (lexer.is-space c)
                 1
                 0)
               (+
-                (if (fmt-is-digit c)
+                (if (lexer.is-digit c)
                   2
                   0)
                 (+
                   (if (fmt-is-symbol-char c)
                     4
                     0)
-                  (if (fmt-is-hex-digit c)
+                  (if (lexer.is-hex-digit c)
                     8
                     0))))]
           (set! (array-ref fmt-char-class-table i) mask)))

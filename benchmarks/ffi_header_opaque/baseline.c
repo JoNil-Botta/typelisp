@@ -4,7 +4,11 @@
 int64_t ffi_header_opaque_drive(void);
 
 int64_t ffi_header_opaque_drive(void) {
-    int64_t storage[2] = {0, 0};
+    /* Scalar stores, not `= {0}`: an aggregate initializer can lower to a
+     * memset call, which the freestanding Windows link does not provide. */
+    int64_t storage[2];
+    storage[0] = 0;
+    storage[1] = 0;
     Session *session = (Session *)(void *)storage;
     const Session *view = session;
 

@@ -258,8 +258,7 @@
 
 (defenum LinkResult
   (Linked)
-  (Capacity String)
-  (Failed String))
+  (Failed graph.Failure))
 
 (clone.gen-clone LinkResult)
 
@@ -286,11 +285,7 @@
         [_ false])]
     [g : graph.Graph (graph.new)]
     (match (read-closed-inputs! (&mut g) object archive strip? require-dwarf?)
-      [(Err reason)
-        (return
-          (if g.capacity-exceeded
-            (Capacity reason)
-            (Failed reason)))]
+      [(Err reason) (return (Failed (graph.failed (& g) reason)))]
       [(Ok) unit])
     (let
       [closed
@@ -300,7 +295,7 @@
           origins
           (& limits))
           [(Ok value) value]
-          [(Err why) (return (Failed why))])]
+          [(Err why) (return (Failed (graph.failed (& g) why)))])]
       (match (image.render!
         (&mut g)
         (& closed.entry)
@@ -312,11 +307,8 @@
             [out (byte_buf.from-array data)]
             (match (publish path (byte_buf.as-bytes (& out)))
               [(Ok) (Linked)]
-              [(Err why) (Failed why)]))]
-        [(Err why)
-          (if g.capacity-exceeded
-            (Capacity why)
-            (Failed why))]))))
+              [(Err why) (Failed (graph.Failure (graph.OutputWrite) why))]))]
+        [(Err why) (Failed (graph.failed (& g) why))]))))
 
 (define (link
   [object : (& str)]

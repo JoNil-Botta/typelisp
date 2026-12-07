@@ -235,10 +235,7 @@
 (define (compiler-diagnostic-list-get
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
   [index : i64]) : CompilerDiagnostic
-  (let
-    [diagnostics : CompilerDiagnosticList
-      (owned_view.compiler-owned-reference-shared-view diagnostics)]
-    (owned_view.compiler-owned-element-view diagnostics.slots index)))
+  (owned_view.compiler-owned-element-view diagnostics.slots index))
 
 (define (compiler-diagnostic-list-ref
   [diagnostics : (& diagnostics CompilerDiagnosticList)]
@@ -298,7 +295,7 @@
       (while (> cursor index)
         (set!
           (array-ref diagnostics.slots cursor)
-          (owned_view.compiler-owned-array-element-shared-view
+          (owned_view.compiler-owned-element-view
             diagnostics.slots
             (- cursor 1)))
         (-= cursor 1))
@@ -664,15 +661,14 @@
         (string.eq code "E0506")
         (string.eq code "E0507"))
       "comptime"]
-    [(or
-      (string.is-string-prefix-at code "E07" 0)
-      (string.is-string-prefix-at code "E08" 0))
-      (for [index (iterator.range 61 (compiler-diagnostic-code-registry-count))]
+    [else
+      ;; Tool, driver, emission and link codes carry their category in their
+      ;; command registry row.
+      (for [index (iterator.range 41 (compiler-diagnostic-code-registry-count))]
         (let
           [entry (compiler-diagnostic-command-registry-entry index)]
           (when (string.eq code (& entry.code)) (return entry.category))))
-      "typecheck"]
-    [else "typecheck"]))
+      "typecheck"]))
 
 (define (compiler-diagnostic-source-read-failure?
   [diag : (& CompilerDiagnostic)]) : bool
@@ -2229,8 +2225,8 @@
     diag
     (compiler-diagnostic-with-secondary
       (& diag)
-      (owned_view.compiler-owned-reference-shared-view span)
-      (owned_view.compiler-owned-reference-shared-view label))))
+      (compiler-diagnostic-copy-span span)
+      (compiler-diagnostic-copy-maybe-string label))))
 
 (define (compiler-diagnostic-with-macro-secondary-if-new
   [diag : CompilerDiagnostic]
@@ -2354,7 +2350,7 @@
       (compiler-diagnostic-secondary-spans diag)
       (compiler-diagnostic-notes diag)
       (compiler-diagnostic-fix-prepend
-        (owned_view.compiler-owned-reference-shared-view fix)
+        (clone-compiler-diagnostic-fix fix)
         (compiler-diagnostic-fixes diag)))
     diag))
 

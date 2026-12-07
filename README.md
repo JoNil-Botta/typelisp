@@ -64,7 +64,7 @@ are not current targets.
 ### Linux
 
 ```sh
-git clone https://github.com/JoNil-Botta/typelisp.git
+git clone https://github.com/JoNil/typelisp.git
 cd typelisp
 scripts/fetch-stage0.sh
 tl=target/stage0/typelisp
@@ -88,7 +88,7 @@ requires `jq` to select a checksum-verified immutable release from `main`.
 ### Windows PowerShell
 
 ```powershell
-git clone https://github.com/JoNil-Botta/typelisp.git
+git clone https://github.com/JoNil/typelisp.git
 Set-Location typelisp
 powershell -ExecutionPolicy Bypass -File scripts\fetch-stage0.ps1
 $tl = "target/stage0/typelisp.exe"

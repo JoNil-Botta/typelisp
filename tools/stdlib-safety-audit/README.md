@@ -334,7 +334,8 @@ identify assertion sites. An assertion identifies a location for human review.
 The verifier does not execute the cited cases or decide whether they prove
 the stated contract.
 
-Use `JoNil-Botta/typelisp#N` for gap IDs. The explicit maintainer command
+Use `JoNil/typelisp#N` for gap IDs; historical rows keep the former
+`JoNil-Botta/typelisp#N` form. The explicit maintainer command
 `scripts/verify-stdlib-proof-ledger.sh --refresh-gaps` collects the unique
 required issues, checks each against GitHub and publishes the sorted snapshot
 only after all are open. Remote issue state and timestamps never enter the

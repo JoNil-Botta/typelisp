@@ -6489,9 +6489,18 @@
 ;; Resolve a non-local SOURCE-ID once; its display name is rendered only for
 ;; a derived symbol. With WITH-DISPLAY?, DISPLAY-NAME is the spelling of an
 ;; unresolved in-capacity name.
+;;
+;; LOOKUP-ID is the typechecker's resolved key for a call (-1 when there is
+;; none). A computed dotted name (a macro's `expr-var` over generated text)
+;; reaches a prebuilt module through generated segment ids that its parsed
+;; module path never indexed (#10590): when the spelling misses, the call
+;; resolves that key instead of deriving an unowned symbol from the spelling.
+;; A key lowering never bound keeps the spelling's symbol: a hygiene-shadowed
+;; root helper and an inline builtin both reach this path legitimately.
 (define (lower-resolve-name-symbol-id-with
   [state : LowerState]
   [source-id : i64]
+  [lookup-id : i64]
   [display-name : (& str)]
   [with-display? : bool]) : i64
   (let
@@ -6504,8 +6513,27 @@
         resolved-id)]
     [symbol-id : i64
       (lower-name-cache-resolve-symbol-id names source-id resolved-id -1)]
+    [lookup? : bool
+      (and
+        (< symbol-id 0)
+        (< resolved-id 0)
+        (>= lookup-id 0)
+        (!= lookup-id source-id))]
+    [lookup-logical-id : i64
+      (if lookup?
+        (lower-name-cache-resolve-logical-id names lookup-id -1)
+        -1)]
+    [lookup-key-id : i64
+      (if (< lookup-logical-id 0)
+        lookup-id
+        lookup-logical-id)]
+    [lookup-symbol-id : i64
+      (if lookup?
+        (lower-name-cache-resolve-symbol-id names lookup-id lookup-key-id -1)
+        -1)]
     (cond
       [(>= symbol-id 0) symbol-id]
+      [(>= lookup-symbol-id 0) lookup-symbol-id]
       [(lower-logical-symbol-id-direct? logical-id source-id) logical-id]
       [with-display?
         (lower-derived-symbol-id
@@ -6525,7 +6553,7 @@
           (lower-name-cache-display-name names source-id resolved-id))])))
 
 (define (lower-resolve-name-symbol-id [state : LowerState] [source-id : i64]) : i64
-  (lower-resolve-name-symbol-id-with state source-id "" false))
+  (lower-resolve-name-symbol-id-with state source-id -1 "" false))
 
 (define (lower-name-cache-ir-symbol
   [names : (& names LowerNameCache)]
@@ -6620,10 +6648,16 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [source-id : i64]
+  [lookup-id : i64]
   [display-name : String]) : i64
   (cond
     [(not (sym_i64_env.sym-i64-contains-id env source-id))
-      (lower-resolve-name-symbol-id-with state source-id (& display-name) true)]
+      (lower-resolve-name-symbol-id-with
+        state
+        source-id
+        lookup-id
+        (& display-name)
+        true)]
     [(lower-logical-symbol-id-direct? source-id source-id) source-id]
     [else (lower-derived-symbol-id display-name)]))
 
@@ -34903,6 +34937,7 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name-id : i64]
+  [lookup-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [param-types : ast.AstTypeList]
@@ -34913,7 +34948,7 @@
       (lower-c-abi-call-values
         scope.ctx
         args-state
-        (Direct scope.env name-id name)
+        (Direct scope.env name-id lookup-id name)
         values
         result-ty
         origin)]
@@ -34922,7 +34957,8 @@
 ;; The callee of a lowered call: a named function (resolved once the call's
 ;; destination var is allocated) or a function value.
 (defenum LowerCallTarget
-  (Direct sym_i64_env.SymI64Env i64 String)
+  ;; Spelling id, the typechecker's resolved key (or -1), and display.
+  (Direct sym_i64_env.SymI64Env i64 i64 String)
   (Indirect ir.CompilerIrValue))
 
 ;; The call instruction for `target`: `Call` for a named callee and, for a
@@ -34936,10 +34972,15 @@
   [args : ir.CompilerIrCallArgs]
   [ty : (& ast.AstType)]) : ir.CompilerIrInstr
   (match target
-    [(Direct env source-id name)
+    [(Direct env source-id lookup-id name)
       (Call
         dst
-        (lower-resolve-call-name-id-with-display state env source-id name)
+        (lower-resolve-call-name-id-with-display
+          state
+          env
+          source-id
+          lookup-id
+          name)
         args
         (ast.clone-ast-type ty))]
     [(Indirect func-value)
@@ -34958,10 +34999,15 @@
   [args : ir.CompilerIrCallArgs]
   [slots : ir.CompilerIrCAbiReturnSlotSeq]) : ir.CompilerIrInstr
   (match target
-    [(Direct env source-id name)
+    [(Direct env source-id lookup-id name)
       (ir.ir-instr-call-cabi-store-result
         (ir.compiler-ir-clone-value base)
-        (lower-resolve-call-name-id-with-display state env source-id name)
+        (lower-resolve-call-name-id-with-display
+          state
+          env
+          source-id
+          lookup-id
+          name)
         args
         slots)]
     [(Indirect func-value)
@@ -35527,6 +35573,7 @@
   [args-result : ResultLowerArgs]
   [env : sym_i64_env.SymI64Env]
   [source-id : i64]
+  [lookup-id : i64]
   [name : String]
   [result-ty : ast.AstType]
   [origin : (& ast.AstExpr)]) : ResultLowerExpr
@@ -35535,7 +35582,7 @@
       (lower-call-values
         ctx
         args-state
-        (Direct env source-id name)
+        (Direct env source-id lookup-id name)
         values
         result-ty
         origin)]
@@ -35546,6 +35593,7 @@
   [args-result : ResultLowerCallArgs]
   [env : sym_i64_env.SymI64Env]
   [source-id : i64]
+  [lookup-id : i64]
   [name : String]
   [param-types : ast.AstTypeList]
   [result-ty : ast.AstType]
@@ -35556,7 +35604,7 @@
         (lower-internal-call-values
           ctx
           args-state
-          (Direct env source-id name)
+          (Direct env source-id lookup-id name)
           values
           param-types
           result-ty
@@ -35731,6 +35779,7 @@
                       (if (>= names.lookup-id 0)
                         names.lookup-id
                         names.source-id)
+                      names.lookup-id
                       name
                       args
                       call-param-types
@@ -35771,6 +35820,7 @@
                           (& call-param-types))
                         scope.env
                         names.source-id
+                        names.lookup-id
                         name
                         call-param-types
                         call-result-ty
@@ -35782,6 +35832,7 @@
               (lower-args scope state args)
               scope.env
               names.source-id
+              names.lookup-id
               name
               result-ty
               origin)])]
@@ -35791,6 +35842,7 @@
           (lower-args scope state args)
           scope.env
           names.source-id
+          names.lookup-id
           name
           result-ty
           origin)])))
@@ -67587,6 +67639,7 @@
                                     allocated
                                     scope.env
                                     name-id
+                                    -1
                                     name)]
                                 [call-state : LowerState
                                   (lower-state-emit-at-expr

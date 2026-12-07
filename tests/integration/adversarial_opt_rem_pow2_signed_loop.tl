@@ -14,5 +14,9 @@
       (set! i (+ i 1)))
     s))
 
-(define (main) : i64
+(define (checksum) : i64
   (% (f -20 7) 251))
+
+;; Exit with the checksum reduced into 0..255 so every host reports the same status.
+(define (main) : i64
+  (% (+ (% (checksum) 256) 256) 256))

@@ -2,7 +2,7 @@
 (define (mx [xs : (& xs (__tl_dyn-array i64))] [s : i64] [e : i64] [seed : i64]) : i64
   (spmd-reduce max ([i : i64 s e]) seed (- (array-ref xs i) (* i 3))))
 
-(define (main) : i64
+(define (checksum) : i64
   (let
     [xs : (__tl_dyn-array i64) (__tl_make-array i64 40)]
     [i : i64 0]
@@ -23,3 +23,7 @@
         (+ (* h 5) (mx (& xs) i 40 -1000) (mx (& xs) 0 i -9223372036854775808)))
       (set! i (+ i 1)))
     (% h 256)))
+
+;; Exit with the checksum reduced into 0..255 so every host reports the same status.
+(define (main) : i64
+  (% (+ (% (checksum) 256) 256) 256))

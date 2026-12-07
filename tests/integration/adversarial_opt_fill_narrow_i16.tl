@@ -6,7 +6,7 @@
       (set! (array-ref a i) v)
       (set! i (+ i 1)))))
 
-(define (main) : i64
+(define (checksum) : i64
   (let
     [a : (Array i16 9) (make-array i16 9)]
     [i : i64 0]
@@ -17,3 +17,7 @@
       (set! s (+ (* s 5) (cast (array-ref a i) : i64)))
       (set! i (+ i 1)))
     (% s 251)))
+
+;; Exit with the checksum reduced into 0..255 so every host reports the same status.
+(define (main) : i64
+  (% (+ (% (checksum) 256) 256) 256))

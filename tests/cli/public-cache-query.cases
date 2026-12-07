@@ -681,14 +681,19 @@ test -d "{{entry}}"
 sh : > "{{dir}}/held.go" && wait "{{holder}}"
 
 step killed-parent-child-keeps-lease
-sh "{{dir}}/bin/probe{{exe}}" parent "{{lease}}" "$(cc_native_path "{{dir}}/orphan")" "$(cc_native_path "{{dir}}/orphan.go")" > "{{dir}}/parent.out" 2> "{{dir}}/parent.err" & CCV_parent=$!
+# Each sh row runs in its own shell, and a plain background command keeps a
+# shell between `$!` and the probe. `exec` makes `$!` the probe itself (on
+# MSYS, its Cygwin process, whose SIGKILL terminates the native probe), so the
+# kill reaches the lease holder. `wait` cannot reap across rows; poll until
+# the parent is gone or a zombie.
+sh exec "{{dir}}/bin/probe{{exe}}" parent "{{lease}}" "$(cc_native_path "{{dir}}/orphan")" "$(cc_native_path "{{dir}}/orphan.go")" > "{{dir}}/parent.out" 2> "{{dir}}/parent.err" & CCV_parent=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/orphan" ready "{{parent}}" parent
-sh kill -9 "{{parent}}"; wait "{{parent}}" || true
+sh kill -9 "{{parent}}"; attempt=0; while kill -0 "{{parent}}" 2>/dev/null && ! grep -q ') Z ' "/proc/{{parent}}/stat" 2>/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
 # Linux children inherit the lease, so it outlives the killed parent. Windows
-# children of a killed parent do not, so the entry is pruned there while the
-# child is still unreleased; the next step restores it. Windows frees a dead
-# process's locks asynchronously, so an in-use skip is retried there, still
-# before orphan.go releases the child.
+# children do not inherit it, so the entry is pruned there while the child is
+# still unreleased; the next step restores it. Windows frees a dead process's
+# locks asynchronously, so an in-use skip is retried there, still before
+# orphan.go releases the child.
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/orphan.prune"
 stderr empty
 sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else attempt=0; while [ "$attempt" -lt 100 ] && grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" >/dev/null; do attempt=$((attempt + 1)); sleep 0.1; env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply --manifest-path "$(cc_native_path "{{dir}}/p/typelisp.pkg")" > "{{dir}}/orphan.prune" || break; done; grep -F "pruned {{shown}} " "{{dir}}/orphan.prune"; fi

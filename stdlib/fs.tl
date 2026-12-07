@@ -1115,8 +1115,9 @@
 ;: Open `path` and lock it whole. `mode` 0 is shared and blocking, 1 is
 ;: exclusive and non-blocking, 2 is exclusive and blocking. Only a Linux
 ;: shared lock omits close-on-exec, so spawned children inherit its open file
-;: description and keep the lock after the opener exits. Windows children run
-;: in a kill-on-close job and do not outlive the opener.
+;: description and keep the lock after the opener exits. Windows lock handles
+;: are not inheritable, so the lock is released when the opener exits even if
+;: its children live on.
 (unsafe
   (define (file-lock-open-mode [path : String] [mode : i64]) : i64
     (cfg

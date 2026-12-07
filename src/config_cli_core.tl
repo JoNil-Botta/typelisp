@@ -149,19 +149,38 @@
       origin
       (json.escape-string (& reason)))))
 
+(define (config-emit-resolved-ref
+  [output : (&mut ConfigOutput)]
+  [key : String]
+  [value : json.Json]
+  [origin : (& load.ResolvedCompilerOrigin)]
+  [shadowed : bool]) : unit
+  (config-emit
+    output
+    key
+    value
+    (config-origin-name origin)
+    (load.resolved-compiler-origin-reason origin)
+    shadowed))
+
 (define (config-emit-resolved
   [output : (&mut ConfigOutput)]
   [key : String]
   [value : json.Json]
   [origin : load.ResolvedCompilerOrigin]
   [shadowed : bool]) : unit
-  (config-emit
-    output
-    key
-    value
-    (config-origin-name (& origin))
-    (load.resolved-compiler-origin-reason (& origin))
-    shadowed))
+  (config-emit-resolved-ref output key value (& origin) shadowed))
+
+(defmacro (config-emit-when
+  [cond-expr : Expr]
+  [output : Expr]
+  [key : Expr]
+  [value : Expr]
+  [origin : Expr]
+  [shadowed : Expr]) : Expr
+  `(when
+    ,cond-expr
+    (config-emit-resolved ,output ,key ,value ,origin ,shadowed)))
 
 (define (config-text-value [value : (& str)] [redact : bool]) : json.Json
   (json.JsonString (config-redact value redact)))
@@ -217,9 +236,27 @@
           output
           (string.copy key)
           (config-text-value (& value) false)
-          (load.clone-resolved-compiler-origin (& origin))
+          origin
           true)
         (svec.push-ref! seen value)))))
+
+(define (config-emit-shadowed-list-pair
+  [output : (&mut ConfigOutput)]
+  [roots : (&mut svec.Vec)]
+  [cfgs : (&mut svec.Vec)]
+  [root-values : (& svec.Vec)]
+  [cfg-values : (& svec.Vec)]
+  [directory : (& str)]
+  [origin : load.ResolvedCompilerOrigin]) : unit
+  (config-emit-shadowed-list-layer
+    output
+    roots
+    "stdlib-root"
+    root-values
+    directory
+    true
+    origin)
+  (config-emit-shadowed-list-layer output cfgs "cfg" cfg-values "" false origin))
 
 (define (config-emit-shadowed-lists
   [output : (&mut ConfigOutput)]
@@ -231,64 +268,39 @@
     [roots : svec.Vec (svec.new)]
     [cfgs : svec.Vec (svec.new)]
     [directory : (& resolved str) (& resolved.origins.manifest-directory)]
-    (config-emit-shadowed-list-layer
+    (config-emit-shadowed-list-pair
       output
       (&mut roots)
-      "stdlib-root"
+      (&mut cfgs)
       (& options.stdlib-roots)
-      (& options.paths.cwd)
-      true
-      Invocation)
-    (config-emit-shadowed-list-layer
-      output
-      (&mut cfgs)
-      "cfg"
       (& options.cfgs)
-      ""
-      false
+      (& options.paths.cwd)
       Invocation)
-    (config-emit-shadowed-list-layer
+    (config-emit-shadowed-list-pair
       output
       (&mut roots)
-      "stdlib-root"
+      (&mut cfgs)
       (& specific.stdlib-roots)
-      directory
-      true
-      ManifestTarget)
-    (config-emit-shadowed-list-layer
-      output
-      (&mut cfgs)
-      "cfg"
       (& specific.cfgs)
-      ""
-      false
+      directory
       ManifestTarget)
-    (config-emit-shadowed-list-layer
+    (config-emit-shadowed-list-pair
       output
       (&mut roots)
-      "stdlib-root"
-      (& project.stdlib-roots)
-      directory
-      true
-      ManifestProject)
-    (config-emit-shadowed-list-layer
-      output
       (&mut cfgs)
-      "cfg"
+      (& project.stdlib-roots)
       (& project.cfgs)
-      ""
-      false
+      directory
       ManifestProject)
-    (when
+    (config-emit-when
       (and
         (not (string.eq (& options.paths.stdlib-fallback) ""))
         (svec.contains? (& roots) (& options.paths.stdlib-fallback)))
-      (config-emit-resolved
-        output
-        "stdlib-root"
-        (json.JsonString "<redacted>")
-        Environment
-        true))))
+      output
+      "stdlib-root"
+      (json.JsonString "<redacted>")
+      Environment
+      true)))
 
 (define (config-opt-value [value : i64]) : json.Json
   (if (opt.opt-level-size? value)
@@ -299,45 +311,47 @@
   (json.JsonString
     (cli.cli-option-target-name (target_cfg.clone-compiler-target-cfg target))))
 
+(define (config-backend-mode-value [mode : (& cli.CliBackendMode)]) : json.Json
+  (json.JsonString
+    (cli.cli-option-backend-mode-name (cli.clone-cli-backend-mode mode))))
+
 (define (config-emit-values
   [output : (&mut ConfigOutput)]
   [resolved : (& resolved load.ResolvedCompilerConfig)]) : unit
   (let
     [values : (& resolved load.ResolvedCompilerValues) (& resolved.values)]
     [origins : (& resolved load.ResolvedCompilerOrigins) (& resolved.origins)]
-    (config-emit-resolved
+    (config-emit-resolved-ref
       output
       "target"
       (config-target-value (& values.target))
-      (load.clone-resolved-compiler-origin (& origins.target))
+      (& origins.target)
       false)
-    (config-emit-resolved
+    (config-emit-resolved-ref
       output
       "profile"
       (json.JsonString
         (pkg_profile.package-profile-name
           (pkg_profile.clone-package-profile (& values.profile))))
-      (load.clone-resolved-compiler-origin (& origins.profile))
+      (& origins.profile)
       false)
-    (config-emit-resolved
+    (config-emit-resolved-ref
       output
       "opt-level"
       (config-opt-value values.opt-level)
-      (load.clone-resolved-compiler-origin (& origins.opt-level))
+      (& origins.opt-level)
       false)
-    (config-emit-resolved
+    (config-emit-resolved-ref
       output
       "backend-mode"
-      (json.JsonString
-        (cli.cli-option-backend-mode-name
-          (cli.clone-cli-backend-mode (& values.backend-mode))))
-      (load.clone-resolved-compiler-origin (& origins.backend-mode))
+      (config-backend-mode-value (& values.backend-mode))
+      (& origins.backend-mode)
       false)
-    (config-emit-resolved
+    (config-emit-resolved-ref
       output
       "debug"
       (json.JsonBool values.debug)
-      (load.clone-resolved-compiler-origin (& origins.debug))
+      (& origins.debug)
       false)
     (config-emit-list output "cfg" (& values.cfgs) (& origins.cfgs))
     (config-emit-list
@@ -351,40 +365,39 @@
   [options : (& cli.CliCompileOptions)]
   [settings : (& load.CompilerPkgSettings)]
   [profile : (& load.CompilerPkgOverrides)]) : unit
-  (when
+  (config-emit-when
     (and options.has-target settings.has-target)
-    (config-emit-resolved
-      output
-      "target"
-      (config-target-value (& settings.target))
-      ManifestProject
-      true))
-  (when
+    output
+    "target"
+    (config-target-value (& settings.target))
+    ManifestProject
+    true)
+  (config-emit-when
     (and options.has-opt-level (>= profile.opt-level 0))
-    (config-emit-resolved
-      output
-      "opt-level"
-      (config-opt-value profile.opt-level)
-      ManifestProfile
-      true))
-  (when
+    output
+    "opt-level"
+    (config-opt-value profile.opt-level)
+    ManifestProfile
+    true)
+  (config-emit-when
     (and options.has-debug profile.has-debug)
-    (config-emit-resolved
-      output
-      "debug"
-      (json.JsonBool profile.debug)
-      ManifestProfile
-      true))
-  (when
+    output
+    "debug"
+    (json.JsonBool profile.debug)
+    ManifestProfile
+    true)
+  (config-emit-when
     (and options.has-backend-mode profile.has-backend-mode)
-    (config-emit-resolved
-      output
-      "backend-mode"
-      (json.JsonString
-        (cli.cli-option-backend-mode-name
-          (cli.clone-cli-backend-mode (& profile.backend-mode))))
-      ManifestProfile
-      true)))
+    output
+    "backend-mode"
+    (config-backend-mode-value (& profile.backend-mode))
+    ManifestProfile
+    true))
+
+(define (config-origin-builtin? [origin : (& load.ResolvedCompilerOrigin)]) : bool
+  (match origin
+    [(Builtin) true]
+    [_ false]))
 
 (define (config-emit-shadowed-defaults
   [output : (&mut ConfigOutput)]
@@ -392,51 +405,48 @@
   [default-opt : i64]) : unit
   (let
     [origins : (& resolved load.ResolvedCompilerOrigins) (& resolved.origins)]
-    (match origins.target
-      [(Builtin) unit]
-      [_
-        (config-emit-resolved
-          output
-          "target"
-          (config-target-value (& (target_cfg.compiler-target-cfg-host)))
-          Builtin
-          true)])
-    (match origins.profile
-      [(Builtin) unit]
-      [_
-        (config-emit-resolved
-          output
-          "profile"
-          (json.JsonString "dev")
-          Builtin
-          true)])
-    (match origins.opt-level
-      [(Builtin) unit]
-      [_
-        (config-emit-resolved
-          output
-          "opt-level"
-          (config-opt-value default-opt)
-          Builtin
-          true)])
-    (match origins.debug
-      [(Builtin) unit]
-      [_
-        (config-emit-resolved output "debug" (json.JsonBool false) Builtin true)])
-    (match origins.backend-mode
-      [(OptimizationDefault) unit]
-      [_
-        (config-emit-resolved
-          output
-          "backend-mode"
-          (json.JsonString
-            (cli.cli-option-backend-mode-name
-              (cli.cli-compile-options-backend-mode
-                Sse2
-                false
-                resolved.values.opt-level)))
-          OptimizationDefault
-          true)])))
+    (config-emit-when
+      (not (config-origin-builtin? (& origins.target)))
+      output
+      "target"
+      (config-target-value (& (target_cfg.compiler-target-cfg-host)))
+      Builtin
+      true)
+    (config-emit-when
+      (not (config-origin-builtin? (& origins.profile)))
+      output
+      "profile"
+      (json.JsonString "dev")
+      Builtin
+      true)
+    (config-emit-when
+      (not (config-origin-builtin? (& origins.opt-level)))
+      output
+      "opt-level"
+      (config-opt-value default-opt)
+      Builtin
+      true)
+    (config-emit-when
+      (not (config-origin-builtin? (& origins.debug)))
+      output
+      "debug"
+      (json.JsonBool false)
+      Builtin
+      true)
+    (config-emit-when
+      (match (& origins.backend-mode)
+        [(OptimizationDefault) false]
+        [_ true])
+      output
+      "backend-mode"
+      (config-backend-mode-value
+        (&
+          (cli.cli-compile-options-backend-mode
+            Sse2
+            false
+            resolved.values.opt-level)))
+      OptimizationDefault
+      true)))
 
 (define (config-emit-user
   [output : (&mut ConfigOutput)]
@@ -454,7 +464,7 @@
         "user"
         "machine-local user configuration"
         false)
-      (when verbose (config-emit-resolved output key fallback Builtin true)))
+      (config-emit-when verbose output key fallback Builtin true))
     (config-emit-resolved output key fallback Builtin false)))
 
 (define (config-emit-native-tool
@@ -1045,56 +1055,45 @@
       package)
     (unless
       package
-      (config-emit-resolved
-        (&mut output)
-        "output"
-        (if (string.eq (& out-path) "")
-          (config-text-value
-            (&
-              (build_run.source-tool-default-output
-                (string.copy (& location))
-                (build_run.source-tool-backend-target
-                  (target_cfg.clone-compiler-target-cfg
-                    (& resolved.values.target)))))
-            false)
-          (config-text-value (& out-path) false))
-        (if (string.eq (& out-path) "")
-          Builtin
-          Invocation)
-        false))
+      (let
+        [default-out? : bool (string.eq (& out-path) "")]
+        (config-emit-resolved
+          (&mut output)
+          "output"
+          (if default-out?
+            (config-text-value
+              (&
+                (build_run.source-tool-default-output
+                  (string.copy (& location))
+                  (build_run.source-tool-backend-target
+                    (target_cfg.clone-compiler-target-cfg
+                      (& resolved.values.target)))))
+              false)
+            (config-text-value (& out-path) false))
+          (if default-out?
+            Builtin
+            Invocation)
+          false)))
     (config-emit-link (&mut output) (& link) verbose package)
     (when
       verbose
       (when
         package
-        (match resolved.values.profile
-          [(Dev)
-            (config-emit-shadowed-profile
-              (&mut output)
-              options
-              settings
-              (& settings.dev))]
-          [(Release)
-            (config-emit-shadowed-profile
-              (&mut output)
-              options
-              settings
-              (& settings.release))]))
-      (match resolved.values.target
-        [(Linux)
-          (config-emit-shadowed-lists
-            (&mut output)
-            options
-            (& resolved)
-            (& settings.project)
-            (& settings.linux))]
-        [(Windows)
-          (config-emit-shadowed-lists
-            (&mut output)
-            options
-            (& resolved)
-            (& settings.project)
-            (& settings.windows))])
+        (config-emit-shadowed-profile
+          (&mut output)
+          options
+          settings
+          (match resolved.values.profile
+            [(Dev) (& settings.dev)]
+            [(Release) (& settings.release)])))
+      (config-emit-shadowed-lists
+        (&mut output)
+        options
+        (& resolved)
+        (& settings.project)
+        (match resolved.values.target
+          [(Linux) (& settings.linux)]
+          [(Windows) (& settings.windows)]))
       (config-emit-shadowed-defaults
         (&mut output)
         (& resolved)
@@ -1140,6 +1139,18 @@
           [(None) (+= index 1)])))
     (and lint (string.eq (& format) "json"))))
 
+(define (config-set-once
+  [current : String]
+  [args : (&mut cli.CliArgs)]
+  [option : String]) : String
+  (if (string.eq (& current) "")
+    (cli.cli-args-value args)
+    (begin
+      (cli.cli-args-fail!
+        args
+        (str_cat.str-cat option " was provided more than once"))
+      current)))
+
 (define (config-run-from [start : i64] [count : i64]) : i64
   (unless
     (and (< start count) (string.eq (io.arg start) "show"))
@@ -1176,11 +1187,7 @@
         [(cli.cli-compile-option! (&mut options) (&mut args)) unit]
         [(cli.cli-package-profile-option! (&mut options) (&mut args)) unit]
         [(string.eq (& args.name) "--format")
-          (if (string.eq (& format) "")
-            (set! format (cli.cli-args-value (& args)))
-            (cli.cli-args-fail!
-              (&mut args)
-              "--format was provided more than once"))
+          (set! format (config-set-once format (&mut args) "--format"))
           (unless
             (or (string.eq (& format) "human") (string.eq (& format) "json"))
             (cli.cli-args-fail! (&mut args) "--format must be human or json"))]
@@ -1190,15 +1197,11 @@
         [(string.eq (& args.name) "--verbose") (set! verbose true)]
         [(string.eq (& args.name) "--deps-only") (set! deps-only true)]
         [(string.eq (& args.name) "--manifest-path")
-          (if (string.eq (& manifest-path) "")
-            (set! manifest-path (cli.cli-args-value (& args)))
-            (cli.cli-args-fail!
-              (&mut args)
-              "--manifest-path was provided more than once"))]
+          (set!
+            manifest-path
+            (config-set-once manifest-path (&mut args) "--manifest-path"))]
         [(string.eq (& args.name) "-o")
-          (if (string.eq (& out-path) "")
-            (set! out-path (cli.cli-args-value (& args)))
-            (cli.cli-args-fail! (&mut args) "-o was provided more than once"))]
+          (set! out-path (config-set-once out-path (&mut args) "-o"))]
         [(or
             (string.eq (& args.name) "--locked")
             (string.eq (& args.name) "--update-lock"))

@@ -132,10 +132,6 @@
   (:cold) : bool
   (or (= c ' ') (= c '\t')))
 
-(define (doc-newline? [c : char])
-  (:cold) : bool
-  (or (= c '\n') (= c '\r')))
-
 (define (doc-first-nonspace [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
@@ -166,24 +162,10 @@
   (:cold) : String
   (let
     [body-start : i64 (+ line-start prefix-len)]
-    (if (< body-start line-end)
-      (if (= (string.string-ref src body-start) ' ')
-        (+= body-start 1)
-        (set! body-start body-start))
-      (set! body-start body-start))
+    (when
+      (and (< body-start line-end) (= (string.string-ref src body-start) ' '))
+      (+= body-start 1))
     (string.substring src body-start (- line-end body-start))))
-
-(define (doc-module-doc-prefix-len [src : (& src str)] [line-start : i64])
-  (:cold) : i64
-  (if (string.is-string-prefix-at src ";#" line-start)
-    2
-    0))
-
-(define (doc-item-doc-prefix-len [src : (& src str)] [line-start : i64])
-  (:cold) : i64
-  (if (string.is-string-prefix-at src ";:" line-start)
-    2
-    0))
 
 (define (doc-scan-string-end [src : (& src str)] [start : i64] [n : i64])
   (:cold) : i64
@@ -262,7 +244,7 @@
         (let
           [c : char (string.string-ref src i)]
           (cond
-            [(or (doc-inline-space? c) (doc-newline? c)) (+= i 1)]
+            [(source_text.source-text-space? c) (+= i 1)]
             [(= c ';')
               (set!
                 i
@@ -288,38 +270,21 @@
           (- (lexer.scan-symbol-end src name-idx n) name-idx)))
       (No))))
 
-(define (doc-info-after-define [src : (& src str)] [idx : i64])
+(define (doc-info-after-form-head
+  [list-kind : DocItemKind]
+  [bare-kind : DocItemKind]
+  [allow-bare? : bool]
+  [src : (& src str)]
+  [idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
     [n : i64 (string.string-length src)]
     [next : i64 (doc-decl-next-token src idx n)]
-    (if (if (< next n)
-      (= (string.string-ref src next) '(')
-      false)
-      (doc-info-after-name (Function) src (+ next 1))
-      (doc-info-after-name (Define) src next))))
-
-(define (doc-info-after-extern [src : (& src str)] [idx : i64])
-  (:cold) : DocMaybeDeclInfo
-  (let
-    [n : i64 (string.string-length src)]
-    [next : i64 (doc-decl-next-token src idx n)]
-    (if (if (< next n)
-      (= (string.string-ref src next) '(')
-      false)
-      (doc-info-after-name (Extern) src (+ next 1))
-      (doc-info-after-name (Extern) src next))))
-
-(define (doc-info-after-defmacro [src : (& src str)] [idx : i64])
-  (:cold) : DocMaybeDeclInfo
-  (let
-    [n : i64 (string.string-length src)]
-    [next : i64 (doc-decl-next-token src idx n)]
-    (if (if (< next n)
-      (= (string.string-ref src next) '(')
-      false)
-      (doc-info-after-name (DefMacro) src (+ next 1))
-      (No))))
+    (cond
+      [(and (< next n) (= (string.string-ref src next) '('))
+        (doc-info-after-name list-kind src (+ next 1))]
+      [allow-bare? (doc-info-after-name bare-kind src next)]
+      [else (No)])))
 
 ;; Publish written aliases of source imports. A bare dotted operand cannot
 ;; distinguish a default module alias from an imported item without resolution.
@@ -354,14 +319,26 @@
             [head : String
               (string.substring src head-idx (- after-head head-idx))]
             (cond
-              [(string.eq head "define") (doc-info-after-define src after-head)]
-              [(string.eq head "extern") (doc-info-after-extern src after-head)]
+              [(string.eq head "define")
+                (doc-info-after-form-head
+                  (Function)
+                  (Define)
+                  true
+                  src
+                  after-head)]
+              [(string.eq head "extern")
+                (doc-info-after-form-head (Extern) (Extern) true src after-head)]
               [(string.eq head "defenum")
                 (doc-info-after-name (DefEnum) src after-head)]
               [(string.eq head "defstruct")
                 (doc-info-after-name (DefStruct) src after-head)]
               [(string.eq head "defmacro")
-                (doc-info-after-defmacro src after-head)]
+                (doc-info-after-form-head
+                  (DefMacro)
+                  (DefMacro)
+                  false
+                  src
+                  after-head)]
               [(string.eq head "import") (doc-info-after-import src after-head)]
               [else (No)]))
           (No)))
@@ -660,46 +637,31 @@
           (let
             [c : char (string.string-ref src line-start)]
             (if (= c ';')
-              (let
-                [module-prefix-len : i64
-                  (doc-module-doc-prefix-len src line-start)]
-                (if (> module-prefix-len 0)
-                  (begin
-                    (set!
+              (cond
+                [(string.is-string-prefix-at src ";#" line-start)
+                  (set!
+                    module-doc
+                    (doc-append-line
                       module-doc
-                      (doc-append-line
-                        module-doc
-                        module-has
-                        (doc-comment-body
-                          src
-                          line-start
-                          line-end
-                          module-prefix-len)))
-                    (set! module-has true)
-                    (set! pending-doc "")
-                    (set! pending-has false)
-                    (set! i (source_text.next-line-start src line-end)))
-                  (let
-                    [item-prefix-len : i64
-                      (doc-item-doc-prefix-len src line-start)]
-                    (if (> item-prefix-len 0)
-                      (begin
-                        (set!
-                          pending-doc
-                          (doc-append-line
-                            pending-doc
-                            pending-has
-                            (doc-comment-body
-                              src
-                              line-start
-                              line-end
-                              item-prefix-len)))
-                        (set! pending-has true)
-                        (set! i (source_text.next-line-start src line-end)))
-                      (begin
-                        (set! pending-doc "")
-                        (set! pending-has false)
-                        (set! i (source_text.next-line-start src line-end)))))))
+                      module-has
+                      (doc-comment-body src line-start line-end 2)))
+                  (set! module-has true)
+                  (set! pending-doc "")
+                  (set! pending-has false)
+                  (set! i (source_text.next-line-start src line-end))]
+                [(string.is-string-prefix-at src ";:" line-start)
+                  (set!
+                    pending-doc
+                    (doc-append-line
+                      pending-doc
+                      pending-has
+                      (doc-comment-body src line-start line-end 2)))
+                  (set! pending-has true)
+                  (set! i (source_text.next-line-start src line-end))]
+                [else
+                  (set! pending-doc "")
+                  (set! pending-has false)
+                  (set! i (source_text.next-line-start src line-end))])
               (if (= c '(')
                 (let
                   [form-end : i64 (doc-scan-form-end src line-start n)]

@@ -1891,7 +1891,8 @@
         (lower_i64_i64_map.new)
         (lower_i64_i64_map.new)
         (ast.ast-expr-list-empty-shared)
-        (tc_core.tc-context-expr-segment-bases ctx))]
+        (tc_core.tc-context-expr-segment-bases ctx)
+        (__tl_make-array i64 0))]
     [canonical : bool
       (lower.lower-exposure-has-address?
         ctx

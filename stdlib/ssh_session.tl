@@ -59,7 +59,6 @@
 (defenum Reason
   (Complete)
   (OpenRefused i64 String String)
-  (EnvRefused)
   (ExecRefused)
   (MissingReply Phase)
   (WrongRecipient)
@@ -153,7 +152,6 @@
 ;: Outcome to report after receiving the reciprocal close.
 (defenum CloseCause
   (NormalClose)
-  (RefusedEnv)
   (RefusedExec)
   (CancelledClose))
 
@@ -669,9 +667,8 @@
             (enter! c (Running))
             (quiet))
           (refuse! c (RefusedExec)))
-        (if ok
-          (send-exec! c)
-          (refuse! c (RefusedEnv))))]
+        ;; A refused env is advisory: exec follows on the same channel.
+        (send-exec! c))]
     [(Adjustment amount)
       (let
         [n (cast amount : i64)]
@@ -696,7 +693,6 @@
         (Stop
           (match c.close-cause
             [(CancelledClose) (Cancelled)]
-            [(RefusedEnv) (EnvRefused)]
             [(RefusedExec) (ExecRefused)]
             [(NormalClose)
               (if c.flags.accepted

@@ -5007,7 +5007,7 @@
 ;; Non-debug optimization retains only runtime-abort value spans. Debug SIMD
 ;; functions use the same pin/remap path for their instruction locations.
 (define (compiler-backend-source-span-pinned-vars
-  [spans : compiler_ir_types.CompilerSourceSpans]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
   [function : i64]
   [vars : i64]) : compiler_liveness.CompilerLiveI64Set
   (if (<= vars 0)
@@ -5061,7 +5061,7 @@
 (define (compiler-backend-remap-source-spans
   [spans : compiler_ir_types.CompilerSourceSpans]
   [function : i64]
-  [remap : (__tl_dyn-array i64)]) : compiler_ir_types.CompilerSourceSpans
+  [remap : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerSourceSpans
   (match spans
     [(Spans entries instr-entries count spmd)
       (let
@@ -5097,7 +5097,7 @@
 
 ;; An emission error reported at the instruction (or function) being emitted.
 (define (compiler-backend-instr-error
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [message : String]) : ResultCompilerBackend
   (Err
     (box

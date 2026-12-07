@@ -1,9 +1,11 @@
 # A program that re-instantiates `(vector.vector T core)` for a T whose own
 # embedded stdlib module already instantiates it reuses the prebuilt sysroot's
-# generated macros (#10590). Their interpreted fallback re-reads the module as
-# the payload projection the sysroot was built from, so `push!` works with the
-# checkout stdlib root, the embedded stdlib alone and without the prebuilt
-# stdlib. A macro source that really changed is still rejected as stale.
+# generated module and macros (#10590). The interpreted `push!` fallback
+# re-reads the owner module as the payload projection the sysroot was built
+# from, and its expansion calls the owner's archive symbol, so the program
+# builds and runs with the checkout stdlib root, the embedded stdlib alone and
+# without the prebuilt stdlib. A macro source that really changed is still
+# rejected as stale.
 do none
 target -
 opt -
@@ -19,19 +21,23 @@ file reuse.tl
 (import (vector.vector x509.Certificate core) as certificates)
 (import (vector.vector x509.Extension core) as extensions)
 
-(define (add-certificate [items : certificates.Vec] [item : x509.Certificate]) : i64
-  (certificates.push! items item)
-  (certificates.len (& items)))
-
-(define (add-extension [items : extensions.Vec] [item : x509.Extension]) : i64
-  (extensions.push! items item)
-  (extensions.len (& items)))
-
 (define (main) : i64
   (let
     [v : blocks.Vec (blocks.with-capacity 0)]
+    [exts : extensions.Vec (extensions.with-capacity 0)]
+    [certs : certificates.Vec (certificates.with-capacity 0)]
     (blocks.push! v (pem.Block (byte_buf.new) (der.Range 0 0)))
-    (+ 41 (blocks.len (& v)))))
+    (extensions.push!
+      exts
+      (x509.Extension (der.Range 0 0) false (der.Range 0 0) (der.Range 0 0) 0))
+    (match (x509.parse-der (byte_buf.str-as-bytes "") (x509.default-limits))
+      [(CertificateOk certificate) (certificates.push! certs certificate)]
+      [(CertificateErr _) unit])
+    (+
+      40
+      (blocks.len (& v))
+      (extensions.len (& exts))
+      (certificates.len (& certs)))))
 end-file
 step checkout-root
 cwd {{root}}
@@ -48,6 +54,53 @@ exit 42
 step no-prebuilt
 cwd {{root}}
 run build "{{dir}}/reuse.tl" --stdlib-root stdlib --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 42
+
+# Any macro that computes a member name of a prebuilt-owned generated module
+# reaches the owner's symbol, not an unowned spelling of that name (#10590).
+case prebuilt-generated-member-computed-name
+file computed.tl
+(import stdlib.asn1_der as der)
+(import stdlib.byte_buf)
+(import stdlib.comptime)
+(import stdlib.pem)
+(import stdlib.vector)
+(import (vector.vector pem.Block core) as blocks)
+
+(defmacro (owner-push! [place : Expr] [value : Expr]) : unit
+  (expr-mut-call1
+    (expr-var
+      (comptime.string-append
+        (comptime.string-append
+          "stdlib.vector.generated.core."
+          (type-key (type pem.Block)))
+        ".push-ref!"))
+    place
+    value))
+
+(define (main) : i64
+  (let
+    [v : blocks.Vec (blocks.with-capacity 0)]
+    (owner-push! v (pem.Block (byte_buf.new) (der.Range 0 0)))
+    (+ 41 (blocks.len (& v)))))
+end-file
+step checkout-root
+cwd {{root}}
+run build "{{dir}}/computed.tl" --stdlib-root stdlib -o "{{dir}}/root{{exe}}"
+stderr empty
+exec "{{dir}}/root{{exe}}"
+exit 42
+step embedded-only
+cwd {{dir}}
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build "{{dir}}/computed.tl" -o "{{dir}}/embedded{{exe}}"
+stderr empty
+exec "{{dir}}/embedded{{exe}}"
+exit 42
+step no-prebuilt
+cwd {{root}}
+run build "{{dir}}/computed.tl" --stdlib-root stdlib --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
 stderr empty
 exec "{{dir}}/source{{exe}}"
 exit 42

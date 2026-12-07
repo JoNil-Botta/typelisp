@@ -233,7 +233,10 @@ The 9-pair geomean is 1.115× Ir / 0.957× cycles
 Geomeans of the per-pair TypeLisp over `clang -Os` ratios computed from
 `target/size-vs-clang/results.tsv` (71 pairs, 0 skipped). Stripped is whole
 file bytes, `.text` includes the runtime and toolchain sections, and user
-`.text` drops them.
+`.text` drops them. For `large_multimod_ir`, Clang `-Os` user `.text`
+(`834,513 B`, `0.472×` vs TypeLisp's `394,302 B`) is computed with hex
+`readelf -sW` `FUNC` sizes parsed (`scripts/benchmark-size-vs-clang.sh`
+currently drops `>= 100 KB` `0x...` symbol sizes; #10907).
 
 | Pair set | Stripped | `.text` | User `.text` |
 | --- | ---: | ---: | ---: |
@@ -242,7 +245,7 @@ file bytes, `.text` includes the runtime and toolchain sections, and user
 | C74 widened 59 pairs | 0.870× | 4.680× | 1.600× |
 | C77 widened 63 pairs | 0.891× | 4.507× | 1.617× |
 | C111 widened 67 pairs | 0.906× | 4.346× | 1.619× |
-| C191 widened 71 pairs | 0.902× | 4.007× | 1.660× |
+| C191 widened 71 pairs | 0.902× | 4.007× | 1.557× |
 
 ## Reproduction
 

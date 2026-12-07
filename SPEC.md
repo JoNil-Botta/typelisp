@@ -4432,6 +4432,36 @@ Package integration programs run through the same scheduler and are subject
 to the case deadline, `--suite-timeout-ms`, and the 1 MiB capture limits.
 `--verbose` reports the effective job count and staging usage.
 
+Every selected case yields one result with status `pass`, `fail`,
+`should-fail`, `ignored`, `slow-skipped`, `crash` (the child ended without a
+completion record), `timeout`, `spawn-error` (the runner could not start or
+observe the child), or `not-run` (fail-fast, suite budget, or an earlier
+failure of the source). The human output, `--message-format json`, and
+`--junit` read that same result. With `--message-format json`, stdout carries
+the schema-1 test records described in `docs/cli-events.md`; human progress
+and the children's streams go to stderr. `--junit <path>` additionally writes
+a JUnit XML report: one `testsuite` per source and one `testcase` per
+discovered case in selection order, so the report and the event order do not
+depend on `--jobs` or completion order. `failure` marks `fail`; `error`
+marks `crash`, `timeout`, and `spawn-error`; `skipped` marks `ignored`,
+`slow-skipped`, and `not-run`. A `should-fail` case passes. Each case carries
+`typelisp.ordinal` and `typelisp.status` properties. Times are decimal
+seconds with millisecond precision. Text that XML 1.0 cannot carry exactly
+(invalid UTF-8, NUL, other control characters) makes `system-out`,
+`system-err`, or the failure body RFC 4648 base64, and a
+`typelisp.system-out.encoding`, `typelisp.system-err.encoding`, or
+`typelisp.failure.encoding` property is set to `base64`. Attribute values
+replace such characters with U+FFFD. `system-out` and `system-err` appear
+only for cases whose output the effective `--show-output` policy shows
+(failed cases by default), so the report never retains passing cases'
+output. The report is written to a sibling temporary file and atomically
+renamed over the path. A write or rename failure removes the temporary and
+fails the command. The report is published after every other part of the
+command, including the event stream, has finished; a command that exits
+nonzero without a failed case, including one that fails before any case is
+discovered, adds one `error` case named `typelisp test` carrying the exit
+status.
+
 `--isolation in-process` runs all selected tests from a source in a single
 child. A hard failure ends that source's run. This mode uses the suite
 deadline and reports captured streams for the source together. Per-case

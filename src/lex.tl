@@ -426,6 +426,11 @@
 (define (scan-symbol-end [src : (& src str)] [start : i64] [n : i64]) : i64
   (when (>= start n) (return start))
   (string.substring-bounds-check src start (- n start))
+  (scan-symbol-end-in-bounds src start n))
+
+;; `scan-symbol-end` for a range its caller already bounds: `0 <= start < n`
+;; and `n` at most the length of `src`, as in the lexer's main loop.
+(define (scan-symbol-end-in-bounds [src : (& src str)] [start : i64] [n : i64]) : i64
   (unsafe
     (let
       [bytes : (Ptr u8) (string-data src)]
@@ -699,6 +704,9 @@
     [ok : bool true]
     [message : String ""]
     [err-pos : i64 0]
+    ;; Every lone `:` names one spelling: intern it once per source.
+    [colon-id : ci.InternId (ci.InternId (cast 0 : u32))]
+    [colon-ready : bool false]
     [limit : i64 (array-length lex-spanned-token-buffer)]
     [buf-data : (MutPtr token.SpannedToken)
       (unsafe
@@ -792,7 +800,7 @@
                   (ptr-read (ptr-offset fast-sym-ptr (cast b : i64))))
                 (cast 0 : u8))
               (let
-                [end : i64 (scan-symbol-end src i n)]
+                [end : i64 (scan-symbol-end-in-bounds src i n)]
                 (unsafe
                   (ptr-write!
                     (ptr-offset buf-data count)
@@ -827,13 +835,15 @@
                     (+= col (- end i))
                     (set! i end))
                   (begin
+                    (unless
+                      colon-ready
+                      (set! colon-id (colon-intern-id owner src i))
+                      (set! colon-ready true))
                     (unsafe
                       (ptr-write!
                         (ptr-offset buf-data count)
                         (token.SpannedToken
-                          (Sym
-                            (token.token-intern-payload
-                              (colon-intern-id owner src i)))
+                          (Sym (token.token-intern-payload colon-id))
                           (cast line : i32)
                           (cast col : i32))))
                     (+= count 1)
@@ -995,7 +1005,7 @@
               (+= count 1)]
             [(is-symbol-char c)
               (let
-                [end : i64 (scan-symbol-end src i n)]
+                [end : i64 (scan-symbol-end-in-bounds src i n)]
                 (unsafe
                   (ptr-write!
                     (ptr-offset buf-data count)

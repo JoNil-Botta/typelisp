@@ -285,14 +285,26 @@
             unit))
         arm)]))
 
+;; The scan is built in two walks of the file: the first, in a scratch arena,
+;; only counts the candidates; the second fills an array of exactly that
+;; length by index (`__tl_array-push!` copies its whole array). `count` is the
+;; number of candidates so far.
+(defstruct ManualResultBuild
+  (fill? bool)
+  (scan ManualResultScan)
+  (count i64))
+
 (define (manual-result-scan-add!
-  [scan : (&mut ManualResultScan)]
+  [build : (&mut ManualResultBuild)]
   [candidate : ManualResultCandidate]) : unit
-  (__tl_array-push! scan.candidates candidate))
+  (when
+    build.fill?
+    (set! (array-ref build.scan.candidates build.count) candidate))
+  (set! build.count (+ build.count 1)))
 
 ;; A candidate is any match with at least two arms and a pass-through arm.
 (define (manual-result-scan-match!
-  [scan : (&mut ManualResultScan)]
+  [build : (&mut ManualResultBuild)]
   [id : i64]
   [tail? : bool]
   [scrutinee : i64]
@@ -310,7 +322,7 @@
       (when
         pass-through
         (manual-result-scan-add!
-          scan
+          build
           (ManualResultCandidate
             (manual-result-span id)
             (manual-result-span scrutinee)
@@ -335,7 +347,7 @@
     [_ false]))
 
 (define (manual-result-scan-expr!
-  [scan : (&mut ManualResultScan)]
+  [build : (&mut ManualResultBuild)]
   [id : i64]
   [tail? : bool]) : unit
   (when
@@ -349,7 +361,7 @@
             [(ast.AstExpr.Match match-box)
               (match (__tl-box-place match-box)
                 [(Match scrutinee arms)
-                  (manual-result-scan-match! scan id tail? scrutinee (& arms))])]
+                  (manual-result-scan-match! build id tail? scrutinee (& arms))])]
             [_ unit])]
         [_ unit])
       (let
@@ -359,7 +371,7 @@
           (let
             [child : i64 (ast.ast-expr-list-get (& children) index -1)]
             (manual-result-scan-expr!
-              scan
+              build
               child
               (match (manual-result-unspan id)
                 ;; A lambda body is the tail of the lambda's own return.
@@ -369,36 +381,53 @@
                 [_ (and tail? (manual-result-tail-child? (& node) child))]))))))))
 
 (define (manual-result-scan-decl!
-  [scan : (&mut ManualResultScan)]
+  [build : (&mut ManualResultBuild)]
   [decl : (& ast.AstDecl)]) : unit
   (match decl
     [(ast.AstDecl.DefFn _ _ _ _ body _)
-      (manual-result-scan-expr! scan body true)]
-    [(ast.AstDecl.Def _ _ _ init) (manual-result-scan-expr! scan init false)]
-    [(ast.AstDecl.Test _ body _ _) (manual-result-scan-expr! scan body true)]
+      (manual-result-scan-expr! build body true)]
+    [(ast.AstDecl.Def _ _ _ init) (manual-result-scan-expr! build init false)]
+    [(ast.AstDecl.Test _ body _ _) (manual-result-scan-expr! build body true)]
     [(ast.AstDecl.ModuleBody _ items)
-      (manual-result-scan-decls! scan (& (deref items)))]
+      (manual-result-scan-decls! build (& (deref items)))]
     [(ast.AstDecl.Unsafe inner)
-      (manual-result-scan-decl! scan (& (deref inner)))]
+      (manual-result-scan-decl! build (& (deref inner)))]
     [_ unit]))
 
 (define (manual-result-scan-decls!
-  [scan : (&mut ManualResultScan)]
+  [build : (&mut ManualResultBuild)]
   [decls : (& ast.AstDeclList)]) : unit
   (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
-    (manual-result-scan-decl! scan (& (array-ref decls.slots index)))))
+    (manual-result-scan-decl! build (& (array-ref decls.slots index)))))
+
+;; Walk one parsed file for its candidate matches.
+(define (manual-result-scan-walk!
+  [build : (&mut ManualResultBuild)]
+  [program : (& ast.AstProgram)]) : unit
+  (match program
+    [(Program decls-box)
+      (manual-result-scan-decls! build (& (deref decls-box)))]))
+
+(define (manual-result-scan-count [program : (& ast.AstProgram)]) : i64
+  (let
+    [build : ManualResultBuild
+      (ManualResultBuild false (manual-result-scan-disabled) 0)]
+    (manual-result-scan-walk! (&mut build) program)
+    build.count))
 
 ;; Collect the syntactic candidates of one parsed file. Called only when the
 ;; rule is enabled, before the lint parse's pools are cleared for the check.
 (define (manual-result-scan-program [program : (& ast.AstProgram)]) : ManualResultScan
   (let
     [_active : unit (set! manual-result-summary-active true)]
-    [scan : ManualResultScan
-      (ManualResultScan true (__tl_make-array ManualResultCandidate 0))]
-    (match program
-      [(Program decls-box)
-        (manual-result-scan-decls! (&mut scan) (& (deref decls-box)))])
-    scan))
+    [count : i64 (with-scratch (manual-result-scan-count program))]
+    [build : ManualResultBuild
+      (ManualResultBuild
+        true
+        (ManualResultScan true (__tl_make-array ManualResultCandidate count))
+        0)]
+    (manual-result-scan-walk! (&mut build) program)
+    build.scan))
 
 ;; The candidate matches as sorted, disjoint packed source ranges `[start end
 ;; ...]`. The semantic recorder records every expression starting inside one,
@@ -410,26 +439,38 @@
 (define (manual-result-ranges [scan : (& ManualResultScan)]) : (__tl_dyn-array
     i64)
   (let
-    [ranges : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [empty : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [ranges : (__tl_dyn-array i64)
+      (__tl_make-array i64 (manual-result-ranges-fill! scan false (&mut empty)))]
+    (manual-result-ranges-fill! scan true (&mut ranges))
+    ranges))
+
+;; Merge the candidates' ranges into `ranges` when `fill?`, else only count
+;; them; returns the merged length. `manual-result-ranges` calls it twice to
+;; fill an array of exactly that length (`__tl_array-push!` copies its array).
+(define (manual-result-ranges-fill!
+  [scan : (& ManualResultScan)]
+  [fill? : bool]
+  [ranges : (&mut ranges (__tl_dyn-array i64))]) : i64
+  (let
+    [length : i64 0]
+    [previous-end : i64 0]
     (for [candidate (iterator.range 0 (array-length scan.candidates))]
       (let
         [span : ast.AstSourceSpan
           (manual-result-slot-span (& (array-ref scan.candidates candidate)) 0)]
         [start : i64 (manual-result-pack span.start-line span.start-col)]
         [end : i64 (manual-result-pack span.end-line span.end-col)]
-        [previous-end : i64 (- (array-length ranges) 1)]
         (when
           (> span.start-line 0)
-          (if (and
-            (>= previous-end 0)
-            (<= start (array-ref ranges previous-end)))
-            (when
-              (> end (array-ref ranges previous-end))
-              (set! (array-ref ranges previous-end) end))
+          (if (and (> length 0) (<= start previous-end))
+            (when (> end previous-end) (set! previous-end end))
             (begin
-              (__tl_array-push! ranges start)
-              (__tl_array-push! ranges end))))))
-    ranges))
+              (when fill? (set! (array-ref ranges length) start))
+              (+= length 2)
+              (set! previous-end end)))
+          (when fill? (set! (array-ref ranges (- length 1)) previous-end)))))
+    length))
 
 ;; Span join keys: each candidate needs eight facts.
 (define manual-result-slots : i64

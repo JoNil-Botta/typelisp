@@ -15,6 +15,8 @@
 (import stdlib.iterator)
 (import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core as buf)
+(import stdlib.string_utf8 as utf8)
 (import stdlib.cpu)
 (import stdlib.fs)
 (import stdlib.io)
@@ -176,7 +178,9 @@
   (halted bool)
   ;; Zero is omitted, -1 is auto, positive values are explicit.
   (jobs i64)
-  (jobs-verbose bool))
+  (jobs-verbose bool)
+  ;; Empty when no JUnit report was requested.
+  (junit String))
 
 (defstruct TlTestStageLimits
   (executables i64)
@@ -228,7 +232,19 @@
       (cli_svec.new)
       false
       paths)
-    (TestExecutionSettings false false 0 0 0 false Failures false false 0 false)
+    (TestExecutionSettings
+      false
+      false
+      0
+      0
+      0
+      false
+      Failures
+      false
+      false
+      0
+      false
+      "")
     (TlTestStaging
       false
       (arena.current)
@@ -357,6 +373,16 @@
       true]
     [(string.eq args.name "--verbose")
       (set! settings.jobs-verbose true)
+      true]
+    [(string.eq args.name "--junit")
+      (let
+        [path : String (cli_option.cli-args-value args)]
+        (cond
+          [(> (string.string-length (& settings.junit)) 0)
+            (cli_option.cli-args-fail! args "test: duplicate --junit")]
+          [(= (string.string-length (& path)) 0)
+            (cli_option.cli-args-fail! args "test: --junit expects a file path")]
+          [else (set! settings.junit path)]))
       true]
     [else false]))
 
@@ -688,6 +714,17 @@
 
 ;; Parse the `test` config from arguments starting at `start` (the index of the
 ;; first argument after any subcommand name). `count` is `(arg-count)`.
+(define (tltest-cli-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
+     --check --list --filter <substring> --exact <name> --include-ignored
+     --include-slow --shuffle --seed <u64> --backend-mode <mode>
+     --manifest-path <file> --batch <file> --combined --prefix-cache-stats
+     --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast --jobs <auto|N> --verbose --junit <path> "
+    (cli_option.cli-package-profile-options)
+    (tli_cli.tli-sysroot-cli-options)))
+
 (define (tltest-config-from
   [start : i64]
   [count : i64]
@@ -699,18 +736,7 @@
         (cli_option.clone-compiler-invocation-paths
           (& invocation.compiler.paths)))]
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "test"
-        (str_cat.str-cat
-          "--stdlib-root <dir> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
-           --check --list --filter <substring> --exact <name> --include-ignored
-           --include-slow --shuffle --seed <u64> --backend-mode <mode>
-           --manifest-path <file> --batch <file> --combined --prefix-cache-stats
-           --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast --jobs <auto|N> --verbose "
-          (cli_option.cli-package-profile-options)
-          (tli_cli.tli-sysroot-cli-options))
-        start
-        count)]
+      (cli_option.cli-args "test" (tltest-cli-options) start count)]
     [source : String ""]
     [has-source : bool false]
     [manifest-path : String ""]
@@ -3618,11 +3644,16 @@
   [output : (& process.ProcessCapturedOutput)]
   [write-status : (&mut i64)])
   (:cold) : unit
-  (when
-    (= (deref write-status) 0)
-    (set!
-      (deref write-status)
-      (events.write-bytes-guarded 1 (byte_buf.as-bytes (& output.stdout.bytes)))))
+  (cond
+    [(events.machine?)
+      (io.stderr-write (byte_buf.as-bytes (& output.stdout.bytes)))]
+    [(= (deref write-status) 0)
+      (set!
+        (deref write-status)
+        (events.write-bytes-guarded
+          1
+          (byte_buf.as-bytes (& output.stdout.bytes))))]
+    [else unit])
   (io.stderr-write (byte_buf.as-bytes (& output.stderr.bytes))))
 
 (define (tltest-write-staged-report [text : String] [write-status : (&mut i64)]) : unit
@@ -3642,11 +3673,1032 @@
     (string.int->string output.stderr.observed)
     " bytes)"))
 
-(defenum TlTestCaseResult
-  (Passed)
-  (Expected)
-  (Failed)
-  (Timeout))
+;; Owned case results. Every selected case yields one report: the human
+;; renderer, the NDJSON events and the JUnit sink all read that report, so no
+;; sink re-derives state from rendered text.
+(defenum TlTestStatus
+  (Pass)
+  (Fail)
+  (ShouldFail)
+  (Ignored)
+  (SlowSkipped)
+  (Crash)
+  (Timeout)
+  (SpawnError)
+  (NotRun))
+
+(define (tltest-status-name [status : (& TlTestStatus)]) : String
+  (match status
+    [(Pass) "pass"]
+    [(Fail) "fail"]
+    [(ShouldFail) "should-fail"]
+    [(Ignored) "ignored"]
+    [(SlowSkipped) "slow-skipped"]
+    [(Crash) "crash"]
+    [(Timeout) "timeout"]
+    [(SpawnError) "spawn-error"]
+    [(NotRun) "not-run"]))
+
+;; Statuses that fail the run and count toward --fail-fast.
+(define (tltest-status-failed? [status : (& TlTestStatus)]) : bool
+  (match status
+    [(or (Fail) (Crash) (Timeout) (SpawnError)) true]
+    [_ false]))
+
+(defenum TlTestCaseOutput
+  (NoOutput)
+  (Captured process.ProcessCapturedOutput))
+
+(defstruct TlTestCaseReport
+  (name String)
+  (path String)
+  ;; Zero when the case has no declaration line (integration programs).
+  (line i64)
+  (status TlTestStatus)
+  ;; The text after a FAILED line, a skip reason, or the not-run cause.
+  (reason String)
+  ;; Assertion diagnostics the harness reported for this case.
+  (detail String)
+  (assertion bool)
+  ;; -1 when no child exit status was observed for this case.
+  (exit-code i64)
+  ;; -1 when the case had no process of its own.
+  (duration-ms i64)
+  (output TlTestCaseOutput))
+
+(define (tltest-case-report
+  [test : (& InlineTest)]
+  [status : TlTestStatus]
+  [reason : String]) : TlTestCaseReport
+  (match test
+    [(Case name path _ _ line _ _ _ _ _ _ _)
+      (TlTestCaseReport
+        (string.copy name)
+        (string.copy path)
+        line
+        status
+        reason
+        ""
+        false
+        -1
+        -1
+        (NoOutput))]))
+
+(define (tltest-integration-case-report
+  [source : (& str)]
+  [status : TlTestStatus]
+  [reason : String]) : TlTestCaseReport
+  (TlTestCaseReport
+    (string.copy source)
+    (string.copy source)
+    0
+    status
+    reason
+    ""
+    false
+    -1
+    -1
+    (NoOutput)))
+
+;; Ignored and slow cases are reported without running.
+(define (tltest-skip-case-report [test : (& InlineTest)]) : TlTestCaseReport
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ selection _ _)
+      (match selection
+        [(Ignored reason)
+          (tltest-case-report test (Ignored) (string.copy reason))]
+        [_ (tltest-case-report test (SlowSkipped) "slow")])]))
+
+(define (tltest-case-expects-failure? [test : (& InlineTest)])
+  (:cold) : bool
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ _ _ expected) (not (string.eq expected ""))]))
+
+;; Classify one harness-reported completion. The legacy in-process suite and
+;; the isolated child share this rule.
+(define (tltest-completed-case-report
+  [test : (& InlineTest)]
+  [status : i64]
+  [message : (& str)]
+  [exceeded? : bool])
+  (:cold) : TlTestCaseReport
+  (let
+    [expected? : bool (tltest-case-expects-failure? test)]
+    [report : TlTestCaseReport
+      (cond
+        [exceeded?
+          (tltest-case-report
+            test
+            (Fail)
+            "assertion diagnostic output limit exceeded")]
+        [(!= (= status 1) expected?)
+          (tltest-case-report
+            test
+            (Fail)
+            (if expected?
+              "unexpected pass"
+              ""))]
+        [expected? (tltest-case-report test (ShouldFail) "")]
+        [else (tltest-case-report test (Pass) "")])]
+    (unless
+      exceeded?
+      (set! report.detail (string.copy message))
+      (set! report.assertion true))
+    report))
+
+(define (tltest-elapsed-ms [start : i64] [end : i64]) : i64
+  (if (and (>= start 0) (>= end start))
+    (- end start)
+    -1))
+
+(defstruct TlTestStatusCounts
+  (pass i64)
+  (fail i64)
+  (should-fail i64)
+  (ignored i64)
+  (slow-skipped i64)
+  (crash i64)
+  (timeout i64)
+  (spawn-error i64)
+  (not-run i64)
+  (duration-ms i64))
+
+(define (tltest-status-counts-new) : TlTestStatusCounts
+  (TlTestStatusCounts 0 0 0 0 0 0 0 0 0 0))
+
+(define (tltest-status-counts-total [counts : (& TlTestStatusCounts)]) : i64
+  (+
+    counts.pass
+    counts.fail
+    counts.should-fail
+    counts.ignored
+    counts.slow-skipped
+    counts.crash
+    counts.timeout
+    counts.spawn-error
+    counts.not-run))
+
+(define (tltest-status-counts-add!
+  [counts : (&mut TlTestStatusCounts)]
+  [report : (& TlTestCaseReport)]) : unit
+  (match report.status
+    [(Pass) (+= counts.pass 1)]
+    [(Fail) (+= counts.fail 1)]
+    [(ShouldFail) (+= counts.should-fail 1)]
+    [(Ignored) (+= counts.ignored 1)]
+    [(SlowSkipped) (+= counts.slow-skipped 1)]
+    [(Crash) (+= counts.crash 1)]
+    [(Timeout) (+= counts.timeout 1)]
+    [(SpawnError) (+= counts.spawn-error 1)]
+    [(NotRun) (+= counts.not-run 1)])
+  (when (> report.duration-ms 0) (+= counts.duration-ms report.duration-ms)))
+
+;; XML 1.0 Char production.
+(define (tltest-xml-char? [code : i64]) : bool
+  (or
+    (= code 9)
+    (= code 10)
+    (= code 13)
+    (and (>= code 0x20) (<= code 0xd7ff))
+    (and (>= code 0xe000) (<= code 0xfffd))
+    (and (>= code 0x10000) (<= code 0x10ffff))))
+
+;; True when every byte belongs to a valid UTF-8 scalar that XML 1.0 can
+;; carry, so escaped text round-trips through a conforming parser.
+(define (tltest-xml-text? [text : (& str)]) : bool
+  (let
+    [length : i64 (string.string-length text)]
+    [index : i64 0]
+    (while (< index length)
+      (match (utf8.decode-prefix-at text index length)
+        [(Scalar scalar next)
+          (unless (tltest-xml-char? (cast scalar.value : i64)) (return false))
+          (set! index next)]
+        [(Error _) (return false)]
+        [(End) (set! index length)]))
+    true))
+
+;; Escape markup and the characters a parser would normalize. CR is always a
+;; reference; attributes also keep TAB and LF as references. A scalar XML
+;; cannot carry, or an invalid byte, becomes U+FFFD; payload callers check
+;; `tltest-xml-text?` first and fall back to base64 instead.
+(define (tltest-xml-append
+  [out : (&mut buf.ByteBufBuilder)]
+  [text : (& str)]
+  [attribute? : bool]) : unit
+  (let
+    [length : i64 (string.string-length text)]
+    [start : i64 0]
+    [index : i64 0]
+    (while (< index length)
+      (let
+        [next : i64 (+ index 1)]
+        [replacement : String ""]
+        (match (utf8.decode-prefix-at text index length)
+          [(Scalar scalar after)
+            (let
+              [code : i64 (cast scalar.value : i64)]
+              (set! next after)
+              (cond
+                [(= code 38) (set! replacement "&amp;")]
+                [(= code 60) (set! replacement "&lt;")]
+                [(= code 62) (set! replacement "&gt;")]
+                [(= code 34) (set! replacement "&quot;")]
+                [(= code 13) (set! replacement "&#13;")]
+                [(and attribute? (= code 10)) (set! replacement "&#10;")]
+                [(and attribute? (= code 9)) (set! replacement "&#9;")]
+                [(not (tltest-xml-char? code)) (set! replacement "�")]
+                [else unit]))]
+          [(Error _) (set! replacement "�")]
+          [(End) (set! next length)])
+        (when
+          (> (string.string-length (& replacement)) 0)
+          (buf.byte-buf-builder-append-string
+            out
+            (string.substring text start (- index start)))
+          (buf.byte-buf-builder-append-string out replacement)
+          (set! start next))
+        (set! index next)))
+    (buf.byte-buf-builder-append-string
+      out
+      (string.substring text start (- length start)))))
+
+(define (tltest-xml-attribute
+  [out : (&mut buf.ByteBufBuilder)]
+  [name : (& str)]
+  [value : (& str)]) : unit
+  (buf.byte-buf-builder-append-string out " ")
+  (buf.byte-buf-builder-append-string out (string.copy name))
+  (buf.byte-buf-builder-append-string out "=\"")
+  (tltest-xml-append out value true)
+  (buf.byte-buf-builder-append-string out "\""))
+
+(define (tltest-xml-property
+  [out : (&mut buf.ByteBufBuilder)]
+  [indent : (& str)]
+  [name : (& str)]
+  [value : (& str)]) : unit
+  (buf.byte-buf-builder-append-string out (string.copy indent))
+  (buf.byte-buf-builder-append-string out "<property")
+  (tltest-xml-attribute out "name" name)
+  (tltest-xml-attribute out "value" value)
+  (buf.byte-buf-builder-append-string out "/>\n"))
+
+;; Locale-independent seconds with millisecond precision.
+(define (tltest-junit-seconds [milliseconds : i64]) : String
+  (let
+    [ms : i64
+      (if (< milliseconds 0)
+        0
+        milliseconds)]
+    [fraction : i64 (% ms 1000)]
+    (str_cat.str-cat
+      (string.int->string (/ ms 1000))
+      (cond [(< fraction 10) ".00"] [(< fraction 100) ".0"] [else "."])
+      (string.int->string fraction))))
+
+;; A payload is XML text when it can round-trip, and base64 otherwise.
+(define (tltest-xml-payload [out : (&mut buf.ByteBufBuilder)] [text : (& str)]) : unit
+  (if (tltest-xml-text? text)
+    (tltest-xml-append out text false)
+    (buf.byte-buf-builder-append-string
+      out
+      (events.base64-text (byte_buf.str-as-bytes text)))))
+
+(define (tltest-report-stream-text
+  [report : (& TlTestCaseReport)]
+  [stdout? : bool]) : String
+  (match (& report.output)
+    [(Captured output)
+      (byte_buf.bytes-to-string
+        (byte_buf.as-bytes
+          (if stdout?
+            (& output.stdout.bytes)
+            (& output.stderr.bytes))))]
+    [(NoOutput) ""]))
+
+(define (tltest-junit-stream
+  [out : (&mut buf.ByteBufBuilder)]
+  [element : (& str)]
+  [text : (& str)]) : unit
+  (unless
+    (= (string.string-length text) 0)
+    (buf.byte-buf-builder-append-string out "      <")
+    (buf.byte-buf-builder-append-string out (string.copy element))
+    (buf.byte-buf-builder-append-string out ">")
+    (tltest-xml-payload out text)
+    (buf.byte-buf-builder-append-string out "</")
+    (buf.byte-buf-builder-append-string out (string.copy element))
+    (buf.byte-buf-builder-append-string out ">\n")))
+
+(define (tltest-junit-outcome-message [report : (& TlTestCaseReport)]) : String
+  (if (= (string.string-length (& report.reason)) 0)
+    (match report.status
+      [(Fail) "assertion failed"]
+      [_ (tltest-status-name (& report.status))])
+    (string.copy (& report.reason))))
+
+;; One `<testcase>`. Payload elements whose bytes are not XML text carry
+;; base64 and a `typelisp.<element>.encoding` property set to "base64".
+(define (tltest-junit-case-xml
+  [ordinal : i64]
+  [suite : (& str)]
+  [report : (& TlTestCaseReport)]
+  [output? : bool]) : String
+  (let
+    [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 512)]
+    [stdout : String
+      (if output?
+        (tltest-report-stream-text report true)
+        "")]
+    [stderr : String
+      (if output?
+        (tltest-report-stream-text report false)
+        "")]
+    [outcome : String
+      (match report.status
+        [(Fail) "failure"]
+        [(or (Crash) (Timeout) (SpawnError)) "error"]
+        [(or (Ignored) (SlowSkipped) (NotRun)) "skipped"]
+        [_ ""])]
+    [detail? : bool
+      (and
+        (string.eq (& outcome) "failure")
+        (> (string.string-length (& report.detail)) 0))]
+    (buf.byte-buf-builder-append-string (&mut out) "    <testcase")
+    (tltest-xml-attribute (&mut out) "classname" suite)
+    (tltest-xml-attribute (&mut out) "name" (& report.name))
+    (unless
+      (string.eq (& report.path) "")
+      (tltest-xml-attribute (&mut out) "file" (& report.path)))
+    (when
+      (> report.line 0)
+      (tltest-xml-attribute
+        (&mut out)
+        "line"
+        (& (string.int->string report.line))))
+    (tltest-xml-attribute
+      (&mut out)
+      "time"
+      (& (tltest-junit-seconds report.duration-ms)))
+    (buf.byte-buf-builder-append-string (&mut out) ">\n      <properties>\n")
+    (tltest-xml-property
+      (&mut out)
+      "        "
+      "typelisp.ordinal"
+      (& (string.int->string ordinal)))
+    (tltest-xml-property
+      (&mut out)
+      "        "
+      "typelisp.status"
+      (& (tltest-status-name (& report.status))))
+    (when
+      (>= report.exit-code 0)
+      (tltest-xml-property
+        (&mut out)
+        "        "
+        "typelisp.exit-code"
+        (& (string.int->string report.exit-code))))
+    (when
+      (and detail? (not (tltest-xml-text? (& report.detail))))
+      (tltest-xml-property
+        (&mut out)
+        "        "
+        "typelisp.failure.encoding"
+        "base64"))
+    (unless
+      (tltest-xml-text? (& stdout))
+      (tltest-xml-property
+        (&mut out)
+        "        "
+        "typelisp.system-out.encoding"
+        "base64"))
+    (unless
+      (tltest-xml-text? (& stderr))
+      (tltest-xml-property
+        (&mut out)
+        "        "
+        "typelisp.system-err.encoding"
+        "base64"))
+    (buf.byte-buf-builder-append-string (&mut out) "      </properties>\n")
+    (unless
+      (string.eq (& outcome) "")
+      (buf.byte-buf-builder-append-string (&mut out) "      <")
+      (buf.byte-buf-builder-append-string (&mut out) (string.copy (& outcome)))
+      (unless
+        (string.eq (& outcome) "skipped")
+        (tltest-xml-attribute
+          (&mut out)
+          "type"
+          (& (tltest-status-name (& report.status)))))
+      (tltest-xml-attribute
+        (&mut out)
+        "message"
+        (& (tltest-junit-outcome-message report)))
+      (if detail?
+        (begin
+          (buf.byte-buf-builder-append-string (&mut out) ">")
+          (tltest-xml-payload (&mut out) (& report.detail))
+          (buf.byte-buf-builder-append-string (&mut out) "</")
+          (buf.byte-buf-builder-append-string
+            (&mut out)
+            (string.copy (& outcome)))
+          (buf.byte-buf-builder-append-string (&mut out) ">\n"))
+        (buf.byte-buf-builder-append-string (&mut out) "/>\n")))
+    (tltest-junit-stream (&mut out) "system-out" (& stdout))
+    (tltest-junit-stream (&mut out) "system-err" (& stderr))
+    (buf.byte-buf-builder-append-string (&mut out) "    </testcase>\n")
+    (buf.byte-buf-builder-finish-string (& out))))
+
+(define (tltest-junit-count-attributes
+  [out : (&mut buf.ByteBufBuilder)]
+  [counts : (& TlTestStatusCounts)]) : unit
+  (tltest-xml-attribute
+    out
+    "tests"
+    (& (string.int->string (tltest-status-counts-total counts))))
+  (tltest-xml-attribute out "failures" (& (string.int->string counts.fail)))
+  (tltest-xml-attribute
+    out
+    "errors"
+    (& (string.int->string (+ counts.crash counts.timeout counts.spawn-error))))
+  (tltest-xml-attribute
+    out
+    "skipped"
+    (&
+      (string.int->string (+ counts.ignored counts.slow-skipped counts.not-run))))
+  (tltest-xml-attribute
+    out
+    "time"
+    (& (tltest-junit-seconds counts.duration-ms))))
+
+;; The `<testsuite>` start tag and properties of one source.
+(define (tltest-junit-suite-open
+  [suite : (& str)]
+  [counts : (& TlTestStatusCounts)]
+  [seed : (& str)]) : String
+  (let
+    [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 256)]
+    (buf.byte-buf-builder-append-string (&mut out) "  <testsuite")
+    (tltest-xml-attribute (&mut out) "name" suite)
+    (tltest-junit-count-attributes (&mut out) counts)
+    (buf.byte-buf-builder-append-string (&mut out) ">\n")
+    (unless
+      (string.eq seed "")
+      (buf.byte-buf-builder-append-string (&mut out) "    <properties>\n")
+      (tltest-xml-property (&mut out) "      " "typelisp.seed" seed)
+      (buf.byte-buf-builder-append-string (&mut out) "    </properties>\n"))
+    (buf.byte-buf-builder-finish-string (& out))))
+
+(define tltest-junit-suite-close : String
+  "  </testsuite>\n")
+
+;; The XML declaration and the `<testsuites>` start tag with command totals.
+(define (tltest-junit-document-open [counts : (& TlTestStatusCounts)]) : String
+  (let
+    [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 256)]
+    (buf.byte-buf-builder-append-string
+      (&mut out)
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"typelisp\"")
+    (tltest-junit-count-attributes (&mut out) counts)
+    (buf.byte-buf-builder-append-string (&mut out) ">\n")
+    (buf.byte-buf-builder-finish-string (& out))))
+
+(define tltest-junit-document-close : String
+  "</testsuites>\n")
+
+;; One whole suite or document as a string, for small reports and tests.
+(define (tltest-junit-suite-xml
+  [suite : (& str)]
+  [counts : (& TlTestStatusCounts)]
+  [seed : (& str)]
+  [cases : (& str)]) : String
+  (str_cat.str-cat
+    (tltest-junit-suite-open suite counts seed)
+    (string.copy cases)
+    (string.copy (& tltest-junit-suite-close))))
+
+(define (tltest-junit-document
+  [counts : (& TlTestStatusCounts)]
+  [suites : (& str)]) : String
+  (str_cat.str-cat
+    (tltest-junit-document-open counts)
+    (string.copy suites)
+    (string.copy (& tltest-junit-document-close))))
+
+;; Command-wide report state. Results reach it in selection-ordinal order
+;; whatever order children finish in. Rendered JUnit suites live in a
+;; reporter-owned arena because case arenas are rewound or destroyed after
+;; each result.
+(defstruct TlTestReporter
+  (events bool)
+  (junit-path String)
+  ;; JUnit keeps captured streams only for cases this policy shows, so
+  ;; passing cases' output is never retained.
+  (output-policy TestOutputPolicy)
+  (owner i64)
+  (suites buf.ByteBufBuilder)
+  (cases buf.ByteBufBuilder)
+  (suite String)
+  (suite-open bool)
+  (suite-reported i64)
+  (suite-counts TlTestStatusCounts)
+  (counts TlTestStatusCounts)
+  (discovered i64)
+  (next i64)
+  (started bool)
+  (seed String))
+
+(define tltest-reporter : TlTestReporter
+  (TlTestReporter
+    false
+    ""
+    (Failures)
+    0
+    (buf.byte-buf-builder-new)
+    (buf.byte-buf-builder-new)
+    ""
+    false
+    0
+    (tltest-status-counts-new)
+    (tltest-status-counts-new)
+    0
+    0
+    false
+    ""))
+
+(define (tltest-reporter-active?) : bool
+  (> tltest-reporter.owner 0))
+
+(define (tltest-reporter-junit?) : bool
+  (> (string.string-length (& tltest-reporter.junit-path)) 0))
+
+(define (tltest-reporter-arena) : arena.Arena
+  (unsafe
+    (arena.from-raw-handle tltest-reporter.owner)))
+
+(define (tltest-reporter-open! [settings : (& settings TestExecutionSettings)]) : unit
+  (when
+    (or (events.enabled?) (> (string.string-length (& settings.junit)) 0))
+    (let
+      [handle : i64 (arena.raw-handle (arena.make))]
+      [junit-path : (& settings str) (& settings.junit)]
+      (set! tltest-reporter.owner handle)
+      (set! tltest-reporter.events (events.enabled?))
+      (set!
+        tltest-reporter.output-policy
+        (match (& settings.output-policy)
+          [(Failures) (Failures)]
+          [(All) (All)]
+          [(None) (None)]))
+      (in-arena
+        (tltest-reporter-arena)
+        (set! tltest-reporter.junit-path (string.copy junit-path))
+        (set! tltest-reporter.suites (buf.byte-buf-builder-with-capacity 4096))
+        (set! tltest-reporter.cases (buf.byte-buf-builder-with-capacity 4096))))))
+
+(define (tltest-reporter-set-seed! [seed : (& str)]) : unit
+  (when
+    (tltest-reporter-active?)
+    (in-arena
+      (tltest-reporter-arena)
+      (set! tltest-reporter.seed (string.copy seed)))))
+
+(define (tltest-event-identity
+  [out : (&mut events.EventRecord)]
+  [ordinal : i64]
+  [suite : (& str)]
+  [name : (& str)]
+  [path : (& str)]
+  [line : i64]) : unit
+  (events.int-field out "ordinal" ordinal)
+  (events.string-field out "suite" suite)
+  (events.string-field out "name" name)
+  (events.string-field out "path" path)
+  (events.field out "line")
+  (events.append
+    out
+    (if (> line 0)
+      (string.int->string line)
+      "null")))
+
+(define (tltest-event-nullable-int
+  [out : (&mut events.EventRecord)]
+  [key : (& str)]
+  [value : i64]) : unit
+  (events.field out key)
+  (events.append
+    out
+    (if (>= value 0)
+      (string.int->string value)
+      "null")))
+
+(define (tltest-discovery-event!
+  [suite : (& str)]
+  [name : (& str)]
+  [path : (& str)]
+  [line : i64]
+  [kind : (& str)]
+  [selection : (& str)]
+  [skip-reason : (& str)]
+  [should-fail : (& str)]
+  [timeout-ms : i64]) : unit
+  (with-scratch
+    (let
+      [out : events.EventRecord (events.begin-record "test-discovery")]
+      (tltest-event-identity
+        (&mut out)
+        tltest-reporter.discovered
+        suite
+        name
+        path
+        line)
+      (events.string-field (&mut out) "test_kind" kind)
+      (events.string-field (&mut out) "selection" selection)
+      (events.nullable-string-field (&mut out) "skip_reason" skip-reason)
+      (events.nullable-string-field (&mut out) "should_fail" should-fail)
+      (tltest-event-nullable-int
+        (&mut out)
+        "timeout_ms"
+        (if (> timeout-ms 0)
+          timeout-ms
+          -1))
+      (events.finish-record! out))))
+
+;; Discovery records precede every start and result, in selection order.
+(define (tltest-report-discover!
+  [suite : (& str)]
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [integration? : bool]) : unit
+  (when
+    (tltest-reporter-active?)
+    (set! tltest-reporter.started true)
+    (if integration?
+      (begin
+        (when
+          tltest-reporter.events
+          (tltest-discovery-event!
+            suite
+            suite
+            suite
+            0
+            "integration"
+            "run"
+            ""
+            ""
+            0))
+        (+= tltest-reporter.discovered 1))
+      (for [index (iterator.range 0 (array-length tests))]
+        (match (& (array-ref tests index))
+          [(Case name path _ _ line _ _ _ _ selection timeout expected)
+            (when
+              tltest-reporter.events
+              (let
+                [selection-name : String
+                  (match selection
+                    [(Run) "run"]
+                    [(Ignored _) "ignored"]
+                    [(SlowSkipped) "slow-skipped"])]
+                [skip-reason : String
+                  (match selection
+                    [(Ignored reason) (string.copy reason)]
+                    [_ ""])]
+                (tltest-discovery-event!
+                  suite
+                  name
+                  path
+                  line
+                  "inline"
+                  (& selection-name)
+                  (& skip-reason)
+                  expected
+                  timeout)))])
+        (+= tltest-reporter.discovered 1)))))
+
+(define (tltest-report-suite-begin! [suite : (& str)]) : unit
+  (when
+    (tltest-reporter-active?)
+    (in-arena
+      (tltest-reporter-arena)
+      (set! tltest-reporter.suite (string.copy suite)))
+    (set! tltest-reporter.suite-open true)
+    (set! tltest-reporter.suite-reported 0)
+    (set! tltest-reporter.suite-counts (tltest-status-counts-new))
+    (set! tltest-reporter.cases.len 0)))
+
+(define (tltest-result-event! [ordinal : i64] [report : (& TlTestCaseReport)]) : unit
+  (with-scratch
+    (let
+      [out : events.EventRecord (events.begin-record "test-result")]
+      (tltest-event-identity
+        (&mut out)
+        ordinal
+        (& tltest-reporter.suite)
+        (& report.name)
+        (& report.path)
+        report.line)
+      (events.string-field
+        (&mut out)
+        "status"
+        (& (tltest-status-name (& report.status))))
+      (tltest-event-nullable-int (&mut out) "duration_ms" report.duration-ms)
+      (events.nullable-string-field (&mut out) "message" (& report.reason))
+      (events.nullable-string-field (&mut out) "details" (& report.detail))
+      (tltest-event-nullable-int (&mut out) "exit_code" report.exit-code)
+      (let
+        [stdout : String (tltest-report-stream-text report true)]
+        [stderr : String (tltest-report-stream-text report false)]
+        (events.bytes-field (&mut out) "stdout" "stdout_encoding" (& stdout))
+        (events.bytes-field (&mut out) "stderr" "stderr_encoding" (& stderr)))
+      (events.finish-record! out))))
+
+;; Hand one finished case to the event and JUnit sinks.
+(define (tltest-report-case! [report : (& TlTestCaseReport)]) : unit
+  (when
+    (and (tltest-reporter-active?) tltest-reporter.suite-open)
+    (let
+      [ordinal : i64 tltest-reporter.next]
+      (when
+        tltest-reporter.events
+        (match report.status
+          [(or (Ignored) (SlowSkipped) (NotRun)) unit]
+          [_
+            (with-scratch
+              (let
+                [out : events.EventRecord (events.begin-record "test-start")]
+                (tltest-event-identity
+                  (&mut out)
+                  ordinal
+                  (& tltest-reporter.suite)
+                  (& report.name)
+                  (& report.path)
+                  report.line)
+                (events.finish-record! out)))])
+        (tltest-result-event! ordinal report))
+      (when
+        (tltest-reporter-junit?)
+        (let
+          [text : String
+            (tltest-junit-case-xml
+              ordinal
+              (& tltest-reporter.suite)
+              report
+              (match (& tltest-reporter.output-policy)
+                [(Failures) (tltest-status-failed? (& report.status))]
+                [(All) true]
+                [(None) false]))]
+          (in-arena
+            (tltest-reporter-arena)
+            (buf.byte-buf-builder-append-string
+              (&mut tltest-reporter.cases)
+              text))))
+      (tltest-status-counts-add! (&mut tltest-reporter.suite-counts) report)
+      (tltest-status-counts-add! (&mut tltest-reporter.counts) report)
+      (+= tltest-reporter.next 1)
+      (+= tltest-reporter.suite-reported 1))))
+
+(define (tltest-summary-event!
+  [suite : (& str)]
+  [counts : (& TlTestStatusCounts)]) : unit
+  (with-scratch
+    (let
+      [out : events.EventRecord (events.begin-record "test-summary")]
+      (events.nullable-string-field (&mut out) "suite" suite)
+      (events.int-field (&mut out) "pass" counts.pass)
+      (events.int-field (&mut out) "fail" counts.fail)
+      (events.int-field (&mut out) "should_fail" counts.should-fail)
+      (events.int-field (&mut out) "ignored" counts.ignored)
+      (events.int-field (&mut out) "slow_skipped" counts.slow-skipped)
+      (events.int-field (&mut out) "crash" counts.crash)
+      (events.int-field (&mut out) "timeout" counts.timeout)
+      (events.int-field (&mut out) "spawn_error" counts.spawn-error)
+      (events.int-field (&mut out) "not_run" counts.not-run)
+      (events.int-field (&mut out) "total" (tltest-status-counts-total counts))
+      (events.int-field (&mut out) "duration_ms" counts.duration-ms)
+      (events.nullable-string-field (&mut out) "seed" (& tltest-reporter.seed))
+      (events.finish-record! out))))
+
+;; Close one source. Cases a path never reported (an early return) become
+;; not-run so every discovered case has exactly one result.
+;; A case the run never reached: selected cases are not-run with `reason`,
+;; ignored and slow cases keep their skip status.
+(define (tltest-unreached-case-report
+  [test : (& InlineTest)]
+  [reason : (& str)]) : TlTestCaseReport
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ (Run) _ _)
+      (tltest-case-report test (NotRun) (string.copy reason))]
+    [_ (tltest-skip-case-report test)]))
+
+;; `reason` is the cause recorded for selected cases that never ran.
+(define (tltest-report-suite-end!
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [integration? : bool]
+  [reason : (& str)]) : unit
+  (when
+    (and (tltest-reporter-active?) tltest-reporter.suite-open)
+    (let
+      [expected : i64
+        (if integration?
+          1
+          (array-length tests))]
+      (while (< tltest-reporter.suite-reported expected)
+        (let
+          [report : TlTestCaseReport
+            (if integration?
+              (tltest-integration-case-report
+                (& tltest-reporter.suite)
+                (NotRun)
+                (string.copy reason))
+              (tltest-unreached-case-report
+                (& (array-ref tests tltest-reporter.suite-reported))
+                reason))]
+          (tltest-report-case! (& report)))))
+    (when
+      tltest-reporter.events
+      (tltest-summary-event!
+        (& tltest-reporter.suite)
+        (& tltest-reporter.suite-counts)))
+    (when
+      (tltest-reporter-junit?)
+      (let
+        [open : String
+          (tltest-junit-suite-open
+            (& tltest-reporter.suite)
+            (& tltest-reporter.suite-counts)
+            (& tltest-reporter.seed))]
+        (in-arena
+          (tltest-reporter-arena)
+          (buf.byte-buf-builder-append-string
+            (&mut tltest-reporter.suites)
+            open)
+          (buf.byte-buf-builder-append-array-range
+            (&mut tltest-reporter.suites)
+            (& tltest-reporter.cases.slots)
+            0
+            tltest-reporter.cases.len)
+          (buf.byte-buf-builder-append-string
+            (&mut tltest-reporter.suites)
+            (string.copy (& tltest-junit-suite-close))))
+        (set! tltest-reporter.cases.len 0)))
+    (set! tltest-reporter.suite-open false)))
+
+;; A failed command with no failed case still reports an error case, so a
+;; report never looks successful for a nonzero exit.
+(define (tltest-command-failure-report [status : i64] [started? : bool]) : TlTestCaseReport
+  (TlTestCaseReport
+    "typelisp test"
+    ""
+    0
+    (SpawnError)
+    (str_cat.str-cat
+      (if started?
+        "typelisp test failed (exit status "
+        "typelisp test failed before running tests (exit status ")
+      (string.int->string status)
+      ")")
+    ""
+    false
+    status
+    -1
+    (NoOutput)))
+
+;; `<testsuite>` holding only the command-failure case.
+(define (tltest-junit-command-failure-suite
+  [report : (& TlTestCaseReport)]
+  [ordinal : i64]) : String
+  (let
+    [counts : TlTestStatusCounts (tltest-status-counts-new)]
+    (tltest-status-counts-add! (&mut counts) report)
+    (tltest-junit-suite-xml
+      "typelisp test"
+      (& counts)
+      ""
+      (& (tltest-junit-case-xml ordinal "typelisp test" report false)))))
+
+;; A command that fails before discovery still publishes a valid report.
+(define (tltest-junit-command-failure [status : i64]) : String
+  (let
+    [report : TlTestCaseReport (tltest-command-failure-report status false)]
+    [counts : TlTestStatusCounts (tltest-status-counts-new)]
+    (tltest-status-counts-add! (&mut counts) (& report))
+    (tltest-junit-document
+      (& counts)
+      (& (tltest-junit-command-failure-suite (& report) 0)))))
+
+;; Write the document as its header, the rendered suites and the footer.
+(define (tltest-junit-write
+  [path : (& str)]
+  [header : (& str)]
+  [suites : (& bytes)]
+  [footer : (& str)]) : io.ResultIoUnit
+  (match (io.try-write-file path (byte_buf.str-as-bytes header))
+    [(OkIoUnit)
+      (match (io.try-append-file path suites)
+        [(OkIoUnit) (io.try-append-file path (byte_buf.str-as-bytes footer))]
+        [(ErrIoUnit error) (ErrIoUnit error)])]
+    [(ErrIoUnit error) (ErrIoUnit error)]))
+
+;; Publish the JUnit file through a sibling temporary and an atomic replace.
+;; A failed write or rename removes the temporary and fails the command.
+(define (tltest-junit-publish
+  [path : (& str)]
+  [header : (& str)]
+  [suites : (& bytes)]
+  [footer : (& str)]) : bool
+  (let
+    [temporary : String
+      (str_cat.str-cat
+        (string.copy path)
+        ".tmp-"
+        (string.int->string (fs.process-id)))]
+    [failure : String
+      (match (tltest-junit-write (& temporary) header suites footer)
+        [(ErrIoUnit error) (io.error-message error)]
+        [(OkIoUnit)
+          (match (fs.try-atomic-replace (& temporary) path)
+            [(ErrIoUnit error) (io.error-message error)]
+            [(OkIoUnit) ""])])]
+    (if (string.eq (& failure) "")
+      true
+      (begin
+        (match (fs.try-remove-file-if-exists (& temporary))
+          [_ unit])
+        (events.report-error
+          (str_cat.str-cat
+            "test: failed to write JUnit report "
+            (string.copy path)
+            ": "
+            failure
+            "\n"))
+        false))))
+
+(define (tltest-reporter-failed-cases) : i64
+  (+
+    tltest-reporter.counts.fail
+    tltest-reporter.counts.crash
+    tltest-reporter.counts.timeout
+    tltest-reporter.counts.spawn-error))
+
+;; Emit the overall summary, publish the JUnit report, and release the
+;; reporter arena. A failed event stream fails the command before the report
+;; is published. Returns the command status.
+(define (tltest-reporter-finish! [command-status : i64]) : i64
+  (if (tltest-reporter-active?)
+    (let
+      [status : i64 command-status]
+      (when
+        (and tltest-reporter.events tltest-reporter.started)
+        (tltest-summary-event! "" (& tltest-reporter.counts)))
+      (when (and (= status 0) (!= events.event-write-status 0)) (set! status 1))
+      (when
+        (tltest-reporter-junit?)
+        (unless
+          (if tltest-reporter.started
+            (begin
+              (when
+                (and (!= status 0) (= (tltest-reporter-failed-cases) 0))
+                (let
+                  [report : TlTestCaseReport
+                    (tltest-command-failure-report status true)]
+                  [suite : String
+                    (tltest-junit-command-failure-suite
+                      (& report)
+                      tltest-reporter.next)]
+                  (tltest-status-counts-add!
+                    (&mut tltest-reporter.counts)
+                    (& report))
+                  (in-arena
+                    (tltest-reporter-arena)
+                    (buf.byte-buf-builder-append-string
+                      (&mut tltest-reporter.suites)
+                      suite))))
+              (tltest-junit-publish
+                (& tltest-reporter.junit-path)
+                (& (tltest-junit-document-open (& tltest-reporter.counts)))
+                (__tl_bytes-view
+                  tltest-reporter.suites.slots
+                  0
+                  tltest-reporter.suites.len)
+                (& tltest-junit-document-close)))
+            (let
+              [document : String
+                (if (= status 0)
+                  (tltest-junit-document (& tltest-reporter.counts) "")
+                  (tltest-junit-command-failure status))]
+              (tltest-junit-publish
+                (& tltest-reporter.junit-path)
+                (& document)
+                (byte_buf.str-as-bytes "")
+                "")))
+          (set! status 1)))
+      (let
+        [owner : arena.Arena (tltest-reporter-arena)]
+        (set! tltest-reporter.owner 0)
+        (unsafe
+          (arena.destroy owner)))
+      status)
+    command-status))
 
 (define (tltest-print-case-failure [test : (& InlineTest)] [reason : String])
   (:cold) : unit
@@ -3665,107 +4717,130 @@
         (io.print-error
           (str_cat.str-cat "  should-fail: " (string.copy expected) "\n")))]))
 
-(define (tltest-case-expects-failure? [test : (& InlineTest)])
-  (:cold) : bool
-  (match test
-    [(Case _ _ _ _ _ _ _ _ _ _ _ expected) (not (string.eq expected ""))]))
+(define (tltest-forward-report-output
+  [report : (& TlTestCaseReport)]
+  [write-status : (&mut i64)])
+  (:cold) : unit
+  (match (& report.output)
+    [(Captured output) (tltest-forward-case-streams output write-status)]
+    [(NoOutput) unit]))
 
-(define (tltest-report-completed-case
+;; Human rendering of one inline case report. Captured streams are forwarded
+;; between the start line and the outcome lines when `forward?` holds.
+(define (tltest-print-case-report
   [test : (& InlineTest)]
-  [status : i64]
-  [message : (& str)]
-  [exceeded? : bool])
-  (:cold) : TlTestCaseResult
-  (let
-    [expected? : bool (tltest-case-expects-failure? test)]
-    (cond
-      [exceeded?
-        (tltest-print-case-failure
-          test
-          "assertion diagnostic output limit exceeded")
-        (Failed)]
-      [(!= (= status 1) expected?)
-        (tltest-print-case-failure
-          test
-          (if expected?
-            "unexpected pass"
-            ""))
-        (io.stderr-write (byte_buf.str-as-bytes message))
-        (match test
-          [(Case _ path _ _ _ _ _ _ _ _ _ _)
+  [report : (& TlTestCaseReport)]
+  [forward? : bool]
+  [write-status : (&mut i64)])
+  (:cold) : unit
+  (tltest-report-case-start test)
+  (when forward? (tltest-forward-report-output report write-status))
+  (match report.status
+    [(Pass) (io.print-error (tltest-ok-line test))]
+    [(ShouldFail)
+      (io.print-error
+        (str_cat.str-cat "expected failure " (string.copy (& report.name)) "\n"))
+      (io.stderr-write (byte_buf.str-as-bytes (& report.detail)))]
+    [_
+      (tltest-print-case-failure test (string.copy (& report.reason)))
+      (match report.status
+        [(Fail)
+          (when
+            report.assertion
+            (io.stderr-write (byte_buf.str-as-bytes (& report.detail)))
             (io.print-error
               (cdiag.compiler-diagnostic-tool-message
                 (TestFailure)
                 (string.concat3-borrowed
                   "test: inline test failed in "
-                  path
-                  "\n")))])
-        (Failed)]
-      [expected?
-        (match test
-          [(Case name _ _ _ _ _ _ _ _ _ _ _)
-            (io.print-error
-              (str_cat.str-cat "expected failure " (string.copy name) "\n"))])
-        (io.stderr-write (byte_buf.str-as-bytes message))
-        (Expected)]
-      [else
-        (io.print-error (tltest-ok-line test))
-        (Passed)])))
+                  (& report.path)
+                  "\n"))))]
+        [(Crash)
+          (when
+            (>= report.exit-code 0)
+            (tltest-report-child-status report.exit-code ""))]
+        [_ unit])]))
+
+(define (tltest-captured-case-report
+  [report : TlTestCaseReport]
+  [output : process.ProcessCapturedOutput]) : TlTestCaseReport
+  (let
+    [captured : TlTestCaseReport report]
+    (set! captured.output (Captured output))
+    captured))
+
+;; Build the report for one isolated child outcome.
+(define (tltest-selected-case-report
+  [test : (& InlineTest)]
+  [outcome : TlTestChildOutcome]
+  [milliseconds : i64]
+  [duration : i64])
+  (:cold) : TlTestCaseReport
+  (let
+    [report : TlTestCaseReport
+      (match outcome
+        [(Exited output completion)
+          (let
+            [status : i64 output.status]
+            [report : TlTestCaseReport
+              (match completion
+                [(Complete message exceeded?)
+                  (tltest-completed-case-report
+                    test
+                    status
+                    (& message)
+                    exceeded?)]
+                [_
+                  (tltest-case-report
+                    test
+                    (Crash)
+                    (str_cat.str-cat
+                      "missing or invalid completion (exit "
+                      (string.int->string status)
+                      ")"))])]
+            (set! report.exit-code status)
+            (tltest-captured-case-report report output))]
+        [(TimedOut output _)
+          (tltest-captured-case-report
+            (tltest-case-report
+              test
+              (Timeout)
+              (str_cat.str-cat
+                "timed out after "
+                (string.int->string milliseconds)
+                " ms"))
+            output)]
+        [(OutputLimited output _)
+          (let
+            [reason : String (tltest-output-limit-message (& output))]
+            (tltest-captured-case-report
+              (tltest-case-report test (Fail) reason)
+              output))]
+        [(InfrastructureFailed message)
+          (tltest-case-report test (SpawnError) message)])]
+    (set! report.duration-ms duration)
+    report))
 
 (define (tltest-render-selected-case
   [test : (& InlineTest)]
   [outcome : TlTestChildOutcome]
   [milliseconds : i64]
+  [duration : i64]
   [settings : (& TestExecutionSettings)]
   [write-status : (&mut i64)])
-  (:cold) : TlTestCaseResult
-  (tltest-report-case-start test)
-  (match outcome
-    [(Exited output completion)
-      (let
-        [status : i64 output.status]
-        (match completion
-          [(Complete message exceeded?)
-            (when
-              (tltest-show-case-output?
-                settings
-                (or
-                  exceeded?
-                  (!= (= status 1) (tltest-case-expects-failure? test))))
-              (tltest-forward-case-streams (& output) write-status))
-            (tltest-report-completed-case test status (& message) exceeded?)]
-          [_
-            (when
-              (tltest-show-case-output? settings true)
-              (tltest-forward-case-streams (& output) write-status))
-            (tltest-print-case-failure
-              test
-              (str_cat.str-cat
-                "missing or invalid completion (exit "
-                (string.int->string status)
-                ")"))
-            (tltest-report-child-status status "")
-            (Failed)]))]
-    [(TimedOut output _)
-      (when
-        (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output) write-status))
-      (tltest-print-case-failure
-        test
-        (str_cat.str-cat
-          "timed out after "
-          (string.int->string milliseconds)
-          " ms"))
-      (Timeout)]
-    [(OutputLimited output _)
-      (when
-        (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output) write-status))
-      (tltest-print-case-failure test (tltest-output-limit-message (& output)))
-      (Failed)]
-    [(InfrastructureFailed message)
-      (tltest-print-case-failure test message)
-      (Failed)]))
+  (:cold) : TlTestStatus
+  (let
+    [report : TlTestCaseReport
+      (tltest-selected-case-report test outcome milliseconds duration)]
+    (tltest-print-case-report
+      test
+      (& report)
+      (tltest-show-case-output?
+        settings
+        (tltest-status-failed? (& report.status)))
+      write-status)
+    (tltest-report-case! (& report))
+    report.status))
 
 (define (tltest-run-selected-case
   [test : (& InlineTest)]
@@ -3776,20 +4851,24 @@
   [ordinal : i64]
   [milliseconds : i64]
   [settings : (& TestExecutionSettings)])
-  (:cold) : TlTestCaseResult
+  (:cold) : TlTestStatus
   (let
     [write-status : i64 0]
-    [result : TlTestCaseResult
+    [start : i64 (time.ms-or (time.monotonic-ms) -1)]
+    [outcome : TlTestChildOutcome
+      (tltest-run-harness-child
+        (tltest-run-command files target source)
+        file
+        ordinal
+        0
+        false
+        milliseconds)]
+    [result : TlTestStatus
       (tltest-render-selected-case
         test
-        (tltest-run-harness-child
-          (tltest-run-command files target source)
-          file
-          ordinal
-          0
-          false
-          milliseconds)
+        outcome
         milliseconds
+        (tltest-elapsed-ms start (time.ms-or (time.monotonic-ms) -1))
         settings
         (&mut write-status))]
     (cli_option.cli-tool-check-stdout write-status)
@@ -3828,13 +4907,24 @@
 
 (define (tltest-count-case!
   [totals : (&mut TlTestCaseTotals)]
-  [result : TlTestCaseResult])
+  [result : TlTestStatus])
   (:cold) : unit
   (match result
-    [(Passed) (+= totals.passed 1)]
-    [(Expected) (+= totals.expected 1)]
-    [(Failed) (+= totals.failed 1)]
-    [(Timeout) (+= totals.timed-out 1)]))
+    [(Pass) (+= totals.passed 1)]
+    [(ShouldFail) (+= totals.expected 1)]
+    [(or (Fail) (Crash) (SpawnError)) (+= totals.failed 1)]
+    [(Timeout) (+= totals.timed-out 1)]
+    [(Ignored) (+= totals.ignored 1)]
+    [(SlowSkipped) (+= totals.slow-skipped 1)]
+    [(NotRun) (+= totals.not-run 1)]))
+
+;; Report a case that never starts and count it in the human totals.
+(define (tltest-report-unstarted-case!
+  [report : TlTestCaseReport]
+  [totals : (&mut TlTestCaseTotals)])
+  (:cold) : unit
+  (tltest-report-case! (& report))
+  (tltest-count-case! totals report.status))
 
 ;; Terminal capture and the parent view are released before rewinding.
 ;; Only the scalar counters survive this case's reporting allocations.
@@ -3851,19 +4941,17 @@
   (:cold) : unit
   (let
     [mark : arena.ArenaMark (arena.mark)]
-    (match (tltest-run-selected-case
-      test
-      files
-      target
-      source
-      file
-      ordinal
-      milliseconds
-      settings)
-      [(Passed) (+= totals.passed 1)]
-      [(Expected) (+= totals.expected 1)]
-      [(Failed) (+= totals.failed 1)]
-      [(Timeout) (+= totals.timed-out 1)])
+    (tltest-count-case!
+      totals
+      (tltest-run-selected-case
+        test
+        files
+        target
+        source
+        file
+        ordinal
+        milliseconds
+        settings))
     (unsafe
       (arena.rewind mark))))
 
@@ -3885,19 +4973,24 @@
         (match test
           [(Case _ _ _ _ _ _ _ _ _ selection override _)
             (match selection
-              [(Ignored _) (+= totals.ignored 1)]
-              [(SlowSkipped) (+= totals.slow-skipped 1)]
               [(Run)
                 (let
                   [remaining : i64 (tltest-suite-remaining settings)]
                   (cond
                     [(<= remaining 0)
                       (set! budget-exhausted? true)
-                      (+= totals.not-run 1)]
+                      (tltest-report-unstarted-case!
+                        (tltest-case-report
+                          test
+                          (NotRun)
+                          "suite budget exhausted")
+                        (&mut totals))]
                     [(and
                         settings.fail-fast
                         (> (+ totals.failed totals.timed-out) 0))
-                      (+= totals.not-run 1)]
+                      (tltest-report-unstarted-case!
+                        (tltest-case-report test (NotRun) "fail-fast")
+                        (&mut totals))]
                     [else
                       (tltest-run-selected-case-in-arena
                         test
@@ -3908,7 +5001,11 @@
                         ordinal
                         (tltest-case-milliseconds settings override remaining)
                         settings
-                        (&mut totals))]))])])))
+                        (&mut totals))]))]
+              [_
+                (tltest-report-unstarted-case!
+                  (tltest-skip-case-report test)
+                  (&mut totals))])])))
     (when
       budget-exhausted?
       (io.print-error "test: suite budget exhausted or clock unavailable\n"))
@@ -3922,42 +5019,61 @@
   [cases : (& cases (__tl_dyn-array harness.LegacyCaseResult))]
   [active : i64]
   [termination : (& str)]
-  [timed-out? : bool])
+  [active-status : TlTestStatus])
   (:cold) : i64
   (let
     [count : i64 (array-length tests)]
     [totals : TlTestCaseTotals (TlTestCaseTotals 0 0 0 0 0 0 0)]
+    [write-status : i64 0]
     (for [ordinal (iterator.range 0 count)]
       (let
         [test : (& tests InlineTest) (& (array-ref tests ordinal))]
         (match test
           [(Case _ _ _ _ _ _ _ _ _ selection _ _)
             (match selection
-              [(Ignored _) (+= totals.ignored 1)]
-              [(SlowSkipped) (+= totals.slow-skipped 1)]
               [(Run)
                 (cond
                   [(= ordinal active)
-                    (tltest-report-case-start test)
-                    (tltest-print-case-failure test (string.copy termination))
-                    (if timed-out?
-                      (+= totals.timed-out 1)
-                      (+= totals.failed 1))]
+                    (let
+                      [report : TlTestCaseReport
+                        (tltest-case-report
+                          test
+                          active-status
+                          (string.copy termination))]
+                      (tltest-print-case-report
+                        test
+                        (& report)
+                        false
+                        (&mut write-status))
+                      (tltest-report-case! (& report))
+                      (tltest-count-case! (&mut totals) report.status))]
                   [(and
                       (< ordinal (array-length cases))
                       (> (array-ref cases ordinal).status 0))
                     (let
                       [result : (& cases harness.LegacyCaseResult)
                         (& (array-ref cases ordinal))]
-                      (tltest-report-case-start test)
-                      (tltest-count-case!
-                        (&mut totals)
-                        (tltest-report-completed-case
+                      [report : TlTestCaseReport
+                        (tltest-completed-case-report
                           test
                           (- result.status 1)
                           (& result.message)
-                          result.message-overflow)))]
-                  [else (+= totals.not-run 1)])])])))
+                          result.message-overflow)]
+                      (tltest-print-case-report
+                        test
+                        (& report)
+                        false
+                        (&mut write-status))
+                      (tltest-report-case! (& report))
+                      (tltest-count-case! (&mut totals) report.status))]
+                  [else
+                    (tltest-report-unstarted-case!
+                      (tltest-case-report test (NotRun) "not reached")
+                      (&mut totals))])]
+              [_
+                (tltest-report-unstarted-case!
+                  (tltest-skip-case-report test)
+                  (&mut totals))])])))
     (when
       (and (< active 0) (not (string.eq termination "")))
       (io.print-error (str_cat.str-cat "test: " (string.copy termination) "\n")))
@@ -3977,25 +5093,30 @@
   [tests : (& (__tl_dyn-array InlineTest))]
   [completion : harness.Completion]
   [termination : (& str)]
-  [timed-out? : bool])
+  [active-status : TlTestStatus])
   (:cold) : i64
   (match completion
     [(LegacyComplete results)
-      (tltest-report-legacy-cases tests (& results) -1 termination timed-out?)]
+      (tltest-report-legacy-cases
+        tests
+        (& results)
+        -1
+        termination
+        active-status)]
     [(LegacyIncomplete active results)
       (tltest-report-legacy-cases
         tests
         (& results)
         active
         termination
-        timed-out?)]
+        active-status)]
     [_
       (tltest-report-legacy-cases
         tests
         (& (__tl_make-array harness.LegacyCaseResult 0))
         -1
         termination
-        timed-out?)]))
+        active-status)]))
 
 (define (tltest-run-legacy-file
   [tests : (& tests (__tl_dyn-array InlineTest))]
@@ -4025,7 +5146,7 @@
           tests
           (Missing)
           "suite budget exhausted or clock unavailable"
-          false)))
+          (Fail))))
     (match (tltest-run-harness-child
       (tltest-run-command files target source)
       file
@@ -4046,14 +5167,14 @@
               (or (not completed?) (!= status 0)))
             (tltest-forward-case-streams (& output) write-status))
           (if completed?
-            (tltest-finish-legacy-file tests completion "" false)
+            (tltest-finish-legacy-file tests completion "" (Fail))
             (let
               [message : String
                 (str_cat.str-cat
                   "missing or invalid completion (exit "
                   (string.int->string status)
                   ")")]
-              (tltest-finish-legacy-file tests completion (& message) false)
+              (tltest-finish-legacy-file tests completion (& message) (Crash))
               (tltest-report-child-status status "")
               2)))]
       [(TimedOut output completion)
@@ -4064,16 +5185,16 @@
           tests
           completion
           "in-process suite timed out"
-          true)]
+          (Timeout))]
       [(OutputLimited output completion)
         (when
           (tltest-show-case-output? settings true)
           (tltest-forward-case-streams (& output) write-status))
         (let
           [message : String (tltest-output-limit-message (& output))]
-          (tltest-finish-legacy-file tests completion (& message) false))]
+          (tltest-finish-legacy-file tests completion (& message) (Fail)))]
       [(InfrastructureFailed message)
-        (tltest-finish-legacy-file tests (Missing) (& message) false)
+        (tltest-finish-legacy-file tests (Missing) (& message) (SpawnError))
         2])))
 
 (define (tltest-summarize-not-run [tests : (& (__tl_dyn-array InlineTest))])
@@ -4338,6 +5459,8 @@
 (defstruct TlTestSlot
   (owner i64)
   (started-ms i64)
+  ;; When the outcome became ready, so durations ignore render-order waits.
+  (finished-ms i64)
   (budget-ms i64)
   (ready bool)
   (state (MutPtr TlTestSlotState) (:opaque)))
@@ -4415,7 +5538,7 @@
             [address : (MutPtr TlTestSlotState)
               (ptr-cast (__tl_array-data storage) : (MutPtr TlTestSlotState))]
             (ptr-write! address (deref (box state)))
-            (TlTestSlot handle started budget ready? address)))))))
+            (TlTestSlot handle started started budget ready? address)))))))
 
 (define (tltest-slot-remaining [slot : (& TlTestSlot)]) : i64
   (tltest-time-remaining slot.started-ms slot.budget-ms))
@@ -4523,7 +5646,10 @@
                   (ptr-write!
                     slot.state
                     (TlTestSlotState.Ready
-                      (InfrastructureFailed (tltest-capture-failure failure)))))]))]
+                      (InfrastructureFailed (tltest-capture-failure failure)))))])
+            (when
+              slot.ready
+              (set! slot.finished-ms (time.ms-or (time.monotonic-ms) -1))))]
         [(Ready outcome)
           (unsafe
             (ptr-write! slot.state (TlTestSlotState.Ready outcome)))]
@@ -4601,60 +5727,128 @@
           (and (> wait-ms 0) (not (array-ref queue.slots head).ready))
           (tltest-slot-observe! (&mut (array-ref queue.slots head)) wait-ms))))))
 
-(define (tltest-render-integration
+(define (tltest-integration-report
+  [source : (& str)]
   [outcome : TlTestChildOutcome]
   [milliseconds : i64]
+  [duration : i64]) : TlTestCaseReport
+  (let
+    [report : TlTestCaseReport
+      (match outcome
+        [(Exited output _)
+          (let
+            [status : i64 output.status]
+            [report : TlTestCaseReport
+              (if (= status 0)
+                (tltest-integration-case-report source (Pass) "")
+                (tltest-integration-case-report
+                  source
+                  (Fail)
+                  (str_cat.str-cat "exit status " (string.int->string status))))]
+            (set! report.exit-code status)
+            (tltest-captured-case-report report output))]
+        [(TimedOut output _)
+          (tltest-captured-case-report
+            (tltest-integration-case-report
+              source
+              (Timeout)
+              (str_cat.str-cat
+                "integration timed out after "
+                (string.int->string milliseconds)
+                " ms"))
+            output)]
+        [(OutputLimited output _)
+          (let
+            [reason : String (tltest-output-limit-message (& output))]
+            (tltest-captured-case-report
+              (tltest-integration-case-report source (Fail) reason)
+              output))]
+        [(InfrastructureFailed message)
+          (tltest-integration-case-report source (SpawnError) message)])]
+    (set! report.duration-ms duration)
+    report))
+
+(define (tltest-report-stderr-ends-with-newline?
+  [report : (& TlTestCaseReport)]) : bool
+  (match (& report.output)
+    [(Captured output)
+      (=
+        (byte_buf.get
+          (& output.stderr.bytes)
+          (- (byte_buf.len (& output.stderr.bytes)) 1)
+          (cast 0 : u8))
+        (cast 10 : u8))]
+    [(NoOutput) false]))
+
+;; Human rendering of an integration program. A nonzero exit reports the
+;; child status; the other failures print their reason.
+(define (tltest-print-integration-report
+  [report : (& TlTestCaseReport)]
   [settings : (& TestExecutionSettings)]
-  [write-status : (&mut i64)]) : TlTestCaseResult
-  (match outcome
-    [(Exited output _)
-      (when
+  [write-status : (&mut i64)]) : unit
+  (let
+    [exited? : bool (>= report.exit-code 0)]
+    (when
+      (if exited?
         (or
           (not settings.output-policy-set)
-          (tltest-show-case-output? settings (!= output.status 0)))
-        (tltest-forward-case-streams (& output) write-status))
-      (if (= output.status 0)
-        (Passed)
-        (begin
+          (tltest-show-case-output? settings (!= report.exit-code 0)))
+        (tltest-show-case-output? settings true))
+      (tltest-forward-report-output report write-status))
+    (cond
+      [exited?
+        (when
+          (!= report.exit-code 0)
           (tltest-report-child-status-with-newline
-            output.status
-            (=
-              (byte_buf.get
-                (& output.stderr.bytes)
-                (- (byte_buf.len (& output.stderr.bytes)) 1)
-                (cast 0 : u8))
-              (cast 10 : u8)))
-          (Failed)))]
-    [(TimedOut output _)
-      (when
-        (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output) write-status))
-      (io.print-error
-        (str_cat.str-cat
-          "test: integration timed out after "
-          (string.int->string milliseconds)
-          " ms\n"))
-      (Timeout)]
-    [(OutputLimited output _)
-      (when
-        (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output) write-status))
-      (io.print-error
-        (str_cat.str-cat "test: " (tltest-output-limit-message (& output)) "\n"))
-      (Failed)]
-    [(InfrastructureFailed message)
-      (io.print-error (str_cat.str-cat "test: " message "\n"))
-      (Failed)]))
+            report.exit-code
+            (tltest-report-stderr-ends-with-newline? report)))]
+      [else
+        (io.print-error
+          (str_cat.str-cat "test: " (string.copy (& report.reason)) "\n"))])))
 
+(define (tltest-render-integration
+  [source : (& str)]
+  [outcome : TlTestChildOutcome]
+  [milliseconds : i64]
+  [duration : i64]
+  [settings : (& TestExecutionSettings)]
+  [write-status : (&mut i64)]) : TlTestStatus
+  (let
+    [report : TlTestCaseReport
+      (tltest-integration-report source outcome milliseconds duration)]
+    (tltest-print-integration-report (& report) settings write-status)
+    (tltest-report-case! (& report))
+    report.status))
+
+(define (tltest-group-case-report
+  [group : (& TlTestStagedGroup)]
+  [local : i64]
+  [status : TlTestStatus]
+  [reason : String]) : TlTestCaseReport
+  (if group.integration
+    (tltest-integration-case-report (& group.source) status reason)
+    (tltest-case-report (& (array-ref group.tests local)) status reason)))
+
+;; Render the next selected case of `current`, whose index is `local`.
 (define (tltest-scheduler-render!
   [queue : (&mut queue TlTestScheduler)]
   [stage : (& stage TlTestStaging)]
+  [current : (& stage TlTestStagedGroup)]
+  [local : i64]
   [settings : (& TestExecutionSettings)]
   [limits : (& process.ProcessCaptureLimits)]
   [totals : (&mut TlTestCaseTotals)]) : unit
   (tltest-scheduler-fill! queue stage settings limits)
   (if (= queue.rendered queue.launched)
-    (+= totals.not-run 1)
+    (tltest-report-unstarted-case!
+      (tltest-group-case-report
+        current
+        local
+        (NotRun)
+        (if queue.exhausted
+          "suite budget exhausted"
+          "fail-fast"))
+      totals)
     (begin
       (tltest-scheduler-await! queue)
       (let
@@ -4672,28 +5866,46 @@
             (tltest-take-slot-state slot.state))
             [(Ready outcome)
               (let
-                [result : TlTestCaseResult
+                [duration : i64
+                  (tltest-elapsed-ms slot.started-ms slot.finished-ms)]
+                [result : TlTestStatus
                   (if group.integration
                     (tltest-render-integration
+                      (& group.source)
                       outcome
                       slot.budget-ms
+                      duration
                       settings
                       (&mut queue.write-status))
                     (tltest-render-selected-case
                       (& (array-ref group.tests item.local))
                       outcome
                       slot.budget-ms
+                      duration
                       settings
                       (&mut queue.write-status)))]
-                (match result
-                  [(or (Failed) (Timeout)) (set! queue.failed-wave true)]
-                  [_ unit])
+                (when
+                  (tltest-status-failed? (& result))
+                  (set! queue.failed-wave true))
                 (tltest-count-case! totals result))]
             [(Running child channel)
               (process.cleanup-process-child child)
               (tltest-close-result-channel channel)
-              (+= totals.failed 1)]
-            [(Empty) (+= totals.failed 1)]))
+              (tltest-report-unstarted-case!
+                (tltest-group-case-report
+                  group
+                  item.local
+                  (SpawnError)
+                  "scheduler lost the running case")
+                totals)]
+            [(Empty)
+              (tltest-report-unstarted-case!
+                (tltest-group-case-report
+                  group
+                  item.local
+                  (SpawnError)
+                  "scheduler lost the case outcome")
+                totals)]))
         (unsafe
           (arena.destroy owner))
         (+= queue.rendered 1)))))
@@ -7038,6 +8250,11 @@
     [failed-files : i64 0]
     [total-tests : i64 0]
     (for [file (iterator.range 0 file-count)]
+      (tltest-report-discover!
+        (& (cli_svec.get paths file ""))
+        (& (array-ref per-file-tests file))
+        false))
+    (for [file (iterator.range 0 file-count)]
       (let
         [source : String (cli_svec.get paths file "")]
         [tests : (& files (__tl_dyn-array InlineTest))
@@ -7046,6 +8263,7 @@
         (cli_option.cli-tool-write-report
           (tltest-package-source-line (& (string.copy (& source))) count))
         (+= total-tests count)
+        (tltest-report-suite-begin! (& source))
         (when
           (!=
             (tltest-run-linked-file
@@ -7056,7 +8274,13 @@
               file
               invocation)
             0)
-          (+= failed-files 1))))
+          (+= failed-files 1))
+        (tltest-report-suite-end!
+          tests
+          false
+          (if invocation.execution.halted
+            "fail-fast"
+            "not reached"))))
     (cli_option.cli-tool-write-report
       (tltest-batch-run-summary-line file-count total-tests failed-files))
     (if (= failed-files 0)
@@ -7284,6 +8508,7 @@
           "TypeLisp test shuffle seed: "
           (tltest-u64-decimal invocation.tool.seed)
           "\n"))
+      (tltest-reporter-set-seed! (& (tltest-u64-decimal invocation.tool.seed)))
       true)
     true))
 
@@ -7482,8 +8707,8 @@
           [else unit])))
     selected))
 
-(define (tltest-render-staged-group
-  [group : (& TlTestStagedGroup)]
+(define (tltest-render-staged-group-cases
+  [group : (& stage TlTestStagedGroup)]
   [suite-mode : TlTestSuiteMode]
   [queue : (&mut queue TlTestScheduler)]
   [stage : (& stage TlTestStaging)]
@@ -7500,7 +8725,14 @@
           (& group.source)
           "\n")
         (&mut queue.write-status))
-      (tltest-scheduler-render! queue stage settings limits (&mut totals))
+      (tltest-scheduler-render!
+        queue
+        stage
+        group
+        0
+        settings
+        limits
+        (&mut totals))
       (when
         (and queue.exhausted (not previous-exhausted))
         (io.print-error "test: suite budget exhausted or clock unavailable\n"))
@@ -7549,14 +8781,18 @@
         (match (& (array-ref group.tests ordinal))
           [(Case _ _ _ _ _ _ _ _ _ selection _ _)
             (match selection
-              [(Ignored _) (+= totals.ignored 1)]
-              [(SlowSkipped) (+= totals.slow-skipped 1)]
               [(Run)
                 (tltest-scheduler-render!
                   queue
                   stage
+                  group
+                  ordinal
                   settings
                   limits
+                  (&mut totals))]
+              [_
+                (tltest-report-unstarted-case!
+                  (tltest-skip-case-report (& (array-ref group.tests ordinal)))
                   (&mut totals))])]))
       (when
         (and queue.exhausted (not previous-exhausted))
@@ -7565,6 +8801,32 @@
       (if (> (+ totals.failed totals.timed-out totals.not-run) 0)
         1
         0))))
+
+;; One source is one report suite.
+(define (tltest-render-staged-group
+  [group : (& stage TlTestStagedGroup)]
+  [suite-mode : TlTestSuiteMode]
+  [queue : (&mut queue TlTestScheduler)]
+  [stage : (& stage TlTestStaging)]
+  [settings : (&mut TestExecutionSettings)]
+  [limits : (& process.ProcessCaptureLimits)]) : i64
+  (tltest-report-suite-begin! (& group.source))
+  (let
+    [status : i64
+      (tltest-render-staged-group-cases
+        group
+        suite-mode
+        queue
+        stage
+        settings
+        limits)]
+    (tltest-report-suite-end!
+      (& group.tests)
+      group.integration
+      (if settings.halted
+        "fail-fast"
+        "not reached"))
+    status))
 
 (define (tltest-run-staged
   [stage : (& stage TlTestStaging)]
@@ -7611,6 +8873,14 @@
           [failed : i64 0]
           [integration-failed : bool false]
           [status : i64 0]
+          (for [file (iterator.range 0 files)]
+            (let
+              [group : (& stage TlTestStagedGroup)
+                (& (array-ref stage.groups file))]
+              (tltest-report-discover!
+                (& group.source)
+                (& group.tests)
+                group.integration)))
           (for [file (iterator.range 0 files)]
             (let
               [group : (& stage TlTestStagedGroup)
@@ -7754,10 +9024,12 @@
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)
-        (compiler_load.compiler-command-session-finish
-          (compiler_load.compiler-command-session-enter
-            (& invocation.compiler.paths))
-          (tltest-run-config config (&mut invocation)))]
+        (tltest-reporter-open! (& invocation.execution))
+        (tltest-reporter-finish!
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter
+              (& invocation.compiler.paths))
+            (tltest-run-config config (&mut invocation))))]
       [(Err message)
         (io.print-error
           (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))

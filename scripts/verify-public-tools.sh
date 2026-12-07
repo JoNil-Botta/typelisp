@@ -63,6 +63,7 @@ cli_transcripts_files() {
             printf '%s\n' \
                 tests/cli/public-test.cases \
                 tests/cli/public-test-integration.cases \
+                tests/cli/public-test-report.cases \
                 tests/cli/public-test-selected-import.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
@@ -92,6 +93,7 @@ cli_transcripts_files() {
                 tests/cli/public-emission-diagnostic-codes.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
+                tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases
             ;;

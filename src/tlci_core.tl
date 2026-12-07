@@ -1012,6 +1012,19 @@
   compiler-comptime-host-callback-run-ops
   ;; Preserve explicit compile-time evaluation in generated expression syntax.
   compiler-comptime-host-callback-expr-comptime
+  ;; Scoped, resource and SPMD template forms rebuild the nodes the
+  ;; interpreted quote produces, with every binder name carried as a
+  ;; `<flag>:<name>\n` record in `b`/`c` and marked as template source by the
+  ;; host. expr-scoped-list pops an ExprList, under the head expression for
+  ;; `a` 0 (`in-arena`) and 1 (`with-escape`); `a` 2 is `with-scratch` and 3
+  ;; `with-arena`, whose region is the one record. expr-binder-node pops the
+  ;; children of the form ordinal `a / 8` in payload order, with the
+  ;; `spmd-reduce`/`spmd-scan` operator ordinal in `a % 8`. expr-with-resource
+  ;; pops `a` init/cleanup pairs and the body ExprList; each record's flag is
+  ;; its binding's move-aware mark. Refs #8547.
+  compiler-comptime-host-callback-expr-scoped-list
+  compiler-comptime-host-callback-expr-binder-node
+  compiler-comptime-host-callback-expr-with-resource
   compiler-comptime-host-callback-borrowed-owner-hook)
 
 ;; Compare the complete name against one table row without creating a view

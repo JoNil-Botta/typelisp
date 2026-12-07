@@ -72,7 +72,8 @@ The full verifier also runs the [production source coverage check](production-co
 It checks each census module through the eager source loader in bounded
 programs for the default Linux and Windows configurations. It checks a
 separate set of concrete generator invocations. These graphs have their own
-snapshots and leave the v2 matrix and reviewed family identities intact.
+per-source snapshots under `coverage.d/` and leave the v2 matrix and reviewed
+family identities intact.
 
 The replay on main `8017bad20` covers 177 production source files,
 128 configurations and 32 distinct graphs. The original root observes 3,784

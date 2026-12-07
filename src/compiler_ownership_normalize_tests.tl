@@ -1391,7 +1391,7 @@
   [inv? : bool]
   [outer : i64]) : unit
   (norm.normalize-push-i64! (&mut out.names) name)
-  (norm.normalize-push-bool! (&mut out.vars) inv?)
+  (__tl_array-push! out.vars inv?)
   (norm.normalize-push-i64! (&mut out.outers) outer))
 
 (define (normalize-test-flat-lifetimes
@@ -1806,9 +1806,7 @@
           (norm.normalize-push-i64!
             (&mut row-names)
             (array-ref flat.names index))
-          (norm.normalize-push-bool!
-            (&mut row-invs)
-            (array-ref flat.vars index))))
+          (__tl_array-push! row-invs (array-ref flat.vars index))))
       (set! index (+ index 1)))
     (unless
       (and

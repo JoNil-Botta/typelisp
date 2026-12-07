@@ -1,0 +1,11 @@
+schema	stdlib-production-coverage-v2
+route	eager-local-source
+unchecked-route	prebuilt-tli
+unchecked-route	embedded-tlci
+unchecked-route	default-lazy-demand
+configuration	linux	none
+configuration	windows	none
+module-columns	path	baseline-linux	baseline-windows	linux	windows
+group-columns	group	graph-sha256	profile-sha256
+authority-columns	group	sha256
+specialization-columns	target	key	path

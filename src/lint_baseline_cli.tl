@@ -144,7 +144,10 @@
   (owner i64)
   (seen hints.Map)
   (paths strings.Vec)
-  (path-error bool))
+  (path-error bool)
+  ;; Inputs whose typecheck failed: syntax findings still match, but their
+  ;; semantic findings are absent from this census (as with --check).
+  (semantic-skipped strings.Vec))
 
 (defenum Prepared
   (Ok Run)
@@ -198,7 +201,8 @@
         (arena.raw-handle (arena.current))
         (hints.new)
         (strings.new)
-        false))))
+        false
+        (strings.new)))))
 
 (defstruct File
   (source identity.Indexed)
@@ -268,6 +272,23 @@
       (hints.new)
       generated
       state.bindings)))
+
+(define (semantic-skipped! [address : i64] [path : (& str)]) : unit
+  (when (= address 0) (return unit))
+  (let
+    [run
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr Run)))]
+    [state
+      (unsafe
+        (ptr-read (ptr-cast run : (Ptr Run))))]
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle state.owner)
+        (strings.push-ref!
+          (&mut state.semantic-skipped)
+          (identity.relative-path (& state.bindings) path)))
+      (set! (deref run).semantic-skipped state.semantic-skipped))))
 
 (define (site [span : (& ast.AstSourceSpan)] [rule : (& str)]) : String
   (cat.str-cat
@@ -657,6 +678,12 @@
       (for [i (iterator.range 0 result.reports.len)]
         (cli.cli-tool-write-report
           (string.copy (& (array-ref result.reports.slots i)))))
+      (for [i (iterator.range 0 run.semantic-skipped.len)]
+        (cli.cli-tool-write-report
+          (cat.str-cat
+            "semantic-skipped "
+            (string.copy (& (array-ref run.semantic-skipped.slots i)))
+            "\n")))
       (cli.cli-tool-write-report
         (cat.str-cat
           "lint baseline: new="
@@ -667,6 +694,8 @@
           (string.int->string result.stale)
           " ambiguous-or-unbaselineable="
           (string.int->string result.ambiguous)
+          " semantic-skipped="
+          (string.int->string run.semantic-skipped.len)
           "\n"))
       (cond
         [result.failed 1]

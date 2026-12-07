@@ -747,6 +747,17 @@
           (return (HttpRedirectRebuildRejected (HttpRedirectInvalidRequest))))
         (HttpRedirectRebuilt headers provenance target head to-origin audit)])))
 
+;: Check the redirect count, Location and head limits before any planning.
+(define (redirect-policy-valid? [policy : (& HttpRedirectPolicy)]) : bool
+  (let
+    [limits : url.UrlLimits (url.default-url-limits)]
+    (and
+      (>= policy.max-redirects 0)
+      (<= policy.max-redirects 64)
+      (> policy.max-location-bytes 0)
+      (<= policy.max-location-bytes limits.max-input)
+      (http.head-limits-valid? (& policy.head-limits)))))
+
 ;: Evaluate one final response. A method-preserving redirect with a
 ;: nonempty or unknown-length body requires a structural replay factory.
 (define (plan-redirect-with-body
@@ -762,13 +773,8 @@
     (unless
       (or legacy-status (= status 303) (= status 307) (= status 308))
       (return (HttpDoNotRedirect (HttpRedirectStatus))))
-    (when
-      (or
-        (< policy.max-redirects 0)
-        (> policy.max-redirects 64)
-        (<= policy.max-location-bytes 0)
-        (> policy.max-location-bytes limits.max-input)
-        (not (http.head-limits-valid? (& policy.head-limits))))
+    (unless
+      (redirect-policy-valid? policy)
       (return (HttpRedirectRejected (HttpRedirectInvalidLimits))))
     (when
       (>= (redirect-count history) policy.max-redirects)

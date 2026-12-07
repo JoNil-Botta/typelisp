@@ -54,9 +54,15 @@ import and build routes.
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in
 `coverage.tsv`. Each check uses the existing per-process observer, graph
-and policy bounds. The supplemental invocations have a separate 32 GiB
-cumulative allocation cap. A single combined import program exceeded the
-observer's existing work cap on both targets.
+and policy bounds. The baseline observes and the groups run in parallel
+under `TYPELISP_PROOF_LEDGER_JOBS`, and their outputs merge in plan order.
+Each group (a baseline observe, or one batch or the template program on one
+target) has a 768 MiB allocation budget, checked in its worker. The largest
+measured group allocates 602 MiB on Linux, and hosted Windows allocates
+about 1.3% more. The budget also covers one observer at its 640 MiB process
+cap plus the graph and policy processes. The merged cost log must stay within
+the budget times the group count. A single combined import program exceeded
+the observer's existing work cap on both targets.
 
 ## Remaining #7463 requirements
 

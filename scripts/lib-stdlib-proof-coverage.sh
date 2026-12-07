@@ -37,15 +37,90 @@ write_coverage_batches() {
     ' "$1"
 }
 
+# Each coverage group (a baseline observe, or one batch or template seed
+# on one target) is charged against its own allocation budget inside its
+# worker. The largest measured group allocates 602 MiB, and hosted Windows
+# allocates about 1.3% more than Linux. 768 MiB leaves 27% headroom and
+# covers one observer at its 640 MiB process cap plus graph and policy.
+coverage_group_budget=$((768 * 1024 * 1024))
+
+# The aggregate cap scales with the group count. Charge the merged cost
+# log, in planned order, before the census coverage tool runs.
+check_coverage_allocation() {
+    total_allocated=$(awk -F '\t' '{ total += $3 } END { printf "%.0f", total }' "$1") ||
+        die 'cannot total production coverage allocation'
+    allocation_limit=$((coverage_group_budget * $2))
+    [ "$total_allocated" -le "$allocation_limit" ] ||
+        die "production coverage allocation cap exceeded: $total_allocated bytes for $2 groups"
+}
+
+# Run claimed groups. A worker leaves its outputs, cost rows and finally
+# its .rc marker under the group key, so the merge can keep plan order.
+coverage_worker() {
+    _pcw_work=$1
+    _pcw_idx=0
+    while IFS='|' read -r _pcw_key _pcw_platform _pcw_input _pcw_flag; do
+        _pcw_idx=$((_pcw_idx + 1))
+        claim_task "$_pcw_work/claim.$_pcw_idx" || continue
+        _pcw_out=$_pcw_work/$_pcw_key
+        cost_log=$_pcw_out.costs
+        measure_sample=$_pcw_out.sample
+        allocation_cap="coverage group $_pcw_key allocation budget"
+        allocation_limit=$coverage_group_budget
+        total_allocated=0
+        : > "$cost_log" || return 1
+        if [ -z "$_pcw_flag" ]; then
+            measure observe "$_pcw_input" "$_pcw_platform" < /dev/null > "$_pcw_out.events" || return 1
+            awk -F '\t' -v key="$_pcw_key" '$1 == "decl" {print key "\t" $0}' \
+                "$_pcw_out.events" > "$_pcw_out.declarations" || return 1
+        else
+            measure observe "$_pcw_input" "$_pcw_platform" "$_pcw_flag" < /dev/null > "$_pcw_out.raw" || return 1
+            sort -u "$_pcw_out.raw" > "$_pcw_out.events" || return 1
+            measure graph "$_pcw_out.events" < /dev/null > "$_pcw_out.reach" || return 1
+            sort -u "$_pcw_out.events" "$_pcw_out.reach" > "$_pcw_out.graph" || return 1
+            measure policy "$_pcw_out.graph" tools/public-language-surface/policy.tsv < /dev/null > "$_pcw_out.raw-policy" || return 1
+            sort -u "$_pcw_out.raw-policy" > "$_pcw_out.policy-rows" || return 1
+            _pcw_digest=$(sha256sum < "$_pcw_out.policy-rows") || return 1
+            printf 'profile\t%s\t%s\n' "$_pcw_key" "${_pcw_digest%% *}" > "$_pcw_out.profile" || return 1
+            _pcw_digest=$(sha256sum < "$_pcw_out.graph") || return 1
+            printf 'graph\t%s\t%s\n' "$_pcw_key" "${_pcw_digest%% *}" > "$_pcw_out.digest" || return 1
+            awk -F '\t' -v key="$_pcw_platform" '$1 == "decl" {print key "\t" $0}' \
+                "$_pcw_out.events" > "$_pcw_out.declarations" || return 1
+            if [ "$_pcw_flag" = --eager ]; then
+                awk -F '\t' -v key="$_pcw_platform" '$1 == "decl" && $8 != "-" {
+                    print "specialization\t" key "\t" $8 "\t" $10
+                }' "$_pcw_out.events" > "$_pcw_out.generated" || return 1
+            fi
+            rm -f "$_pcw_out.raw" "$_pcw_out.reach" "$_pcw_out.raw-policy" "$_pcw_out.policy-rows" || return 1
+        fi
+        printf '0\n' > "$_pcw_out.rc" || return 1
+    done < "$_pcw_work/tasks"
+}
+
 check_production_coverage() (
     coverage=$w/production-coverage
     mkdir "$coverage"
     cost_log=$coverage/costs
-    total_allocated=0
-    allocation_limit=$((32 * 1024 * 1024 * 1024))
+    pool=$coverage/pool
+    mkdir "$pool"
     # Keep compiler and graph limits fixed. The observer resolves each path
     # with the compiler's canonical module identity and disables lazy loading.
     write_coverage_batches "$w/source-paths" "$coverage/modules-"
+    : > "$pool/tasks"
+    for platform in linux windows; do
+        printf 'baseline-%s|%s|%s|\n' "$platform" "$platform" "$tool/roots.tl" >> "$pool/tasks"
+        for input in "$coverage/modules-"* "$tool/coverage-templates.tl"; do
+            case "$input" in
+                *.tl) seed=templates; flag=--eager ;;
+                *) seed=${input##*/}; flag=--coverage-modules ;;
+            esac
+            printf '%s-%s|%s|%s|%s\n' "$platform" "$seed" "$platform" "$input" "$flag" >> "$pool/tasks"
+        done
+    done
+    groups=0
+    while IFS= read -r task; do groups=$((groups + 1)); done < "$pool/tasks"
+    run_parallel_workers coverage_worker "$groups" "$pool" || die 'production coverage worker failed'
+    : > "$cost_log"
     : > "$coverage/declarations"
     : > "$coverage/policy"
     {
@@ -55,42 +130,25 @@ check_production_coverage() (
         printf 'unchecked-route\tdefault-lazy-demand\n'
         printf 'configuration\tlinux\tnone\nconfiguration\twindows\tnone\n'
         printf 'module-columns\tpath\tbaseline-linux\tbaseline-windows\tlinux\twindows\n'
-        for platform in linux windows; do
-            measure observe "$tool/roots.tl" "$platform" > "$coverage/baseline"
-            awk -F '\t' -v key="baseline-$platform" '$1 == "decl" {print key "\t" $0}' \
-                "$coverage/baseline" >> "$coverage/declarations"
-            for input in "$coverage/modules-"* "$tool/coverage-templates.tl"; do
-                case "$input" in
-                    *.tl) seed=templates; flag=--eager ;;
-                    *) seed=${input##*/}; flag=--coverage-modules ;;
-                esac
-                group=$platform-$seed
-                measure observe "$input" "$platform" "$flag" > "$coverage/raw"
-                sort -u "$coverage/raw" > "$coverage/events"
-                measure graph "$coverage/events" > "$coverage/reach"
-                graph=$coverage/$group.graph
-                sort -u "$coverage/events" "$coverage/reach" > "$graph"
-                measure policy "$graph" tools/public-language-surface/policy.tsv > "$coverage/raw-policy"
-                sort -u "$coverage/raw-policy" > "$coverage/policy-rows"
-                digest=$(sha256sum < "$coverage/policy-rows")
-                printf 'profile\t%s\t%s\n' "$group" "${digest%% *}" >> "$coverage/policy"
-                digest=$(sha256sum < "$graph")
-                printf 'graph\t%s\t%s\n' "$group" "${digest%% *}"
-                awk -F '\t' -v key="$platform" '$1 == "decl" {print key "\t" $0}' \
-                    "$coverage/events" >> "$coverage/declarations"
-                if [ "$seed" = templates ]; then
-                    awk -F '\t' -v key="$platform" '$1 == "decl" && $8 != "-" {
-                        print "specialization\t" key "\t" $8 "\t" $10
-                    }' "$coverage/events" > "$coverage/generated"
-                    [ -s "$coverage/generated" ] || die "no checked template specialization for $platform"
-                    sort -u "$coverage/generated"
-                fi
-            done
-        done
+        while IFS='|' read -r group platform input flag; do
+            [ -f "$pool/$group.rc" ] || die "missing production coverage result for $group"
+            cat "$pool/$group.costs" >> "$cost_log"
+            cat "$pool/$group.declarations" >> "$coverage/declarations"
+            [ -n "$flag" ] || continue
+            cat "$pool/$group.digest"
+            cat "$pool/$group.profile" >> "$coverage/policy"
+            mv "$pool/$group.graph" "$coverage/$group.graph"
+            if [ "$flag" = --eager ]; then
+                [ -s "$pool/$group.generated" ] || die "no checked template specialization for $platform"
+                sort -u "$pool/$group.generated"
+            fi
+        done < "$pool/tasks"
+        check_coverage_allocation "$cost_log" "$groups"
         # A declaration can be reached from multiple checks on the same target.
         sort -u -t "$tab" -k1,1 -k5,5 -k3,3 -k9,9 "$coverage/declarations" > "$coverage/distinct"
         measure coverage "$w/source-paths" "$coverage/distinct"
     } > "$coverage/index"
+    rm -rf "$pool"
     # Keep the census and generated events, but remove a module's checked
     # source declarations. That module must lose coverage on both targets.
     missing=$(head -n 1 "$w/source-paths")

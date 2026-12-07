@@ -498,9 +498,7 @@
   [rec : (&mut (__tl_dyn-array u8))]
   [at : i64]
   [ipi? : bool]) : String
-  (if (< object (array-length types.maps))
-    (index! rec at ipi? (& (array-ref types.maps object)))
-    (index! rec at ipi? (& (ints.new)))))
+  (index! rec at ipi? (& (array-ref types.maps object))))
 
 ;; The TPI function type of a merged LF_FUNC_ID or LF_MFUNC_ID, which share
 ;; their layout; other ids and "none" give 0.

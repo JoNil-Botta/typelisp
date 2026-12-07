@@ -501,6 +501,11 @@
 (define (data? [kind : i64]) : bool
   (or (= kind 0x110c) (= kind 0x110d) (= kind 0x1112) (= kind 0x1113)))
 
+;; A procedure's address is at 32 and its name at 39, global data's at 8 and
+;; 14; a scope's end offset is at 8.
+(define (min-symbol-length [kind : i64]) : i64
+  (cond [(proc? kind) 40] [(data? kind) 15] [(opens-scope? kind) 16] [else 4]))
+
 ;; Kinds that hold no type index and no string table offset.
 (define (plain-symbol? [kind : i64]) : bool
   (or
@@ -754,11 +759,7 @@
         (unless
           (and
             (reader.range-present? end at length)
-            (>=
-              length
-              (if (opens-scope? kind)
-                16
-                4)))
+            (>= length (min-symbol-length kind)))
           (return (Err (error-at c at "invalid CodeView symbol record length"))))
         (cond
           [(not keep)
@@ -1109,4 +1110,47 @@
       [(Err message)
         (test.assert-true
           (string.contains (& message) "invalid C13 filename offset")
+          message)])))
+
+;; One CodeView symbol record of `length` bytes, holding only its header.
+(cfg
+  test
+  (define (short-symbol-status [kind : i64] [length : i64]) : graph.Status
+    (let
+      [raw (__tl_make-array u8 length)]
+      (le.set-u16! (&mut raw) 0 (- length 2))
+      (le.set-u16! (&mut raw) 2 kind)
+      (let
+        [object (resolve.Object (input.primary) 1 raw)]
+        [c (Container (& object) 1 0 length 0 -1)]
+        [fixups (__tl_make-array i32 (/ (+ length 3) 4))]
+        [s (Scopes 0 0 0 (ints.new) 0)]
+        [seen (keys.with-capacity 4)]
+        [out (projection)]
+        (read-symbols!
+          (& c)
+          (& (graph.new))
+          (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0))
+          (& (cvt.empty))
+          0
+          length
+          (&mut fixups)
+          (&mut s)
+          (&mut seen)
+          (&mut out))))))
+
+(test
+  short-codeview-symbols
+  ;; S_GPROC32 too short for its address or its name, and S_GDATA32 too
+  ;; short for its address, as the last record of the subsection.
+  (for [case (iterator.range 0 3)]
+    (match (short-symbol-status
+      (if (= case 2)
+        0x110d
+        0x1110)
+      (cond [(= case 0) 16] [(= case 1) 36] [else 4]))
+      [(Ok) (test.assert-true false "short CodeView symbol accepted")]
+      [(Err message)
+        (test.assert-true
+          (string.contains (& message) "invalid CodeView symbol record length")
           message)])))

@@ -1,4 +1,4 @@
-;; #7063 adversarial stdlib: a String join on an i64 task token fails and the real join still succeeds.
+;; #7063 #10898 adversarial stdlib: forging a String task token is rejected by opaque task fields.
 (import stdlib.thread)
 (import (thread.handle i64) as hi64)
 

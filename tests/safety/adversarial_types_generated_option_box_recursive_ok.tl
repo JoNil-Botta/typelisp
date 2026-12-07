@@ -1,18 +1,22 @@
-;; A generated option over a Box-recursive enum keeps the list intact.
+;; A generated option over a Box-recursive enum keeps the tree intact.
 (import stdlib.option)
 
-(defenum L
-  (Nil)
-  (Cons i64 (Box L)))
+(defenum T
+  (Leaf)
+  (Node i64 (Box T) (Box T)))
 
-(import (option.option L) as ol)
+(import (option.option T) as ot)
 
-(define (sum [l : (& L)]) : i64
-  (match l
-    [Nil 0]
-    [(Cons h t) (+ h (sum t))]))
+(define (sum [t : (& T)]) : i64
+  (match t
+    [Leaf 0]
+    [(Node v l r) (+ v (+ (sum l) (sum r)))]))
 
 (define (main) : i64
-  (match (ol.some (Cons 1 (box (Cons 2 (box (Cons 3 (box Nil)))))))
-    [(Some l) (sum (& l))]
+  (match (ot.some
+    (Node
+      1
+      (box (Node 2 (box Leaf) (box Leaf)))
+      (box (Node 3 (box Leaf) (box Leaf)))))
+    [(Some t) (sum (& t))]
     [None 0]))

@@ -1,0 +1,8 @@
+# Safety corpus cases: ipv6-segment validates the segment index before byte-offset arithmetic.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+c196_ipv6_segment_negative_trap|run-trap|tests/safety/c196_ipv6_segment_negative_trap.tl|134|tl: array index out of bounds
+c196_ipv6_segment_high_trap|run-trap|tests/safety/c196_ipv6_segment_high_trap.tl|134|tl: array index out of bounds
+c196_ipv6_segment_wrap_zero_trap|run-trap|tests/safety/c196_ipv6_segment_wrap_zero_trap.tl|134|tl: array index out of bounds
+c196_ipv6_segment_wrap_two_trap|run-trap|tests/safety/c196_ipv6_segment_wrap_two_trap.tl|134|tl: array index out of bounds
+c196_ipv6_segment_high_max_trap|run-trap|tests/safety/c196_ipv6_segment_high_max_trap.tl|134|tl: array index out of bounds
+c196_ipv6_segment_high_wrap_trap|run-trap|tests/safety/c196_ipv6_segment_high_wrap_trap.tl|134|tl: array index out of bounds

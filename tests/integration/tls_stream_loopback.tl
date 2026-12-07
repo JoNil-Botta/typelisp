@@ -3,9 +3,10 @@
 ;# rejections, a TLS 1.2-only peer, a silent TCP peer under a deadline or,
 ;# without one, a work budget, and peers that flood the handshake with
 ;# ChangeCipherSpec records or the session with KeyUpdate messages, which the
-;# work budget of one operation cuts off. Certificates are validated at a fixed instant
-;# inside the fixtures' validity window, so the outcome does not depend on the
-;# host clock.
+;# work budget of one operation cuts off. Certificates are validated at a
+;# fixed instant inside the fixtures' validity window, so the outcome does not
+;# depend on the host clock. Every failing step is reported on stderr with its
+;# typed error code, and a failing OpenSSL scenario also prints the peer log.
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -45,6 +46,38 @@
 (define (limits [ms : i64]) : net.NetLimits
   (net.NetLimits (net.Deadline (+ (host.now-ms 0) ms)) net.never-canceled 8192))
 
+;: A test-local code for each typed failure.
+(define (error-code [error : tls.TlsError]) : i64
+  (match error
+    [(tls.CertificateRejected (verify.UntrustedChain)) 1]
+    [(tls.CertificateRejected (verify.PathRejected (path.Validity))) 2]
+    [(tls.CertificateRejected (verify.IdentityMismatch)) 13]
+    [(tls.CertificateRejected _) 14]
+    [(tls.VersionRefused) 3]
+    [(tls.TimedOut) 4]
+    [(tls.Truncated) 5]
+    [(tls.InvalidServerName _) 6]
+    [(tls.PeerFailure alert) (+ 2000 alert)]
+    [(tls.ProtocolFailure alert) (+ 3000 alert)]
+    [(tls.InvalidConfiguration) 7]
+    [(tls.RandomUnavailable) 8]
+    [(tls.ClockUnavailable) 9]
+    [(tls.Canceled) 10]
+    [(tls.TransportFailure (net.WorkExhausted)) 15]
+    [(tls.TransportFailure _) 11]
+    [(tls.InternalFailure) 12]))
+
+;: Report the failing `step` and its `detail` (usually an error code) on
+;: stderr, then return the scenario's `code`.
+(define (failed [step : (& str)] [detail : i64] [code : i64]) : i64
+  (let
+    [message
+      (str_cat.str-cat
+        (str_cat.str-cat "tls_stream_loopback: " step)
+        (str_cat.str-cat ": " (string.int->string detail)))]
+    (io.stderr-write-line (buf.str-as-bytes (& message)))
+    code))
+
 (define (read-port [log : (& str)]) : i64
   (let
     [start : i64 0]
@@ -64,10 +97,23 @@
         (set! i (+ i 1)))
       0)))
 
-(define (log-has? [file : (& str)] [needle : (& str)]) : bool
+;: True once the peer's `-msg` trace shows the client Finished as received
+;: (a `<<<` line), so no handshake bytes are left unread when it is killed.
+(define (received-finished? [file : (& str)]) : bool
   (let
     [log (buf.to-string (io.read-file-or file (buf.new)))]
-    (string.contains (& log) needle)))
+    [n (string-length (& log))]
+    [i : i64 0]
+    [incoming : bool false]
+    (while (< i n)
+      (cond
+        [(string.is-string-prefix-at (& log) "<<< " i) (set! incoming true)]
+        [(= (cast (string-ref (& log) i) : i64) 10) (set! incoming false)]
+        [(and incoming (string.is-string-prefix-at (& log) "Finished" i))
+          (return true)]
+        [else unit])
+      (set! i (+ i 1)))
+    false))
 
 (define (ready [file : (& str)] [deadline : i64]) : i64
   (while (< (host.now-ms 0) deadline)
@@ -111,9 +157,12 @@
           (match io
             [(tls.TlsProgress count) (set! offset (+ offset count))]
             [(tls.TlsWouldBlock) unit]
-            [_
+            [(tls.TlsFailed error)
               (tls.abort s)
-              (return 11)])]))
+              (return (failed "exchange: write" (error-code error) 11))]
+            [(tls.TlsEnd)
+              (tls.abort s)
+              (return (failed "exchange: write ended" 0 11))])]))
     (let
       [chunk (buf.from-array (__tl_make-array u8 7))]
       [prefix (buf.with-capacity 15)]
@@ -124,7 +173,10 @@
             (set! s next)
             (match io
               [(tls.TlsProgress count)
-                (when (or (< count 1) (> count 7)) (tls.abort s) (return 12))
+                (when
+                  (or (< count 1) (> count 7))
+                  (tls.abort s)
+                  (return (failed "exchange: read count" count 12)))
                 (set! total (+ total count))
                 (let
                   [room (- 15 (buf.len (& prefix)))]
@@ -136,16 +188,17 @@
                       (buf.bytes-slice-view (buf.as-bytes (& chunk)) 0 count))))]
               [(tls.TlsWouldBlock) unit]
               [(tls.TlsEnd) (break)]
-              [(tls.TlsFailed _)
+              [(tls.TlsFailed error)
                 (tls.abort s)
-                (return 13)])]))
+                (return (failed "exchange: read" (error-code error) 13))])]))
       (unless
         (and (> total 15) (string.eq (buf.to-string prefix) "HTTP/1.0 200 ok"))
         (tls.abort s)
-        (return 14))
+        (return (failed "exchange: response bytes" total 14)))
       (match (tls.close s (limits 5000))
         [(tls.TlsClosed) 42]
-        [(tls.TlsCloseFailed _) 15]))))
+        [(tls.TlsCloseFailed error)
+          (failed "exchange: close" (error-code error) 15)]))))
 
 (define (positive [port : i64]) : i64
   (let
@@ -154,9 +207,10 @@
         (config (& root))
         (buf.str-as-bytes "http/1.1"))
         [(tls.ConfigOk value) value]
-        [(tls.ConfigErr _) (return 16)])]
+        [(tls.ConfigErr _) (return (failed "positive: ALPN config" 0 16))])]
     (match (open port (& cfg) "localhost")
-      [(tls.ConnectFailed _) 17]
+      [(tls.ConnectFailed error)
+        (failed "positive: connect" (error-code error) 17)]
       [(tls.Connected s)
         (if (string.eq
           (buf.to-string (buf.from-bytes (tls.negotiated-alpn (& s))))
@@ -164,49 +218,26 @@
           (exchange s (buf.str-as-bytes "GET / HTTP/1.0\r\n\r\n"))
           (begin
             (tls.abort s)
-            18))])))
+            (failed "positive: negotiated ALPN" 0 18)))])))
 
-;: A test-local code for each typed failure.
-(define (error-code [error : tls.TlsError]) : i64
-  (match error
-    [(tls.CertificateRejected (verify.UntrustedChain)) 1]
-    [(tls.CertificateRejected (verify.PathRejected (path.Validity))) 2]
-    [(tls.CertificateRejected (verify.IdentityMismatch)) 13]
-    [(tls.CertificateRejected _) 14]
-    [(tls.VersionRefused) 3]
-    [(tls.TimedOut) 4]
-    [(tls.Truncated) 5]
-    [(tls.InvalidServerName _) 6]
-    [(tls.PeerFailure alert) (+ 2000 alert)]
-    [(tls.ProtocolFailure alert) (+ 3000 alert)]
-    [(tls.InvalidConfiguration) 7]
-    [(tls.RandomUnavailable) 8]
-    [(tls.ClockUnavailable) 9]
-    [(tls.Canceled) 10]
-    [(tls.TransportFailure (net.WorkExhausted)) 15]
-    [(tls.TransportFailure _) 11]
-    [(tls.InternalFailure) 12]))
-
-;: Expect a handshake failure with `want`; `fail` otherwise.
-(define (expect-failure [outcome : tls.TlsConnect] [want : i64] [fail : i64]) : i64
+;: Expect a handshake failure with `want`; `fail` (connected) or `fail + 1`
+;: (another error) otherwise, reported under `step`.
+(define (expect-failure
+  [step : (& str)]
+  [outcome : tls.TlsConnect]
+  [want : i64]
+  [fail : i64]) : i64
   (match outcome
     [(tls.Connected s)
       (tls.abort s)
-      fail]
+      (failed step 0 fail)]
     [(tls.ConnectFailed error)
       (if (= (error-code error) want)
         42
-        (begin
-          (let
-            [message
-              (str_cat.str-cat
-                "unexpected TLS error "
-                (string.int->string (error-code error)))]
-            (io.stderr-write-line (buf.str-as-bytes (& message))))
-          (+ fail 1)))]))
+        (failed step (error-code error) (+ fail 1)))]))
 
-;: The peer is killed after its handshake completes, so the TCP stream ends
-;: without close_notify. Every later operation repeats the failure.
+;: The peer is killed once it has read the client Finished, so the TCP stream
+;: ends without close_notify. Every later operation repeats the failure.
 (define (truncated
   [port : i64]
   [log : String]
@@ -214,12 +245,17 @@
   (let
     [cfg (config (& root))]
     (match (open port (& cfg) "127.0.0.1")
-      [(tls.ConnectFailed _) 31]
+      [(tls.ConnectFailed error)
+        (failed "truncated: connect" (error-code error) 31)]
       [(tls.Connected s)
         (let
           [deadline (+ (host.now-ms 0) 10000)]
-          (while (not (log-has? (& log) "CIPHER is"))
-            (when (> (host.now-ms 0) deadline) (tls.abort s) (return 32))
+          (while (not (received-finished? (& log)))
+            (when
+              (> (host.now-ms 0) deadline)
+              (tls.abort s)
+              (return
+                (failed "truncated: peer never logged the client Finished" 0 32)))
             (match (time.sleep-ms 10)
               [_ unit])))
         (let
@@ -239,9 +275,12 @@
             (= result 5)
             (tls.abort s)
             (return
-              (if (< result 30)
-                (+ 3500 result)
-                result)))
+              (failed
+                "truncated: first read"
+                result
+                (if (< result 30)
+                  (+ 3500 result)
+                  result))))
           (match (tls.read s (buf.as-mut-bytes (&mut chunk)) (limits 5000))
             [(tls.TlsStreamIo io next)
               (set! s next)
@@ -249,10 +288,12 @@
                 [(tls.TlsFailed (tls.Truncated)) unit]
                 [_
                   (tls.abort s)
-                  (return 35)])])
+                  (return (failed "truncated: second read" 0 35))])])
           (match (tls.close s (limits 5000))
             [(tls.TlsCloseFailed (tls.Truncated)) 42]
-            [_ 36]))])))
+            [(tls.TlsCloseFailed error)
+              (failed "truncated: close" (error-code error) 36)]
+            [(tls.TlsClosed) (failed "truncated: close succeeded" 0 36)]))])))
 
 ;: Each certificate failure fails closed with its own typed error.
 (define (certificate-rejections
@@ -264,13 +305,34 @@
     [untrusted (config (& other-root))]
     [expired (tls.config-with-validation-time (config (& root)) after-expiry)]
     [early (tls.config-with-validation-time (config (& root)) before-validity)]
-    [r (expect-failure (open port (& trusted) "wrong.test") 13 40)]
+    [r
+      (expect-failure
+        "certificates: wrong host"
+        (open port (& trusted) "wrong.test")
+        13
+        40)]
     (unless (= r 42) (return r))
-    (set! r (expect-failure (open port (& untrusted) "localhost") 1 42))
+    (set!
+      r
+      (expect-failure
+        "certificates: untrusted root"
+        (open port (& untrusted) "localhost")
+        1
+        42))
     (unless (= r 42) (return r))
-    (set! r (expect-failure (open port (& expired) "localhost") 2 44))
+    (set!
+      r
+      (expect-failure
+        "certificates: expired"
+        (open port (& expired) "localhost")
+        2
+        44))
     (unless (= r 42) (return r))
-    (expect-failure (open port (& early) "localhost") 2 46)))
+    (expect-failure
+      "certificates: not yet valid"
+      (open port (& early) "localhost")
+      2
+      46)))
 
 ;: A TLS 1.2-only peer cannot negotiate the TLS 1.3-only offer.
 (define (downgrade
@@ -279,7 +341,7 @@
   [_peer : (&mut process.ProcessChild)]) : i64
   (let
     [cfg (config (& root))]
-    (expect-failure (open port (& cfg) "localhost") 3 60)))
+    (expect-failure "downgrade" (open port (& cfg) "localhost") 3 60)))
 
 (define (positive-peer
   [port : i64]
@@ -304,8 +366,7 @@
         (match (msvc.find-on-path "sh.exe")
           [(msvc.MsvcSomeString path) path]
           [(msvc.MsvcNoString)
-            (io.stderr-write-line (buf.str-as-bytes "sh.exe missing from PATH"))
-            (return 21)])
+            (return (failed "peer: sh.exe missing from PATH" 0 21))])
         "/bin/sh")]
     [cmd (process.command shell (process.args-single "-c"))]
     (set! cmd (process.command-with-arg cmd script))
@@ -320,7 +381,7 @@
         (let
           [message (process.error-message error)]
           (io.stderr-write-line (buf.str-as-bytes (& message))))
-        21]
+        (failed "peer: start" 0 21)]
       [(process.OkProcessChild child)
         (with
           ([peer child process.cleanup-process-child])
@@ -328,9 +389,16 @@
             [port (ready log (+ (host.now-ms 0) 15000))]
             [result
               (if (= port 0)
-                22
+                (failed "peer: no ACCEPT port in log" 0 22)
                 (scenario port (string.copy log) (&mut peer)))]
             [_ (process.terminate-and-wait (&mut peer))]
+            (when
+              (!= result 42)
+              (let
+                [e (io.read-file-or log (buf.new))]
+                (io.stderr-write-line
+                  (buf.str-as-bytes "tls_stream_loopback: peer log:"))
+                (io.stderr-write-line (buf.as-bytes (& e)))))
             result))])))
 
 ;: A connected peer that never answers: the handshake deadline or work budget
@@ -341,12 +409,12 @@
     (host.adapter)
     (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
     (limits 5000))
-    [(net.ListenerError _) 51]
+    [(net.ListenerError _) (failed "silent: bind" 0 51)]
     [(net.ListenerOk bound)
       (with
         ([listener bound net.cleanup-tcp-listener])
         (match (net.tcp-listener-local-address! (&mut listener))
-          [(net.AddressError _) 52]
+          [(net.AddressError _) (failed "silent: address" 0 52)]
           [(net.Address address)
             (let
               [port (net.socket-addr-port address)]
@@ -354,21 +422,29 @@
               [started (host.now-ms 0)]
               [r
                 (match (dial port)
-                  [(net.StreamError _) 53]
+                  [(net.StreamError _) (failed "silent: dial" 0 53)]
                   [(net.StreamOk tcp)
                     (expect-failure
+                      "silent: deadline"
                       (tls.connect (& cfg) "localhost" tcp (limits 300))
                       4
                       54)])]
               (unless (= r 42) (return r))
-              (unless (< (- (host.now-ms 0) started) 5000) (return 56))
+              (unless
+                (< (- (host.now-ms 0) started) 5000)
+                (return
+                  (failed
+                    "silent: deadline elapsed ms"
+                    (- (host.now-ms 0) started)
+                    56)))
               ;; Without a deadline, the connect's work budget still ends the handshake.
               (set!
                 r
                 (match (dial port)
-                  [(net.StreamError _) 59]
+                  [(net.StreamError _) (failed "silent: dial" 0 59)]
                   [(net.StreamOk tcp)
                     (expect-failure
+                      "silent: work budget"
                       (tls.connect
                         (& cfg)
                         "localhost"
@@ -378,9 +454,10 @@
                       60)]))
               (unless (= r 42) (return r))
               (match (dial port)
-                [(net.StreamError _) 57]
+                [(net.StreamError _) (failed "silent: dial" 0 57)]
                 [(net.StreamOk tcp)
                   (expect-failure
+                    "silent: U-label name"
                     (tls.connect (& cfg) "bücher.example" tcp (limits 300))
                     6
                     58)]))]))]))
@@ -396,7 +473,8 @@
   (let
     [cfg (config (& root))]
     (match (open port (& cfg) "localhost")
-      [(tls.ConnectFailed _) 81]
+      [(tls.ConnectFailed error)
+        (failed "key-updates: connect" (error-code error) 81)]
       [(tls.Connected s)
         (let
           [chunk (buf.from-array (__tl_make-array u8 64))]
@@ -414,13 +492,14 @@
                   [(tls.TlsWouldBlock) unit]
                   [(tls.TlsFailed error)
                     (tls.abort s)
-                    (return (+ 4000 (error-code error)))]
+                    (return (failed "key-updates: read" (error-code error) 83))]
                   [_
                     (tls.abort s)
-                    (return 82)])]))
+                    (return (failed "key-updates: read made progress" 0 82))])]))
           (match (tls.close s (limits 5000))
             [(tls.TlsClosed) 42]
-            [(tls.TlsCloseFailed error) (+ 4100 (error-code error))]))])))
+            [(tls.TlsCloseFailed error)
+              (failed "key-updates: close" (error-code error) 84)]))])))
 
 ;: Write `count` compatibility ChangeCipherSpec records to `peer`.
 (define (send-ccs [peer : (&mut net.TcpStream)] [count : i64]) : bool
@@ -459,20 +538,20 @@
     (host.adapter)
     (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
     (limits 5000))
-    [(net.ListenerError _) 71]
+    [(net.ListenerError _) (failed "ccs-flood: bind" 0 71)]
     [(net.ListenerOk bound)
       (with
         ([listener bound net.cleanup-tcp-listener])
         (match (net.tcp-listener-local-address! (&mut listener))
-          [(net.AddressError _) 72]
+          [(net.AddressError _) (failed "ccs-flood: address" 0 72)]
           [(net.Address address)
             (match (dial (net.socket-addr-port address))
-              [(net.StreamError _) 73]
+              [(net.StreamError _) (failed "ccs-flood: dial" 0 73)]
               [(net.StreamOk tcp)
                 (match (net.tcp-listener-accept! (&mut listener) (limits 5000))
                   [(net.AcceptError _)
                     (net.cleanup-tcp-stream tcp)
-                    74]
+                    (failed "ccs-flood: accept" 0 74)]
                   [(net.AcceptOk accepted _)
                     (with
                       ([peer accepted net.cleanup-tcp-stream])
@@ -480,6 +559,7 @@
                         (let
                           [cfg (config (& root))]
                           (expect-failure
+                            "ccs-flood: work budget"
                             (tls.connect
                               (& cfg)
                               "localhost"
@@ -492,7 +572,7 @@
                             75))
                         (begin
                           (net.cleanup-tcp-stream tcp)
-                          77)))])])]))]))
+                          (failed "ccs-flood: queue CCS records" 0 77))))])])]))]))
 
 (define (scenarios [directory : (& str)]) : i64
   (let
@@ -511,7 +591,8 @@
     (set!
       r
       (run-peer
-        (& (str_cat.str-cat "sleep 30 | openssl s_server -naccept 1 " tls13))
+        (&
+          (str_cat.str-cat "exec openssl s_server -naccept 1 -www -msg " tls13))
         (& log)
         truncated))
     (unless (= r 42) (return r))
@@ -529,21 +610,27 @@
         (& log)
         downgrade))
     (unless (= r 42) (return r))
+    ;; s_server sends KeyUpdate only for `k` commands read from its stdin, and on
+    ;; Windows it does not take commands from a pipe as it does elsewhere. This
+    ;; one scenario therefore runs only on non-Windows hosts; `ccs-flood` covers
+    ;; the per-operation work budget on every host.
     (set!
       r
-      (run-peer
-        (& (str_cat.str-cat "yes k | openssl s_server -naccept 1 " tls13))
-        (& log)
-        key-updates))
+      (cfg
+        windows
+        (begin
+          (io.stderr-write-line
+            (buf.str-as-bytes
+              "tls_stream_loopback: key-updates not run on Windows (s_server takes no stdin commands from a pipe there)"))
+          42)
+        (run-peer
+          (& (str_cat.str-cat "yes k | openssl s_server -naccept 1 " tls13))
+          (& log)
+          key-updates)))
     (unless (= r 42) (return r))
     (set! r (ccs-flood))
     (unless (= r 42) (return r))
     (set! r (silent))
-    (when
-      (!= r 42)
-      (let
-        [e (io.read-file-or (& log) (buf.new))]
-        (when (> (buf.len (& e)) 0) (io.stderr-write-line (buf.as-bytes (& e))))))
     (let
       [_ (fs.remove-file-status (& log))]
       r)))

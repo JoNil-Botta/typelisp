@@ -4560,10 +4560,40 @@ Example:
   `(alias "relative/or/absolute/path")`, or a GitHub shorthand source,
   `(alias (github "owner/repo" (rev "0123456789abcdef0123456789abcdef01234567")))`. A `staticlib` package must
   not declare normal TypeLisp package dependencies. Its manifest is rejected
-  at the first dependency alias, before any path or Git source is resolved,
-  fetched, built, or loaded. The diagnostic names the library and alias and
-  directs the author to declare the dependency in the consuming executable,
-  remove or combine the library dependency, or use `link` for native inputs.
+  at the first normal dependency alias, before any path or Git source is
+  resolved, fetched, built, or loaded. The diagnostic names the library and
+  alias and directs the author to declare the dependency in the consuming
+  executable, remove or combine the library dependency, or use `link` for
+  native inputs.
+- A dependency source may be followed by at most one `(context test)` and at
+  most one non-empty `(targets target...)` qualifier, in either order:
+  `(kit "../kit" (context test))`,
+  `(io "../io" (targets linux-x86_64))`. Omitting both is the canonical
+  normal, all-target dependency. `test` is the only context; `(context
+  normal)` and a `targets` list naming both `linux-x86_64` and
+  `windows-x86_64` spell the default and are rejected as non-canonical, as are
+  repeated qualifiers or targets, unknown contexts, targets or qualifiers, and
+  an empty target list. An alias still names exactly one source. Targets are
+  TypeLisp targets selected by `--target` or the manifest, never the host.
+  Test activation is unrelated to `cfg test` and to the `dev` profile, which
+  never activates dependencies. Native `link` scopes are separate.
+- Commands select their active direct dependencies from the declarations
+  before any path, lock, cache, or Git work. A dependency whose target does
+  not match the requested target, or a test-only dependency outside test
+  material, is never resolved, fetched, built, cataloged, or linked. The
+  normal view holds normal dependencies; the test view adds test-only ones.
+  Production emission (`build`/`run` objects, archives, public `tli`/`tlci`,
+  catalogs, link inputs, and artifact freshness) and plain `doc` use the
+  normal view. `test`, `test --check`, and `doc --test` use the test view.
+  `check` checks the entry against the normal view and inline tests and
+  doctests against the test view. `build` validates the root's inline tests
+  and doctests against the test view, so it also builds test-only
+  dependencies, but they never enter the root's production artifacts.
+  `lint` resolves package imports in the test view. Package workers receive
+  the exact active dependencies with their activation and the selected
+  context. A `staticlib` may declare test-only dependencies for its own
+  validation as a command root; when another package acquires it, those
+  declarations are ignored and its test material is not validated there.
 - GitHub shorthand also accepts `github.com/owner/repo` addresses. It requires
   exactly one non-empty `rev`, `tag`, or `branch` string pin. A `rev` must be
   a full lowercase hexadecimal object ID (40 digits for SHA-1, or 64 for
@@ -4579,7 +4609,11 @@ Example:
   resolved commits are recorded as deterministic lock entries. `--locked`
   requires matching lock entries and never rewrites `typelisp.lock`; missing,
   stale, or extra lock entries fail. `--update-lock` refreshes remote pins and
-  rewrites `typelisp.lock`.
+  rewrites `typelisp.lock`. Only active remote dependencies are resolved. A
+  lock entry of a declared remote dependency that the command does not
+  activate is kept unchanged when it still matches its declaration, and
+  `--locked` accepts it without fetching or checking the cache; it does not
+  require one. A stale entry for an inactive dependency is an extra entry.
 - `typelisp.lock` is a deterministic v1 S-expression lockfile for resolved
   remote package pins:
 

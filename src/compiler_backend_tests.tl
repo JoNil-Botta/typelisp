@@ -6421,9 +6421,7 @@ high:
         (owned_view.compiler-owned-shared-view push-regs)
         untrimmed.csr-ref-mask
         backend-state)]
-    [trim-count : i64
-      (backend.compiler-backend-csr-push-reg-count
-        (owned_view.compiler-owned-shared-view trim-regs))]
+    [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
     [trimmed : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves
         body
@@ -7283,7 +7281,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         coalesced
         2
-        (Var 0)
+        (& (Var 0))
         (I64)
         (compiler-backend-program-index-build
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -7402,7 +7400,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         0
-        (I64 0)
+        (& (I64 0))
         (I64)
         index
         8
@@ -7413,7 +7411,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-assignment-table-empty)
         1
-        (I64 7)
+        (& (I64 7))
         (I64)
         index
         8
@@ -7443,7 +7441,7 @@ high:
           (ast.ast-node-pool-reader-type-segment-bases)
           int-assignments
           1
-          (Var 0)
+          (& (Var 0))
           (I64)
           index
           2
@@ -7455,7 +7453,7 @@ high:
           (ast.ast-node-pool-reader-type-segment-bases)
           float-assignments
           1
-          (Var 0)
+          (& (Var 0))
           (F64)
           index
           2
@@ -7494,7 +7492,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         slot-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I64)
         index
         2
@@ -7506,7 +7504,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         spill-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I64)
         index
         2
@@ -7518,7 +7516,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         spill-assignments
         1
-        (Var 0)
+        (& (Var 0))
         (I32)
         index
         2
@@ -7687,19 +7685,13 @@ high:
       (ir.compiler-ir-symbol-owned? memory24-id)
       (not (= group0-id group2-id))
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view group0))
+        (be_facts.compiler-backend-aggregate-type-name bases group0)
         group0-name)
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view group2))
+        (be_facts.compiler-backend-aggregate-type-name bases group2)
         group2-name)
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view memory24))
+        (be_facts.compiler-backend-aggregate-type-name bases memory24)
         memory24-name)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
@@ -7745,9 +7737,7 @@ high:
         (be_facts.compiler-backend-aggregate-type-name bases ordinary)
         "Issue6219OrdinaryFallback")
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view composite))
+        (be_facts.compiler-backend-aggregate-type-name bases composite)
         "Issue6219CompositeLeft/Issue6219CompositeRight")
       (match (ast.ast-aggregate-type-key bases (& composite))
         [(Some key) (= key composite-id)]
@@ -8781,7 +8771,7 @@ high:
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
         3
-        (Var 0)
+        (& (Var 0))
         ty
         index
         4
@@ -9102,7 +9092,7 @@ high:
     (match (be_scalar.compiler-backend-emit-branch
       (regalloc.compiler-reg-assignment-table-empty)
       "global_branch_restore"
-      (Global (ci.intern "global_branch_restore_condition"))
+      (& (Global (ci.intern "global_branch_restore_condition")))
       (ir.compiler-ir-label "yes")
       (ir.compiler-ir-label "no")
       (No)
@@ -9399,12 +9389,8 @@ high:
       (= plain-key root-key)
       (not (= qualified-key opaque-key))
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view enum-qualified))
-        (be_facts.compiler-backend-aggregate-type-name
-          bases
-          (owned_view.compiler-owned-shared-view opaque-struct)))
+        (be_facts.compiler-backend-aggregate-type-name bases enum-qualified)
+        (be_facts.compiler-backend-aggregate-type-name bases opaque-struct))
       (match (ast.ast-aggregate-type-key bases (& struct-plain))
         [(Some key) (= key plain-key)]
         [(None) false])
@@ -9658,7 +9644,7 @@ high:
                     (match (be_scalar.compiler-backend-emit-branch
                       assignments
                       "peephole"
-                      (Var 0)
+                      (& (Var 0))
                       (ir.compiler-ir-label "then")
                       (ir.compiler-ir-label "else")
                       (No)
@@ -14095,7 +14081,7 @@ f:
     (match (be_scalar.compiler-backend-emit-branch
       assignments
       "branch"
-      (Var 0)
+      (& (Var 0))
       (ir.compiler-ir-label "then")
       (ir.compiler-ir-label "else")
       (Some (ir.compiler-ir-label "else"))
@@ -14105,7 +14091,7 @@ f:
         (match (be_scalar.compiler-backend-emit-branch
           assignments
           "branch"
-          (Var 0)
+          (& (Var 0))
           (ir.compiler-ir-label "then")
           (ir.compiler-ir-label "else")
           (Some (ir.compiler-ir-label "then"))
@@ -15026,7 +15012,7 @@ f:
       (set-state-current-phi-targets!
         backend-state
         (be_facts.compiler-backend-phi-target-labels-for-blocks
-          (compiler-backend-branch-phi-blocks)))]
+          (& (compiler-backend-branch-phi-blocks))))]
     (match (be_calls.compiler-backend-emit-compare-branch-with-phi-copies
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-branch-phi-assignments)
@@ -19454,25 +19440,25 @@ f:
     (and
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-dst-only-assignments)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some operand) (string.eq operand "-16(%rbp)")]
         [(No) false])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-spill-assignments -40)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some operand) (string.eq operand "-40(%rbp)")]
         [(No) false])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-register-assignments)
-        (Var 1)
+        (& (Var 1))
         backend-state)
         [(Some _) false]
         [(No) true])
       (match (be_simd.compiler-backend-stack-memory-operand
         (compiler-backend-stack-splat-dst-only-assignments)
-        (I64 7)
+        (& (I64 7))
         backend-state)
         [(Some _) false]
         [(No) true]))))
@@ -26465,8 +26451,8 @@ entry:
       (match (be_scalar.compiler-backend-emit-store-to-gep
         (ast.ast-node-pool-reader-type-segment-bases)
         assignments
-        (Var 0)
-        (I64 1)
+        (& (Var 0))
+        (& (I64 1))
         (& (ast.AstType.U64))
         (& (I64 9))
         (& (I64))
@@ -31775,7 +31761,7 @@ entry:
   (match (be_scalar.compiler-backend-emit-branch
     (reg-homes "%0=%r12")
     "bool_branch"
-    (Var 0)
+    (& (Var 0))
     (ir.compiler-ir-label "yes")
     (ir.compiler-ir-label "no")
     (No)
@@ -31785,7 +31771,7 @@ entry:
       (match (be_scalar.compiler-backend-emit-branch
         (reg-homes "%0=spill:-24")
         "bool_branch"
-        (Var 0)
+        (& (Var 0))
         (ir.compiler-ir-label "yes")
         (ir.compiler-ir-label "no")
         (No)
@@ -33492,7 +33478,7 @@ entry:
 
 (define (compiler-backend-global-compare-types) : be_state.CompilerBackendGlobalTypeTable
   (be_facts.compiler-backend-global-types
-    (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0)))
+    (& (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0))))
 
 (define (compiler-backend-global-compare-binop-ok?) : bool
   (match (be_scalar.compiler-backend-emit-binop
@@ -39660,7 +39646,7 @@ entry:
         true
         busy
         busy
-        (owned_view.compiler-owned-shared-view exclude)
+        exclude
         5
         "%r8")]
     [hull-pending? : bool
@@ -39682,7 +39668,7 @@ entry:
         true
         busy
         narrow
-        (owned_view.compiler-owned-shared-view exclude)
+        exclude
         5
         "%r8")]
     [narrow-pending? : bool
@@ -39784,7 +39770,7 @@ entry:
                 true
                 mask
                 mask
-                (be_operand.compiler-backend-one-exclude "%rax")
+                (& (be_operand.compiler-backend-one-exclude "%rax"))
                 1
                 "%r8")
               "%r8")))]
@@ -40748,7 +40734,7 @@ entry:
       (Var 3)
       2
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       backend-state)))
 
 (test
@@ -41362,9 +41348,10 @@ b_keep:
           (backend.compiler-backend-sweep-record-win64!
             backend-state
             stream
-            (str_cat.str-cat
-              "very_long_sweep_function_symbol_"
-              (string.int->string i))
+            (&
+              (str_cat.str-cat
+                "very_long_sweep_function_symbol_"
+                (string.int->string i)))
             48
             1
             0
@@ -42996,7 +42983,7 @@ b_keep:
     (string.eq
       (be_scalar.compiler-backend-div-overflow-guard-asm
         (ast.ast-node-pool-reader-type-segment-bases)
-        (U64)
+        (& (ast.AstType.U64))
         "%r8"
         "%r12"
         "%r13"
@@ -49245,7 +49232,7 @@ entry:
           (ast.ast-node-pool-reader-type-segment-bases)
           assignments
           (& (array-ref destinations at))
-          (ir.compiler-ir-clone-value (& (array-ref sources at)))
+          (& (array-ref sources at))
           1
           (compiler-backend-register-group-test-type)
           index

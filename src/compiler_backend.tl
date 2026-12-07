@@ -1923,7 +1923,7 @@
               base
               offset
               scale
-              (be_state.compiler-backend-global-shared-view scav-base)
+              scav-base
               base-home
               offset-home
               src-home
@@ -3057,9 +3057,10 @@
                     ctx.current-label
                     copies)
                     (be_state.compiler-backend-instr-error
-                      (compiler-backend-emission-instr-diagnostic
-                        ctx
-                        source-instr)
+                      (&
+                        (compiler-backend-emission-instr-diagnostic
+                          ctx
+                          source-instr))
                       "backend: jump-forward drift on a jump-only block")
                     (Ok
                       (str_cat.str-cat
@@ -3267,13 +3268,13 @@
 
 (define (compiler-backend-count-block-uses
   [counts : (& counts (__tl_dyn-array i64))]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : unit
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : unit
   (match blocks
     [(Array seq) (compiler-backend-count-block-seq-uses counts seq)]))
 
 (define (compiler-backend-count-block-seq-uses
   [counts : (& counts (__tl_dyn-array i64))]
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]) : unit
+  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : unit
   (let
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
     [ids : compiler_ir_types.CompilerIrIdList
@@ -3325,9 +3326,7 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    (compiler-backend-count-block-uses
-      (& counts)
-      (owned_view.compiler-owned-reference-shared-view blocks))
+    (compiler-backend-count-block-uses (& counts) blocks)
     counts))
 
 ;; --- fusion-pinned gep and load temps ---------------------------------------
@@ -3413,7 +3412,7 @@
 (define (compiler-backend-gep-fusion-pin-block-seq!
   [counts : (& counts (__tl_dyn-array i64))]
   [adjacent : (__tl_dyn-array bool)]
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]) : unit
+  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : unit
   (let
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
     [ids : compiler_ir_types.CompilerIrIdList
@@ -3430,7 +3429,7 @@
 (define (compiler-backend-gep-fusion-pin-blocks!
   [counts : (& (__tl_dyn-array i64))]
   [adjacent : (& (__tl_dyn-array bool))]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : unit
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : unit
   (match blocks
     [(Array seq)
       (compiler-backend-gep-fusion-pin-block-seq!
@@ -3469,10 +3468,7 @@
       [counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [adjacent : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       [_walk : unit
-        (compiler-backend-gep-fusion-pin-blocks!
-          counts
-          adjacent
-          (owned_view.compiler-owned-reference-shared-view blocks))]
+        (compiler-backend-gep-fusion-pin-blocks! counts adjacent blocks)]
       (if (not
         (compiler-backend-gep-fusion-pin-candidate? counts adjacent vars))
         (compiler_liveness.compiler-live-set-empty)
@@ -4139,7 +4135,7 @@
 (define (compiler-backend-emit-instrs-materialize-rax
   [ctx : be_state.CompilerBackendEmissionContext]
   [rax-var : i64]
-  [rax-ty : compiler_ast_types.AstType]
+  [rax-ty : (& compiler_ast_types.AstType)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (be_calls.compiler-backend-emit-store-typed-var-into
@@ -4156,7 +4152,7 @@
 (define (compiler-backend-emit-instrs-with-rax-step
   [ctx : be_state.CompilerBackendEmissionContext]
   [rax-var : i64]
-  [rax-ty : compiler_ast_types.AstType]
+  [rax-ty : (& compiler_ast_types.AstType)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
@@ -4426,7 +4422,7 @@
     ctx.function
     ctx.blocks
     ctx.current-label
-    (be_state.compiler-backend-global-shared-view ptr)
+    ptr
     op
     rhs
     cmp-ty
@@ -4469,7 +4465,7 @@
     ctx.function
     ctx.blocks
     ctx.current-label
-    (be_state.compiler-backend-global-shared-view src)
+    src
     false-label
     true-label
     (compiler-backend-fused-compare-fallthrough instrs index fallthrough)
@@ -4515,9 +4511,9 @@
     ctx.function
     ctx.blocks
     ctx.current-label
-    (be_state.compiler-backend-global-shared-view base)
-    (be_state.compiler-backend-global-shared-view offset)
-    (be_state.compiler-backend-global-shared-view elem-ty)
+    base
+    offset
+    elem-ty
     op
     rhs
     cmp-ty
@@ -4877,7 +4873,7 @@
         (let
           [div-instr (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)]
           [after-div : i64 (+ index 1)]
-          (match (be_state.compiler-backend-global-shared-view div-instr)
+          (match (& div-instr)
             [(BinOp div-dst div-op div-lhs div-rhs div-ty)
               (let
                 [magic : String
@@ -4898,7 +4894,7 @@
                   (compiler-backend-divmod-polish-src
                     ctx
                     div-dst
-                    (be_state.compiler-backend-global-shared-view div-lhs)
+                    div-lhs
                     magic
                     hoist-reg
                     false
@@ -5744,7 +5740,7 @@
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
   [gep-disp : i64]
   [direct-addr : (& direct-addr str)]
-  [staged-base : String]) : String
+  [staged-base : (& str)]) : String
   (let
     [raw-base-home : String
       (be_operand.compiler-backend-value-scalar-register
@@ -6284,7 +6280,7 @@
 (define (compiler-backend-bounds-fold-sibling
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [base : (& base compiler_ir_types.CompilerIrValue)]
-  [base-reg : String]
+  [base-reg : (& str)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [at : i64]) : CompilerBackendBoundsSibling
   (match ctx
@@ -6600,7 +6596,7 @@
 (define (compiler-backend-gep-load-narrow-cmp-asm
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [addr : String]
-  [load-ty : compiler_ast_types.AstType]
+  [load-ty : (& compiler_ast_types.AstType)]
   [from-ty : (& compiler_ast_types.AstType)]
   [to-ty : (& compiler_ast_types.AstType)]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
@@ -6695,7 +6691,7 @@
 (define (compiler-backend-gep-load-direct-narrow-cmp-asm
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [addr : String]
-  [load-ty : compiler_ast_types.AstType]
+  [load-ty : (& compiler_ast_types.AstType)]
   [cmp-ty : (& cmp-ty compiler_ast_types.AstType)]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [mem-is-lhs? : bool]
@@ -6920,8 +6916,7 @@
                                   (compiler-backend-gep-load-narrow-cmp-asm
                                     ctx
                                     addr
-                                    (be_state.compiler-backend-global-shared-view
-                                      load-ty)
+                                    load-ty
                                     from-ty
                                     to-ty
                                     op
@@ -6931,8 +6926,7 @@
                                 (compiler-backend-gep-load-direct-narrow-cmp-asm
                                   ctx
                                   addr
-                                  (be_state.compiler-backend-global-shared-view
-                                    load-ty)
+                                  load-ty
                                   (& cmp-ty)
                                   op
                                   mem-is-lhs?
@@ -7215,7 +7209,7 @@
               (compiler-backend-bounds-fold-sibling
                 (& ctx)
                 staged-value
-                (be_state.compiler-backend-global-shared-view base-reg)
+                base-reg
                 instrs
                 after-bounds)
               (No))]
@@ -7381,7 +7375,7 @@
         (& elem-ty)
         gep-fold-disp
         direct-addr
-        (be_state.compiler-backend-global-shared-view staged-base))]
+        staged-base)]
     (match (compiler-backend-gep-load-cmp-fold-rest
       (be_state.compiler-backend-global-shared-view ctx)
       fallthrough
@@ -7407,11 +7401,11 @@
       (be_state.compiler-backend-global-shared-view ctx)
       gep-fold-disp
       base
-      (be_state.compiler-backend-global-shared-view offset)
-      (be_state.compiler-backend-global-shared-view elem-ty)
+      offset
+      elem-ty
       load-dst
       (& load-ty)
-      (be_state.compiler-backend-global-shared-view instrs)
+      instrs
       index
       out)
       [(Some result) (return result)]
@@ -7664,15 +7658,15 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [gep-fold-disp : i64]
   [base : (& base compiler_ir_types.CompilerIrValue)]
-  [offset : compiler_ir_types.CompilerIrValue]
-  [elem-ty : compiler_ast_types.AstType]
+  [offset : (& compiler_ir_types.CompilerIrValue)]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [load-dst : i64]
   [alu-dst : i64]
   [op : (& compiler_ir_types.CompilerIrBinOp)]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [alu-ty : compiler_ast_types.AstType]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepRmwEmission
   (let
@@ -7916,11 +7910,11 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [gep-fold-disp : i64]
   [base : (& base compiler_ir_types.CompilerIrValue)]
-  [offset : compiler_ir_types.CompilerIrValue]
-  [elem-ty : compiler_ast_types.AstType]
+  [offset : (& compiler_ir_types.CompilerIrValue)]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [load-dst : i64]
   [load-ty : (& load-ty compiler_ast_types.AstType)]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepRmwEmission
   ;; Both constant disp32 offsets (`disp(base)`) and dynamic SIB offsets
@@ -8256,8 +8250,8 @@
   (match (be_scalar.compiler-backend-emit-store-to-gep
     ctx.type-segment-bases
     ctx.assignments
-    (be_state.compiler-backend-global-shared-view base)
-    (be_state.compiler-backend-global-shared-view offset)
+    base
+    offset
     elem-ty
     value
     store-ty
@@ -9315,8 +9309,8 @@
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [lhs : (& lhs compiler_ir_types.CompilerIrValue)]
-  [rhs : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
+  [rhs : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : bool
   (and
     (compiler-backend-divmod-producer-op? op)
@@ -9503,8 +9497,8 @@
           producer-dst
           (owned_view.compiler-owned-reference-shared-view producer-op)
           producer-lhs
-          (owned_view.compiler-owned-reference-shared-view producer-rhs)
-          (owned_view.compiler-owned-reference-shared-view producer-ty)
+          producer-rhs
+          producer-ty
           backend-state)
         (be_operand.compiler-backend-branch-uses-var? div-lhs producer-dst)
         (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
@@ -9693,7 +9687,7 @@
 (define (compiler-backend-divmod-polish-src
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [dst : i64]
-  [lhs : compiler_ir_types.CompilerIrValue]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
   [magic : (& str)]
   [hoist-reg : String]
   [allow-own : bool]
@@ -9761,7 +9755,7 @@
   [_ctx : be_state.CompilerBackendEmissionContext]
   [dst : i64]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
-  [rhs : compiler_ir_types.CompilerIrValue]
+  [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]) : String
   (let
     [hoist : be_scalar.CompilerBackendConstHoistHome
@@ -9820,7 +9814,7 @@
             (owned_view.compiler-owned-reference-shared-view ctx)
             dst
             op
-            (owned_view.compiler-owned-reference-shared-view rhs)
+            rhs
             ty)]
         [_restore : unit
           (begin
@@ -10456,7 +10450,7 @@
         (let
           [next (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)]
           [after-div : i64 (+ index 1)]
-          (match (be_state.compiler-backend-global-shared-view next)
+          (match (& next)
             [(BinOp div-dst div-op div-lhs div-rhs div-ty)
               (when
                 (compiler-backend-divmod-producer-feeds?
@@ -10851,12 +10845,13 @@
                 sel-false
                 sel-lanes
                 sel-ty
-                (be_state.compiler-backend-instr-diagnostic-ref
-                  (& ctx.spans)
-                  ctx.source-function
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow
-                    instrs
-                    after-cmp))
+                (&
+                  (be_state.compiler-backend-instr-diagnostic-ref
+                    (& ctx.spans)
+                    ctx.source-function
+                    (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      after-cmp)))
                 ctx.backend-state)]
             (compiler-backend-emit-fused-result-rest
               ctx.function-state
@@ -10998,7 +10993,7 @@
               (be_simd.compiler-backend-vector-binop-memory-source-supported?
                 (& op1)
                 t2-lanes
-                (be_simd.compiler-backend-copy-int-ast-type (& t2-ty)))
+                (& t2-ty))
               (not
                 (and
                   (match (& op2)
@@ -11273,8 +11268,8 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [dst : i64]
-  [src : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
+  [src : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepLoadCmpEmission
@@ -11367,8 +11362,8 @@
       (be_state.compiler-backend-global-shared-view ctx)
       fallthrough
       dst
-      (be_state.compiler-backend-global-shared-view src)
-      (be_state.compiler-backend-global-shared-view ty)
+      src
+      ty
       instrs
       index
       out)
@@ -11476,7 +11471,7 @@
                       ctx.type-segment-bases
                       ctx.assignments
                       dst
-                      (be_state.compiler-backend-global-shared-view src)
+                      src
                       ty
                       ctx.program-index
                       ctx.vars
@@ -11638,7 +11633,7 @@
           ctx.assignments
           base
           offset
-          (owned_view.compiler-owned-reference-shared-view elem-ty)
+          elem-ty
           copy-size)
         "")]
     (if (string.eq spelling "")
@@ -13464,8 +13459,8 @@
                     select-false
                     select-ty
                     (be_state.compiler-backend-global-shared-view op)
-                    (be_state.compiler-backend-global-shared-view lhs)
-                    (be_state.compiler-backend-global-shared-view rhs)
+                    lhs
+                    rhs
                     (be_scalar.compiler-backend-binop-operand-ty
                       ctx.types
                       (& ctx.global-types)
@@ -13867,8 +13862,7 @@
                     be_state.compiler-backend-function-i64-emit-instrs-next-index)
                   -1)]
               [step-result : be_state.ResultCompilerBackend
-                (match (be_state.compiler-backend-global-shared-view
-                  current-mode)
+                (match (& current-mode)
                   [(Normal)
                     (if (> remaining 0)
                       (let
@@ -14343,7 +14337,7 @@
           0))]))
 
 (define (compiler-backend-spmd-mask-entry-move-parallel-edges
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : pmove.CompilerParallelMoveEdgeSeq
+  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveEdgeSeq
   (let
     [edges : pmove.CompilerParallelMoveEdgeSeq
       (pmove.compiler-parallel-move-edge-seq-with-capacity moves.len)]
@@ -14358,8 +14352,7 @@
   [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveDecision
   (let
     [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-backend-spmd-mask-entry-move-parallel-edges
-        (owned_view.compiler-owned-reference-shared-view moves))]
+      (compiler-backend-spmd-mask-entry-move-parallel-edges moves)]
     (pmove.compiler-parallel-move-decision edges edges)))
 
 (define (compiler-backend-spmd-mask-entry-move-find
@@ -14787,7 +14780,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [params : compiler_ir_types.CompilerIrParamSeq]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [param-index : i64]
   [int-idx : i64]
   [float-idx : i64]
@@ -14989,7 +14982,7 @@
           type-segment-bases
           target
           assignments
-          (owned_view.compiler-owned-reference-shared-view params)
+          params
           0
           0
           0
@@ -15008,7 +15001,7 @@
 
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [all-params : compiler_ir_types.CompilerIrParamSeq]
+  [all-params : (& compiler_ir_types.CompilerIrParamSeq)]
   [var-id : i64]
   [addr : String]
   [backend-state : be_state.CompilerBackendState]) : String
@@ -15977,7 +15970,7 @@
                 phase3
                 (compiler-backend-emit-private-memory-param-address
                   assignments
-                  (owned_view.compiler-owned-reference-shared-view all-params)
+                  all-params
                   var-id
                   (be_operand.compiler-backend-frame-offset-with-backend-state
                     backend-state
@@ -16299,8 +16292,7 @@
                                     true
                                     0
                                     0
-                                    (be_state.compiler-backend-global-shared-view
-                                      exclude)
+                                    exclude
                                     exclude-n
                                     "%r8")
                                   backend-state))))])))
@@ -17376,7 +17368,7 @@
     count))
 
 (define (compiler-backend-csr-push-reg-count
-  [push-regs : (__tl_dyn-array String)]) : i64
+  [push-regs : (& (__tl_dyn-array String))]) : i64
   (let
     [count : i64 0]
     (for [idx (iterator.range 0 (array-length push-regs))]
@@ -17684,7 +17676,7 @@
 (define (compiler-backend-sweep-record!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
-  [symbol : String]
+  [symbol : (& str)]
   [lo : i64]
   [hi : i64]
   [disp : i64]
@@ -17825,7 +17817,7 @@
 ;; emergency/outgoing) or > hi (positive incoming/tail stack args).
 (define (compiler-backend-sweep-record-fpo!
   [stream : be_state.CompilerBackendStreamState]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [push-count : i64]
   [slot-vars : i64]
@@ -17887,7 +17879,7 @@
 (define (compiler-backend-sweep-record-win64!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [slot-vars : i64]
   [em-slot-offset : i64]
@@ -17927,7 +17919,7 @@
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
   [_assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [push-count : i64]
   [slot-vars : i64]
@@ -20150,7 +20142,7 @@
 ;; owns it.
 (define (compiler-backend-placement-loop-info!
   [st : CompilerBackendPlacement]
-  [nest : compiler_regalloc.CompilerRegLoopNest]
+  [nest : (& compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (&mut sorted (__tl_dyn-array i64))]
   [size : (__tl_dyn-array i64)]
   [header-count : i64]) : unit
@@ -21632,7 +21624,7 @@
     [size : (__tl_dyn-array i64) (__tl_make-array i64 st.count)]
     (compiler-backend-placement-loop-info!
       (be_state.compiler-backend-global-shared-view st)
-      (owned_view.compiler-owned-reference-shared-view nest)
+      nest
       (&mut sorted)
       size
       header-count)
@@ -21728,7 +21720,7 @@
   (__tl_make-array bool 0))
 
 (define (compiler-backend-placement-plan-for-seq-body
-  [seq : compiler_ir_types.CompilerIrBlockSeq]
+  [seq : (& compiler_ir_types.CompilerIrBlockSeq)]
   [n : i64]
   [term-kind : (__tl_dyn-array i64)]
   [succ-off : (__tl_dyn-array i64)]
@@ -21856,7 +21848,7 @@
 ;; by the unit tests, which read the chosen order out of `st.order` rather than
 ;; out of emitted text.
 (define (compiler-backend-placement-plan-for-seq
-  [seq : compiler_ir_types.CompilerIrBlockSeq]
+  [seq : (& compiler_ir_types.CompilerIrBlockSeq)]
   [sink? : bool]
   [pinned : i64]
   [keep-tail? : bool]
@@ -21963,7 +21955,7 @@
     (match dense
       [(Array seq)
         (match (compiler-backend-placement-plan-for-seq
-          (be_state.compiler-backend-global-shared-view seq)
+          seq
           sink?
           pinned
           keep-tail?
@@ -24438,7 +24430,7 @@
   [mode : be_state.CompilerBackendMode]
   [func : compiler_ir_types.CompilerIrFunction]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -24968,7 +24960,7 @@
         [source-span-pinned-vars : compiler_liveness.CompilerLiveI64Set
           (if share-stack-slots?
             (be_state.compiler-backend-source-span-pinned-vars
-              (be_state.compiler-backend-global-shared-view coloring-spans)
+              coloring-spans
               name
               scratch-vars)
             (compiler_liveness.compiler-live-set-empty))]
@@ -25042,7 +25034,7 @@
         [emit-vars : i64
           (compiler_regalloc.compiler-reg-max scratch-vars slot-vars)]
         [emit-spans : compiler_ir_types.CompilerSourceSpans
-          (match (be_state.compiler-backend-global-shared-view coloring)
+          (match (& coloring)
             [(None) coloring-spans]
             [(Remap remap _ _ _)
               (if (>
@@ -25590,8 +25582,7 @@
                 (be_state.compiler-backend-state-function-state
                   program-index.backend-state)
                 (be_facts.compiler-backend-phi-target-labels-for-blocks
-                  (be_state.compiler-backend-global-shared-view
-                    emit-blocks-list)))]
+                  emit-blocks-list))]
             ;; #jump-forward: installed unconditionally (empty when the function
             ;; has no jump-only block) so no previous function's table can leak
             ;; into this one. Reads only the register plan and the const-hoist
@@ -25976,8 +25967,7 @@
                           (be_data.compiler-backend-global-initializers
                             type-segment-bases
                             target
-                            (be_state.compiler-backend-global-shared-view
-                              globals)
+                            globals
                             program-index)
                           "")
                         spills
@@ -26315,9 +26305,7 @@
                         (be_peephole.compiler-backend-rsp-rebase-make-push-regs))]
                     [trim-count : i64
                       (if csr-trim-ok?
-                        (compiler-backend-csr-push-reg-count
-                          (be_state.compiler-backend-global-shared-view
-                            trim-regs))
+                        (compiler-backend-csr-push-reg-count trim-regs)
                         push-count)]
                     [trim-attempt? : bool (< trim-count push-count)]
                     [trim-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
@@ -26750,8 +26738,7 @@
                                   program-index.backend-state
                                   target
                                   assignments
-                                  (be_state.compiler-backend-global-shared-view
-                                    symbol)
+                                  symbol
                                   frame
                                   final-push-count
                                   slot-vars
@@ -26931,7 +26918,7 @@
   [mode : be_state.CompilerBackendMode]
   [func : compiler_ir_types.CompilerIrFunction]
   [all-functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -26982,7 +26969,7 @@
   [mode : be_state.CompilerBackendMode]
   [func : compiler_ir_types.CompilerIrFunction]
   [all-functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -27345,7 +27332,7 @@
                   func)
                 (be_state.compiler-backend-global-shared-view func)
                 (owned_view.compiler-owned-reference-shared-view all-functions)
-                (owned_view.compiler-owned-reference-shared-view globals)
+                globals
                 global-types
                 (owned_view.compiler-owned-reference-shared-view externs)
                 plan
@@ -27479,8 +27466,8 @@
             type-segment-bases
             target
             convention
-            (owned_view.compiler-owned-reference-shared-view args)
-            (owned_view.compiler-owned-reference-shared-view param-types)
+            args
+            param-types
             program-index)))]
     [(be_state.CompilerBackendTarget.Windows)
       ;; No callee signature here -- size conservatively at two positions
@@ -27940,8 +27927,7 @@ tl_shared_object_init:
         program-index.backend-state
         (be_state.compiler-backend-global-shared-view spans))]
     [global-types : be_state.CompilerBackendGlobalTypeTable
-      (be_facts.compiler-backend-global-types
-        (be_state.compiler-backend-global-shared-view globals))]
+      (be_facts.compiler-backend-global-types globals)]
     [runtime-features : runtime_common.CompilerBackendRuntimeFeatures
       (be_data.compiler-backend-runtime-features-for-emission
         target
@@ -27949,7 +27935,7 @@ tl_shared_object_init:
         program-index.backend-state
         runtime-index
         (& collections.references)
-        (be_state.compiler-backend-global-shared-view externs)
+        externs
         emit-entry)]
     (begin
       (cfg
@@ -27988,13 +27974,13 @@ tl_shared_object_init:
           (be_data.compiler-backend-emit-program-prefix-buffer
             type-segment-bases
             target
-            (be_state.compiler-backend-global-shared-view functions)
+            functions
             (& externs)
             plan
             runtime-features
             program-index
             runtime-index
-            (be_state.compiler-backend-global-shared-view closure-names)
+            closure-names
             (& collections.references)
             strings
             str-descs
@@ -28362,7 +28348,7 @@ tl_shared_object_init:
       (be_state.compiler-backend-profile-start profile-state))
     (match (be_data.compiler-backend-runtime-plan-with-index-with-backend-state
       backend-state
-      (be_state.compiler-backend-global-shared-view program))
+      program)
       [(Ok planned)
         (let
           [plan : be_state.CompilerBackendRuntimePlan planned.plan]
@@ -28420,7 +28406,7 @@ tl_shared_object_init:
                       type-segment-bases
                       target
                       (& globals)
-                      (be_state.compiler-backend-global-shared-view functions)
+                      functions
                       (& externs)
                       program-index)
                       [(Ok globals-buf collections)
@@ -28438,12 +28424,9 @@ tl_shared_object_init:
                             [_
                               (try
                                 (be_facts.compiler-backend-validate-program
-                                  (be_state.compiler-backend-global-shared-view
-                                    globals)
-                                  (be_state.compiler-backend-global-shared-view
-                                    functions)
-                                  (be_state.compiler-backend-global-shared-view
-                                    externs)
+                                  globals
+                                  functions
+                                  externs
                                   plan
                                   program-index
                                   (& runtime-index)

@@ -1565,3 +1565,58 @@ step lint-covered-match-arm-check
 run lint "{{dir}}/covered_match_arm.tl" --covered-match-arm --format flat --check
 exit nonzero
 stdout contains covered_match_arm.tl:16:6: covered match arm
+
+case lint-concurrency-registry-must-use
+file registry_must_use_bad.tl
+(import stdlib.concurrency_registry as registry)
+
+(define (discard-results) : unit
+  (unsafe
+    (registry.concurrency-issue-token 0))
+  (unsafe
+    (registry.concurrency-register 999 0 0 0 0 0 0 0 0))
+  unit)
+
+(define (main) : i64
+  (discard-results)
+  0)
+end-file
+file registry_must_use_ok.tl
+(import stdlib.concurrency_registry as registry)
+
+(define (consume-results) : bool
+  (let
+    [tok-ok : bool
+      (match (unsafe
+        (registry.concurrency-issue-token 0))
+        [(registry.ConcurrencyToken box-token)
+          (registry.concurrency-authority-token-cleanup box-token)
+          true]
+        [(registry.ConcurrencyTokenErr) false])]
+    [share-ok : bool
+      (match (unsafe
+        (registry.concurrency-register 999 0 0 0 0 0 0 0 0))
+        [(registry.ConcurrencyShared authority)
+          (registry.cleanup-concurrency-authority authority)
+          true]
+        [(registry.ConcurrencyShareErr) false])]
+    (and tok-ok share-ok)))
+
+(define (main) : i64
+  (if (consume-results)
+    0
+    1))
+end-file
+step lint-registry-must-use-warns
+run lint "{{dir}}/registry_must_use_bad.tl" --stdlib-root "{{root}}/stdlib" --format flat --check
+exit nonzero
+stderr empty
+stdout contains unused must-use value of type stdlib.concurrency_registry/ConcurrencyTokenResult
+stdout contains unused must-use value of type stdlib.concurrency_registry/ConcurrencyShareResult
+stdout contains lint: 2 finding(s)
+step lint-registry-must-use-ok
+run lint "{{dir}}/registry_must_use_ok.tl" --stdlib-root "{{root}}/stdlib" --format flat --check
+exit 0
+stderr empty
+stdout not-contains unused must-use value
+stdout contains lint: 0 finding(s)

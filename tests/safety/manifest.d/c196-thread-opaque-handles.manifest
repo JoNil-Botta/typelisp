@@ -1,0 +1,24 @@
+# Safety corpus cases: opaque fields on typed thread handles (#10645).
+# External construction (even inside unsafe), `.token` field reads, and struct
+# pattern matching must fail at compile time with E0221 across every typed
+# thread handle family.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+thread_string_ctor_opaque_reject|check-fail|tests/safety/thread_string_ctor_opaque_reject.tl|-|error[E0221]
+thread_i64_vec_ctor_opaque_reject|check-fail|tests/safety/thread_i64_vec_ctor_opaque_reject.tl|-|error[E0221]
+thread_box_i64_ctor_opaque_reject|check-fail|tests/safety/thread_box_i64_ctor_opaque_reject.tl|-|error[E0221]
+thread_handle_i64_ctor_opaque_reject|check-fail|tests/safety/thread_handle_i64_ctor_opaque_reject.tl|-|error[E0221]
+thread_handle_bool_ctor_opaque_reject|check-fail|tests/safety/thread_handle_bool_ctor_opaque_reject.tl|-|error[E0221]
+thread_handle_unit_ctor_opaque_reject|check-fail|tests/safety/thread_handle_unit_ctor_opaque_reject.tl|-|error[E0221]
+thread_string_token_read_opaque_reject|check-fail|tests/safety/thread_string_token_read_opaque_reject.tl|-|error[E0221]
+thread_i64_vec_token_read_opaque_reject|check-fail|tests/safety/thread_i64_vec_token_read_opaque_reject.tl|-|error[E0221]
+thread_box_i64_token_read_opaque_reject|check-fail|tests/safety/thread_box_i64_token_read_opaque_reject.tl|-|error[E0221]
+thread_handle_i64_token_read_opaque_reject|check-fail|tests/safety/thread_handle_i64_token_read_opaque_reject.tl|-|error[E0221]
+thread_handle_bool_token_read_opaque_reject|check-fail|tests/safety/thread_handle_bool_token_read_opaque_reject.tl|-|error[E0221]
+thread_handle_unit_token_read_opaque_reject|check-fail|tests/safety/thread_handle_unit_token_read_opaque_reject.tl|-|error[E0221]
+thread_string_pattern_opaque_reject|check-fail|tests/safety/thread_string_pattern_opaque_reject.tl|-|error[E0221]
+thread_i64_vec_pattern_opaque_reject|check-fail|tests/safety/thread_i64_vec_pattern_opaque_reject.tl|-|error[E0221]
+thread_box_i64_pattern_opaque_reject|check-fail|tests/safety/thread_box_i64_pattern_opaque_reject.tl|-|error[E0221]
+thread_handle_i64_pattern_opaque_reject|check-fail|tests/safety/thread_handle_i64_pattern_opaque_reject.tl|-|error[E0221]
+thread_handle_bool_pattern_opaque_reject|check-fail|tests/safety/thread_handle_bool_pattern_opaque_reject.tl|-|error[E0221]
+thread_handle_unit_pattern_opaque_reject|check-fail|tests/safety/thread_handle_unit_pattern_opaque_reject.tl|-|error[E0221]

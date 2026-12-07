@@ -1140,7 +1140,10 @@ sc_pr_record_binding() {
     _sprb_check result.tsv head "$3"
     _sprb_check result.tsv run.id "$4"
     _sprb_check result.tsv run.attempt "$5"
-    _sprb_check result.tsv run.repository "$6"
+    if ! sc_same_repository "$(sc_record_get "$_sprb/result.tsv" run.repository 2>/dev/null || true)" "$6"; then
+        echo "result.tsv run.repository is '$(sc_record_get "$_sprb/result.tsv" run.repository 2>/dev/null || true)', expected '$6'"
+        _sprb_status=1
+    fi
     _sprb_check result.tsv run.event pull_request
     _sprb_check head.tsv commit "$(sc_record_get "$_sprb/result.tsv" merge 2>/dev/null || true)"
     _sprb_check base.tsv commit "$(sc_record_get "$_sprb/result.tsv" base 2>/dev/null || true)"
@@ -2284,7 +2287,15 @@ case "${1:-}" in
         esac
         ;;
     fallback) shift; sc_cmd_fallback "$@" ;;
-    --self-test) sc_self_test ;;
+    --self-test)
+        # The fixtures assume every TYPELISP_* knob is at its default.
+        _sc_knobs=$(env | sed -n 's/^\(TYPELISP_[A-Za-z0-9_]*\)=.*/\1/p')
+        if [ -n "$_sc_knobs" ]; then
+            # shellcheck disable=SC2046
+            exec env $(printf -- '-u %s ' $_sc_knobs) sh "$SC_TOOL_DIR/self-compile.sh" --self-test
+        fi
+        sc_self_test
+        ;;
     -h | --help) usage ;;
     *) usage >&2; exit 2 ;;
 esac

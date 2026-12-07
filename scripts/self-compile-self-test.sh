@@ -410,6 +410,15 @@ EOF
     st_fails "record from another workflow" _st_check x.tsv
     st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 run.repository=someone/typelisp
     st_fails "record from a fork" _st_check x.tsv
+    st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 run.repository=JoNil-Botta/typelisp \
+        run.workflow_ref="JoNil-Botta/typelisp/.github/workflows/self-compile-reference.yml@refs/heads/main"
+    st_succeeds "reference recorded before the repository move" _st_check x.tsv
+    st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 run.repository=JoNil-Botta/typelisp \
+        run.workflow_ref="someone/typelisp/.github/workflows/self-compile-reference.yml@refs/heads/main"
+    st_fails "reference from a fork's workflow" _st_check x.tsv
+    st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 run.repository=JoNil-Botta/typelisp \
+        run.workflow_ref="JoNil-Botta/typelisp/.github/workflows/self-compile-reference.yml@refs/heads/dev"
+    st_fails "pre-move reference from another branch" _st_check x.tsv
     st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 authority=local
     st_fails "local record" _st_check x.tsv
     st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 key.valgrind=valgrind-old
@@ -701,6 +710,21 @@ st_resolve() {
     st_fails "PR record for another PR" sc_pr_record_binding "$_d/pr" 43 "$ST_SHA_E" 700 2 "$ST_REPO"
     st_record "$_d/pr/base.tsv" commit="$ST_SHA_C"
     st_fails "PR base record of another commit" sc_pr_record_binding "$_d/pr" 42 "$ST_SHA_E" 700 2 "$ST_REPO"
+    st_record "$_d/pr/base.tsv" commit="$ST_SHA_B"
+    # The repository moved from JoNil-Botta/typelisp (#10940): that one old
+    # slug names the same repository, no other does.
+    cp "$_d/pr/result.tsv" "$_d/pr/result.current"
+    sed 's|^run\.repository\t.*|run.repository\tJoNil-Botta/typelisp|' "$_d/pr/result.current" > "$_d/pr/result.tsv"
+    st_succeeds "a PR record from before the repository move is attributed" \
+        sc_pr_record_binding "$_d/pr" 42 "$ST_SHA_E" 700 2 JoNil/typelisp
+    sed 's|^run\.repository\t.*|run.repository\tother/typelisp|' "$_d/pr/result.current" > "$_d/pr/result.tsv"
+    st_fails "a PR record from another repository is refused" \
+        sc_pr_record_binding "$_d/pr" 42 "$ST_SHA_E" 700 2 JoNil/typelisp
+    mv "$_d/pr/result.current" "$_d/pr/result.tsv"
+    st_succeeds "the old slug names the moved repository" sc_same_repository JoNil-Botta/typelisp JoNil/typelisp
+    st_fails "the new slug does not name the old repository" sc_same_repository JoNil/typelisp JoNil-Botta/typelisp
+    st_fails "another owner is another repository" sc_same_repository JoNil-Botta/typelisp other/typelisp
+    st_fails "another repository of the old owner is refused" sc_same_repository JoNil-Botta/other JoNil/typelisp
 
     unset ST_API ST_ART
 }

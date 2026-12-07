@@ -323,6 +323,9 @@ these compact records. Every unresolved failure stays listed.
 - If the artifact chain is lost, a reviewed
   `perf/self-compile-ledger-checkpoint.tsv` (a copy of an account) restores
   continuity.
+- Records produced before the repository moved to JoNil/typelisp name
+  `JoNil-Botta/typelisp`; PR attribution and reference provenance accept that
+  one old slug as this repository, and no other.
 - The anchor is the merge that introduced the reference workflow. Its parent is
   measured on the ledger runner.
 - The ledger can backfill one first-parent gap after a recorded account when

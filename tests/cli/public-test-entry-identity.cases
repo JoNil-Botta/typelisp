@@ -1,0 +1,77 @@
+# An entry under a stdlib root names one module whatever its path spelling, so
+# its qualified self-macro calls resolve from every cwd and root form (#9233).
+do none
+opt -
+target -
+case entry-spelling-names-one-module
+hosts all
+file lib/stdlib/qmac.tl
+(defmacro (qmac-word [value : Expr]) : Expr value)
+
+(defmacro (qmac-pair [a : Expr] [b : Expr]) : Expr
+  `(+ (stdlib.qmac.qmac-word ,a) (stdlib.qmac.qmac-word ,b)))
+
+(define (qmac-sum) : i64 (qmac-pair 1 2))
+
+(cfg test (import stdlib.test))
+
+(test qmac-self-macro-expands
+  (test.assert-true (= (qmac-sum) 3) "qualified self-macro call"))
+end-file
+file verify-entry-identity.sh
+set -eu
+compiler=$1
+dir=$2
+root=$3
+target=$4
+std=$root/stdlib
+mkdir -p "$dir/other" "$dir/link"
+rm -rf "$dir/link/stdlib"
+ln -s ../lib/stdlib "$dir/link/stdlib" 2>/dev/null || cp -R "$dir/lib/stdlib" "$dir/link/stdlib"
+run() {
+    where=$1
+    shift
+    status=0
+    (cd "$where" && "$@" --target "$target") > "$dir/out.txt" 2> "$dir/err.txt" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "exit $status in $where: $*" >&2
+        head -c 600 "$dir/err.txt" >&2
+        exit 1
+    fi
+}
+ok() {
+    where=$1
+    shift
+    run "$where" "$compiler" "$@" --stdlib-root "$std"
+}
+# Only the entry's own root: every other stdlib module is the embedded copy.
+embedded() {
+    where=$1
+    shift
+    run "$where" env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "$compiler" "$@"
+}
+for cmd in check "test --check" test; do
+    # shellcheck disable=SC2086
+    set -- $cmd
+    ok "$dir" "$@" lib/stdlib/qmac.tl --stdlib-root lib/stdlib
+    ok "$dir" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root lib/stdlib
+    ok "$dir" "$@" lib/stdlib/qmac.tl --stdlib-root "$dir/lib/stdlib"
+    ok "$dir" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root "$dir/lib/stdlib"
+    ok "$dir/other" "$@" ../lib/stdlib/qmac.tl --stdlib-root ../lib/stdlib
+    ok "$dir/other" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root ../lib/stdlib
+    ok "$dir/lib/stdlib" "$@" qmac.tl --stdlib-root .
+    embedded "$dir/lib/stdlib" "$@" qmac.tl --stdlib-root .
+    embedded "$dir/lib/stdlib" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root .
+    ok "$dir" "$@" link/stdlib/qmac.tl --stdlib-root link/stdlib
+    ok "$dir/other" "$@" "$dir/link/stdlib/qmac.tl" --stdlib-root "$dir/link/stdlib"
+done
+for opt in 0 1 2; do
+    ok "$root" test --opt-level "$opt" stdlib/math.tl
+    ok "$root" test --opt-level "$opt" "$std/math.tl"
+    ok "$dir/other" test --opt-level "$opt" "$std/math.tl"
+done
+ok "$dir/other" test --check "$std/math.tl" --stdlib-root "$std"
+end-file
+exec sh "{{dir}}/verify-entry-identity.sh" "{{compiler}}" "{{dir}}" "{{root}}" "{{host-target}}"
+exit 0
+stderr empty

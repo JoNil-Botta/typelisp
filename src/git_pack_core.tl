@@ -178,10 +178,12 @@
   (state PackReaderState (:opaque)))
 
 (defenum GitPackNew
+  (:must-use)
   (Ok GitPackReader)
   (Err GitPackError))
 
 (defenum GitPackProgress
+  (:must-use)
   (NeedInput)
   (PackEnd)
   (Error GitPackError))
@@ -191,6 +193,7 @@
   (progress GitPackProgress))
 
 (defenum GitPackResult
+  (:must-use)
   (Ok GitPackStore)
   (Err GitPackError))
 
@@ -599,6 +602,7 @@
     [else (Tag)]))
 
 (defenum IdentityResult
+  (:must-use)
   (Ok git.GitObjectId)
   (Err GitPackError))
 
@@ -674,10 +678,12 @@
   (object-bytes i64))
 
 (defenum ResolveResult
+  (:must-use)
   (Ok git.GitObjectRecord)
   (Err GitPackError))
 
 (defenum ResolveStatus
+  (:must-use)
   (Ok unit)
   (Err GitPackError))
 
@@ -705,6 +711,7 @@
   (remaining i64))
 
 (defenum IndexResult
+  (:must-use)
   (Ok i64)
   (Err GitPackError))
 

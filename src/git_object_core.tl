@@ -25,6 +25,7 @@
 (clone_gen.gen-clone GitObjectId)
 
 (defenum ResultGitObjectId
+  (:must-use)
   (Ok GitObjectId)
   (Err String))
 
@@ -235,6 +236,7 @@
   (peeled GitAdvertisedPeeled))
 
 (defenum ResultGitAdvertisedRef
+  (:must-use)
   (Ok GitAdvertisedRef)
   (Err String))
 
@@ -299,6 +301,7 @@
   (message-start i64))
 
 (defenum ResultGitObjectHeaders
+  (:must-use)
   (Ok GitObjectHeaders)
   (Err String))
 
@@ -393,6 +396,7 @@
   (message String))
 
 (defenum ResultGitCommit
+  (:must-use)
   (Ok GitCommit)
   (Err String))
 
@@ -525,6 +529,7 @@
   (entries (__tl_dyn-array GitTreeEntry)))
 
 (defenum ResultGitTree
+  (:must-use)
   (Ok GitTree)
   (Err String))
 
@@ -729,6 +734,7 @@
   (message String))
 
 (defenum ResultGitTag
+  (:must-use)
   (Ok GitTag)
   (Err String))
 
@@ -876,6 +882,7 @@
   (Tag String))
 
 (defenum ResultGitCommitId
+  (:must-use)
   (Ok GitObjectId)
   (Err String))
 
@@ -885,6 +892,7 @@
   (tree GitObjectId (:opaque)))
 
 (defenum ResultGitVerifiedCommit
+  (:must-use)
   (Ok GitVerifiedCommit)
   (Err String))
 

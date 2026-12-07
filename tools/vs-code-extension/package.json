@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "https://github.com/JoNil-Botta/typelisp.git",
+    "url": "https://github.com/JoNil/typelisp.git",
     "directory": "tools/vs-code-extension"
   },
   "main": "./out/extension.js",
@@ -78,7 +78,7 @@
         },
         "typelisp.stage0.repo": {
           "type": "string",
-          "default": "JoNil-Botta/typelisp",
+          "default": "JoNil/typelisp",
           "description": "GitHub `owner/name` repository to download the stage0 compiler release from."
         },
         "typelisp.stage0.releaseTag": {

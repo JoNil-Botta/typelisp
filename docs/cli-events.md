@@ -50,7 +50,8 @@ require a schema version increment.
 - **`command-error`** carries a message for a CLI or tool failure without a
   source diagnostic.
 - **`artifact`** identifies a published output by `package`, `target`,
-  `profile`, `artifact_kind`, `path` and `state` (`rebuilt` or `fresh`).
+  `profile`, `artifact_kind`, `path` and `state` (`rebuilt` or `fresh`;
+  scaffolding uses `created` or `skipped`).
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
   `debug-symbols` where produced. Static libraries also report `archive_route`,
@@ -66,12 +67,15 @@ require a schema version increment.
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.
-  Scaffolding publishes `package-source`, `scaffold-ignore`, optional
+  Scaffolding reports `package-source`, `scaffold-ignore`, optional
   `scaffold-readme`, `scaffold-license` and `scaffold-ci` files, then
-  `package-manifest`. These records have null target and profile.
+  `package-manifest`. These records have null target and profile, a `path`
+  relative to the package root with `/` separators, and a `state` of
+  `created`, or `skipped` for an existing file that init preserves.
 - **`scaffold-plan`** carries `package`, `artifact_kind` and `path` for
   each file a successful `new --dry-run` or `init --dry-run` would create,
-  in publication order. Existing files preserved by init are omitted.
+  in publication order. Paths are relative to the package root, as in
+  scaffold artifacts. Existing files preserved by init are omitted.
 - **`artifact-removed`** carries the removed file or directory's `path`.
   Experiment cleanup reports successful removals in lexical traversal order,
   with each directory following its contents. In a dry run, the removal list

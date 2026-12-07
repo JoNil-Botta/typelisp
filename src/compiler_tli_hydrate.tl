@@ -5,6 +5,7 @@
 (import compiler_abi as cabi)
 (import compiler_ast_types as ast)
 (import compiler_cfg_core as cfg_core)
+(import compiler_embedded_stdlib as ces)
 (import compiler_float as cfloat)
 (import compiler_intern as intern)
 (import compiler_intern_state as intern_state)
@@ -19,6 +20,7 @@
 (import stdlib.byte_le as le)
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.hashmap)
+(import stdlib.io)
 (import (hashmap.hashmap i64 i64) as tli_i64_map)
 (import (hashmap.hashmap String i64) as tli_str_map)
 (import stdlib.iterator)
@@ -1369,6 +1371,30 @@
         [actual : (Array u8 32) (sha256.digest-bytes (& digest))]
         (codec.tli-digest-eq? (& actual) (& source.source-sha256)))]
     [_ false]))
+
+;; The text to re-read a hydrated macro body from. The stdlib sysroot builder
+;; parses and hashes each `<tli-stdlib>:` module as this compiler's embedded
+;; payload projection (inline tests blanked), not as a checkout file (#10590),
+;; so that projection is the body when its digest is the recorded one. Every
+;; other case keeps the caller's disk read, which must still match.
+(define (tli-hydrated-macro-source-text
+  [source : (& TliHydratedMacroSource)]
+  [provenance : (& str)]
+  [disk : io.ResultIoString]) : io.ResultIoString
+  (let
+    [prefix : String "<tli-stdlib>:stdlib/"]
+    [plen : i64 (string.string-length (& prefix))]
+    [len : i64 (string.string-length provenance)]
+    (unless
+      (tli-hydrate-string-starts-with? provenance (& prefix))
+      (return disk))
+    (match (ces.compiler-embedded-stdlib-lookup
+      (string.substring provenance plen (- len plen)))
+      [(CompilerEmbeddedStdlibSomeSource text)
+        (if (tli-hydrated-macro-source-matches? source (& text))
+          (OkIoString text)
+          disk)]
+      [(CompilerEmbeddedStdlibNoSource) disk])))
 
 (define (tli-hydrated-macro-validate
   [entry : (& TliHydratedMacroEntry)]

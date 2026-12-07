@@ -335,7 +335,7 @@
           24
           8)]
       (match out
-        [(Result _ _ changed)
+        [(Result _ _ _ changed)
           (test.assert-true
             (= changed (= mode 0))
             "mutable loop cannot acquire a preheader")]))))
@@ -720,7 +720,7 @@
       context
       24
       8)
-      [(Result staged staged-context changed)
+      [(Result staged staged-context _ changed)
         (test.assert-true changed "the fixture synthesizes a preheader")
         (let
           [loops

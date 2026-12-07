@@ -55,7 +55,7 @@ check_policy() {
                 fail("headroom exceeds the 15% broad-relaxation limit")
             }
             if ($9 !~ /^#[0-9]+$/) fail("change_ref must name an issue or PR")
-            if ($10 !~ /^https:\/\/github.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
+            if ($10 !~ /^https:\/\/github\.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
                 fail("evidence_url must link measured project evidence")
             }
             key = $2 SUBSEP $3 SUBSEP $4 SUBSEP $5

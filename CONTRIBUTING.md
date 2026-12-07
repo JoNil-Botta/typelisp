@@ -223,8 +223,8 @@ on a shared development host.
 
 ## Picking Work
 
-- Check [open issues](https://github.com/JoNil-Botta/typelisp/issues)
-- Issues labeled [`good-first-issue`](https://github.com/JoNil-Botta/typelisp/labels/good-first-issue) are great starting points
+- Check [open issues](https://github.com/JoNil/typelisp/issues)
+- Issues labeled [`good-first-issue`](https://github.com/JoNil/typelisp/labels/good-first-issue) are great starting points
 - Comment on an issue before starting so we don't duplicate effort
 
 ## PR Process

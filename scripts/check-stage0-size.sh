@@ -74,7 +74,7 @@ check_policy() {
             if (($2 in host_target) && $4 + 0 < host_target[$2]) fail("target may not decrease")
             if ($3 + 0 < $4 + 0) fail("ceiling " $3 " is below the target " $4)
             if ($5 !~ /^#[0-9]+$/) fail("change_ref must name an issue or PR")
-            if ($6 !~ /^https:\/\/github.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
+            if ($6 !~ /^https:\/\/github\.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
                 fail("evidence_url must link measured project evidence")
             }
             if (!($2 in ceiling)) {

@@ -1,11 +1,12 @@
 ;# Default-verifying TLS 1.3 client stream over an owned TCP connection.
 ;#
 ;# Build a `TlsConfig` from explicit PEM anchors (`config-from-pem`), an
-;# anchor set (`config-with-anchors`) or the platform store
-;# (`config-system`). A trust-store failure is a `TrustStoreFailed` config
-;# error, never an empty set. Certificate path, validity window, key usage
-;# and the server name are always verified; there is no switch to disable
-;# verification and only TLS 1.3 is offered. Revocation is not checked.
+;# anchor set (`config-with-anchors`) or a store load such as
+;# `(config-from-store (x509_trust_system.system-anchors))`. A trust-store
+;# failure is a `TrustStoreFailed` config error, never an empty set.
+;# Certificate path, validity window, key usage and the server name are always
+;# verified; there is no switch to disable verification and only TLS 1.3 is
+;# offered. Revocation is not checked.
 ;#
 ;# `connect` adopts a connected `net.TcpStream`, derives the DNS or IP
 ;# reference identity from the server name (a DNS name is also sent as SNI)
@@ -38,9 +39,6 @@
 (import stdlib.x509)
 (import stdlib.x509_path as path)
 (import stdlib.x509_trust as trust)
-(cfg (not windows) (import stdlib.x509_trust_linux as system))
-(cfg windows (import stdlib.x509_trust_windows as system))
-(cfg windows (import stdlib.x509_trust_windows_host as registry))
 
 ;: The certificate validity instant: the system clock or a fixed Unix time.
 (defenum ValidationTime
@@ -161,23 +159,15 @@
 (define (config-from-pem [label : (& str)] [pem : (& bytes)]) : TlsConfigResult
   (let
     [limits (trust.default-limits)]
-    (match (trust.load-pem (trust.empty) (string.copy label) pem limits)
-      [(trust.AnchorsErr error) (ConfigErr (TrustStoreFailed error))]
-      [(trust.AnchorsOk anchors) (configure anchors)])))
+    (config-from-store
+      (trust.load-pem (trust.empty) (string.copy label) pem limits))))
 
-;: Trust the platform store: the first Linux CA bundle, or the Windows Root
-;: registry stores. An unavailable or unreadable store is an error.
-(define (config-system) : TlsConfigResult
-  (let
-    [limits (trust.default-limits)]
-    (cfg
-      windows
-      (match (system.system-anchors (& (registry.host-registry)) limits)
-        [(system.SystemErr error _) (ConfigErr (TrustStoreFailed error))]
-        [(system.SystemOk found) (configure found.anchors)])
-      (match (system.system-anchors (& (trust.host-files)) limits)
-        [(trust.AnchorsErr error) (ConfigErr (TrustStoreFailed error))]
-        [(trust.AnchorsOk anchors) (configure anchors)]))))
+;: Trust the result of a store load, such as
+;: `x509_trust_system.system-anchors`. A load error stays `TrustStoreFailed`.
+(define (config-from-store [loaded : trust.Result]) : TlsConfigResult
+  (match loaded
+    [(trust.AnchorsErr error) (ConfigErr (TrustStoreFailed error))]
+    [(trust.AnchorsOk anchors) (configure anchors)]))
 
 ;: Offer exactly one ALPN protocol name of 1 to 255 bytes.
 (define (config-with-alpn [config : TlsConfig] [protocol : (& bytes)]) : TlsConfigResult

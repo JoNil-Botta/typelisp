@@ -175,7 +175,8 @@ so this section only maps the modules by area. Import a module with
   system bundle discovery) and `x509_trust_windows` (registry Root store union,
   Disallowed filtering, ProtectedRoots policy and the serialized-element parser,
   over an injected registry) with `x509_trust_windows_host` (the live
-  read-only registry adapter through six named ntdll imports).
+  read-only registry adapter through six named ntdll imports), and
+  `x509_trust_system` (the current target's system anchors in one call).
   See [certificate parsing](../docs/x509.md) for limits, the supported profile
   and trust-anchor sources.
   `x509_path` builds and validates bounded RFC 5280 paths for TLS server
@@ -942,8 +943,9 @@ timeout terminate once. Release the owner on every exit.
 
 `stdlib.net.tls_stream` is the default-verifying TLS 1.3 client over an owned
 `net.TcpStream`. Build a `TlsConfig` with `config-from-pem`,
-`config-with-anchors` or `config-system` (the first Linux CA bundle, or the
-Windows Root registry stores). An empty set is `NoTrustAnchors`; an
+`config-with-anchors` or `config-from-store` with a store load such as
+`x509_trust_system.system-anchors` (the first Linux CA bundle, or the Windows
+Root registry stores). An empty set is `NoTrustAnchors`; an
 unavailable, denied or malformed store is `TrustStoreFailed` with its
 `x509_trust.LoadError`. `config-with-alpn` offers one protocol and
 `config-with-validation-time` fixes the validity instant. Path, validity,

@@ -8,6 +8,7 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.x509_trust as trust)
+(import stdlib.x509_trust_system as system)
 
 (include-str root "stdlib/tests/fixtures/tls_client/root.pem.in")
 
@@ -26,7 +27,7 @@
         [(trust.Empty) unit]
         [_ (io.panic "PEM without certificates is Empty")])]
     [_ (io.panic "PEM without certificates must fail")])
-  (match (tls.config-system)
+  (match (tls.config-from-store (system.system-anchors))
     [(tls.ConfigErr (tls.NoTrustAnchors)) (io.panic "store errors stay typed")]
     [_ unit])
   (match (tls.config-with-alpn (fixture) (buf.str-as-bytes ""))

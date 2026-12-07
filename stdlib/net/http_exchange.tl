@@ -403,6 +403,18 @@
   [limits : net.NetLimits]) : unit
   (adapter-set-limits! (&mut pending.cursor.connection.adapter) limits))
 
+;: True once the request head and any upload body have been completely written
+;: and the exchange is waiting purely for the response head.
+(define (exchange-pending-awaiting-response?
+  [pending : (& HttpExchangePending)]) : bool
+  (and
+    (match (& pending.cursor.state)
+      [(HttpExchangeReceiving _) true]
+      [_ false])
+    (match (& pending.cursor.upload.state)
+      [(ExchangeUploading _) false]
+      [_ true])))
+
 ;: Own the checked final head, buffered input and decoder until completion or failure.
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
@@ -511,6 +523,12 @@
   [pending : (&mut (HttpExchangeSourcePending input))]
   [limits : net.NetLimits]) : unit
   (exchange-pending-set-limits! (&mut pending.pending) limits))
+
+;: True once a source-driven exchange has finished writing the request head and
+;: body and is waiting purely for the response head.
+(define (exchange-source-awaiting-response?
+  [pending : (& (HttpExchangeSourcePending input))]) : bool
+  (exchange-pending-awaiting-response? (& pending.pending)))
 
 ;: On preflight rejection the source is closed and the idle connection is returned.
 (defenum HttpExchangeSourceStart

@@ -8,6 +8,8 @@
 (cfg compiler-surface-selftest (import stdlib.arena))
 (cfg compiler-surface-selftest (import compiler_ast_types as ast))
 (cfg compiler-surface-selftest (import stdlib.byte_buf_core))
+(cfg compiler-surface-selftest (import stdlib.byte_reader))
+(cfg compiler-surface-selftest (import stdlib.string))
 (cfg compiler-surface-selftest (import compiler_intern as ci))
 (cfg compiler-surface-selftest (import compiler_intern_state as cis))
 (cfg
@@ -1920,12 +1922,245 @@
             (& (__tl_make-array i64 0)))
           -1)))))
 
+;; Truncated-input diagnostics of the surface readers. Each case checks the
+;; whole byte_reader cursor after the read (failure flag, code, offset and
+;; message, cursor offset and work), the value the reader returns, and that a
+;; later read leaves the first failure in place.
+(cfg
+  compiler-surface-selftest
+  (define (surface-reader-test-bytes [value : i64] [extra : i64]) : (__tl_dyn-array
+      u8)
+    (let
+      [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ 8 extra))]
+      (for [index (iterator.range 0 (array-length bytes))]
+        (set! (array-ref bytes index) (cast 0 : u8)))
+      (if (< value 0)
+        (for [index (iterator.range 0 8)]
+          (set! (array-ref bytes index) (cast 255 : u8)))
+        (set! (array-ref bytes 0) (cast value : u8)))
+      bytes)))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-reader-test-failed?
+    [reader : (& reader byte_reader.ByteReader)]
+    [code : i64]
+    [error-offset : i64]
+    [message : (& message str)]
+    [offset : i64]
+    [work : i64]) : bool
+    (and
+      (not reader.ok?)
+      (= reader.error-code code)
+      (= reader.error-offset error-offset)
+      (surface_identity.surface-identity-string-eq?
+        reader.error-message
+        message)
+      (= reader.offset offset)
+      (= reader.work work)
+      (= reader.end (array-length reader.bytes)))))
+
+;; Read one whole u64, then one from a 3-byte tail.
+(cfg
+  compiler-surface-selftest
+  (define (surface-identity-reader-truncation-ok?) : bool
+    (let
+      [message : String "surface identity: truncated u64"]
+      [string-message : String "surface identity: truncated string"]
+      [bytes : (__tl_dyn-array u8) (surface-reader-test-bytes 7 3)]
+      [reader : byte_reader.ByteReader
+        (byte_reader.new bytes byte_reader.unlimited-work)]
+      [first : i64
+        (surface_identity.surface-identity-reader-u64! (&mut reader))]
+      [second : i64
+        (surface_identity.surface-identity-reader-u64! (&mut reader))]
+      [failed : bool
+        (surface-reader-test-failed?
+          (& reader)
+          byte_reader.error-truncated
+          8
+          (& message)
+          8
+          8)]
+      [sticky-u64 : i64
+        (surface_identity.surface-identity-reader-u64! (&mut reader))]
+      [sticky-string : String
+        (surface_identity.surface-identity-reader-string! (&mut reader))]
+      [long-bytes : (__tl_dyn-array u8) (surface-reader-test-bytes 4 3)]
+      [long : byte_reader.ByteReader
+        (byte_reader.new long-bytes byte_reader.unlimited-work)]
+      [long-value : String
+        (surface_identity.surface-identity-reader-string! (&mut long))]
+      [negative-bytes : (__tl_dyn-array u8) (surface-reader-test-bytes -1 3)]
+      [negative : byte_reader.ByteReader
+        (byte_reader.new negative-bytes byte_reader.unlimited-work)]
+      [negative-value : String
+        (surface_identity.surface-identity-reader-string! (&mut negative))]
+      (and
+        (= first 7)
+        (= second -1)
+        failed
+        (= sticky-u64 -1)
+        (= (string.string-length sticky-string) 0)
+        (surface-reader-test-failed?
+          (& reader)
+          byte_reader.error-truncated
+          8
+          (& message)
+          8
+          8)
+        (= (string.string-length long-value) 0)
+        (surface-reader-test-failed?
+          (& long)
+          byte_reader.error-truncated
+          8
+          (& string-message)
+          8
+          8)
+        (= (string.string-length negative-value) 0)
+        (surface-reader-test-failed?
+          (& negative)
+          byte_reader.error-truncated
+          8
+          (& string-message)
+          8
+          8)))))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-facts-reader-truncation-ok?) : bool
+    (let
+      [message : String "surface facts: truncated u64"]
+      [bytes : (__tl_dyn-array u8) (surface-reader-test-bytes 7 3)]
+      [reader : byte_reader.ByteReader
+        (byte_reader.new bytes byte_reader.unlimited-work)]
+      [first : i64
+        (surface_facts.surface-typecheck-fact-reader-u64! (&mut reader))]
+      [second : i64
+        (surface_facts.surface-typecheck-fact-reader-u64! (&mut reader))]
+      [failed : bool
+        (surface-reader-test-failed?
+          (& reader)
+          byte_reader.error-truncated
+          8
+          (& message)
+          8
+          8)]
+      [sticky : i64
+        (surface_facts.surface-typecheck-fact-reader-u64! (&mut reader))]
+      (and
+        (= first 7)
+        (= second -1)
+        failed
+        (= sticky -1)
+        (surface-reader-test-failed?
+          (& reader)
+          byte_reader.error-truncated
+          8
+          (& message)
+          8
+          8)))))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-ast-reader-test-new [bytes : (__tl_dyn-array u8)]) : codec.SurfaceAstReader
+    (let
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [structural-session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state intern-state))]
+      (codec.surface-ast-reader-new
+        (& bytes)
+        structural-session
+        (__tl_make-array i64 0)))))
+
+;; A string whose declared length exceeds the remaining bytes fails in
+;; `surface-ast-read-count!`, at the same cursor offset where
+;; `surface-ast-read-string!` would check it again, so every truncated string
+;; reports the collection-count diagnostic.
+(cfg
+  compiler-surface-selftest
+  (define (surface-ast-reader-string-truncation-ok?
+    [length : i64]
+    [present : i64]) : bool
+    (let
+      [reader : codec.SurfaceAstReader
+        (surface-ast-reader-test-new (surface-reader-test-bytes length present))]
+      [value : String (codec.surface-ast-read-string! (&mut reader))]
+      [expect-ok : bool (and (>= length 0) (<= length present))]
+      (if expect-ok
+        (and
+          (codec.surface-ast-reader-valid? (& reader))
+          (= (string.string-length value) length)
+          (= reader.cursor.offset (+ 8 length))
+          (= reader.cursor.work 8))
+        (and
+          (= (string.string-length value) 0)
+          (surface-reader-test-failed?
+            (& reader.cursor)
+            byte_reader.error-invalid
+            8
+            "surface ast: invalid collection count"
+            8
+            8))))))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-ast-reader-truncation-ok?) : bool
+    (let
+      [message : String "surface ast: truncated integer"]
+      [reader : codec.SurfaceAstReader
+        (surface-ast-reader-test-new (surface-reader-test-bytes 7 3))]
+      [first : i64 (codec.surface-ast-read-i64! (&mut reader))]
+      [second : i64 (codec.surface-ast-read-i64! (&mut reader))]
+      [failed : bool
+        (surface-reader-test-failed?
+          (& reader.cursor)
+          byte_reader.error-invalid
+          8
+          (& message)
+          8
+          8)]
+      [sticky : i64 (codec.surface-ast-read-i64! (&mut reader))]
+      [sticky-string : String (codec.surface-ast-read-string! (&mut reader))]
+      [strings-ok : bool true]
+      (for [length (iterator.range 0 6)]
+        (for [present (iterator.range 0 6)]
+          (unless
+            (surface-ast-reader-string-truncation-ok? length present)
+            (set! strings-ok false))))
+      (and
+        (= first 7)
+        (= second 0)
+        failed
+        (= sticky 0)
+        (= (string.string-length sticky-string) 0)
+        (surface-reader-test-failed?
+          (& reader.cursor)
+          byte_reader.error-invalid
+          8
+          (& message)
+          8
+          8)
+        strings-ok
+        (surface-ast-reader-string-truncation-ok? -1 3)))))
+
+(cfg
+  compiler-surface-selftest
+  (define (surface-reader-truncation-tests-ok?) : bool
+    (and
+      (surface-identity-reader-truncation-ok?)
+      (surface-facts-reader-truncation-ok?)
+      (surface-ast-reader-truncation-ok?))))
+
 (cfg
   compiler-surface-selftest
   (define (surface-ast-selftest-main) : i64
     (if (and
       (surface-ast-decl-meta-tests-ok?)
       (surface-ast-tests-ok?)
+      (surface-reader-truncation-tests-ok?)
       (surface-identity-resolve-boundary-ok?)
       (surface-ast-test-metadata-row-ok? 1 true)
       (surface-ast-test-metadata-row-ok? 2 false)

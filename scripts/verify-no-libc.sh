@@ -67,6 +67,15 @@ inspect_static_elf() (
          } END { exit bad }' "$bin.symbols" || exit 1
 )
 
+inspect_linux_socket_core() (
+    bin="$WORKDIR/linux-socket-core"
+    build_linux_network tests/no-libc/linux_socket_core.tl "$bin" || exit 1
+    status=0
+    "$bin" || status=$?
+    [ "$status" -eq 42 ] || { echo "FAIL [Linux socket core]: exit $status" >&2; exit 1; }
+    echo "ok [Linux socket core]: static ELF, empty native link plan, descriptor and poll smoke"
+)
+
 # Inspect the optimized, garbage-collected resolver executable. Save each
 # tool's output separately so an inspection failure cannot look like no imports.
 inspect_linux_resolver() (
@@ -402,6 +411,7 @@ if [ "$HOST_OS" = linux ]; then
     PROBE="$WORKDIR/probe"
     build_probe linux-x86_64 "$PROBE" || rc=1
     inspect_linux_resolver || rc=1
+    inspect_linux_socket_core || rc=1
     [ "$rc" -eq 0 ] && { inspect_linux "$PROBE" "probe" || rc=1; }
     [ "$rc" -eq 0 ] && { "$PROBE" >/dev/null 2>&1 || true; }
 else

@@ -80,11 +80,7 @@
       (lint_core.lint-name-set-contains? many "one")
       (lint_core.lint-name-set-contains? many "five")
       (not (lint_core.lint-name-set-contains? many "missing"))
-      (string.eq
-        (lint_core.lint-name-set-get
-          (owned_view.compiler-owned-shared-view many)
-          0)
-        "one")
+      (string.eq (lint_core.lint-name-set-get many 0) "one")
       (string.eq (lint_core.lint-name-set-get many 4) "five"))))
 
 (define (lint-test-expect-registry-text

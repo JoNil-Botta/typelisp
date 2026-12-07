@@ -1,8 +1,10 @@
 ;# Script every host entry, including close. A call past the end or out of
 ;# order fails the fixture. The injected backend never enters the kernel.
 (import stdlib.net)
+(import stdlib.tests.net_conformance as conformance)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
+(import stdlib.local_ipc_slots as slots)
 (import stdlib.local_ipc_linux as ipc)
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
@@ -68,6 +70,40 @@
     (net.V6 (net.SocketAddrV6 (ip.ipv6 8193 3512 0 0 0 0 0 3) 49153 4294967295))))
 
 (unsafe
+  (define (expect-transfer [nr : i64] [data : i64] [size : i64]) : unit
+    (cond
+      [(= nr 52)
+        (expect
+          nr
+          (if (= (conformance.take-transfer (net.Preflight) 0).result -2)
+            -4
+            -107)
+          0)]
+      [(= nr 44)
+        (let
+          [result
+            (unsafe
+              (conformance.take-write
+                (net.SendTo)
+                size
+                (int->ptr (cast data : u64) : (Ptr u8))))]
+          (set! capacity size)
+          (expect nr result 0))]
+      [(= nr 47)
+        (let
+          [msg
+            (unsafe
+              (ptr-read (int->ptr (cast data : u64) : (Ptr sys.UserMsg))))]
+          [iov
+            (unsafe
+              (ptr-read (int->ptr (cast msg.iov : u64) : (Ptr sys.IoVec))))]
+          [step (conformance.take-transfer (net.ReceiveFrom) iov.size)]
+          (set! capacity step.size)
+          (expect nr step.result 0))]
+      [(= nr 3) (expect nr (conformance.take-transfer (net.Close) 0).result 0)]
+      [else unit])))
+
+(unsafe
   (define (mock-host
     [nr : i64]
     [a : i64]
@@ -76,6 +112,10 @@
     [d : i64]
     [e : i64]
     [f : i64]) : i64
+    (when
+      conformance.transfer-active?
+      (unsafe
+        (expect-transfer nr b c)))
     (test.assert-true (< used queued) "unexpected extra syscall")
     (let
       [expected (array-ref script used)]
@@ -821,68 +861,58 @@
       [(Created token) token]
       [_ (io.panic "registry publication")])))
 
-;: Pause close just after revocation. Let the active claimant leave, then
-;: dispatch another claim and close before the winning closer resumes.
+;: Pause the last lease after revocation. A second claim or close cannot
+;: access the descriptor, even after the lease wins its cleanup claim.
 (define (revoked-before-handoff) : unit
   (let
-    [storage : (Array i64 1280) (make-array i64 1280)]
-    [slot
-      (unsafe
-        (ptr-cast (ptr-addr-of storage) : (MutPtr i64)))]
+    [table (slots.make-table 3)]
     [backend (host)]
     [token
       (match (unsafe
-        (linux.publish backend slot 17 4 (net.Datagram)))
+        (linux.publish backend (& table) 17 4 (net.Datagram)))
         [(Created t) t]
         [_ (io.panic "interleaving publication")])]
-    [base (* (/ token 256) 8)]
-    [live (+ base 2)]
+    [slot
+      (unsafe
+        (slots.lease-acquire (& table) token true))]
     [query (net.request (net.LocalAddress) (net.Datagram) token)]
+    (test.assert-i64-eq slot (slots.token-slot token) "claim before revoke")
     (test.assert-i64-eq
       (unsafe
-        (atomic-cas! (ptr-offset slot 3) live (+ live 1)))
-      live
-      "claim before revoke")
-    (test.assert-i64-eq
+        (slots.token-close! (& table) token))
+      slots.close-deferred
+      "busy generation revoked")
+    (test.assert-true
       (unsafe
-        (atomic-cas! slot live (+ base 4)))
-      live
-      "busy generation revokes in one step")
-    (unsafe
-      (linux.release-claim backend slot base))
+        (slots.lease-release! (& table) slot))
+      "last claimant wins close")
     (test.assert-true
       (match (unsafe
-        (linux.dispatch backend slot 0 query (byte_buf.new))).step
+        (linux.dispatch backend (& table) 0 query (byte_buf.new))).step
         [(Failed failure)
           (match failure.kind
             [(Closed) true]
             [_ false])]
         [_ false])
-      "claim between revoke and handoff rejects token")
-    (test.assert-i64-eq
-      (unsafe
-        (atomic-load (ptr-offset slot 3)))
-      live
-      "rejected claim released")
+      "claim before cleanup rejects token")
     (test.assert-true
       (match (unsafe
-        (linux.close-token backend slot base (byte_buf.new))).step
+        (linux.close-token backend (& table) token (byte_buf.new))).step
         [(Failed failure)
           (match failure.kind
             [(Closed) true]
             [_ false])]
         [_ false])
-      "second close cannot take handoff")
+      "second close cannot steal cleanup")
     (expect 3 0 0)
     (test.assert-i64-eq
       (unsafe
-        (linux.finish-close backend slot base (byte_buf.new))).calls
-      1
-      "closer releases fd after claimant exits")
-    (test.assert-i64-eq
+        (sys.close-slot! backend (& table) slot))
+      0
+      "exactly one close")
+    (test.assert-true
       (unsafe
-        (atomic-load slot))
-      base
+        (slots.slot-free? (& table) slot))
       "cleanup frees the generation")
     (reset)))
 
@@ -894,7 +924,15 @@
     (expect 3 -4 0)
     (test.assert-true
       (match (call api close).step
-        [(Interrupt) true]
+        [(Failed failure)
+          (and
+            (= failure.code 4)
+            (match failure.domain
+              [(LinuxErrno) true]
+              [_ false])
+            (match failure.kind
+              [(Interrupted) true]
+              [_ false]))]
         [_ false])
       "close EINTR")
     (let
@@ -1164,6 +1202,14 @@
     (test.assert-true (invalid-address? native 28 6) "unexpected IPv6 flowinfo"))
   (set! family 4))
 
+(define (transfer-cases) : unit
+  (set! family 4)
+  (set! peek 0)
+  (expect 41 17 0)
+  (expect 49 0 0)
+  (conformance.run-udp-transfers (adapter) (endpoint))
+  (reset))
+
 (define (main) : i64
   (abi-layout)
   (reject-malformed-addresses)
@@ -1175,4 +1221,5 @@
   (option-bounds)
   (revoked-before-handoff)
   (reused-descriptor)
+  (transfer-cases)
   42)

@@ -23654,41 +23654,50 @@
 ;; Whether the place `id` is storage its root binder owns: no step of its
 ;; path dereferences (typing projects a `Deref` out of a view and out of a
 ;; reference), and the root is no view.
+(defenum TcMaybeTypedPlaceKind
+  (None)
+  (Some typed.TypedPlaceKind))
+
+(define (tc-selected-place-kind-copy
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]) : TcMaybeTypedPlaceKind
+  (match (typed.typed-place-get!
+    store
+    lease
+    (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+    [(typed.TypedPlaceView.Ok row)
+      (TcMaybeTypedPlaceKind.Some
+        (match (& row.kind)
+          [(typed.TypedPlaceKind.Root binder)
+            (typed.TypedPlaceKind.Root
+              (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))]
+          [(typed.TypedPlaceKind.Projection parent projection)
+            (typed.TypedPlaceKind.Projection
+              (typed.TypedPlaceId (typed.typed-handle-copy (& parent.handle)))
+              (typed.TypedProjectionId
+                (typed.typed-handle-copy (& projection.handle))))]))]
+    [(typed.TypedPlaceView.Err _) TcMaybeTypedPlaceKind.None]))
+
 (define (tc-selected-owned-source-place?
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedPlaceId)]) : bool
-  (let
-    [kind : typed.TypedPlaceKind
-      (match (typed.typed-place-get!
-        store
-        lease
-        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
-        [(typed.TypedPlaceView.Ok row)
-          (match (& row.kind)
-            [(typed.TypedPlaceKind.Root binder)
-              (typed.TypedPlaceKind.Root
-                (typed.TypedBinderId
-                  (typed.typed-handle-copy (& binder.handle))))]
-            [(typed.TypedPlaceKind.Projection parent projection)
-              (typed.TypedPlaceKind.Projection
-                (typed.TypedPlaceId (typed.typed-handle-copy (& parent.handle)))
-                (typed.TypedProjectionId
-                  (typed.typed-handle-copy (& projection.handle))))])]
-        [(typed.TypedPlaceView.Err _) (return false)])]
-    (match kind
-      [(typed.TypedPlaceKind.Root binder)
-        (tc-selected-owned-source-binder? ctx store lease (& binder))]
-      [(typed.TypedPlaceKind.Projection parent projection)
-        (and
-          (match (typed.typed-projection-get! store lease projection)
-            [(typed.TypedProjectionView.Ok row)
-              (match (& row.kind)
-                [(typed.TypedProjectionKind.Deref) false]
-                [_ true])]
-            [(typed.TypedProjectionView.Err _) false])
-          (tc-selected-owned-source-place? ctx store lease (& parent)))])))
+  (match (tc-selected-place-kind-copy store lease id)
+    [(TcMaybeTypedPlaceKind.Some (typed.TypedPlaceKind.Root binder))
+      (tc-selected-owned-source-binder? ctx store lease (& binder))]
+    [(TcMaybeTypedPlaceKind.Some
+        (typed.TypedPlaceKind.Projection parent projection))
+      (and
+        (match (typed.typed-projection-get! store lease projection)
+          [(typed.TypedProjectionView.Ok row)
+            (match (& row.kind)
+              [(typed.TypedProjectionKind.Deref) false]
+              [_ true])]
+          [(typed.TypedProjectionView.Err _) false])
+        (tc-selected-owned-source-place? ctx store lease (& parent)))]
+    [(TcMaybeTypedPlaceKind.None) false]))
 
 ;; Whether place `id` lies in an owner discharged part by part (SPEC 4.7.1): a
 ;; box, array or tuple, or a struct whose plan is only its parts' obligations
@@ -23697,36 +23706,19 @@
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedPlaceId)]) : bool
-  (let
-    [kind : typed.TypedPlaceKind
-      (match (typed.typed-place-get!
-        store
-        lease
-        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
-        [(typed.TypedPlaceView.Ok row)
+  (match (tc-selected-place-kind-copy store lease id)
+    [(TcMaybeTypedPlaceKind.Some (typed.TypedPlaceKind.Root binder))
+      (match (typed.typed-binder-get! store lease binder)
+        [(typed.TypedBinderView.Ok row)
           (match (& row.kind)
-            [(typed.TypedPlaceKind.Root binder)
-              (typed.TypedPlaceKind.Root
-                (typed.TypedBinderId
-                  (typed.typed-handle-copy (& binder.handle))))]
-            [(typed.TypedPlaceKind.Projection parent projection)
-              (typed.TypedPlaceKind.Projection
-                (typed.TypedPlaceId (typed.typed-handle-copy (& parent.handle)))
-                (typed.TypedProjectionId
-                  (typed.typed-handle-copy (& projection.handle))))])]
-        [(typed.TypedPlaceView.Err _) (return false)])]
-    (match kind
-      [(typed.TypedPlaceKind.Root binder)
-        (match (typed.typed-binder-get! store lease binder)
-          [(typed.TypedBinderView.Ok row)
-            (match (& row.kind)
-              [(or (typed.TypedBinderKind.Owner declared?)
-                   (typed.TypedBinderKind.OwnerParameter declared?))
-                (not declared?)]
-              [_ false])]
-          [(typed.TypedBinderView.Err _) false])]
-      [(typed.TypedPlaceKind.Projection parent _)
-        (tc-selected-parts-owner-place? store lease (& parent))])))
+            [(or (typed.TypedBinderKind.Owner declared?)
+                 (typed.TypedBinderKind.OwnerParameter declared?))
+              (not declared?)]
+            [_ false])]
+        [(typed.TypedBinderView.Err _) false])]
+    [(TcMaybeTypedPlaceKind.Some (typed.TypedPlaceKind.Projection parent _))
+      (tc-selected-parts-owner-place? store lease (& parent))]
+    [(TcMaybeTypedPlaceKind.None) false]))
 
 ;; Whether the value occurrence `id` yields is one its taker owns, on every
 ;; path: a whole read of a binder that owns its value, a move out of owned
@@ -72674,141 +72666,74 @@
           ref-capturing-lambda
           move-only-capturing-lambda
           consuming-capturing-lambda)]
-      (match maybe-ty
-        [(ast.AstMaybeType.Some want)
-          (let
-            [resolved-want : ast.AstType (tc-resolve-type ctx want)]
-            (if capability-capturing-lambda
-              (tc-infer-selected-direct-closure
-                ctx
-                env
-                init-id
-                (match (cond
-                  [ref-capturing-lambda
-                    (tc-let-binding-ref-closure-scope-ok-at
-                      expr-bases
-                      bindings
-                      index
-                      body
-                      name
-                      copyable-ref-capturing-lambda)]
-                  [consuming-capturing-lambda
-                    (tc-let-binding-capability-closure-scope-ok-at
-                      expr-bases
-                      bindings
-                      index
-                      body
-                      name)]
-                  [else
-                    (tc-let-binding-move-closure-scope-ok-at
-                      expr-bases
-                      bindings
-                      index
-                      body
-                      name)])
-                  [(ResultTcUnit.Ok)
-                    (match (ast.ast-expr-unspan-with-segment-bases
-                      expr-bases
-                      init)
-                      [(ast.AstExpr.Lambda lambda-box)
-                        (match (__tl-box-place lambda-box)
-                          [(ast.AstLambda.Lambda
-                              params
-                              maybe-ret
-                              lambda-body-box)
-                            (let
-                              [lambda-body : ast.AstExpr
-                                (tc-context-expr-get ctx lambda-body-box)]
-                              (tc-lambda-expr-with-capture-check
-                                ctx
-                                env
-                                params
-                                maybe-ret
-                                lambda-body
-                                lambda-body-box
-                                true))])]
-                      [_
-                        (tc-expr-with-expected-or-actual-id
+      [resolved-maybe-want : ast.AstMaybeType
+        (match maybe-ty
+          [(ast.AstMaybeType.Some want)
+            (ast.AstMaybeType.Some (tc-resolve-type ctx want))]
+          [(ast.AstMaybeType.No) ast.AstMaybeType.No])]
+      (if capability-capturing-lambda
+        (tc-infer-selected-direct-closure
+          ctx
+          env
+          init-id
+          (match (cond
+            [ref-capturing-lambda
+              (tc-let-binding-ref-closure-scope-ok-at
+                expr-bases
+                bindings
+                index
+                body
+                name
+                copyable-ref-capturing-lambda)]
+            [consuming-capturing-lambda
+              (tc-let-binding-capability-closure-scope-ok-at
+                expr-bases
+                bindings
+                index
+                body
+                name)]
+            [else
+              (tc-let-binding-move-closure-scope-ok-at
+                expr-bases
+                bindings
+                index
+                body
+                name)])
+            [(ResultTcUnit.Ok)
+              (match (ast.ast-expr-unspan-with-segment-bases expr-bases init)
+                [(ast.AstExpr.Lambda lambda-box)
+                  (match (__tl-box-place lambda-box)
+                    [(ast.AstLambda.Lambda params maybe-ret lambda-body-box)
+                      (let
+                        [lambda-body : ast.AstExpr
+                          (tc-context-expr-get ctx lambda-body-box)]
+                        (tc-lambda-expr-with-capture-check
                           ctx
                           env
-                          init-id
-                          resolved-want)])]
-                  [(ResultTcUnit.Err message) (ResultTcType.Err message)])
-                source
-                sink)
-              (tc-infer-selected-id
-                ctx
-                env
-                init-id
-                (tc-selected-let-init-expected
-                  ctx
-                  env
-                  init-id
-                  (ast.AstMaybeType.Some resolved-want))
-                source
-                sink)))]
-        [(ast.AstMaybeType.No)
-          (if capability-capturing-lambda
-            (tc-infer-selected-direct-closure
-              ctx
-              env
-              init-id
-              (match (cond
-                [ref-capturing-lambda
-                  (tc-let-binding-ref-closure-scope-ok-at
-                    expr-bases
-                    bindings
-                    index
-                    body
-                    name
-                    copyable-ref-capturing-lambda)]
-                [consuming-capturing-lambda
-                  (tc-let-binding-capability-closure-scope-ok-at
-                    expr-bases
-                    bindings
-                    index
-                    body
-                    name)]
-                [else
-                  (tc-let-binding-move-closure-scope-ok-at
-                    expr-bases
-                    bindings
-                    index
-                    body
-                    name)])
-                [(ResultTcUnit.Ok)
-                  (match (ast.ast-expr-unspan-with-segment-bases
-                    expr-bases
-                    init)
-                    [(ast.AstExpr.Lambda lambda-box)
-                      (match (__tl-box-place lambda-box)
-                        [(ast.AstLambda.Lambda params maybe-ret lambda-body-box)
-                          (let
-                            [lambda-body : ast.AstExpr
-                              (tc-context-expr-get ctx lambda-body-box)]
-                            (tc-lambda-expr-with-capture-check
-                              ctx
-                              env
-                              params
-                              maybe-ret
-                              lambda-body
-                              lambda-body-box
-                              true))])]
-                    [_ (tc-expr-id ctx env init-id)])]
-                [(ResultTcUnit.Err message) (ResultTcType.Err message)])
-              source
-              sink)
-            (tc-infer-selected-id
-              ctx
-              env
-              init-id
-              (tc-selected-let-init-expected
-                ctx
-                env
-                init-id
-                ast.AstMaybeType.No)
-              source
-              sink))]))))
+                          params
+                          maybe-ret
+                          lambda-body
+                          lambda-body-box
+                          true))])]
+                [_
+                  (match resolved-maybe-want
+                    [(ast.AstMaybeType.Some resolved-want)
+                      (tc-expr-with-expected-or-actual-id
+                        ctx
+                        env
+                        init-id
+                        resolved-want)]
+                    [(ast.AstMaybeType.No) (tc-expr-id ctx env init-id)])])]
+            [(ResultTcUnit.Err message) (ResultTcType.Err message)])
+          source
+          sink)
+        (tc-infer-selected-id
+          ctx
+          env
+          init-id
+          (tc-selected-let-init-expected ctx env init-id resolved-maybe-want)
+          source
+          sink)))))
 
 ;; A lambda that is not coerced to a function type: one bound directly by a
 ;; `let` (legacy typing, `checked`, made sure the local is only ever called,
@@ -77269,14 +77194,15 @@
         exprs
         (+ index 1)))))
 
-(define (tc-spmd-masked-if-let-bindings-at
+(define (tc-spmd-let-bindings-at
   [ctx : TcContext]
   [expr-bases : i64]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [bindings : (& bindings ast.AstLetBindingList)]
   [mark : TcSpmdEnvMark]
-  [index : i64]) : ResultTcSpmdLetState
+  [index : i64]
+  [mode : i64]) : ResultTcSpmdLetState
   (if (>= index (ast.ast-let-binding-list-len bindings))
     (Ok (TcSpmdLetState env spmd-env mark))
     (match (ast.ast-let-binding-list-get
@@ -77288,15 +77214,19 @@
           [init : ast.AstExpr
             (ast.ast-expr-segment-bases-get expr-bases init-box)]
           [_
-            (try
-              (tc-spmd-masked-if-expr
-                ctx
-                expr-bases
-                env
-                spmd-env
-                (tc-global-shared-view init)))]
+            (if (= mode 1)
+              (try
+                (tc-spmd-masked-if-expr
+                  ctx
+                  expr-bases
+                  env
+                  spmd-env
+                  (tc-global-shared-view init)))
+              unit)]
           [info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases env spmd-env init))]
+            (if (= mode 2)
+              (try (tc-spmd-reduce-class ctx expr-bases env spmd-env init))
+              (try (tc-spmd-expr ctx expr-bases env spmd-env init)))]
           (match info
             [(TcSpmdExprInfo init-ty init-class next-spmd-env)
               (let
@@ -77309,7 +77239,7 @@
                         init-ty
                         (tc-resolve-type ctx want))]
                     [(No) init-ty])]
-                (tc-spmd-masked-if-let-bindings-at
+                (tc-spmd-let-bindings-at
                   ctx
                   expr-bases
                   (tc-bind-id env name (tc-global-shared-view bound-ty))
@@ -77321,7 +77251,8 @@
                     Local)
                   bindings
                   mark
-                  (+ index 1)))]))])))
+                  (+ index 1)
+                  mode))]))])))
 
 (define (tc-spmd-masked-if-expr
   [ctx : TcContext]
@@ -77367,14 +77298,15 @@
               (ast.ast-expr-segment-bases-get expr-bases body-box)]
             [state
               (try
-                (tc-spmd-masked-if-let-bindings-at
+                (tc-spmd-let-bindings-at
                   ctx
                   expr-bases
                   env
                   spmd-env
                   (& bindings)
                   (tc-spmd-env-mark spmd-env)
-                  0))]
+                  0
+                  1))]
             (match state
               [(TcSpmdLetState body-env body-spmd-env _)
                 (tc-spmd-masked-if-expr
@@ -77557,52 +77489,6 @@
         (match (tc-type-strip-region (tc-global-shared-view expr-ty))
           [(Unit) (tc-spmd-finish expr-ty Uniform spmd-env)]
           [_ (tc-spmd-finish expr-ty Varying spmd-env)])))))
-
-(define (tc-spmd-let-bindings-at
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [spmd-env : TcSpmdEnv]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [mark : TcSpmdEnvMark]
-  [index : i64]) : ResultTcSpmdLetState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    (Ok (TcSpmdLetState env spmd-env mark))
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name maybe-ty init-box)
-        (let
-          [init : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases init-box)]
-          [info : TcSpmdExprInfo
-            (try (tc-spmd-expr ctx expr-bases env spmd-env init))]
-          (match info
-            [(TcSpmdExprInfo init-ty init-class next-spmd-env)
-              (let
-                [_semantic-site : unit
-                  (tc-semantic-observe-binding-site! ctx env init-box)]
-                [bound-ty : ast.AstType
-                  (match maybe-ty
-                    [(Some want)
-                      (if (tc-type-contains-any-region (& init-ty))
-                        init-ty
-                        (tc-resolve-type ctx want))]
-                    [(No) init-ty])]
-                (tc-spmd-let-bindings-at
-                  ctx
-                  expr-bases
-                  (tc-bind-id env name (tc-global-shared-view bound-ty))
-                  (tc-spmd-env-bind-id
-                    next-spmd-env
-                    name
-                    bound-ty
-                    init-class
-                    Local)
-                  bindings
-                  mark
-                  (+ index 1)))]))])))
 
 (define (tc-spmd-expr-list
   [ctx : TcContext]
@@ -78224,52 +78110,6 @@
               [(Err message) (ResultTcSpmdExprInfo.Err message)])])]
       [(Err message) (ResultTcSpmdExprInfo.Err message)])))
 
-(define (tc-spmd-reduce-let-bindings-at
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [spmd-env : TcSpmdEnv]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [mark : TcSpmdEnvMark]
-  [index : i64]) : ResultTcSpmdLetState
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    (Ok (TcSpmdLetState env spmd-env mark))
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name maybe-ty init-box)
-        (let
-          [init : ast.AstExpr
-            (ast.ast-expr-segment-bases-get expr-bases init-box)]
-          [info : TcSpmdExprInfo
-            (try (tc-spmd-reduce-class ctx expr-bases env spmd-env init))]
-          (match info
-            [(TcSpmdExprInfo init-ty init-class next-spmd-env)
-              (let
-                [_semantic-site : unit
-                  (tc-semantic-observe-binding-site! ctx env init-box)]
-                [bound-ty : ast.AstType
-                  (match maybe-ty
-                    [(Some want)
-                      (if (tc-type-contains-any-region (& init-ty))
-                        init-ty
-                        (tc-resolve-type ctx want))]
-                    [(No) init-ty])]
-                (tc-spmd-reduce-let-bindings-at
-                  ctx
-                  expr-bases
-                  (tc-bind-id env name (tc-global-shared-view bound-ty))
-                  (tc-spmd-env-bind-id
-                    next-spmd-env
-                    name
-                    bound-ty
-                    init-class
-                    Local)
-                  bindings
-                  mark
-                  (+ index 1)))]))])))
-
 (define (tc-spmd-reduce-class
   [ctx : TcContext]
   [expr-bases : i64]
@@ -78357,14 +78197,15 @@
               (ast.ast-expr-segment-bases-get expr-bases body-box)]
             [state
               (try
-                (tc-spmd-reduce-let-bindings-at
+                (tc-spmd-let-bindings-at
                   ctx
                   expr-bases
                   env
                   spmd-env
                   (& bindings)
                   (tc-spmd-env-mark spmd-env)
-                  0))]
+                  0
+                  2))]
             (match state
               [(TcSpmdLetState body-env body-spmd-env mark)
                 (let
@@ -79203,6 +79044,7 @@
                   spmd-env
                   (& bindings)
                   (tc-spmd-env-mark spmd-env)
+                  0
                   0))]
             (match state
               [(TcSpmdLetState body-env body-spmd-env mark)
@@ -119685,6 +119527,20 @@
           (macro-alias-cache-build! state decls)))
       unit)))
 
+(define (macro-alias-cache-put-target!
+  [state : TcMacroState]
+  [current-module-id : i64]
+  [qualifier-id : i64]
+  [target-id : i64]) : TcMaybeNameId
+  (macro-alias-cache-put!
+    state
+    current-module-id
+    qualifier-id
+    (if (= target-id qualifier-id)
+      -3
+      target-id))
+  (Some target-id))
+
 (define (macro-import-alias-target-cached-id
   [state : TcMacroState]
   [decls : ast.AstDeclList]
@@ -119698,88 +119554,49 @@
   (let
     [cached : i64 (macro-alias-cache-get state current-module-id qualifier-id)]
     (cond
-      [(= cached -3)
+      [(or (= cached -3) (= cached -2) (= cached qualifier-id))
         (match (tc-lazy-import-stub-target-indexed-for-state
           state
           current-module-id
           qualifier-id)
           [(Some target-id)
-            (macro-alias-cache-put!
+            (macro-alias-cache-put-target!
               state
               current-module-id
               qualifier-id
-              (if (= target-id qualifier-id)
-                -3
-                target-id))
-            (Some target-id)]
-          [(No) (Some qualifier-id)])]
-      [(= cached -2)
-        (match (tc-lazy-import-stub-target-indexed-for-state
-          state
-          current-module-id
-          qualifier-id)
-          [(Some target-id)
-            (macro-alias-cache-put!
-              state
-              current-module-id
-              qualifier-id
-              (if (= target-id qualifier-id)
-                -3
-                target-id))
-            (Some target-id)]
+              target-id)]
           [(No)
-            (match (macro-import-alias-target-ids
-              state
-              (& decls)
-              current-module-id
-              qualifier-id
-              cbi.compiler-builtin-id-fix-empty)
-              [(Some target-id)
-                (macro-alias-cache-put!
-                  state
-                  current-module-id
-                  qualifier-id
-                  (if (= target-id qualifier-id)
-                    -3
-                    target-id))
-                (Some target-id)]
-              [(No)
-                (macro-alias-cache-put! state current-module-id qualifier-id -1)
-                (No)])])]
+            (if (= cached -3)
+              (Some qualifier-id)
+              (match (macro-import-alias-target-ids
+                state
+                (& decls)
+                current-module-id
+                qualifier-id
+                cbi.compiler-builtin-id-fix-empty)
+                [(Some target-id)
+                  (macro-alias-cache-put-target!
+                    state
+                    current-module-id
+                    qualifier-id
+                    target-id)]
+                [(No)
+                  (if (= cached -2)
+                    (begin
+                      (macro-alias-cache-put!
+                        state
+                        current-module-id
+                        qualifier-id
+                        -1)
+                      (No))
+                    (begin
+                      (macro-alias-cache-put!
+                        state
+                        current-module-id
+                        qualifier-id
+                        -3)
+                      (Some cached)))]))])]
       [(< cached 0) (No)]
-      [(= cached qualifier-id)
-        (match (tc-lazy-import-stub-target-indexed-for-state
-          state
-          current-module-id
-          qualifier-id)
-          [(Some target-id)
-            (macro-alias-cache-put!
-              state
-              current-module-id
-              qualifier-id
-              (if (= target-id qualifier-id)
-                -3
-                target-id))
-            (Some target-id)]
-          [(No)
-            (match (macro-import-alias-target-ids
-              state
-              (& decls)
-              current-module-id
-              qualifier-id
-              cbi.compiler-builtin-id-fix-empty)
-              [(Some target-id)
-                (macro-alias-cache-put!
-                  state
-                  current-module-id
-                  qualifier-id
-                  (if (= target-id qualifier-id)
-                    -3
-                    target-id))
-                (Some target-id)]
-              [(No)
-                (macro-alias-cache-put! state current-module-id qualifier-id -3)
-                (Some cached)])])]
       [else (Some cached)])))
 
 (define (macro-import-alias-target-cached-id-in-context
@@ -128285,16 +128102,15 @@
       [(Ok) (Ok out)]
       [(Err diag) (Err diag)])))
 
-(define (macro-reapply-call-args-with-target
+(defstruct MacroCallTargetProbe
+  (retry-needs-outer-expected bool)
+  (fn-ty-result ResultTcType))
+
+(define (macro-probe-call-target
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [decls : (& decls ast.AstDeclList)]
-  [depth : i64]
   [nfunc : i64]
-  [fast-out : ast.AstExprList]
-  [dirty-mask : i64]
-  [call-expected : ast.AstMaybeType]
-  [scratch-mark : i64]) : ResultMacroExprList
+  [call-expected : ast.AstMaybeType]) : MacroCallTargetProbe
   (let
     [macro-state : TcMacroState (tc-context-macro-state ctx)]
     [call-expected-absent? : bool
@@ -128320,22 +128136,46 @@
         nfunc
         call-expected-absent?
         (& fn-ty-result))]
-    [repaired : ResultMacroExprList
-      (match fn-ty-result
-        [(Ok fn-ty)
-          (match (tc-type-strip-region (tc-resolve-type ctx fn-ty))
-            [(Func params _)
-              (macro-reapply-expected-exprs-with-types
-                ctx
-                env
-                decls
-                depth
-                (& (deref params))
-                true
-                dirty-mask
-                (& fast-out))]
-            [(CFunc sig-id _)
-              (match (tc-context-type-get ctx sig-id)
+    (MacroCallTargetProbe retry-needs-outer-expected? fn-ty-result)))
+
+(define (macro-finish-call-args-scratch!
+  [macro-state : TcMacroState]
+  [retry-needs-outer-expected? : bool]
+  [scratch-mark : i64]
+  [result : (& ResultMacroExprList)]) : unit
+  (if retry-needs-outer-expected?
+    (begin
+      (tc-macro-scratch-without-expected-bump! macro-state)
+      (match result
+        [(Err _)
+          (tc-macro-scratch-error-without-expected-set! macro-state true)]
+        [(Ok _) unit]))
+    (tc-macro-scratch-without-expected-restore! macro-state scratch-mark)))
+
+(define (macro-call-target-resolved-fn [ctx : TcContext] [fn-ty : ast.AstType]) : ast.AstType
+  (let
+    [stripped : ast.AstType (tc-type-strip-region (tc-resolve-type ctx fn-ty))]
+    (match (& stripped)
+      [(CFunc sig-id _) (tc-context-type-get ctx sig-id)]
+      [_ stripped])))
+
+(define (macro-reapply-call-args-with-target
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& decls ast.AstDeclList)]
+  [depth : i64]
+  [nfunc : i64]
+  [fast-out : ast.AstExprList]
+  [dirty-mask : i64]
+  [call-expected : ast.AstMaybeType]
+  [scratch-mark : i64]) : ResultMacroExprList
+  (match (macro-probe-call-target ctx env nfunc call-expected)
+    [(MacroCallTargetProbe retry-needs-outer-expected? fn-ty-result)
+      (let
+        [repaired : ResultMacroExprList
+          (match fn-ty-result
+            [(Ok fn-ty)
+              (match (macro-call-target-resolved-fn ctx fn-ty)
                 [(Func params _)
                   (macro-reapply-expected-exprs-with-types
                     ctx
@@ -128347,17 +128187,13 @@
                     dirty-mask
                     (& fast-out))]
                 [_ (Ok fast-out)])]
-            [_ (Ok fast-out)])]
-        [(Err _) (Ok fast-out)])]
-    (if retry-needs-outer-expected?
-      (begin
-        (tc-macro-scratch-without-expected-bump! macro-state)
-        (match (& repaired)
-          [(Err _)
-            (tc-macro-scratch-error-without-expected-set! macro-state true)]
-          [(Ok _) unit]))
-      (tc-macro-scratch-without-expected-restore! macro-state scratch-mark))
-    repaired))
+            [(Err _) (Ok fast-out)])]
+        (macro-finish-call-args-scratch!
+          (tc-context-macro-state ctx)
+          retry-needs-outer-expected?
+          scratch-mark
+          (& repaired))
+        repaired)]))
 
 (define (macro-expand-call-args-fallback-or-err
   [ctx : TcContext]
@@ -128389,46 +128225,13 @@
   [first-fire-index : i64]
   [scratch-mark : i64]
   [fast-err : ResultMacroCheck]) : ResultMacroExprList
-  (let
-    [macro-state : TcMacroState (tc-context-macro-state ctx)]
-    [call-expected-absent? : bool
-      (match (& call-expected)
-        [(No) true]
-        [(Some _) false])]
-    [journal-mark : i64 (tc-dotted-macro-journal-start! macro-state)]
-    [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
-    [_retarget : ResultTcUnit
-      (match call-expected
-        [(Some expected)
-          (tc-expected-call-variant-retarget! ctx env nfunc expected)]
-        [(No) Ok])]
-    [fn-ty-result : ResultTcType (tc-call-target-expr-id ctx env nfunc)]
-    [_exit : unit (tc-discarding-errors-exit! ctx env observer)]
-    [_restore : unit
-      (tc-dotted-macro-journal-restore-to! macro-state journal-mark)]
-    [_publish : unit (tc-context-publish-newer-pools! ctx)]
-    [retry-needs-outer-expected? : bool
-      (macro-call-retry-needs-outer-expected?
-        ctx
-        env
-        nfunc
-        call-expected-absent?
-        (& fn-ty-result))]
-    [retry-result : ResultMacroExprList
-      (match fn-ty-result
-        [(Ok fn-ty)
-          (match (tc-type-strip-region (tc-resolve-type ctx fn-ty))
-            [(Func params _)
-              (macro-expand-call-args-with-params
-                ctx
-                env
-                decls
-                depth
-                (& (deref params))
-                first-fire-index
-                args)]
-            [(CFunc sig-id _)
-              (match (tc-context-type-get ctx sig-id)
+  (match (macro-probe-call-target ctx env nfunc call-expected)
+    [(MacroCallTargetProbe retry-needs-outer-expected? fn-ty-result)
+      (let
+        [retry-result : ResultMacroExprList
+          (match fn-ty-result
+            [(Ok fn-ty)
+              (match (macro-call-target-resolved-fn ctx fn-ty)
                 [(Func params _)
                   (macro-expand-call-args-with-params
                     ctx
@@ -128447,7 +128250,7 @@
                     first-fire-index
                     args
                     fast-err)])]
-            [_
+            [(Err _)
               (macro-expand-call-args-fallback-or-err
                 ctx
                 env
@@ -128456,24 +128259,12 @@
                 first-fire-index
                 args
                 fast-err)])]
-        [(Err _)
-          (macro-expand-call-args-fallback-or-err
-            ctx
-            env
-            decls
-            depth
-            first-fire-index
-            args
-            fast-err)])]
-    (if retry-needs-outer-expected?
-      (begin
-        (tc-macro-scratch-without-expected-bump! macro-state)
-        (match (& retry-result)
-          [(Err _)
-            (tc-macro-scratch-error-without-expected-set! macro-state true)]
-          [(Ok _) unit]))
-      (tc-macro-scratch-without-expected-restore! macro-state scratch-mark))
-    retry-result))
+        (macro-finish-call-args-scratch!
+          (tc-context-macro-state ctx)
+          retry-needs-outer-expected?
+          scratch-mark
+          (& retry-result))
+        retry-result)]))
 
 (define (macro-expand-call-args
   [ctx : TcContext]

@@ -2760,6 +2760,11 @@
       (deref (compiler-ctfe-macro-state-ptr state)).module-value-reflection-enabled
       enabled)))
 
+(define (ctfe-module-value-reflection-enabled-for-state?
+  [state : CompilerCtfeMacroState]) : bool
+  (unsafe
+    (deref (compiler-ctfe-macro-state-ptr state)).module-value-reflection-enabled))
+
 (define (ctfe-module-value-reset-for-state! [state : CompilerCtfeMacroState]) : unit
   (let
     [data : CompilerCtfeMacroStateData (compiler-ctfe-macro-state-data state)]

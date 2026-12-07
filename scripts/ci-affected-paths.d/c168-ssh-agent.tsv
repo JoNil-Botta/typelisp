@@ -1,3 +1,3 @@
 path	required	advisory	reason
-stdlib/ssh_agent.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Agent provider transcripts and native Unix socket and Windows pipe exchanges exercise enumeration and signature verification.
+stdlib/ssh_agent.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-ssh-ipc-git-must-use	@stdlib	Agent provider transcripts and native Unix socket and Windows pipe exchanges exercise enumeration and signature verification.
 stdlib/tests/ssh_agent_api.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Both hosts execute the shared agent exchange and their native IPC fixture in the inline suite.

@@ -40,8 +40,9 @@ across programs within each target.
 
 The reviewed snapshot is the directory `coverage.d/`. Each census file has a
 shard at its stdlib-relative path with `.tsv` appended, as in `census.d/`. The
-shard holds the file's `module` row, then one `group` row for each program
-whose graph contains rows that belong to the file. A `group` row records the
+shard holds one `group` row for each program whose graph contains rows that
+belong to the file, then the file's `module` row, as the sorted shard orders
+them. A `group` row records the
 SHA-256 digests of the file's exact sorted graph rows and policy rows in
 that program, with `-` when it has no policy rows. `authority.tsv` records one
 digest of the authority rows for each program. `coverage-templates.tsv` holds
@@ -88,8 +89,9 @@ policy processes. Their largest measured sum in one group is 65.4 MiB, and
 25% headroom rounds it to 82 MiB. The largest measured group allocates
 602 MiB in total. The merged cost log, and then the census coverage process,
 must stay within a mean budget of 400 MiB per group times the group count.
-The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on hosted CI,
-a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
+The 82 groups, the 2 baselines included, allocate 26.34 GB locally, a mean
+of 306 MiB, so the cap is 32.03 GiB. Without the baselines, the 80 groups
+allocate 26.03 GB locally and 25.48 to 25.82 GB on hosted CI. A single combined import program exceeded
 the observer's existing work cap on both targets.
 
 ## Remaining #7463 requirements

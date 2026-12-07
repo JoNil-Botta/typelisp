@@ -21,6 +21,7 @@
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
+(import (vector.vector String core) as paths)
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -41,12 +42,13 @@
 (define (admit!
   [g : (&mut graph.Graph)]
   [keys : (&mut names.Map)]
+  [libraries : (& paths.Vec)]
   [inspect : (&mut Inspection)]
   [origin : input.ObjectOrigin]
   [raw : (__tl_dyn-array u8)]) : graph.Status
   (let
     [first g.sections.len]
-    (try (input.object! g keys (& raw) (& origin) inspect.enabled))
+    (try (input.object! g keys (& raw) (& origin) inspect.enabled libraries))
     (when
       inspect.enabled
       (objects.push-ref! (&mut inspect.objects) (Object origin first raw)))
@@ -75,6 +77,8 @@
   (members members.Vec)
   (index hints.Map)
   (keys names.Map)
+  ;; Every archive on the link, as given, for /DEFAULTLIB checks.
+  (paths paths.Vec)
   (bytes i64))
 
 (define (new) : Libraries
@@ -83,6 +87,7 @@
     (members.new)
     (hints.with-capacity 256)
     (names.with-capacity 128)
+    (paths.new)
     0))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
@@ -188,6 +193,7 @@
               (Ok)]))])))
 
 (define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
+  (paths.push-ref! (&mut libs.paths) (string.copy path))
   (match (io.try-read-file path)
     [(ErrIoBytes error) (Err (io.error-message error))]
     [(OkIoBytes contents)
@@ -255,6 +261,7 @@
       (match (admit!
         g
         (&mut libs.keys)
+        (& libs.paths)
         inspect
         (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
         raw)

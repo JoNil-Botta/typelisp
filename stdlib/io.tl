@@ -84,13 +84,37 @@
   windows
   (unsafe
     (extern (io-win-create-file
-      [arg0 : (Ptr u8)]
+      [arg0 : (Ptr u16)]
       [arg1 : i64]
       [arg2 : i64]
       [arg3 : i64]
       [arg4 : i64]
       [arg5 : i64]
-      [arg6 : i64]) : i64 (:symbol "CreateFileA"))))
+      [arg6 : i64]) : i64 (:symbol "CreateFileW"))))
+
+(cfg
+  windows
+  (extern (io-win-are-file-apis-ansi) : i32 (:symbol "AreFileApisANSI")))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-multi-byte-to-wide-char
+      [codepage : u32]
+      [flags : u32]
+      [path : (Ptr u8)]
+      [path-length : i32]
+      [wide : (MutPtr u16)]
+      [capacity : i32]) : i32 (:symbol "MultiByteToWideChar"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-get-full-path-name
+      [path : (Ptr u16)]
+      [capacity : u32]
+      [full-path : (MutPtr u16)]
+      [file-part : (MutPtr (Ptr u16))]) : u32 (:symbol "GetFullPathNameW"))))
 
 (cfg
   windows
@@ -115,6 +139,11 @@
   windows
   (unsafe
     (extern (io-win-get-file-attributes [arg0 : (Ptr u8)]) : i32 (:symbol "GetFileAttributesA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-get-file-attributes-wide [arg0 : (Ptr u16)]) : i32 (:symbol "GetFileAttributesW"))))
 
 (cfg windows (extern (io-win-get-last-error) : i32 (:symbol "GetLastError")))
 
@@ -226,7 +255,181 @@
             -1)
           (array-ref newpos 0))))))
 
-;: Windows `_open` replacement via CreateFileA, translating the POSIX-style
+;: Code page the narrow Windows file APIs use for path bytes: CP_ACP (0)
+;: unless the process switched them to CP_OEMCP (1).
+(cfg
+  windows
+  (define (windows-file-api-codepage) : u32
+    (cast
+      (if (= (io-win-are-file-apis-ansi) 0)
+        1
+        0)
+      : u32)))
+
+;: Longest Win32 extended-length path in UTF-16 units, including the NUL.
+(cfg
+  windows
+  (define windows-extended-path-max-units : i64
+    32767))
+
+;: Return true when `units` UTF-16 units of `wide` start with `\\?\` or `\\.\`.
+(cfg
+  windows
+  (define (windows-device-path? [wide : (& (__tl_dyn-array u16))] [units : i64]) : bool
+    (and
+      (>= units 4)
+      (= (array-ref wide 0) (cast 92 : u16))
+      (= (array-ref wide 1) (cast 92 : u16))
+      (or
+        (= (array-ref wide 2) (cast 63 : u16))
+        (= (array-ref wide 2) (cast 46 : u16)))
+      (= (array-ref wide 3) (cast 92 : u16)))))
+
+;: Return an empty path after setting the thread's last-error code to `code`.
+(cfg
+  windows
+  (define (windows-extended-path-error [code : i32]) : (__tl_dyn-array u16)
+    (io-win-set-last-error code)
+    (__tl_make-array u16 0)))
+
+;: Convert the NUL-terminated `path`, in the file-API code page, into the
+;: NUL-terminated UTF-16 extended-length form the wide file APIs accept past
+;: MAX_PATH. A relative or drive path resolves against the current directory
+;: and gains `\\?\`; a UNC path becomes `\\?\UNC\server\share`. A `\\?\` or
+;: `\\.\` path, and the empty path, keep their text. Failure returns an empty
+;: array with the thread's last-error code set, so callers report it as the
+;: failure of the wide call they skip.
+(cfg
+  windows
+  (unsafe
+    (define (windows-extended-path [path : (Ptr u8)]) : (__tl_dyn-array u16)
+      (unsafe
+        (let
+          [codepage : u32 (windows-file-api-codepage)]
+          [no-wide : (MutPtr u16) (int->ptr (cast 0 : u64) : (MutPtr u16))]
+          [no-part : (MutPtr (Ptr u16))
+            (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16)))]
+          ;; MB_ERR_INVALID_CHARS rejects malformed input; -1 counts the NUL.
+          [units : i64
+            (cast
+              (io-win-multi-byte-to-wide-char
+                codepage
+                (cast 8 : u32)
+                path
+                -1
+                no-wide
+                0)
+              : i64)]
+          (when (= units 0) (return (__tl_make-array u16 0)))
+          (when
+            (> units windows-extended-path-max-units)
+            (return (windows-extended-path-error (cast 206 : i32))))
+          (let
+            [wide : (__tl_dyn-array u16) (__tl_make-array u16 units)]
+            (when
+              (!=
+                (cast
+                  (io-win-multi-byte-to-wide-char
+                    codepage
+                    (cast 8 : u32)
+                    path
+                    -1
+                    (__tl_array-data wide)
+                    (cast units : i32))
+                  : i64)
+                units)
+              (return (__tl_make-array u16 0)))
+            (when
+              (or (= units 1) (windows-device-path? (& wide) (- units 1)))
+              (return wide))
+            (let
+              [source : (Ptr u16) (ptr-cast (__tl_array-data wide) : (Ptr u16))]
+              [capacity : i64
+                (cast
+                  (io-win-get-full-path-name source 0 no-wide no-part)
+                  : i64)]
+              (when (= capacity 0) (return (__tl_make-array u16 0)))
+              (let
+                [full : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
+                [full-units : i64
+                  (cast
+                    (io-win-get-full-path-name
+                      source
+                      (cast capacity : u32)
+                      (__tl_array-data full)
+                      no-part)
+                    : i64)]
+                (when (= full-units 0) (return (__tl_make-array u16 0)))
+                ;; The current directory can change between the two calls.
+                (when
+                  (>= full-units capacity)
+                  (return (windows-extended-path-error (cast 206 : i32))))
+                ;; A resolved `\\?\` or `\\.\` path keeps its text; the copy below
+                ;; still trims `full` to its NUL-terminated length.
+                (let
+                  [device : bool (windows-device-path? (& full) full-units)]
+                  [unc : bool
+                    (and
+                      (not device)
+                      (>= full-units 2)
+                      (= (array-ref full 0) (cast 92 : u16))
+                      (= (array-ref full 1) (cast 92 : u16)))]
+                  [prefix : (Array u16 8) (array 92 92 63 92 85 78 67 92)]
+                  [prefix-units : i64 (cond [device 0] [unc 8] [else 4])]
+                  [skip : i64
+                    (if unc
+                      2
+                      0)]
+                  [total : i64 (+ prefix-units (- full-units skip) 1)]
+                  (when
+                    (> total windows-extended-path-max-units)
+                    (return (windows-extended-path-error (cast 206 : i32))))
+                  (let
+                    [out : (__tl_dyn-array u16) (__tl_make-array u16 total)]
+                    [i : i64 0]
+                    (while (< i prefix-units)
+                      (set! (array-ref out i) (array-ref prefix i))
+                      (+= i 1))
+                    (set! i skip)
+                    (while (< i full-units)
+                      (set!
+                        (array-ref out (- (+ prefix-units i) skip))
+                        (array-ref full i))
+                      (+= i 1))
+                    (set! (array-ref out (- total 1)) (cast 0 : u16))
+                    out))))))))))
+
+;: CreateFileW on the extended-length form of the narrow `path`. Returns
+;: INVALID_HANDLE_VALUE (-1) with the last-error code set on failure.
+(cfg
+  windows
+  (unsafe
+    (define (windows-create-file
+      [path : (Ptr u8)]
+      [access : i64]
+      [share : i64]
+      [security : i64]
+      [disposition : i64]
+      [flags : i64]
+      [template : i64]) : i64
+      (let
+        [wide : (__tl_dyn-array u16)
+          (unsafe
+            (windows-extended-path path))]
+        (if (= (array-length wide) 0)
+          -1
+          (unsafe
+            (io-win-create-file
+              (unsafe
+                (ptr-cast (__tl_array-data wide) : (Ptr u16)))
+              access
+              share
+              security
+              disposition
+              flags
+              template)))))))
+
+;: Windows `_open` replacement via CreateFileW, translating the POSIX-style
 ;: open flags (O_APPEND/O_RDWR/O_WRONLY, O_CREAT/O_TRUNC) into the kernel32
 ;: desired-access and creation-disposition the former shim used. `mode` is
 ;: unused (files are created with FILE_ATTRIBUTE_NORMAL), matching the shim.
@@ -258,7 +461,7 @@
             [else 2])]
         [handle : i64
           (unsafe
-            (io-win-create-file path access 0x7 0 disp 0x80 0))]
+            (windows-create-file path access 0x7 0 disp 0x80 0))]
         (if (= handle -1)
           (begin
             (set-error-code
@@ -280,15 +483,23 @@
           (cast -1 : i32))
         (cast 0 : i32)))))
 
-;: Windows `_access` replacement via GetFileAttributesA existence probe.
+;: Windows `_access` replacement via a GetFileAttributesW existence probe.
 (cfg
   windows
   (unsafe
     (define (io-windows-access [path : (Ptr u8)] [_mode : i32]) : i32
-      (if (=
-        (unsafe
-          (io-win-get-file-attributes path))
-        (cast -1 : i32))
+      (if (let
+        [wide : (__tl_dyn-array u16)
+          (unsafe
+            (windows-extended-path path))]
+        (or
+          (= (array-length wide) 0)
+          (=
+            (unsafe
+              (io-win-get-file-attributes-wide
+                (unsafe
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
+            (cast -1 : i32))))
         (begin
           (set-error-code (cast (io-win-get-last-error) : i64))
           (cast -1 : i32))

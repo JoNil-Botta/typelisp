@@ -120,16 +120,19 @@
 
 ;: Whole-snapshot parse result. Policy-wide failures publish no records.
 (defenum KnownHostsScanResult
+  (:must-use)
   (KnownHostsScanOk KnownHostsRecords)
   (KnownHostsScanErr KnownHostsError))
 
 ;: Checked identity construction result.
 (defenum KnownHostsIdentityResult
+  (:must-use)
   (KnownHostsIdentityOk KnownHostsIdentity)
   (KnownHostsIdentityErr KnownHostsError))
 
 ;: Checked canonical lookup-token rendering result.
 (defenum KnownHostsLookupResult
+  (:must-use)
   (KnownHostsLookupOk String)
   (KnownHostsLookupErr KnownHostsError))
 
@@ -140,6 +143,7 @@
 
 ;: Internal success-or-error wrapper for whole-input preflight.
 (defenum KnownHostsPreflightResult
+  (:must-use)
   (KnownHostsPreflightOk KnownHostsPreflight)
   (KnownHostsPreflightErr KnownHostsError))
 

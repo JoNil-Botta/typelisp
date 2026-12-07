@@ -1354,13 +1354,13 @@
     (compiler-parse-diagnostic-location-ok?
       "wrong-close-list.tl"
       "(define]"
-      "reader: mismatched delimiter: expected ')' but found ']' at 1:8"
+      "reader: mismatched delimiter: expected ')' to close '(' at 1:1 but found ']'"
       1
       8)
     (compiler-parse-diagnostic-location-ok?
       "wrong-close-bracket.tl"
       "[define)"
-      "reader: mismatched delimiter: expected ']' but found ')' at 1:8"
+      "reader: mismatched delimiter: expected ']' to close '[' at 1:1 but found ')'"
       1
       8)))
 

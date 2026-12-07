@@ -464,22 +464,22 @@ fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
     "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
-# The file registry adds two handle bounds checks and one open/busy check.
-# The Windows open-error mapping contributes two additional disjunctions, and
-# the extended-length path helper three more: the `\\?\`/`\\.\` prefix test,
-# the already-extended early return, and the access-probe failure test.
-CORE_OR_CALLS=27
+# The file registry adds one token slot/generation check. The Windows
+# open-error mapping contributes two additional disjunctions, and the
+# extended-length path helper three more: the `\\?\`/`\\.\` prefix test, the
+# already-extended early return, and the access-probe failure test.
+CORE_OR_CALLS=25
 if [ "$NL_HOST_OS" = windows ]; then
-    CORE_OR_CALLS=32
+    CORE_OR_CALLS=30
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \
     "$CORE_OR_CALLS" "$CORE_OR_CALLS" "$ROW_COUNT"
 # Debug adds two `unless` calls for the default pointer width and the compact
 # entry separator, alongside the explicit `unless` in the fixture and
-# the two file registry guards that check table publication.
+# the file registry guard that checks table publication before acquire.
 assert_macro_profile_counts \
-    "$NATIVE_STDERR" stdlib.core_macros/unless 2 5 5 "$ROW_COUNT"
+    "$NATIVE_STDERR" stdlib.core_macros/unless 2 4 4 "$ROW_COUNT"
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.hash/hash 1 1 1 "$ROW_COUNT"
 assert_macro_profile_counts \

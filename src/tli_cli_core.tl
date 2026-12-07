@@ -1729,7 +1729,7 @@
   (Ok (__tl_dyn-array u8))
   (Err String))
 
-(define (tli-inspect-read-handle [handle : io.FileHandle] [size-hint : i64]) : TliInspectBytes
+(define (tli-inspect-read-handle [handle : (& io.FileHandle)] [size-hint : i64]) : TliInspectBytes
   (let
     [out : buf.ByteBufBuilder
       (buf.byte-buf-builder-with-capacity
@@ -1802,7 +1802,7 @@
         ;; The path's size is only a capacity hint. The stream itself is
         ;; bounded and read to EOF even if the path changes after open.
         [result : TliInspectBytes
-          (tli-inspect-read-handle handle (fs.file-size path))]
+          (tli-inspect-read-handle (& handle) (fs.file-size path))]
         (io.file-close handle)
         result)]))
 

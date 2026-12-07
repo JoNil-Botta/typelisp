@@ -830,6 +830,11 @@ rerun_artifacts "$work/rerun-other-stage3.artifacts.json" 2
 rerun_artifacts "$work/rerun-other-converged.artifacts.json" 3
 rerun_artifacts "$work/rerun-tampered.artifacts.json" 4
 rerun_artifacts "$work/rerun-late-export.artifacts.json" 1 "$T25"
+for agg_variant in 'other-run:.workflow_run.id = 4321' 'other-head:.workflow_run.head_sha = ("f" * 40)' 'expired:.expired = true'; do
+    cica_jq -S "(.artifacts[] | select(.name == \"ci-bootstrap-linux-2-r1234-a1\")) |= (${agg_variant#*:})" \
+        "$work/rerun-export.artifacts.json" > "$work/rerun-${agg_variant%%:*}-export.artifacts.json" ||
+        cica_fail "could not write the ${agg_variant%%:*} attempt-export listing"
+done
 aggregate_case failed-producer-rerun-same-set pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported/complete@2"
 rerun_case bound-to-consumer-attempt-export pass "$work/rerun-export.artifacts.json" "$L/linux-1-a1-transported/complete"
@@ -842,11 +847,15 @@ grep -q "consumed set $seed_a_set is linux-2's attempt-1 export ci-bootstrap-lin
 # neither the attempt-1 nor the latest export); a planted set whose recorded
 # digest is not its contents; sets sealing another stage3.s or converged
 # compiler (consumed digests rebound to them); an export created outside
-# linux-2's attempt-1 job; linux-2 not executed in attempt 1.
+# linux-2's attempt-1 job, in another workflow run, for another head commit, or
+# expired; linux-2 not executed in attempt 1.
 rerun_case no-attempt-export rejected "$work/rerun-no-attempt-export.artifacts.json" "$L/linux-1-a1-transported/complete"
 rerun_case neither-export rejected "$work/rerun-other-stage3.artifacts.json" "$L/linux-1-a1-transported/complete"
 rerun_case tampered-attempt-export rejected "$work/rerun-tampered.artifacts.json" "$L/linux-1-a1-transported/complete"
 rerun_case late-attempt-export rejected "$work/rerun-late-export.artifacts.json" "$L/linux-1-a1-transported/complete"
+for agg_variant in other-run other-head expired; do
+    rerun_case "$agg_variant-attempt-export" rejected "$work/rerun-$agg_variant-export.artifacts.json" "$L/linux-1-a1-transported/complete"
+done
 for agg_variant in other-stage3:"$other_stage3_set" other-converged:"$other_converged_set"; do
     case_dir=$L/linux-1-a1-transported-${agg_variant%%:*}
     rm -rf "$case_dir"
@@ -863,6 +872,8 @@ aggregate_case failed-producer-rerun-no-export rejected linux success "$work/rer
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
 for _fpr in no-attempt-export:'sealed no bootstrap set export' neither-export:'not the consumed' \
     tampered-attempt-export:'fails the bootstrap set checks' late-attempt-export:'sealed no bootstrap set export' \
+    other-run-attempt-export:'sealed no bootstrap set export' other-head-attempt-export:'sealed no bootstrap set export' \
+    expired-attempt-export:'sealed no bootstrap set export' \
     attempt-export-other-stage3:'other than the host' attempt-export-other-converged:'other than the host' \
     sibling-not-in-attempt:'sealed no bootstrap set export' no-export:'sealed no bootstrap set export'; do
     _fpr_dir=$source/target/aggregate/failed-producer-rerun-${_fpr%%:*}

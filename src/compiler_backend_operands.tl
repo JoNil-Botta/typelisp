@@ -1940,6 +1940,16 @@
       (compiler-backend-elf-symbol-section ".text" symbol "\"ax\",@progbits")]
     [(Windows) (str_cat.str-cat ".section .text,\"xr\",one_only," symbol "\n")]))
 
+;; The section of code that every object needing it emits identically, such as
+;; a function value's closure entry: a COFF `discard` COMDAT, so the linker
+;; keeps one copy instead of rejecting the second.
+(define (compiler-backend-shared-function-section
+  [target : be_state.CompilerBackendTarget]
+  [symbol : (& str)]) : String
+  (match target
+    [(Linux) (compiler-backend-function-section target symbol)]
+    [(Windows) (str_cat.str-cat ".section .text,\"xr\",discard," symbol "\n")]))
+
 (define (compiler-backend-function-symbol-uncached
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]

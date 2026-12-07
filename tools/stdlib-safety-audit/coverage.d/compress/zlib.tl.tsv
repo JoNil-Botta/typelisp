@@ -1,0 +1,3 @@
+group	linux-letters-cd-0	dacf3cc024e77057a93c74e8e9b978565ba880f252ac101bb2e67652d5cde4dd	4211d6abf0dc59612e25621ebac2705ea12baf83335baa6766da766bbc18e3a2
+group	windows-letters-cd-0	dacf3cc024e77057a93c74e8e9b978565ba880f252ac101bb2e67652d5cde4dd	4211d6abf0dc59612e25621ebac2705ea12baf83335baa6766da766bbc18e3a2
+module	stdlib/compress/zlib.tl	0	0	63	63

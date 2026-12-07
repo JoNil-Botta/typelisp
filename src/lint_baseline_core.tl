@@ -342,7 +342,7 @@
             next)]
         (when
           (or
-            (not (= (= i 5) (< next 0)))
+            (!= (= i 5) (< next 0))
             (<= end start)
             (> (- end start) max-field))
           (return false))

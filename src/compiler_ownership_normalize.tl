@@ -10667,7 +10667,7 @@
       (and
         (normalize-i64-member? (& w.state.view-loans) view)
         (or
-          (not (= (normalize-reference-kind (& w.state) binder) 1))
+          (!= (normalize-reference-kind (& w.state) binder) 1)
           (not
             (try
               (normalize-shared-reference-type!

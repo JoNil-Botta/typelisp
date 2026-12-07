@@ -15,6 +15,8 @@
 ;#     [needle : String "ph"]
 ;#     (string.contains (& haystack) (& needle))))
 ;# ```
+(import stdlib.checked_size)
+
 ;: Runtime bounds-check trap shared with array/string indexing.
 (extern (tl_oob_abort) : never)
 
@@ -959,7 +961,6 @@
             "string-scoped-arena-allocation-policy: (= (__tl_string_length outer-number) 5)"))))))
 
 ;; Inline test coverage.
-(import stdlib.checked_size)
 (cfg test (import stdlib.test))
 
 (cfg

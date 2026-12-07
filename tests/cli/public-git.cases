@@ -936,3 +936,120 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 stderr empty
 test ! -f "{{dir}}/git.log"
 same "{{dir}}/before" "{{dir}}/r/typelisp.lock"
+
+# Fixes #9516. Real SHA-256 Git objects drive cold and locked offline builds
+# through deep project roots: the cache, its proofs, the dependency artifact
+# lock, module assembly and archives all pass MAX_PATH. Git for Windows cannot
+# use a working directory of 247 or more UTF-16 units. The worst-case stage is
+# the project root plus 61 units, so a 185-unit root is the deepest that
+# builds; a deeper root is rejected before any cache directory or Git call.
+case windows-deep-cache
+hosts windows
+each root110 nested115 assembly118 artifact125 inventory134 guard152 limit185 limit186 slot199 lock214
+file deep-cache.sh
+set -eu
+compiler=$1
+variant=$2
+depth=${variant##*[a-z]}
+base=$(pwd -W)
+project="$3/d-$variant"
+# Count UTF-16 code units in the absolute Windows path before adding ASCII.
+printf %s "$project" > project.utf8
+iconv -f UTF-8 -t UTF-16LE project.utf8 > project.utf16
+units=$(wc -c < project.utf16)
+units=$((units / 2))
+if [ "$units" -gt "$depth" ]; then
+    echo "fixture needs a shorter CODEGEN_CASES_WORKDIR for $depth UTF-16 units" >&2
+    exit 1
+fi
+while [ $((units + 10)) -le "$depth" ]; do
+    project="$project/workspace"
+    units=$((units + 10))
+done
+while [ "$units" -lt "$depth" ]; do
+    project="${project}d"
+    units=$((units + 1))
+done
+mkdir -p "$project/src" dep/src hooks
+printf '%s\n' '(package (name "pin_dep") (version "1") (kind staticlib))' > dep/typelisp.pkg
+printf '%s\n' '(define (answer) : i64 42)' > dep/src/lib.tl
+child=src/lib.tl
+if [ "$variant" = nested115 ]; then
+    child="src/nested-checkout-directory-$(printf '%062d' 0)/tracked-checkout-child.txt"
+    mkdir -p "dep/${child%/*}"
+    printf '%s\n' tracked > "dep/$child"
+fi
+git -C dep init -q --object-format=sha256
+git -C dep -c core.autocrlf=false add .
+git -C dep -c user.email=fixture@example.invalid -c user.name=Fixture commit -qm canonical
+rev=$(git -C dep rev-parse HEAD)
+test "${#rev}" -eq 64
+remote=https://github.com/a/b.git
+export GIT_CONFIG_GLOBAL="$base/gitconfig" GIT_ALLOW_PROTOCOL=file
+git config --file gitconfig "url.$base/dep.insteadOf" "$remote"
+git config --file gitconfig core.longpaths true
+git config --file gitconfig core.autocrlf false
+git config --file gitconfig core.hooksPath "$base/hooks"
+export DEEP_CHILD="$child" DEEP_STAGE="$base/stage.txt"
+cat > hooks/post-checkout <<'HOOK'
+#!/bin/sh
+test -d .git && test -f typelisp.pkg && test -f "$DEEP_CHILD" && pwd -W > "$DEEP_STAGE"
+HOOK
+chmod +x hooks/post-checkout
+printf '(package (name "app") (version "1") (kind bin) (dependencies (remote (github "a/b" (rev "%s")))))\n' "$rev" > "$project/typelisp.pkg"
+printf '%s\n' '(import remote.src.lib as remote)' '(define (main) : i64 (remote.answer))' > "$project/src/main.tl"
+cache="$project/target/typelisp/cache/packages/v2"
+printf '%s#%s' "$remote" "$rev" > cache-key
+slot=$(sha256sum cache-key)
+entry="$cache/git/${slot%% *}"
+build() {
+    "$compiler" build --manifest-path "$project/typelisp.pkg" --target windows-x86_64 --opt-level 0 --message-format json "$@"
+}
+status=0
+build > cold.json || status=$?
+if [ "$depth" -gt 185 ]; then
+    # Rejected before the cache root, any stage or any Git call exists.
+    test "$status" -eq 1
+    test ! -e "$project/typelisp.lock"
+    test ! -e "$project/target/typelisp/cache"
+    jq -es --arg root "$cache" '
+        any(.[]; .kind == "diagnostic"
+            and (.message | contains("too long for a Git checkout on Windows"))
+            and (.primary.path | gsub("\\\\"; "/")) == $root) and
+        all(.[]; .kind != "git-invocation" and .kind != "git-cache") and
+        .[-1].exit_code == 1' cold.json
+    exit 0
+fi
+if [ "$status" -ne 0 ]; then
+    jq -c 'select(.kind == "diagnostic" or .kind == "command-error")' cold.json >&2
+    exit 1
+fi
+grep -F "$cache/_staging/dep-" stage.txt
+test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
+cmp "dep/$child" "$entry/$child"
+grep -Fx "url=$remote" "$entry/typelisp-cache-entry.txt"
+grep -Fx "commit=$rev" "$entry/typelisp-cache-entry.txt"
+digest=$(sha256sum < "$entry/.typelisp-cache-inventory")
+grep -Fx "inventory-sha256=${digest%% *}" "$entry/typelisp-cache-entry.txt"
+test -s "$entry/.typelisp-cache-commit"
+grep -Fx 'typelisp-package-cache-v2 complete' "$entry/.typelisp-cache-complete"
+grep -F "(commit \"$rev\")" "$project/typelisp.lock"
+jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss","published"] and
+    any(.[]; .kind == "git-invocation" and .operation == "checkout") and .[-1].exit_code == 0' cold.json
+status=0
+"$project/target/dev/app.exe" || status=$?
+test "$status" -eq 42
+# Locked offline replay rebuilds every artifact from the cached entry alone.
+mv dep offline
+rm -rf "$project/target/dev" "$entry/target"
+export GIT_TRACE="$base/offline-git.trace"
+build --locked > warm.json
+jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["hit"] and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' warm.json
+test ! -e offline-git.trace
+status=0
+"$project/target/dev/app.exe" || status=$?
+test "$status" -eq 42
+end-file
+cwd {{dir}}
+exec bash deep-cache.sh "{{compiler}}" "{{each}}" "{{native-work}}"
+exit 0

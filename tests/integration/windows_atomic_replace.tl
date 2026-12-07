@@ -52,15 +52,28 @@
 
 (cfg
   windows
+  (define (wide-path [path : (& str)]) : (__tl_dyn-array u16)
+    (let
+      [bytes : (__tl_dyn-array u8) (io.c-string path)]
+      [wide : (__tl_dyn-array u16)
+        (unsafe
+          (io.windows-extended-path (io.array-const-ptr bytes)))]
+      (test.assert-true
+        (> (array-length wide) 0)
+        "extended-length fixture path")
+      wide)))
+
+(cfg
+  windows
   (define (legacy-status [source : (& str)] [destination : (& str)]) : i64
     (let
-      [from : (__tl_dyn-array u8) (io.c-string source)]
-      [to : (__tl_dyn-array u8) (io.c-string destination)]
+      [from : (__tl_dyn-array u16) (wide-path source)]
+      [to : (__tl_dyn-array u16) (wide-path destination)]
       (unsafe
         (if (=
           (fs.fs-win-move-file-ex
-            (io.array-const-ptr from)
-            (io.array-const-ptr to)
+            (ptr-cast (__tl_array-data from) : (Ptr u16))
+            (ptr-cast (__tl_array-data to) : (Ptr u16))
             9)
           0)
           (cast (fs.fs-win-get-last-error) : i64)
@@ -219,16 +232,33 @@
 (cfg
   windows
   (define (check-invalid-paths [source : (& str)] [destination : (& str)]) : unit
+    ;; An extended-length path keeps its text, so its size is exact: 32767
+    ;; units including the NUL fit and one more unit is rejected with 206.
     (let
-      [limit : String (repeat-a 32766)]
+      [limit : String (str_cat.str-cat "\\\\?\\" (repeat-a 32762))]
       [path : (__tl_dyn-array u8) (io.c-string (& limit))]
-      (test.assert-i64-eq
+      [wide : (__tl_dyn-array u16)
         (unsafe
-          (fs.fs-windows-rename-path-units
-            (cast 0 : u32)
-            (io.array-const-ptr path)))
+          (io.windows-extended-path (io.array-const-ptr path)))]
+      (test.assert-i64-eq
+        (array-length wide)
         32767
-        "conversion size includes the terminal NUL"))
+        "conversion size includes the terminal NUL")
+      (test.assert-i64-eq
+        (cast (array-ref wide 32766) : i64)
+        0
+        "extended path terminator"))
+    (let
+      [over : String (str_cat.str-cat "\\\\?\\" (repeat-a 32763))]
+      [path : (__tl_dyn-array u8) (io.c-string (& over))]
+      [wide : (__tl_dyn-array u16)
+        (unsafe
+          (io.windows-extended-path (io.array-const-ptr path)))]
+      (test.assert-i64-eq (array-length wide) 0 "extended path overflow")
+      (test.assert-i64-eq
+        (cast (fs.fs-win-get-last-error) : i64)
+        206
+        "extended path overflow error"))
     (test.assert-i64-eq (replace-status source destination) 2 "missing source")
     (write-text source "stage")
     (let
@@ -306,12 +336,12 @@
     (write-text source "stage")
     (write-text destination "old")
     (let
-      [from : (__tl_dyn-array u8) (io.c-string source)]
-      [to : (__tl_dyn-array u8) (io.c-string destination)]
+      [from : (__tl_dyn-array u16) (wide-path source)]
+      [to : (__tl_dyn-array u16) (wide-path destination)]
       (unsafe
         (let
-          [from-path : (Ptr u8) (io.array-const-ptr from)]
-          [to-path : (Ptr u8) (io.array-const-ptr to)]
+          [from-path : (Ptr u16) (ptr-cast (__tl_array-data from) : (Ptr u16))]
+          [to-path : (Ptr u16) (ptr-cast (__tl_array-data to) : (Ptr u16))]
           (test.assert-i64-eq
             (fs.fs-windows-finish-atomic-replace 87 6 from-path to-path)
             22
@@ -433,7 +463,15 @@
         (let
           [path : (Ptr u8) (io.array-const-ptr utf8)]
           [units : i64
-            (fs.fs-windows-rename-path-units (cast 65001 : u32) path)]
+            (cast
+              (fs.fs-win-multi-byte-to-wide-char
+                (cast 65001 : u32)
+                (cast 8 : u32)
+                path
+                -1
+                (int->ptr (cast 0 : u64) : (MutPtr u16))
+                0)
+              : i64)]
           (test.assert-i64-eq units 3 "surrogate pair plus terminator")
           (test.assert-i64-eq
             (cast

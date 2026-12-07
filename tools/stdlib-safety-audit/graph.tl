@@ -39,24 +39,25 @@
     [names (strings.new)]
     [n (strings.len lines)]
     (when (> n max-events) (io.panic "proof-ledger: event cap exceeded"))
-    (for [i (iterator.range 0 n)]
-      (let
-        [line (strings.get lines i "")]
-        [fields (table.fields (& line))]
-        (when
-          (string.eq (strings.get (& fields) 0 "") "decl")
-          (let
-            [name (strings.get (& fields) 1 "")]
-            [id (strings.len (& names))]
-            (when
-              (or
-                (!= (strings.len (& fields)) 10)
-                (>= id max-nodes)
-                (>= (table.lookup (& ids) (& name)) 0))
-              (io.eprint "invalid declaration {}\n" line)
-              (io.panic "proof-ledger: declaration schema or cap"))
-            (index.insert-ref! (&mut ids) (string.copy (& name)) id)
-            (strings.push-ref! (&mut names) name)))))
+    ;; Split only declaration rows here; the second pass splits every row.
+    (for [line (strings.view lines)]
+      (when
+        (or
+          (string.eq line "decl")
+          (string.is-string-prefix-at line "decl\t" 0))
+        (let
+          [fields (table.fields line)]
+          [name (strings.get (& fields) 1 "")]
+          [id (strings.len (& names))]
+          (when
+            (or
+              (!= (strings.len (& fields)) 10)
+              (>= id max-nodes)
+              (>= (table.lookup (& ids) (& name)) 0))
+            (io.eprint "invalid declaration {}\n" line)
+            (io.panic "proof-ledger: declaration schema or cap"))
+          (index.insert-ref! (&mut ids) (string.copy (& name)) id)
+          (strings.push-ref! (&mut names) name))))
     (let
       [count (strings.len (& names))]
       [calls : i64 0]
@@ -76,10 +77,9 @@
           (set! (array-ref g.out i) (ints.new))
           (set! (array-ref g.incoming i) (ints.new))
           (set! (array-ref g.observations i) (strings.new)))
-        (for [i (iterator.range 0 n)]
+        (for [line (strings.view lines)]
           (let
-            [line (strings.get lines i "")]
-            [f (table.fields (& line))]
+            [f (table.fields line)]
             [kind (strings.get (& f) 0 "")]
             [name (strings.get (& f) 1 "")]
             [id (node (& g) (& name))]

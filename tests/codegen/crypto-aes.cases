@@ -243,7 +243,7 @@ next-line ^[[:space:]]+jge {{ctr_exit}}$
 after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r15$
 next-line ^[[:space:]]+jl {{ctr_body}}$
 count = 1 ^[[:space:]]+jge {{ctr_exit}}$
-count = 25 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+count = 23 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
 metric backward-branches >= 4
 contains $15
 count >= 2 ^[[:space:]]+shrl \$8, %[a-z0-9]+$

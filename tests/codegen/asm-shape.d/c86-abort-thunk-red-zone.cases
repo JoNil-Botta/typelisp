@@ -12,18 +12,20 @@ file abort_thunk_red_zone.tl
   (b (__tl_dyn-array bool))
   (c (__tl_dyn-array i32))
   (d (__tl_dyn-array i64))
-  (e (__tl_dyn-array i64)))
+  (e i64)
+  (f i64))
 
 (defstruct H (pad i64) (pad2 i64) (pad3 i64) (v V))
 
 (define (view-b? [v : (& v V)] [i : i64]) : bool
-  (array-ref v.b i))
+  (and (= v.e i) (array-ref v.b i)))
 
 ;; The view is copied into the red zone and its `b` length is the bounds
 ;; check's operand, read through the register that points at the copy.
 (define (copied-view-b? [p : (MutPtr H)] [i : i64]) : bool
   (let
     [v : V (unsafe (__tl-project-field (ptr-read p) v))]
+    (set! v.e i)
     (view-b? (& v) i)))
 end-file
 

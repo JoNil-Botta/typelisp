@@ -5,6 +5,7 @@
 ;# family, which retains the same dense committed prefix and one value-local
 ;# String tail plus merge flag.
 (import stdlib.byte_buf)
+(import stdlib.checked_size)
 (import stdlib.comptime)
 (import stdlib.io)
 (import stdlib.string)
@@ -181,6 +182,7 @@
       [current-owner-root : i64]
       [current-head : i64]) : (Box TextBufStringStore)
       (let
+        [next-count : i64 (stdlib.checked_size.add visible-count 1)]
         [new-capacity : i64
           (if (< visible-count capacity)
             (if (< capacity 1)
@@ -190,15 +192,15 @@
               [doubled : i64
                 (if (< capacity 1)
                   1
-                  (* capacity 2))]
-              (if (< doubled (+ visible-count 1))
-                (+ visible-count 1)
+                  (stdlib.checked_size.add capacity capacity))]
+              (if (< doubled next-count)
+                next-count
                 doubled)))]
         [new-store : (Box TextBufStringStore)
           (box
             (TextBufStringStore
               (__tl_make-array String new-capacity)
-              (+ visible-count 1)
+              next-count
               current-owner-root
               current-head))]
         (unsafe
@@ -299,11 +301,14 @@
     (define (append [buf : TextBuf] [chunk : String]) : TextBuf
       (let
         [chunk-len : i64 (string-length chunk)]
-        (if (= chunk-len 0)
-          buf
-          (TextBuf
-            (stdlib.text_buf.chunk-cons chunk buf.chunks)
-            (+ buf.len chunk-len)))))
+        [total-len : i64 (+ buf.len chunk-len)]
+        ;; Both lengths are non-negative, so an overflow wraps negative; check
+        ;; before chunk-cons writes the shared store.
+        (if (< total-len 0)
+          (stdlib.checked_size.overflow)
+          (if (= chunk-len 0)
+            buf
+            (TextBuf (stdlib.text_buf.chunk-cons chunk buf.chunks) total-len)))))
     ;: Return a one-byte String for `c`. A `char` is one byte, not a Unicode
     ;: scalar: only TAB, LF, CR and bytes 32-126 are admitted, and any other
     ;: byte panics with `text-buf: unsupported non-printable char`. Append
@@ -351,13 +356,17 @@
       (let
         [left-len : i64 left.len]
         [right-len : i64 right.len]
-        (if (= right-len 0)
-          left
-          (if (= left-len 0)
-            right
-            (TextBuf
-              (stdlib.text_buf.chunk-list-concat right.chunks left.chunks)
-              (+ left-len right-len))))))
+        [total-len : i64 (+ left-len right-len)]
+        ;; Non-negative lengths: an overflow wraps negative before any write.
+        (if (< total-len 0)
+          (stdlib.checked_size.overflow)
+          (if (= right-len 0)
+            left
+            (if (= left-len 0)
+              right
+              (TextBuf
+                (stdlib.text_buf.chunk-list-concat right.chunks left.chunks)
+                total-len))))))
     (define (chunk-count [chunks : (& chunks TextBufChunkList)] [count : i64]) : i64
       (match chunks
         [(TextBufChunkNil) count]

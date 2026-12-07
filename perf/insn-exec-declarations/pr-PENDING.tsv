@@ -1,0 +1,1 @@
+benchmark/typelisp/asm_render	+1800000	Checked concat3-borrowed prefix sum (one OR + fused <=0 test replaces the empty test; backend keeps a redundant testq) and TextBuf append length sign guard (#10615): +1592592 Ir (+0.232%) measured main vs branch on the same stage3; every other benchmark row equal or better

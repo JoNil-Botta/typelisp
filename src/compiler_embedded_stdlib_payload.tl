@@ -316,6 +316,46 @@
   payload-ssh-known-hosts-parse
   "../stdlib/ssh_known_hosts_parse.tl")
 
+(include-str-lzss payload-crypto-ghash-core "../stdlib/crypto_ghash_core.tl")
+
+(include-str-lzss payload-crypto-aes128-gcm "../stdlib/crypto_aes128_gcm.tl")
+
+(include-str-lzss payload-crypto-p256 "../stdlib/crypto_p256.tl")
+
+(include-str-lzss payload-crypto-p256-secret "../stdlib/crypto_p256_secret.tl")
+
+(include-str-lzss payload-crypto-p256-ecdh "../stdlib/crypto_p256_ecdh.tl")
+
+(include-str-lzss payload-crypto-p256-ecdsa "../stdlib/crypto_p256_ecdsa.tl")
+
+(include-str-lzss payload-crypto-rsa-core "../stdlib/crypto_rsa_core.tl")
+
+(include-str-lzss payload-crypto-rsa-verify "../stdlib/crypto_rsa_verify.tl")
+
+(include-str-lzss payload-x509-trust "../stdlib/x509_trust.tl")
+
+(include-str-lzss payload-x509-path "../stdlib/x509_path.tl")
+
+(include-str-lzss payload-tls-schedule "../stdlib/tls_schedule.tl")
+
+(include-str-lzss payload-tls-record "../stdlib/tls_record.tl")
+
+(include-str-lzss
+  payload-net-tls-client-hello
+  "../stdlib/net/tls_client_hello.tl")
+
+(include-str-lzss
+  payload-net-tls-client-keys
+  "../stdlib/net/tls_client_keys.tl")
+
+(include-str-lzss
+  payload-net-tls-client-verify
+  "../stdlib/net/tls_client_verify.tl")
+
+(include-str-lzss payload-net-tls-client "../stdlib/net/tls_client.tl")
+
+(include-str-lzss payload-net-http-client "../stdlib/net/http_client.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -603,10 +643,44 @@
       (compiler-embedded-stdlib-payload-copy payload-crypto-operation-poll)]
     [(string.eq suffix "ssh_known_hosts_parse.tl")
       (compiler-embedded-stdlib-payload-copy payload-ssh-known-hosts-parse)]
+    [(string.eq suffix "crypto_ghash_core.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-ghash-core)]
+    [(string.eq suffix "crypto_aes128_gcm.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-aes128-gcm)]
+    [(string.eq suffix "crypto_p256.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-p256)]
+    [(string.eq suffix "crypto_p256_secret.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-secret)]
+    [(string.eq suffix "crypto_p256_ecdh.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-ecdh)]
+    [(string.eq suffix "crypto_p256_ecdsa.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-ecdsa)]
+    [(string.eq suffix "crypto_rsa_core.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-rsa-core)]
+    [(string.eq suffix "crypto_rsa_verify.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-rsa-verify)]
+    [(string.eq suffix "x509_trust.tl")
+      (compiler-embedded-stdlib-payload-copy payload-x509-trust)]
+    [(string.eq suffix "x509_path.tl")
+      (compiler-embedded-stdlib-payload-copy payload-x509-path)]
+    [(string.eq suffix "tls_schedule.tl")
+      (compiler-embedded-stdlib-payload-copy payload-tls-schedule)]
+    [(string.eq suffix "tls_record.tl")
+      (compiler-embedded-stdlib-payload-copy payload-tls-record)]
+    [(string.eq suffix "net/tls_client_hello.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-hello)]
+    [(string.eq suffix "net/tls_client_keys.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-keys)]
+    [(string.eq suffix "net/tls_client_verify.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-verify)]
+    [(string.eq suffix "net/tls_client.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-tls-client)]
+    [(string.eq suffix "net/http_client.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-client)]
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  132)
+  149)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -742,4 +816,21 @@
     [129 "crypto_known_hosts_hmac_sha1.tl"]
     [130 "crypto_operation_poll.tl"]
     [131 "ssh_known_hosts_parse.tl"]
+    [132 "crypto_ghash_core.tl"]
+    [133 "crypto_aes128_gcm.tl"]
+    [134 "crypto_p256.tl"]
+    [135 "crypto_p256_secret.tl"]
+    [136 "crypto_p256_ecdh.tl"]
+    [137 "crypto_p256_ecdsa.tl"]
+    [138 "crypto_rsa_core.tl"]
+    [139 "crypto_rsa_verify.tl"]
+    [140 "x509_trust.tl"]
+    [141 "x509_path.tl"]
+    [142 "tls_schedule.tl"]
+    [143 "tls_record.tl"]
+    [144 "net/tls_client_hello.tl"]
+    [145 "net/tls_client_keys.tl"]
+    [146 "net/tls_client_verify.tl"]
+    [147 "net/tls_client.tl"]
+    [148 "net/http_client.tl"]
     [_ ""]))

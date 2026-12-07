@@ -1,0 +1,10 @@
+# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
+stdlib.tls_record/accept-key-update	1	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/begin-key-update	4	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/commit-key-update	1	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/continue-read	1	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/read-application	2	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/read-handshake	2	fixed	expr	tests/integration/c165_tls_client_interop.tl	ok	default	assembly
+stdlib.tls_record/unprotect	2	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/write-application	2	fixed	expr	tests/integration/c105_tls_record.tl	ok	default	assembly
+stdlib.tls_record/write-handshake	2	fixed	expr	tests/integration/c165_tls_client_interop.tl	ok	default	assembly

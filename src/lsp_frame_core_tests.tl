@@ -119,8 +119,7 @@
     (if (< idx 0)
       false
       (let
-        [view : (& docs (Slice lvf.LspDocument))
-          (lsp_document_vec.view (& docs))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         (match (& (array-ref view idx).check-cache)
           [(LspCheckCacheOk) true]
           [_ false])))))

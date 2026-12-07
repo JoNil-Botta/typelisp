@@ -1630,20 +1630,20 @@
     [end : i64
       (compiler-semantic-source-offset
         starts
-        (string.string-length (& source))
+        (string.string-length source)
         (ast.ast-source-span-end-line origin)
         (ast.ast-source-span-end-col origin))]
     [found : i64 (name-offset-in-range source name start end)]
     (if (< found 0)
       ;; Keep the owning form for diagnostics, but mark the name coordinates as
       ;; inexact so navigation never returns a plausible-looking whole form.
-      (CompilerSemanticSpan (string.copy (& path)) start end origin -1 -1)
+      (CompilerSemanticSpan (string.copy path) start end origin -1 -1)
       (let
         [name-len : i64 (string.string-length name)]
         [position : ast.AstSourceSpan
           (compiler-semantic-source-position
             starts
-            (string.string-length (& source))
+            (string.string-length source)
             found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
@@ -1744,7 +1744,7 @@
     [start : i64
       (compiler-semantic-source-offset
         starts
-        (string.string-length (& source))
+        (string.string-length source)
         (ast.ast-source-span-start-line origin)
         (ast.ast-source-span-start-col origin))]
     [end : i64 start]
@@ -1757,12 +1757,12 @@
       [start-position : ast.AstSourceSpan
         (compiler-semantic-source-position
           starts
-          (string.string-length (& source))
+          (string.string-length source)
           start)]
       [end-position : ast.AstSourceSpan
         (compiler-semantic-source-position
           starts
-          (string.string-length (& source))
+          (string.string-length source)
           end)]
       (span-from-byte-range
         path
@@ -1817,7 +1817,7 @@
         [position : ast.AstSourceSpan
           (compiler-semantic-source-position
             starts
-            (string.string-length (& source))
+            (string.string-length source)
             found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
@@ -5583,10 +5583,7 @@
                 (not key-is-pair)
                 (not (csym.compiler-symbol-root-module-id? owner-module-id))))
               -1
-              (compiler-semantic-module-index-find
-                (& modules)
-                module-len
-                module-id))]
+              (compiler-semantic-module-index-find modules module-len module-id))]
           (if (and
             (>= module-index 0)
             (map-kind-supported? namespace-tag kind)
@@ -5619,7 +5616,7 @@
   (let
     [handle : i64
       (csym.compiler-symbol-map-lookup-handle-id
-        (& macros)
+        macros
         (csym.compiler-symbol-module-key-id-by-id module-id name-id))]
     (if (< handle 0)
       false
@@ -5960,10 +5957,7 @@
               (set! cached-embedded? false)
               (set!
                 state.source
-                (match (source-for-path
-                  (& path)
-                  (& entry-path)
-                  (& entry-source))
+                (match (source-for-path (& path) entry-path entry-source)
                   [(CanonicalDisk text) text]
                   [(CanonicalEmbedded text)
                     (set! cached-embedded? true)

@@ -1616,3 +1616,35 @@ exit 0
 stderr empty
 stdout not-contains unused must-use value
 stdout contains lint: 0 finding(s)
+
+case lint-redundant-reborrow
+file redundant_reborrow.tl
+(defstruct H (v i64))
+(define (get [h : (& H)]) : i64 h.v)
+(define (bump [x : (&mut i64)]) : unit (set! (deref x) (+ (deref x) 1)))
+(define (peek [x : (& i64)]) : i64 (deref x))
+(define (shared [h : (& a H)]) : i64
+  (let [y (& h)]
+    (+ (get (& h)) (get y))))
+(define (mutable [r : (&mut a i64)]) : i64
+  (bump (&mut r))
+  (let [t (tuple (&mut r) 1)]
+    (set! (deref (tuple-ref t 0)) 2))
+  ;; lint-allow: redundant-reborrow
+  (bump (&mut r))
+  (peek (& r)))
+(define (owned [h : H]) : i64
+  (get (& h)))
+(define (main) : i64
+  (let [n : i64 1]
+    [h : H (H 2)]
+    (+ (shared (& h)) (mutable (&mut n)) (owned h))))
+end-file
+step lint-redundant-reborrow
+run lint "{{dir}}/redundant_reborrow.tl" --format flat
+exit 0
+stdout contains redundant_reborrow.tl:7:13: redundant reborrow: `h` is already a `&` reference; pass it directly
+stdout contains redundant_reborrow.tl:9:9: redundant reborrow: `r` is already a `&mut` reference; pass it directly
+stdout contains redundant_reborrow.tl:14:9: redundant reborrow: `r` is already a `&mut` reference; pass it directly
+stdout count = 3 redundant reborrow
+stdout contains lint: 3 finding(s)

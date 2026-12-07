@@ -379,6 +379,7 @@
           false
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           consumer))]
     (arena.destroy-safe! owner)
@@ -543,6 +544,7 @@
           false
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
     [file-count : i64 semantic-facts-test-expression-count]
@@ -564,6 +566,7 @@
             (arena.from-raw-handle (arena.raw-handle package-owner)))
           false
           false
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           0
@@ -683,6 +686,7 @@
               ranges)
             (__tl_make-array i64 0))
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-carrier-consumer))]
     (arena.destroy-safe! owner)
@@ -801,6 +805,7 @@
           true
           (__tl_make-array i64 0)
           positions
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-coverage-consumer))]
     (arena.destroy-safe! owner)
@@ -987,6 +992,7 @@
                     (arena.from-raw-handle (arena.raw-handle owner)))
                   generated
                   false
+                  (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (arena.raw-handle home)

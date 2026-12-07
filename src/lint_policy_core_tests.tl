@@ -155,7 +155,7 @@
       (lint_core_tests.lint-rule-default-level
         (lint_core.lint-rule-redundant-begin-id))]
     (lint-policy-test-expect
-      (= (lint_core.lint-rule-list-count rules) 34)
+      (= (lint_core.lint-rule-list-count rules) 35)
       "lint policy: registry count should remain deterministic")
     (for [index (iterator.range 0 (lint_core.lint-rule-list-count rules))]
       (let
@@ -226,6 +226,21 @@
       "lint policy: staged boolean/if and covered-match-arm rules are last and default to warn")
     (lint-policy-test-expect
       (and
+        (string.eq
+          (lint_core.lint-rule-list-ref rules 34).rule-id
+          (lint_core.lint-rule-redundant-reborrow-id))
+        (lint_core.lint-rule-in-built-in-group?
+          (& (lint_core.lint-rule-list-ref rules 34))
+          "style")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "redundant-reborrow"
+          (Warn)
+          (Builtin)
+          "registry"))
+      "lint policy: redundant-reborrow is last and defaults to warn")
+    (lint-policy-test-expect
+      (and
         (lint_core.lint-rule-in-built-in-group?
           (& (lint_core.lint-rule-list-ref rules 28))
           "correctness")
@@ -247,13 +262,13 @@
       "lint policy: existing default lint should remain warn")
     (lint-policy-test-expect
       (and
-        (= resolution.stats.registry-rules 34)
+        (= resolution.stats.registry-rules 35)
         (= resolution.stats.group-definitions 0)
         (= resolution.stats.group-members 0)
         (= resolution.stats.assignments 0)
         (= resolution.stats.expanded-rule-updates 0)
         (= resolution.stats.trace-entries 0)
-        (= (lint-policy-decisions-count resolution.decisions) 34)
+        (= (lint-policy-decisions-count resolution.decisions) 35)
         (= (lint-policy-resolution-diagnostics-count resolution) 0)
         (= (lint-policy-resolution-trace-count resolution) 0))
       "lint policy: disabled policy work must be one fixed registry pass")))
@@ -666,8 +681,9 @@
         (policy.lint-policy-rule-enabled?
           (& legacy)
           "noncanonical-boolean-expression")
-        (policy.lint-policy-rule-enabled? (& legacy) "covered-match-arm"))
-      "lint policy: boolean/if and covered-match-arm rules are on by default")))
+        (policy.lint-policy-rule-enabled? (& legacy) "covered-match-arm")
+        (policy.lint-policy-rule-enabled? (& legacy) "redundant-reborrow"))
+      "lint policy: boolean/if, covered-match-arm and redundant-reborrow rules are on by default")))
 
 (define (lint-policy-test-resolved-finding) : unit
   (let

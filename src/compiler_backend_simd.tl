@@ -193,9 +193,9 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [point : i64]
-  [exclude0 : String]
-  [exclude1 : String]
-  [exclude2 : String]
+  [exclude0 : (& str)]
+  [exclude1 : (& str)]
+  [exclude2 : (& str)]
   [role : String]
   [candidates : (__tl_dyn-array i64)]
   [i : i64]) : be_state.ResultBackendReg
@@ -250,9 +250,9 @@
     0
     (be_state.compiler-backend-function-state-emission-point
       (be_state.compiler-backend-state-function-state backend-state))
-    (be_state.compiler-backend-string-shared-view exclude0)
-    (be_state.compiler-backend-string-shared-view exclude1)
-    (be_state.compiler-backend-string-shared-view exclude2)
+    exclude0
+    exclude1
+    exclude2
     role
     (compiler-backend-vector-temp-candidates)
     0))
@@ -1363,7 +1363,7 @@
 
 (define (compiler-backend-stack-memory-operand
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMaybeStackOperand
   (match value
     [(Var var-id)
@@ -1405,10 +1405,7 @@
   [value : (& compiler_ir_types.CompilerIrValue)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMaybeAsm
-  (match (compiler-backend-stack-memory-operand
-    assignments
-    (owned_view.compiler-owned-reference-shared-view value)
-    backend-state)
+  (match (compiler-backend-stack-memory-operand assignments value backend-state)
     [(Some operand)
       (Some
         (str_cat.str-cat
@@ -1439,8 +1436,8 @@
   [mode : be_state.CompilerBackendMode]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [value : compiler_ir_types.CompilerIrValue]
-  [elem-ty : compiler_ast_types.AstType]
+  [value : (& compiler_ir_types.CompilerIrValue)]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match (compiler-backend-splat-memory-load
     assignments
@@ -1598,7 +1595,7 @@
               [_
                 (match (compiler-backend-stack-memory-operand
                   assignments
-                  (compiler-backend-simd-ir-value-copy (& value))
+                  (& value)
                   backend-state)
                   [(Some operand)
                     (Ok
@@ -1667,7 +1664,7 @@
                 assignments
                 dst
                 value
-                (be_state.compiler-backend-global-shared-view elem-ty)
+                elem-ty
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -2440,7 +2437,7 @@
 (define (compiler-backend-mode-shape-diagnostic
   [mode : be_state.CompilerBackendMode]
   [type-segment-bases : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (match mode
@@ -3515,8 +3512,8 @@
             mode
             assignments
             dst
-            (be_state.compiler-backend-global-shared-view logical-base)
-            (I64)
+            logical-base
+            (& (I64))
             backend-state))]
       [second-load
         (try
@@ -3525,7 +3522,7 @@
             assignments
             dst
             logical-base
-            (I64)
+            (& (I64))
             backend-state))]
       (Ok
         (be_state.CompilerBackendGatherAdjust
@@ -3922,7 +3919,7 @@
   [low-slot : (& low-slot str)]
   [high-slot : (& high-slot str)]
   [active-reg : String]
-  [value-reg : String]
+  [value-reg : (& str)]
   [abort-label : (& abort-label str)]) : String
   (let
     [active-reg32 : String (be_operand.compiler-backend-reg-part active-reg 4)]
@@ -3968,7 +3965,7 @@
 
 (define (shuffle-selector-use
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [selector : compiler_ir_types.CompilerIrValue]
+  [selector : (& compiler_ir_types.CompilerIrValue)]
   [role : String]
   [avx512 : bool]
   [state : be_state.CompilerBackendState]) : be_state.ResultBackendVectorUse
@@ -4056,7 +4053,7 @@
         "%zmm0"
         "%ymm0")]
     [high-error : String
-      (match (be_state.compiler-backend-global-shared-view selector-high)
+      (match (& selector-high)
         [(Some high-value)
           (match (shuffle-selector-use
             assignments
@@ -4233,8 +4230,7 @@
                               program-index.backend-state
                               width-bytes)
                             active-reg
-                            (be_state.compiler-backend-global-shared-view
-                              value-reg)
+                            value-reg
                             abort-label)
                           zero-index-asm
                           (compiler-backend-shuffle-index-lane-copy-asm
@@ -4289,7 +4285,7 @@
 (define (compiler-backend-vector-binop-memory-source-supported?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]) : bool
+  [elem-ty : (& compiler_ast_types.AstType)]) : bool
   (cond
     [(be_operand.compiler-backend-avx512-shape-ok? elem-ty lanes)
       (>
@@ -4339,7 +4335,7 @@
     (compiler-backend-vector-binop-memory-source-supported?
       op
       bin-lanes
-      (owned_view.compiler-owned-reference-shared-view bin-elem-ty))
+      bin-elem-ty)
     (match (compiler-backend-vector-load-binop-fold-value
       load-dst
       op
@@ -7655,7 +7651,7 @@
     on-false
     lanes
     elem-ty
-    (owned_view.compiler-owned-reference-shared-view instr-diag)
+    instr-diag
     backend-state))
 
 ;; An AVX2 or SSE2 Select. POLARITY 0 blends bytes on a full-lane mask;
@@ -7672,7 +7668,7 @@
   [on-false : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -8049,8 +8045,8 @@
   [on-false : compiler_ir_types.CompilerIrValue]
   [ty : compiler_ast_types.AstType]
   [op : compiler_ir_types.CompilerIrBinOp]
-  [cmp-lhs : compiler_ir_types.CompilerIrValue]
-  [cmp-rhs : compiler_ir_types.CompilerIrValue]
+  [cmp-lhs : (& compiler_ir_types.CompilerIrValue)]
+  [cmp-rhs : (& compiler_ir_types.CompilerIrValue)]
   [cmp-ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMaybeAsm
   (if (not (be_operand.compiler-backend-intlike-scalar-type? ty))
@@ -8093,10 +8089,10 @@
             (be_operand.compiler-backend-compare-swapped-op op)
             op)
           cmp-ty)]
-      [dest-reg : String
+      [dest-reg
         (if swap?
-          (owned_view.compiler-owned-shared-view rhs-home)
-          lhs-home)]
+          (& rhs-home)
+          (& lhs-home))]
       [source-operand : String
         (if swap?
           lhs-immediate
@@ -8465,7 +8461,7 @@
         [skip : String
           (simd-local-label
             "avx2_mask_"
-            (be_state.compiler-backend-global-shared-view function)
+            function
             current-label
             tag
             (str_cat.str-cat suffix (string.int->string lane)))]
@@ -9001,7 +8997,7 @@
       [skip-label : String
         (simd-local-label
           "avx2_mask_"
-          (be_state.compiler-backend-global-shared-view function)
+          function
           current-label
           dst
           (str_cat.str-cat "_tail_skip_" (string.int->string lane)))]

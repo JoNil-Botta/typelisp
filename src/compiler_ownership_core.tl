@@ -42,6 +42,70 @@
   (body OwnershipBodyId)
   (index i64))
 
+(define (ownership-body-id-copy [id : (& id OwnershipBodyId)]) : OwnershipBodyId
+  (OwnershipBodyId id.owner id.generation id.revision))
+
+;; Body-relative handle copy helpers and (when a body table is named)
+;; membership predicates generated from one table.
+(defmacro (def-ownership-id-helpers [entries : Expr ...]) : Decls
+  (let
+    [i : i64 (- (expr-list-length entries) 1)]
+    [out : ExprList (expr-list-empty)]
+    (while (>= i 0)
+      (match (expr-list-nth entries i)
+        [(Expr.Call name args)
+          (let
+            [copy-fn : Expr (expr-list-nth args 0)]
+            (when
+              (>= (expr-list-length args) 3)
+              (let
+                [pred-fn : Expr (expr-list-nth args 1)]
+                [field : String
+                  (match (expr-list-nth args 2)
+                    [(Expr.Var f) f]
+                    [_
+                      (comptime-error
+                        "def-ownership-id-helpers: field must be bare")])]
+                (set!
+                  out
+                  (expr-list-cons
+                    `(define (,pred-fn
+                      [body : (& body OwnershipBody)]
+                      [id : (& id ,name)]) : bool
+                      (and
+                        (= body.id.owner id.body.owner)
+                        (= body.id.generation id.body.generation)
+                        (= body.id.revision id.body.revision)
+                        (>= id.index 0)
+                        (<
+                          id.index
+                          (array-length ,(expr-struct-get `body field)))))
+                    out))))
+            (set!
+              out
+              (expr-list-cons
+                `(define (,copy-fn [id : (& id ,name)]) : ,name
+                  (,name (ownership-body-id-copy (& id.body)) id.index))
+                out)))]
+        [_
+          (comptime-error
+            "def-ownership-id-helpers: expected (Type copy-fn [pred-fn field])")])
+      (set! i (- i 1)))
+    `(begin
+      ,@out)))
+
+(def-ownership-id-helpers
+  (OwnershipLocalId ownership-local-id-copy)
+  (OwnershipTypeId ownership-type-id-copy ownership-type-id? types)
+  (OwnershipPlaceId ownership-place-id-copy ownership-place-id? places)
+  (OwnershipBlockId ownership-block-id-copy ownership-block-id? blocks)
+  (OwnershipLoanId ownership-loan-id-copy ownership-loan-id? loans)
+  (OwnershipCleanupId ownership-cleanup-id-copy ownership-cleanup-id? cleanups)
+  (OwnershipObligationId
+    ownership-obligation-id-copy
+    ownership-obligation-id?
+    obligations))
+
 ;; A source path by its id in the body's path table (`ownership-path-text`):
 ;; none, the body's own path, or a placeholder the checker names. Its byte
 ;; length travels with it: charges and validity read no text, and copying a
@@ -415,21 +479,15 @@
 ;; `ownership-fail` of a resource (`exhausted`) or structural (`malformed`)
 ;; failure at a place of the whole body, or at an instruction.
 (defmacro (ownership-exhausted [place : Expr] [source : Expr] [message : Expr]) : Expr
-  `(ownership-failure
-    OwnershipFailureKind.Resource
-    -1
-    -1
-    ,place
-    (& ,source)
-    ,message))
+  `(ownership-fail OwnershipFailureKind.Resource -1 -1 ,place ,source ,message))
 
 (defmacro (ownership-malformed [place : Expr] [source : Expr] [message : Expr]) : Expr
-  `(ownership-failure
+  `(ownership-fail
     OwnershipFailureKind.Structural
     -1
     -1
     ,place
-    (& ,source)
+    ,source
     ,message))
 
 (defmacro (ownership-step-exhausted
@@ -437,12 +495,12 @@
   [instruction : Expr]
   [source : Expr]
   [message : Expr]) : Expr
-  `(ownership-failure
+  `(ownership-fail
     OwnershipFailureKind.Resource
     ,block
     ,instruction
     -1
-    (& ,source)
+    ,source
     ,message))
 
 (defmacro (ownership-step-malformed
@@ -450,12 +508,12 @@
   [instruction : Expr]
   [source : Expr]
   [message : Expr]) : Expr
-  `(ownership-failure
+  `(ownership-fail
     OwnershipFailureKind.Structural
     ,block
     ,instruction
     -1
-    (& ,source)
+    ,source
     ,message))
 
 (define (ownership-failure
@@ -505,66 +563,6 @@
 
 (define (ownership-index? [index : i64] [length : i64]) : bool
   (and (>= index 0) (< index length)))
-
-(define (ownership-type-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipTypeId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.types))))
-
-(define (ownership-place-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipPlaceId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.places))))
-
-(define (ownership-block-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipBlockId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.blocks))))
-
-(define (ownership-loan-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipLoanId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.loans))))
-
-(define (ownership-cleanup-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipCleanupId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.cleanups))))
-
-(define (ownership-obligation-id?
-  [body : (& body OwnershipBody)]
-  [id : (& id OwnershipObligationId)]) : bool
-  (and
-    (= body.id.owner id.body.owner)
-    (= body.id.generation id.body.generation)
-    (= body.id.revision id.body.revision)
-    (>= id.index 0)
-    (< id.index (array-length body.obligations))))
 
 (define (ownership-obligation-parent [owner : (& owner OwnershipObligation)]) : i64
   (match (& owner.parent)
@@ -6433,30 +6431,6 @@
 
 ;; Payload copies retain body-relative IDs while owning every generated array
 ;; and diagnostic string. No borrowed input descriptor becomes an output owner.
-(define (ownership-body-id-copy [id : (& id OwnershipBodyId)]) : OwnershipBodyId
-  (OwnershipBodyId id.owner id.generation id.revision))
-
-(define (ownership-place-id-copy [id : (& id OwnershipPlaceId)]) : OwnershipPlaceId
-  (OwnershipPlaceId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-loan-id-copy [id : (& id OwnershipLoanId)]) : OwnershipLoanId
-  (OwnershipLoanId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-cleanup-id-copy [id : (& id OwnershipCleanupId)]) : OwnershipCleanupId
-  (OwnershipCleanupId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-obligation-id-copy [id : (& id OwnershipObligationId)]) : OwnershipObligationId
-  (OwnershipObligationId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-type-id-copy [id : (& id OwnershipTypeId)]) : OwnershipTypeId
-  (OwnershipTypeId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-local-id-copy [id : (& id OwnershipLocalId)]) : OwnershipLocalId
-  (OwnershipLocalId (ownership-body-id-copy (& id.body)) id.index))
-
-(define (ownership-block-id-copy [id : (& id OwnershipBlockId)]) : OwnershipBlockId
-  (OwnershipBlockId (ownership-body-id-copy (& id.body)) id.index))
-
 (define (ownership-operation-copy [op : (& op OwnershipOperation)]) : OwnershipOperation
   (match op
     [(OwnershipOperation.Read p)
@@ -6672,17 +6646,17 @@
   (Ok OwnershipBody)
   (Err OwnershipFailure))
 
-(defmacro (ownership-cleanup-body-fail [source : Expr]) : Expr
-  `(OwnershipCleanupBodyResult.Err
-    (OwnershipFailure
-      OwnershipFailureKind.Resource
-      -1
-      -1
-      -1
-      -1
-      -1
-      (ownership-source-copy (& ,source))
-      "ownership cleanup expansion budget exhausted")))
+(define (ownership-cleanup-budget-failure [source : (& source OwnershipSource)])
+  (:cold) : OwnershipFailure
+  (OwnershipFailure
+    OwnershipFailureKind.Resource
+    -1
+    -1
+    -1
+    -1
+    -1
+    (ownership-source-copy source)
+    "ownership cleanup expansion budget exhausted"))
 
 (define (ownership-cleanup-body
   [body : (& body OwnershipBody)]
@@ -6707,7 +6681,7 @@
         (<= owners (- limits.max-nodes place-count))
         (ownership-charge! cells limits.max-state-cells units)
         (ownership-charge! work limits.max-work units))
-      (return (ownership-cleanup-body-fail source)))
+      (return (Err (ownership-cleanup-budget-failure (& source)))))
     (let
       [types : (__tl_dyn-array OwnershipType)
         (__tl_make-array OwnershipType (+ type-count 1))]
@@ -6735,7 +6709,7 @@
                       work
                       limits.max-work
                       (array-length fields.items)))
-                  (return (ownership-cleanup-body-fail source)))
+                  (return (Err (ownership-cleanup-budget-failure (& source)))))
                 (let
                   [copy : (__tl_dyn-array OwnershipTypeId)
                     (__tl_make-array
@@ -6761,7 +6735,7 @@
           [local : (& body OwnershipLocal) (& (array-ref body.locals i))]
           (unless
             (ownership-source-charge! work limits.max-work (& local.source))
-            (return (ownership-cleanup-body-fail source)))
+            (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref locals i)
             (OwnershipLocal
@@ -6775,7 +6749,7 @@
           [place : (& body OwnershipPlace) (& (array-ref body.places i))]
           (unless
             (ownership-source-charge! work limits.max-work (& place.source))
-            (return (ownership-cleanup-body-fail source)))
+            (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref places i)
             (OwnershipPlace
@@ -6795,7 +6769,7 @@
           [loan : (& body OwnershipLoan) (& (array-ref body.loans i))]
           (unless
             (ownership-source-charge! work limits.max-work (& loan.source))
-            (return (ownership-cleanup-body-fail source)))
+            (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref loans i)
             (OwnershipLoan
@@ -6818,7 +6792,7 @@
             (and
               (ownership-source-charge! work limits.max-work (& owner.source))
               (ownership-source-charge! work limits.max-work (& owner.source)))
-            (return (ownership-cleanup-body-fail source)))
+            (return (Err (ownership-cleanup-budget-failure (& source)))))
           (set!
             (array-ref locals (+ local-count i))
             (OwnershipLocal
@@ -7815,18 +7789,6 @@
   (Ok OwnershipCleanupExpansion)
   (Err OwnershipFailure))
 
-(defmacro (ownership-cleanup-expansion-fail [source : Expr]) : Expr
-  `(OwnershipCleanupExpansionResult.Err
-    (OwnershipFailure
-      OwnershipFailureKind.Resource
-      -1
-      -1
-      -1
-      -1
-      -1
-      (ownership-source-copy (& ,source))
-      "ownership cleanup expansion budget exhausted")))
-
 (define (ownership-cleanup-expand
   [body : (& body OwnershipBody)]
   [limits : OwnershipLimits]) : OwnershipCleanupExpansionResult
@@ -7867,7 +7829,7 @@
             (&mut cells)
             limits.max-state-cells
             (array-length body.loans)))
-        (return (ownership-cleanup-expansion-fail source)))]
+        (return (Err (ownership-cleanup-budget-failure (& source)))))]
     [plan : OwnershipScopePlan
       (match (ownership-scope-plan body limits (&mut work) (&mut cells))
         [(OwnershipScopePlanResult.Err error)
@@ -7888,7 +7850,7 @@
             block-count
             4)
           (ownership-product-charge! (&mut work) limits.max-work block-count 4))
-        (return (ownership-cleanup-expansion-fail source)))]
+        (return (Err (ownership-cleanup-budget-failure (& source)))))]
     [workspace : OwnershipCleanupWorkspace
       (OwnershipCleanupWorkspace
         (ownership-place-index body)
@@ -7930,7 +7892,7 @@
               (&mut total-actions)
               limits.max-nodes
               dry.action-count))
-          (return (ownership-cleanup-expansion-fail source)))
+          (return (Err (ownership-cleanup-budget-failure (& source)))))
         (set! (array-ref instruction-counts b) dry.instruction-count)
         (set! (array-ref action-counts b) dry.action-count)
         (set! b (+ b 1))))
@@ -7952,7 +7914,7 @@
           (- total-points block-count)
           2)
         (ownership-product-charge! (&mut work) limits.max-work total-actions 2))
-      (return (ownership-cleanup-expansion-fail source)))
+      (return (Err (ownership-cleanup-budget-failure (& source)))))
     (let
       [blocks : (__tl_dyn-array OwnershipBlock)
         (__tl_make-array OwnershipBlock block-count)]
@@ -7992,7 +7954,7 @@
                 (&mut work)
                 limits.max-work
                 (& (array-ref body.blocks b).source)))
-            (return (ownership-cleanup-expansion-fail source)))
+            (return (Err (ownership-cleanup-budget-failure (& source)))))
           (let
             [i : i64 0]
             (while (< i output.action-count)
@@ -8001,7 +7963,7 @@
                   (& (array-ref output.actions i))]
                 (unless
                   (ownership-charge! (&mut work) limits.max-work 1)
-                  (return (ownership-cleanup-expansion-fail source)))
+                  (return (Err (ownership-cleanup-budget-failure (& source)))))
                 (set!
                   (array-ref actions action-position)
                   (OwnershipCleanupAction
@@ -8033,7 +7995,7 @@
             [(OwnershipCleanupBodyResult.Ok value) value])]
         (when
           (or (>= work limits.max-work) (>= cells limits.max-state-cells))
-          (return (ownership-cleanup-expansion-fail source)))
+          (return (Err (ownership-cleanup-budget-failure (& source)))))
         (OwnershipCleanupExpansionResult.Ok
           (OwnershipCleanupExpansion
             expanded

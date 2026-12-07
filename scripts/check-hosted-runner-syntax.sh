@@ -14,12 +14,17 @@
 #   resolve, is compiled, never run, by the host's jq in one process: jq
 #   1.7.1 on Ubuntu, 1.8.2 on Windows. Shell expansions inside a filter are
 #   checked as `x`, a function defined as `.`.
-# - Inventory: every `grep -w jq` (or wrapper) hit line must be explained by a
-#   collected filter or a context the collector names (comment, probe, ...).
-#   A hit it cannot place fails the gate, so a call form it does not yet know
-#   cannot be skipped silently.
+# - Inventory: every `grep -w jq` (or wrapper) word must be explained by a
+#   collected call or a context the collector names (comment, probe, ...),
+#   counted per line: a line with two calls needs both placed. A word it
+#   cannot place fails the gate, so a call form it does not yet know cannot be
+#   skipped silently.
 # The hosted runners' tools are the reference; their versions are pinned in
-# scripts/hosted-runner-syntax.tsv and checked on GitHub Actions. Locally the
+# scripts/hosted-runner-syntax.tsv and checked on GitHub Actions after the
+# tree check, which always runs first. There a jq whose major.minor differs
+# from the pin, or a Linux /bin/sh that is not dash, fails the gate; a jq
+# patch release only warns (::warning::), because image rollouts take days
+# and must not turn every PR red. Locally the
 # gate uses the host's sh and jq, which may accept more: a local pass is not
 # a hosted pass. --jq/--sh name other binaries by absolute path, for example
 # an official jq 1.7.1 release and Ubuntu's dash, to reproduce a hosted result.
@@ -53,49 +58,74 @@ esac
 fail() { echo "[hosted-runner-syntax] FAIL: $*" >&2; exit 1; }
 say() { echo "[hosted-runner-syntax] $*"; }
 
-# The tools must be the pinned hosted versions on GitHub Actions; elsewhere
-# say which tools stand in for them.
+jq_version() { "$JQ" --version 2>&1 | tr -d '\r'; }  # Windows jq ends lines with CR
+# jq_minor VERSION: "1.7" for jq-1.7.1, empty when it is not jq-M.m[.p...].
+jq_minor() { printf '%s\n' "$1" | sed -n 's/^jq-\([0-9][0-9]*\.[0-9][0-9]*\)\([.-].*\)\{0,1\}$/\1/p'; }
+
+# check_pins TABLE ENFORCE: compare the tools with TABLE's tool rows. With
+# ENFORCE (GitHub Actions) a jq major.minor or Linux sh other than the pin
+# fails and a jq patch difference warns (see the header); without it, say
+# which tools stand in for the hosted ones.
 check_pins() {
-    _cp_jq=$("$JQ" --version 2>&1 | tr -d '\r')  # Windows jq ends lines with CR
+    _cp_jq=$(jq_version) _cp_bad=0
     _cp_sh=
     [ "$HOST" = windows ] || _cp_sh=$(basename "$(readlink -f "$(command -v "$SH")")")
     while IFS="$(printf '\t')" read -r _cp_kind _cp_host _cp_tool _cp_want _cp_image; do
         [ "$_cp_kind" = tool ] && [ "$_cp_host" = "$HOST" ] || continue
         if [ "$_cp_tool" = jq ]; then _cp_have=$_cp_jq; else _cp_have=$_cp_sh; fi
         [ "$_cp_have" = "$_cp_want" ] && continue
-        if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$pins" -eq 0 ]; then
-            fail "hosted $HOST $_cp_tool is '$_cp_have', $TABLE pins '$_cp_want' ($_cp_image); update the row from the new image manifest"
+        _cp_msg="hosted $HOST $_cp_tool is '$_cp_have', $1 pins '$_cp_want' ($_cp_image); update the row from the new image manifest"
+        if [ "$2" -eq 0 ]; then
+            say "note: $_cp_tool here is '$_cp_have'; the hosted $HOST reference is '$_cp_want' ($_cp_image), which may reject what passes here"
+        elif [ "$_cp_tool" = jq ] && [ -n "$(jq_minor "$_cp_want")" ] && [ "$(jq_minor "$_cp_have")" = "$(jq_minor "$_cp_want")" ]; then
+            echo "::warning::$_cp_msg (a patch release: the gate passes)"
+        else
+            echo "[hosted-runner-syntax] FAIL: $_cp_msg" >&2; _cp_bad=1
         fi
-        say "note: $_cp_tool here is '$_cp_have'; the hosted $HOST reference is '$_cp_want' ($_cp_image), which may reject what passes here"
-    done < "$TABLE"
+    done < "$1"
+    return "$_cp_bad"
+}
+
+# check_all ROOT LIST OUT TABLE ENFORCE: the tree check, then the pins, both
+# always run.
+check_all() {
+    _ca_bad=0
+    check_tree "$1" "$2" "$3" || _ca_bad=1
+    check_pins "$4" "$5" || _ca_bad=1
+    return "$_ca_bad"
 }
 
 # check_tree ROOT LIST OUT: check the files named in LIST (relative to ROOT).
 check_tree() {
     _ct_root=$1 _ct_list=$2 _ct_out=$3
     rm -rf "$_ct_out"; mkdir -p "$_ct_out/sh"
-    # Inventory: every grep hit line needs a collector row. Windows lexes only
-    # the files with hits; Linux lexes every file for its sh texts.
+    # Inventory: every grep hit word needs a collector row, counted per line.
+    # Windows lexes only the files with hits; Linux lexes every file for its
+    # sh texts.
     _ct_words=jq$(awk -F'\t' '$1 == "wrapper" { printf "|%s", $3 }' "$TABLE")
-    (cd "$_ct_root" && tr '\n' '\0' < "$_ct_list" | xargs -0 grep -n -H -w -E "$_ct_words" /dev/null) |
-        cut -d: -f1,2 | sort -u > "$_ct_out/grep-hits"
+    (cd "$_ct_root" && tr '\n' '\0' < "$_ct_list" | xargs -0 grep -n -H -o -w -E "$_ct_words" /dev/null) |
+        cut -d: -f1,2 | sort | uniq -c | awk '{ print $2, $1 }' > "$_ct_out/grep-hits"
     _ct_lex=$_ct_list
     if [ "$HOST" = windows ]; then
         cut -d: -f1 "$_ct_out/grep-hits" | uniq > "$_ct_out/lex-files"; _ct_lex=$_ct_out/lex-files
     fi
     (cd "$_ct_root" && awk -v out="$_ct_out" -v list="$_ct_lex" -v table="$ROOT/$TABLE" \
         -f "$ROOT/scripts/hosted-runner-syntax.awk") || fail "collector failed"
-    : >> "$_ct_out/jq.tsv"; : >> "$_ct_out/sh.tsv"
+    : >> "$_ct_out/jq.tsv"; : >> "$_ct_out/sh.tsv"; : >> "$_ct_out/words.tsv"
     _ct_bad=0
-    awk -F'\t' '{ print $1 ":" $2 }' "$_ct_out/jq.tsv" | sort -u > "$_ct_out/explained"
-    comm -23 "$_ct_out/grep-hits" "$_ct_out/explained" > "$_ct_out/unexplained"
+    awk -F'\t' '{ print $1 ":" $2, $3 }' "$_ct_out/words.tsv" |
+        awk 'FILENAME != "-" { g[$1] = $2; next } { c[$1] = $2 }
+            END {
+                for (k in g) if (g[k] != c[k] + 0) printf "%s: %d grep words, %d placed\n", k, g[k], c[k]
+                for (k in c) if (!(k in g)) printf "%s: no grep word, %d placed\n", k, c[k]
+            }' "$_ct_out/grep-hits" - | sort > "$_ct_out/unexplained"
     awk -F'\t' '$3 ~ /^unclassified/ { print $1 ":" $2 ": " $3 ": " $4 }' "$_ct_out/jq.tsv" > "$_ct_out/unclassified"
     if [ -s "$_ct_out/unexplained" ] || [ -s "$_ct_out/unclassified" ]; then
         echo "jq words the collector cannot place (teach scripts/hosted-runner-syntax.awk or add a wrapper row to $TABLE):" >&2
         sed 's/^/  /' "$_ct_out/unexplained" "$_ct_out/unclassified" >&2
         _ct_bad=1
     fi
-    say "inventory: $(wc -l < "$_ct_out/grep-hits" | tr -d ' ') grep hit lines; collector rows by kind: $(cut -f3 "$_ct_out/jq.tsv" | sort | uniq -c | awk '{ printf "%s%s=%s", s, $2, $1; s = " " }')"
+    say "inventory: $(awk '{ n += $2 } END { print n + 0 }' "$_ct_out/grep-hits") grep hit words; collector rows by kind: $(cut -f3 "$_ct_out/jq.tsv" | sort | uniq -c | awk '{ printf "%s%s=%s", s, $2, $1; s = " " }')"
 
     # jq: one program compiles every filter; a failure is narrowed per filter.
     awk -F'\t' -v dir="$_ct_out" '
@@ -129,13 +159,13 @@ check_tree() {
         while IFS= read -r _ct_where; do
             _ct_i=$((_ct_i + 1))
             "$JQ" -n "$@" -f "$_ct_out/filter-$_ct_i.jq" > /dev/null 2> "$_ct_out/filter.err" && continue
-            echo "$_ct_where: jq filter does not compile with $("$JQ" --version):" >&2
+            echo "$_ct_where: jq filter does not compile with $(jq_version):" >&2
             sed 's/^/  /' "$_ct_out/filter.err" >&2
         done < "$_ct_out/filter-where"
         sed 's/^/  /' "$_ct_out/all.err" >&2
         _ct_bad=1
     fi
-    say "jq: compiled $_ct_filters filters with $("$JQ" --version) in one process"
+    say "jq: compiled $_ct_filters filters with $(jq_version) in one process"
 
     # Shell, Linux only (see the header).
     if [ "$HOST" = linux ]; then
@@ -182,9 +212,11 @@ cat > "$t/mock" <<'MOCK'
 #!/bin/sh
 jq -n '.e'
 MOCK
+jq --version >/dev/null && jq -h && jq --help
+a=$(jq '.i' x) b=${c:-$(jq '.j' y)}
 EOF
     printf 'sh jq -s %s {{dir}}/x\nfile f.jq\n.g\nend-file\nsh jq -f f.jq {{dir}}/x\n' "'.f'" > "$_st/tree/t/b.cases"
-    printf 'jobs:\n  a:\n    steps:\n      - run: |\n          jq -r %s x\n' "'.h'" > "$_st/tree/t/c.yml"
+    printf 'jobs:\n  a:\n    steps:\n      - run: |\n          jq -r %s x\n      - run: |2-\n            jq %s x\n        name: n\n' "'.h'" "'.k'" > "$_st/tree/t/c.yml"
     (cd "$_st/tree" && find . -type f | sed 's|^\./||' | sort) > "$_st/list"
     check_tree "$_st/tree" "$_st/list" "$_st/out" > "$_st/clean.log" 2>&1 || { cat "$_st/clean.log" >&2; fail "self-test: clean fixture tree fails"; }
     _st_got=$(awk -F'\t' '$3 == "filter" { printf "%s:%s %s\n", $1, $2, $4 }' "$_st/out/jq.tsv" | sort)
@@ -194,12 +226,37 @@ a.sh:7 .rows[]
 a.sh:8 .b
 a.sh:8 .c
 a.sh:12 .e
+a.sh:15 .i
+a.sh:15 .j
 t/b.cases:1 .f
 t/b.cases:5 .g\n
-t/c.yml:5 .h'
+t/c.yml:5 .h
+t/c.yml:7 .k'
     [ "$_st_got" = "$(printf '%s\n' "$_st_want" | sort)" ] || fail "self-test: collected filters differ:
 $_st_got"
     grep -q "$(printf '\t')8$(printf '\t')variable" "$_st/out/jq.tsv" || fail "self-test: \$_filter not resolved"
+    [ "$(grep -c "$(printf '\t')14$(printf '\t')probe" "$_st/out/jq.tsv")" -eq 3 ] || fail "self-test: jq --version/-h/--help not probes"
+
+    # Pins: the tree check runs first; then a jq patch release warns and
+    # passes, and another major.minor fails.
+    _st_jq=$(jq_minor "$(jq_version)")
+    if [ -n "$_st_jq" ]; then
+        _st_sh=
+        [ "$HOST" = windows ] || _st_sh=$(basename "$(readlink -f "$(command -v "$SH")")")
+        for _st_pin in patch minor; do
+            _st_want=jq-$_st_jq.999
+            [ "$_st_pin" = patch ] || _st_want=jq-$(printf '%s\n' "$_st_jq" | awk -F. '{ print $1 "." $2 + 1 ".0" }')
+            awk -F'\t' -v OFS='\t' -v h="$HOST" -v pin="$_st_want" -v sh="$_st_sh" \
+                '$1 == "tool" && $2 == h { $4 = $3 == "sh" ? sh : pin } 1' "$TABLE" > "$_st/pins-$_st_pin.tsv"
+        done
+        check_all "$_st/tree" "$_st/list" "$_st/out" "$_st/pins-patch.tsv" 1 > "$_st/pins.log" 2>&1 &&
+            grep -q '^::warning::.*a patch release' "$_st/pins.log" || { cat "$_st/pins.log" >&2; fail "self-test: a jq patch release does not warn and pass"; }
+        ! check_all "$_st/tree" "$_st/list" "$_st/out" "$_st/pins-minor.tsv" 1 > "$_st/pins.log" 2>&1 &&
+            grep -q 'jq: compiled' "$_st/pins.log" && grep -q 'FAIL: hosted .* j[q] is' "$_st/pins.log" ||
+            { cat "$_st/pins.log" >&2; fail "self-test: a jq minor release does not fail after the tree check"; }
+    else
+        say "self-test: $(jq_version) is not jq-M.m[.p]; pin cases skipped"
+    fi
 
     # Planted failures: each case is the fixture plus one file, cut from this
     # heredoc. It has no shebang, so the tree check reads it as text.
@@ -215,6 +272,16 @@ sh jq "{" x
 sh jq -n --arg host x '{target:$host+"-x86_64"}'
 == c9382.sh
 powershell.exe() { :; }
+== two.sh
+a=$(jq '.a' x) b=${c:-$(jq '{' y)}
+== count.sh
+jq .a x; y=${c:-jq}
+== cont.yml
+jobs:
+  a:
+    steps:
+      - run: echo a
+          | jq .x
 == heredoc.sh
 cat <<'END'
 #!/bin/sh
@@ -230,6 +297,9 @@ EOF
     _st_case unknown.sh || fail "self-test: a jq call behind an unknown command passes"
     _st_case quoted.sh || fail "self-test: a jq call in a quoted script passes"
     _st_case bad.cases || fail "self-test: an invalid jq filter passes"
+    _st_case two.sh || fail "self-test: an invalid second jq filter on a line passes"
+    _st_case count.sh || fail "self-test: an unplaced second jq word on a line passes"
+    _st_case cont.yml || fail "self-test: jq on a run: plain scalar continuation passes"
     # #9386: jq 1.7.1 rejects an unparenthesized object value.
     if "$JQ" -n --arg host x '{target:$host+"-x86_64"}' > /dev/null 2>&1; then
         _st_case c9386.cases ||
@@ -256,13 +326,16 @@ EOF
     say "self-test: ok"
 }
 
-check_pins
 mkdir -p "$WORK"
+enforce=0
+[ "${GITHUB_ACTIONS:-}" != true ] || [ "$pins" -ne 0 ] || enforce=1
 # Windows skips the self-test by default: its jq is the local 1.8.2, so Linux
 # covers it, and every Windows second is runner time.
 if [ "$mode" = self-test ] || { [ "$mode" = both ] && [ "$HOST" = linux ]; }; then self_test; fi
-if [ "$mode" != self-test ]; then
+if [ "$mode" = self-test ]; then
+    check_pins "$TABLE" "$enforce" || fail "see above"
+else
     git ls-files '*.sh' '*.cases' '*.yml' > "$WORK/files"
-    check_tree "$ROOT" "$WORK/files" "$WORK/tree" || fail "see above"
-    say "ok"
+    check_all "$ROOT" "$WORK/files" "$WORK/tree" "$TABLE" "$enforce" || fail "see above"
 fi
+say "ok"

@@ -14,6 +14,9 @@
 #                explained. kind filter: text is the filter, its shell
 #                expansions replaced by `x`; forward: the filter is "$@" in
 #                a wrapper; any kind named unclassified fails the gate.
+#   DIR/words.tsv  file, line, count: the jq (and wrapper) words on that
+#                line that the rows above account for, one per word, so a
+#                line with two calls needs both placed.
 #   DIR/sh.tsv   extracted text, origin, sh or bash: shell text that is not a
 #                tracked file of its own, padded to the origin's line numbers.
 # Lexing uses split(s, C, ""), which gawk, mawk and busybox awk support.
@@ -39,7 +42,7 @@ FNR == 1 { if (NR > 1) finish(); CUR = FILENAME }
 { sub(/\r$/, ""); text = text $0 "\n" }
 END { if (NR > 0) finish() }
 
-function finish(   n, i, L, inb, insh, view, bview, ind, t, bashrun) {
+function finish(   n, i, L, inb, insh, view, bview, ind, cind, t, e, bashrun) {
     n = split(text, L, "\n")
     if (CUR ~ /\.cases$/) {
         view = ""; inb = 0; bashrun = ""
@@ -51,36 +54,46 @@ function finish(   n, i, L, inb, insh, view, bview, ind, t, bashrun) {
                     if (inb++ == 1) insh = shell_of(L[i], BNAME ~ /\.sh$/ ? (bashrun ~ ("bash( +-[a-z]+)* +(\"?[^ \"]*/)?" re(BNAME)) ? "bash" : "sh") : "")
                     BLOCK[CUR, BNAME] = BLOCK[CUR, BNAME] L[i] "\n"
                     if (insh != "") bview = bview L[i] "\n"
-                    else if (L[i] ~ JQW) occ(i, "cases-data", L[i])
+                    else if (L[i] ~ JQW) occw(i, "cases-data", L[i])
                 }
                 view = view "\n"; continue
             }
-            if (L[i] ~ /^file /) { BNAME = substr(L[i], 6); BLOCK[CUR, BNAME] = ""; if (L[i] ~ JQW) occ(i, "cases-data", L[i]) }
+            if (L[i] ~ /^file /) { BNAME = substr(L[i], 6); BLOCK[CUR, BNAME] = ""; if (L[i] ~ JQW) occw(i, "cases-data", L[i]) }
             if (L[i] ~ /^file /) { inb = 1; insh = ""; bview = pad(i + 1); view = view "\n"; continue }
             if (L[i] ~ /^sh /) view = view "   " substr(L[i], 4) "\n"
-            else { view = view "\n"; if (L[i] ~ JQW) occ(i, "cases-data", L[i]) }
+            else { view = view "\n"; if (L[i] ~ JQW) occw(i, "cases-data", L[i]) }
         }
         lex(view, 1); shview(view, "sh")
     } else if (CUR ~ /\.ya?ml$/) {
-        view = ""; ind = -1
+        # A block scalar (`|`, `>`, `|2-`, ...) is shell text; the continuation
+        # lines of a plain or quoted scalar are not extracted, so a jq word on
+        # one fails instead of passing as data.
+        view = ""; ind = cind = -1
         for (i = 1; i < n; i++) {
-            if (ind >= 0) {
+            if (ind >= 0 || cind >= 0) {
                 match(L[i], /^ */)
-                if (L[i] ~ /^ *$/ || RLENGTH > ind) { view = view substr(L[i], ind + 1) "\n"; continue }
-                ind = -1
+                if (L[i] ~ /^ *$/ || RLENGTH > (ind >= 0 ? ind : cind)) {
+                    if (ind >= 0) view = view substr(L[i], ind + 1) "\n"
+                    else { view = view "\n"; if (L[i] ~ JQW) occw(i, "unclassified-yaml-continuation", L[i]) }
+                    continue
+                }
+                ind = cind = -1
             }
             if (match(L[i], /^ *(- )?run: */)) {
-                t = substr(L[i], RLENGTH + 1)
-                if (t ~ /^[|>][-+]?$/) { match(L[i], /^ */); ind = RLENGTH; if (L[i] ~ /^ *- /) ind += 2 }
+                t = substr(L[i], RLENGTH + 1); e = t; sub(/[ \t]+#.*$/, "", e)
+                match(L[i], /^ *(- )?/)
+                if (e ~ /^[|>]([-+]?[1-9]?|[1-9][-+])$/) ind = RLENGTH; else cind = RLENGTH
                 view = view (t ~ /^[|>]/ ? "" : t) "\n"; continue
             }
             view = view "\n"
-            if (L[i] ~ JQW) occ(i, "yaml-data", L[i])
+            if (L[i] ~ JQW) occw(i, "yaml-data", L[i])
         }
         lex(view, 1)
     } else lex(text, 1)
     text = ""
     resolve_vars()
+    for (i in WC) printf "%s\t%d\t%d\n", CUR, i, WC[i] >> (out "/words.tsv")
+    split("", WC)
 }
 function pad(l,   s) { s = ""; while (--l > 0) s = s "\n"; return s }
 function re(s) { gsub(/[.\[\]()*+?^$|\\{}]/, "\\\\&", s); return s }
@@ -94,6 +107,13 @@ function shview(v, kind,   p) {
 }
 function esc(s) { gsub(/\\/, "\\\\", s); gsub(/\t/, "\\t", s); gsub(/\n/, "\\n", s); return s }
 function occ(l, kind, t) { printf "%s\t%d\t%s\t%s\n", CUR, l, kind, esc(t) >> (out "/jq.tsv") }
+# occw: occ for a row that accounts for the jq words of its text.
+function occw(l, kind, t) { occ(l, kind, t); words(l, t) }
+# words(l, s): count the jq words of s, whose first line is line l.
+function words(l, s,   P, m, p, x) {
+    m = split(s, P, "\n")
+    for (p = 1; p <= m; p++) { x = P[p]; while (match(x, JQW)) { WC[l + p - 1]++; x = substr(x, RSTART + RLENGTH) } }
+}
 
 # Lex shell text s, whose first line is line l0, into commands; a heredoc
 # body with a shell shebang is lexed and written as a text of its own.
@@ -118,7 +138,7 @@ function lex(s, l0,   C, n, i, c, l, inw, k, e, hdn, HD, HS, HQ, body, bl, hl, t
                     lex(pad(bl) body, 1); shview(pad(bl) body, t)
                 } else {
                     split(body, HB, "\n")
-                    for (e in HB) if (HB[e] ~ JQW) occ(bl + e - 1, "heredoc-text", HB[e])
+                    for (e in HB) if (HB[e] ~ JQW) occw(bl + e - 1, "heredoc-text", HB[e])
                 }
             }
             hdn = 0; continue
@@ -127,7 +147,7 @@ function lex(s, l0,   C, n, i, c, l, inw, k, e, hdn, HD, HS, HQ, body, bl, hl, t
         if (c == "\\" && C[i + 1] == "\n") { i++; l++; continue }
         if (c == "#" && !inw) {
             e = ""; while (i <= n && C[i] != "\n") e = e C[i++]
-            i--; if (e ~ JQW) occ(l, "comment", e); continue
+            i--; if (e ~ JQW) occw(l, "comment", e); continue
         }
         if (!inw && c !~ /[|;&()<>]/) { inw = 1; W[++WN] = ""; WD[WN] = 0; WQ[WN] = 0; WL[WN] = l }
         if (c == "\\") { if (C[i + 1] == "\n") l++; else W[WN] = W[WN] C[i + 1]; i++; continue }
@@ -186,6 +206,7 @@ function expansion(C, i, n, l,   j, depth, t, c) {
         depth = 1
         for (j = i + 2; j <= n; j++) {
             if (C[j] == "\\") j++
+            else if (C[j] == "`" || (C[j] == "$" && C[j + 1] == "(")) { j = expansion(C, j, n, l); XNAMES = "{}" }
             else if (C[j] == "{") depth++
             else if (C[j] == "}" && --depth == 0) return j
         }
@@ -240,9 +261,11 @@ function endcmd(   k, j, cmd, w, kind, f, skip, t) {
     for (j = 1; j <= WN; j++) {
         w = W[j]
         if (j == k && (w == "jq" || w in WRAP)) {
-            if (FUNCDEF) { occ(WL[j], "wrapper-def", w); continue }
+            if (FUNCDEF) { occw(WL[j], "wrapper-def", w); continue }
+            if (w == "jq" && W[j + 1] ~ /^(--version|-V|-h|--help)$/) { occw(WL[j], "probe", w); continue }
             skip = w == "jq" ? 0 : WRAP[w]
             f = filter(j + 1, skip)
+            for (t = j; t <= FEND && t <= WN; t++) words(WL[t], W[t])   # the call's own words
             kind = f == "" ? "unclassified-no-filter" : "filter"
             if (f == "\001@\002") { kind = CUR in WRAPFILE ? "forward" : "unclassified-forward"; f = "" }
             else if (f ~ /^\001[^\002]*\002$/) { VARUSE[++NVU] = substr(f, 2, length(f) - 2); VARLINE[NVU] = WL[j]; j = FEND; continue }
@@ -259,7 +282,7 @@ function endcmd(   k, j, cmd, w, kind, f, skip, t) {
         else if (w != "jq" && w !~ /(^|[ \t])jq[ \t]/) kind = "name"
         else kind = "unclassified"
         t = split(w, P, "\n")   # one row per line of the word that grep hits
-        for (f = 1; f <= t; f++) if (P[f] ~ JQW) occ(WL[j] + f - 1, kind, P[f])
+        for (f = 1; f <= t; f++) if (P[f] ~ JQW) occw(WL[j] + f - 1, kind, P[f])
     }
     WN = 0; FUNCDEF = 0
 }

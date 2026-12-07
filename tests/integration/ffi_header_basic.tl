@@ -8,6 +8,8 @@
   (y i32)
   (z i32))
 
+;; Kebab-case on purpose: exercises the `-` -> `_` C spelling.
+;; lint-allow: type-name-case
 (defstruct sample-rec
   (:repr c)
   (pos Vec3)
@@ -66,7 +68,7 @@
   42)
 
 ;; A raw link symbol with a non-C signature: never in the header.
-(define (raw-hidden [s : String])
+(define (raw-hidden [_s : String])
   (:export-symbol "fh_raw_hidden") : i64
   0)
 

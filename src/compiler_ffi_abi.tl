@@ -694,7 +694,7 @@
     (cond
       [(not (string.eq (& tag) (& (ffi-abi-schema-tag))))
         (ffi-abi-parse-error 0 "not a typelisp-ffi-abi table")]
-      [(not (= version ffi-abi-schema-version))
+      [(!= version ffi-abi-schema-version)
         (ffi-abi-parse-error 0 "unsupported schema version")]
       [else
         (let
@@ -809,48 +809,41 @@
                       (return (ffi-abi-parse-error index "bad export block")))
                     (match (ffi-abi-parse-type (&mut ret-line))
                       [(Ok ret)
-                        (begin
-                          (set! index (+ index 3))
-                          (while (and
-                            (< index lines.len)
-                            (not
-                              (string.eq
-                                (& (array-ref lines.slots index))
-                                "end")))
-                            (let
-                              [pt : FfiAbiTokens
-                                (ffi-abi-line-tokens
-                                  (& (array-ref lines.slots index)))]
-                              (unless
-                                (string.eq
-                                  (& (ffi-abi-token (&mut pt)))
-                                  "param")
-                                (return
-                                  (ffi-abi-parse-error index "bad param line")))
-                              (match (ffi-abi-parse-type (&mut pt))
-                                [(Ok ty)
-                                  (ffi_type_vec.push-ref! (&mut params) ty)]
-                                [(Err message)
-                                  (return (ffi-abi-parse-error index message))]))
-                            (+= index 1))
-                          (when
-                            (>= index lines.len)
-                            (return
-                              (ffi-abi-parse-error index "unterminated export")))
-                          (ffi_export_vec.push-ref!
-                            (&mut table.exports)
-                            (FfiAbiExport
-                              name
-                              link
-                              ret
-                              params
-                              (string.substring
-                                (& at-line)
-                                path-start
-                                (-
-                                  (string.string-length (& at-line))
-                                  path-start))
-                              (FfiAbiSpan l0 c0 l1 c1))))]
+                        (set! index (+ index 3))
+                        (while (and
+                          (< index lines.len)
+                          (not
+                            (string.eq (& (array-ref lines.slots index)) "end")))
+                          (let
+                            [pt : FfiAbiTokens
+                              (ffi-abi-line-tokens
+                                (& (array-ref lines.slots index)))]
+                            (unless
+                              (string.eq (& (ffi-abi-token (&mut pt))) "param")
+                              (return
+                                (ffi-abi-parse-error index "bad param line")))
+                            (match (ffi-abi-parse-type (&mut pt))
+                              [(Ok ty)
+                                (ffi_type_vec.push-ref! (&mut params) ty)]
+                              [(Err message)
+                                (return (ffi-abi-parse-error index message))]))
+                          (+= index 1))
+                        (when
+                          (>= index lines.len)
+                          (return
+                            (ffi-abi-parse-error index "unterminated export")))
+                        (ffi_export_vec.push-ref!
+                          (&mut table.exports)
+                          (FfiAbiExport
+                            name
+                            link
+                            ret
+                            params
+                            (string.substring
+                              (& at-line)
+                              path-start
+                              (- (string.string-length (& at-line)) path-start))
+                            (FfiAbiSpan l0 c0 l1 c1)))]
                       [(Err message)
                         (return (ffi-abi-parse-error (+ index 2) message))]))]
                 [else
@@ -1039,7 +1032,7 @@
         (cond
           [(ast.ast-decl-opaque? (& decl))
             (cond
-              [(not (= position ffi-abi-position-pointee))
+              [(!= position ffi-abi-position-pointee)
                 (ffi-abi-unsupported
                   resolved
                   "is (:opaque): it may cross the C boundary only behind a pointer")]

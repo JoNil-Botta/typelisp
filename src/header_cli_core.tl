@@ -67,8 +67,8 @@
       [start : i64 len]
       (while (and
         (> start 0)
-        (not (= (string.char-at path (- start 1)) '/'))
-        (not (= (string.char-at path (- start 1)) '\\')))
+        (!= (string.char-at path (- start 1)) '/')
+        (!= (string.char-at path (- start 1)) '\\'))
         (set! start (- start 1)))
       (let
         [stem-len : i64

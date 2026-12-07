@@ -4,7 +4,7 @@ Thanks for your interest! This is a learning project — all contributions welco
 
 ## Development Setup
 
-1. Clone the repo: `git clone https://github.com/JoNil-Botta/typelisp`
+1. Clone the repo: `git clone https://github.com/JoNil/typelisp`
 2. Fetch the published self-hosted stage0 compiler: `scripts/fetch-stage0.sh`
    (or `powershell -ep Bypass -f scripts\fetch-stage0.ps1` on Windows). It
    installs as `target/stage0/typelisp` (Linux) or `target/stage0/typelisp.exe`

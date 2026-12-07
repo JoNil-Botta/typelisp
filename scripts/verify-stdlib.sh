@@ -173,6 +173,7 @@ git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
 debug.tl
+debug_unordered.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl
@@ -374,6 +375,7 @@ stdlib/tests/local_ipc_fake_forged_context.tl|134|-|printf:tl: array index out o
 stdlib/tests/format_debug_bytes.tl|42|-|-|-
 stdlib/tests/format_debug_length_overflow.tl|134|-|literal:format: Debug output length overflow|-
 stdlib/tests/format_primitive_debug.tl|42|-|-|-
+stdlib/tests/format_debug_unordered.tl|42|-|-|-
 stdlib/tests/format_exponent.tl|42|-|-|-
 stdlib/tests/format_exponent_io.tl|42|printf:1.234e4\n|literal:1E-45|-
 stdlib/tests/format_exponent_length_overflow.tl|134|-|literal:format: exponent output length overflow|-
@@ -553,6 +555,7 @@ stdlib/tests/format_writeln_missing_writer_reject.tl|fail|macro call has too few
 stdlib/tests/format_bare_capture_reject.tl|fail|format: bare '_' is not a captured identifier
 stdlib/tests/format_duplicate_named_reject.tl|fail|format: duplicate named argument name
 stdlib/tests/format_debug_nominal_reject.tl|fail|format: Debug is not implemented for nominal type
+stdlib/tests/format_debug_unordered_reject.tl|fail|format: Debug is not implemented for nominal type stdlib.hashmap.generated.i64.
 stdlib/tests/format_debug_pointer_safe_reject.tl|fail|requires unsafe context
 stdlib/tests/string_raw_substring_reject.tl|fail|requires unsafe context
 stdlib/tests/string_raw_integer_byte_reject.tl|fail|requires unsafe context

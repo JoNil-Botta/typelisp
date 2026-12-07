@@ -453,6 +453,14 @@ coverage	function:stdlib.crypto_random/interruption-limit	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-library-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-symbol-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-request-limit	unreviewed
+coverage	function:stdlib.debug_unordered/emit-entry!	unreviewed
+coverage	function:stdlib.debug_unordered/entry-context	unreviewed
+coverage	function:stdlib.debug_unordered/finish-map!	unreviewed
+coverage	function:stdlib.debug_unordered/finish-set!	unreviewed
+coverage	function:stdlib.debug_unordered/record-less?	unreviewed
+coverage	function:stdlib.debug_unordered/record-order	unreviewed
+coverage	function:stdlib.debug_unordered/scan-failed	unreviewed
+coverage	function:stdlib.debug_unordered/take-status!	unreviewed
 coverage	function:stdlib.env/ascii-fold	unreviewed
 coverage	function:stdlib.env/c-string-bytes	unreviewed
 coverage	function:stdlib.env/contains-char?	unreviewed
@@ -591,6 +599,7 @@ coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
+coverage	function:stdlib.hashmap.generated.i64.i64/debug-Map	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
 coverage	function:stdlib.io/bn-add	unreviewed
 coverage	function:stdlib.io/bn-cmp	unreviewed
@@ -1362,6 +1371,9 @@ coverage	function:stdlib.random/weighted-index	unreviewed
 coverage	function:stdlib.random/weighted-index-slice	unreviewed
 coverage	function:stdlib.random/weighted-index-slice-prefix	unreviewed
 coverage	function:stdlib.random/weighted-index-vec	unreviewed
+coverage	function:stdlib.sort/char-code-at	unreviewed
+coverage	function:stdlib.sort/string-less-borrowed?	unreviewed
+coverage	function:stdlib.sort/string-less?	unreviewed
 coverage	function:stdlib.time/error-message	unreviewed
 coverage	function:stdlib.time/ms-or	unreviewed
 coverage	function:stdlib.time/sleep-unavailable	unreviewed
@@ -1411,6 +1423,9 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.debug_unordered/debug-hook	unreviewed
+coverage	macro:stdlib.debug_unordered/fragment!	unreviewed
+coverage	macro:stdlib.debug_unordered/fragment-at!	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
 coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
 coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
@@ -1429,6 +1444,7 @@ coverage	macro:stdlib.math/math-bits-word	unreviewed
 coverage	macro:stdlib.math/mul-add	unreviewed
 coverage	macro:stdlib.math/pow	unreviewed
 coverage	macro:stdlib.math/sqrt	unreviewed
+coverage	macro:stdlib.sort/vec	unreviewed
 coverage	macro:stdlib.str_cat/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-five	unreviewed

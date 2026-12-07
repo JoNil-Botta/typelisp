@@ -1,0 +1,2 @@
+path	required	advisory	reason
+stdlib/debug_unordered.tl	embedded-stdlib-build-payload,embedded-stdlib-tlci-image,stage2-compile-profile-verifier,stage2-format-conformance,stage2-stdlib-modules-and-fixtures	@stdlib	Canonical embedded history-independent Map/Set Debug source and native macro identity input.

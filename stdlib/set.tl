@@ -27,6 +27,9 @@
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
+(import stdlib.debug_unordered)
+
+;; lint-allow: unused-import
 (import stdlib.string)
 
 ;: Emit a generated hash set module for key type `T`.
@@ -232,6 +235,7 @@
       `(begin
         (module ,module-name)
         ,@string-imports
+        (import stdlib.format)
         (defenum Slot
           (Empty)
           (Tombstone)
@@ -443,6 +447,9 @@
           (match entry
             [(Entry.Some key) key]
             [Entry.None fallback]))
+        ;; Debug prints values ordered by their rendered bytes, never by
+        ;; bucket, and only when T already has safe Debug.
+        (stdlib.debug_unordered.debug-hook ,T ,T "set")
         ;; Public set updates take a caller place. The `*-ref!` helpers are
         ;; retained only for code that already owns an explicit mutable ref.
         ;; Direct CTFE helper aliases avoid another generated-module comptime

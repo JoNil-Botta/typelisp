@@ -73,6 +73,9 @@
 (import stdlib.checked_size)
 
 ;; lint-allow: unused-import
+(import stdlib.debug_unordered)
+
+;; lint-allow: unused-import
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.hash)
@@ -882,6 +885,7 @@
         (module ,module-name)
         (import stdlib.hash as hash_mod)
         (import stdlib.string as string_mod)
+        (import stdlib.format)
         ,@key-module-imports
         ,slot-payload-decl
         (defenum GeneratedHashmapProbe
@@ -1157,6 +1161,9 @@
           (match entry
             [(EntrySome _ value) value]
             [(EntryNone) fallback]))
+        ;; Debug prints entries ordered by their rendered bytes, never by
+        ;; bucket, and only when K and V already have safe Debug.
+        (stdlib.debug_unordered.debug-hook ,K ,V "map")
         (defmacro (insert! [place : Expr] [key : Expr] [value : Expr]) : unit
           (expr-mut-call2 (expr-var ,insert-helper-name) place key value))
         (defmacro (insert-or-update! [place : Expr] [key : Expr] [value : Expr]) : unit

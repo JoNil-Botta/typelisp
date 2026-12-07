@@ -435,41 +435,88 @@
     (fill-cache udp limits)
     (udp-turn udp limits "cancel.test." 1 true (Cancel))))
 
+; A port taken from one protocol's allocator can fall in the other protocol's
+; excluded range (WSAEACCES under Windows Hyper-V/WinNAT), and Windows hands
+; out nearby ports on consecutive binds. Alternating which protocol picks the
+; port keeps one allocator's excluded run from exhausting every attempt.
+(define (port-taken? [e : net.NetError]) : bool
+  (or (= e.kind (AddressInUse)) (= e.kind (PermissionDenied))))
+
+(define (publish-and-serve
+  [udp : (&mut net.UdpSocket)]
+  [tcp : (&mut net.TcpListener)]
+  [port : i64]
+  [limits : net.NetLimits]) : i64
+  (when (<= port 0) (return 3))
+  (atomic.atomic-i64-store! (& control) 0 port)
+  (if (serve udp tcp limits)
+    42
+    5))
+
+; Each attempt returns 0 to retry or the worker's exit code.
+(define (tcp-then-udp [api : net.NetAdapter] [limits : net.NetLimits]) : i64
+  (match (net.tcp-listener-bind api (loopback 0) limits)
+    [(ListenerError e)
+      (if (port-taken? e)
+        0
+        1)]
+    [(ListenerOk listener)
+      (with
+        ([tcp listener net.cleanup-tcp-listener])
+        (match (net.tcp-listener-local-address! (&mut tcp))
+          [(AddressError _) 2]
+          [(Address endpoint)
+            (match (net.udp-bind api endpoint limits)
+              [(UdpError e)
+                (if (port-taken? e)
+                  0
+                  4)]
+              [(UdpOk socket)
+                (with
+                  ([udp socket net.cleanup-udp-socket])
+                  (publish-and-serve
+                    (&mut udp)
+                    (&mut tcp)
+                    (net.socket-addr-port endpoint)
+                    limits))])]))]))
+
+(define (udp-then-tcp [api : net.NetAdapter] [limits : net.NetLimits]) : i64
+  (match (net.udp-bind api (loopback 0) limits)
+    [(UdpError e)
+      (if (port-taken? e)
+        0
+        4)]
+    [(UdpOk socket)
+      (with
+        ([udp socket net.cleanup-udp-socket])
+        (match (net.udp-local-address! (&mut udp))
+          [(AddressError _) 2]
+          [(Address endpoint)
+            (match (net.tcp-listener-bind api endpoint limits)
+              [(ListenerError e)
+                (if (port-taken? e)
+                  0
+                  1)]
+              [(ListenerOk listener)
+                (with
+                  ([tcp listener net.cleanup-tcp-listener])
+                  (publish-and-serve
+                    (&mut udp)
+                    (&mut tcp)
+                    (net.socket-addr-port endpoint)
+                    limits))])]))]))
+
 (define (bind-and-serve [deadline : i64]) : i64
   (let
     [limits (net.NetLimits (net.Deadline deadline) stop-server? 2048)]
     [api (sockets.adapter)]
-    [bind (loopback 0)]
-    (for [_i (iterator.range 0 64)]
-      (match (net.tcp-listener-bind api bind limits)
-        [(ListenerError e)
-          (unless
-            (or (= e.kind (AddressInUse)) (= e.kind (PermissionDenied)))
-            (return 1))]
-        [(ListenerOk listener)
-          (with
-            ([tcp listener net.cleanup-tcp-listener])
-            (match (net.tcp-listener-local-address! (&mut tcp))
-              [(AddressError _) (return 2)]
-              [(Address endpoint)
-                (let
-                  [port (net.socket-addr-port endpoint)]
-                  (when (<= port 0) (return 3))
-                  (match (net.udp-bind api endpoint limits)
-                    [(UdpError e)
-                      (unless
-                        (or
-                          (= e.kind (AddressInUse))
-                          (= e.kind (PermissionDenied)))
-                        (return 4))]
-                    [(UdpOk socket)
-                      (with
-                        ([udp socket net.cleanup-udp-socket])
-                        (atomic.atomic-i64-store! (& control) 0 port)
-                        (return
-                          (if (serve (&mut udp) (&mut tcp) limits)
-                            42
-                            5)))]))]))]))
+    (for [i (iterator.range 0 64)]
+      (let
+        [code
+          (if (= (% i 2) 0)
+            (tcp-then-udp api limits)
+            (udp-then-tcp api limits))]
+        (when (!= code 0) (return code))))
     6))
 
 (define (worker [deadline : i64]) : i64

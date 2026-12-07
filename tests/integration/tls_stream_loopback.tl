@@ -21,6 +21,8 @@
 (import stdlib.process)
 (import stdlib.str_cat)
 (import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as thread_i64)
 (import stdlib.time)
 (import stdlib.x509_path as path)
 
@@ -64,6 +66,9 @@
     [(tls.ClockUnavailable) 9]
     [(tls.Canceled) 10]
     [(tls.TransportFailure (net.WorkExhausted)) 15]
+    [(tls.TransportFailure (net.ConnectionReset)) 16]
+    [(tls.TransportFailure (net.PeerClosed)) 17]
+    [(tls.TransportFailure (net.UnexpectedEof)) 18]
     [(tls.TransportFailure _) 11]
     [(tls.InternalFailure) 12]))
 
@@ -236,12 +241,11 @@
         42
         (failed step (error-code error) (+ fail 1)))]))
 
-;: The peer is killed once it has read the client Finished, so the TCP stream
-;: ends without close_notify. Every later operation repeats the failure.
-(define (truncated
-  [port : i64]
-  [log : String]
-  [peer : (&mut process.ProcessChild)]) : i64
+;: The client half of the truncation scenario, run on a worker thread: after
+;: the handshake through the relay on `port`, the relay's FIN without
+;: close_notify reads as `Truncated`, again on the next read, and fails
+;: `close` the same way.
+(define (truncated-client [port : i64]) : i64
   (let
     [cfg (config (& root))]
     (match (open port (& cfg) "127.0.0.1")
@@ -249,21 +253,10 @@
         (failed "truncated: connect" (error-code error) 31)]
       [(tls.Connected s)
         (let
-          [deadline (+ (host.now-ms 0) 10000)]
-          (while (not (received-finished? (& log)))
-            (when
-              (> (host.now-ms 0) deadline)
-              (tls.abort s)
-              (return
-                (failed "truncated: peer never logged the client Finished" 0 32)))
-            (match (time.sleep-ms 10)
-              [_ unit])))
-        (let
-          [_ (process.terminate-and-wait peer)]
           [chunk (buf.from-array (__tl_make-array u8 64))]
           [result : i64 0]
           (while (= result 0)
-            (match (tls.read s (buf.as-mut-bytes (&mut chunk)) (limits 5000))
+            (match (tls.read s (buf.as-mut-bytes (&mut chunk)) (limits 15000))
               [(tls.TlsStreamIo io next)
                 (set! s next)
                 (match io
@@ -294,6 +287,119 @@
             [(tls.TlsCloseFailed error)
               (failed "truncated: close" (error-code error) 36)]
             [(tls.TlsClosed) (failed "truncated: close succeeded" 0 36)]))])))
+
+;: Move what `from` has buffered to `to`: the byte count, 0 when nothing is
+;: waiting, or -1 on EOF or a transport error.
+(define (forward
+  [from : (&mut net.TcpStream)]
+  [to : (&mut net.TcpStream)]
+  [chunk : (&mut buf.ByteBuf)]) : i64
+  (let
+    [capacity (buf.len chunk)]
+    [r (net.tcp-stream-try-read! from (buf.as-mut-bytes chunk) 0 capacity)]
+    (match r.status
+      [(net.Err error)
+        (match error.kind
+          [(or (net.WouldBlock) (net.Interrupted)) 0]
+          [_ -1])]
+      [(net.Ok)
+        (when r.eof? (return -1))
+        (let
+          [offset : i64 0]
+          (while (< offset r.count)
+            (let
+              [w
+                (net.tcp-stream-write!
+                  to
+                  (buf.as-bytes chunk)
+                  offset
+                  (- r.count offset)
+                  (limits 5000))]
+              (match w.status
+                [(net.Err _) (return -1)]
+                [(net.Ok) (set! offset (+ offset w.count))])))
+          r.count)])))
+
+;: Relay plain TCP between the client accepted on `listener` and the OpenSSL
+;: peer on `port` until the peer has logged the client Finished, then shut
+;: down and close the client side: a graceful FIN with no close_notify. Killing
+;: the peer instead would reset the connection on Windows.
+(define (relay [listener : (&mut net.TcpListener)] [port : i64] [log : (& str)]) : i64
+  (match (net.tcp-listener-accept! listener (limits 10000))
+    [(net.AcceptError _) (failed "truncated: relay accept" 0 40)]
+    [(net.AcceptOk accepted _)
+      (with
+        ([client accepted net.cleanup-tcp-stream])
+        (match (dial port)
+          [(net.StreamError _) (failed "truncated: relay dial" 0 41)]
+          [(net.StreamOk dialed)
+            (with
+              ([server dialed net.cleanup-tcp-stream])
+              (let
+                [chunk (buf.from-array (__tl_make-array u8 16384))]
+                [deadline (+ (host.now-ms 0) 10000)]
+                (while (not (received-finished? log))
+                  (when
+                    (> (host.now-ms 0) deadline)
+                    (return
+                      (failed
+                        "truncated: peer never logged the client Finished"
+                        0
+                        32)))
+                  (let
+                    [up (forward (&mut client) (&mut server) (&mut chunk))]
+                    [down (forward (&mut server) (&mut client) (&mut chunk))]
+                    (when
+                      (< up 0)
+                      (return (failed "truncated: relay to peer" up 43)))
+                    (when
+                      (< down 0)
+                      (return (failed "truncated: relay to client" down 44)))
+                    (when
+                      (and (= up 0) (= down 0))
+                      (match (time.sleep-ms 1)
+                        [_ unit]))))
+                (let
+                  [_
+                    (net.tcp-stream-shutdown! (&mut client) (net.ShutdownWrite))]
+                  [_ (net.tcp-stream-close! (&mut client))]
+                  42)))]))]))
+
+;: The client handshakes through an in-process TCP relay that ends the stream
+;: with a FIN once the peer has read the client Finished, so the TLS stream
+;: ends without close_notify on every host. Every later operation repeats the
+;: failure.
+(define (truncated
+  [port : i64]
+  [log : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (match (net.tcp-listener-bind
+    (host.adapter)
+    (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
+    (limits 5000))
+    [(net.ListenerError _) (failed "truncated: relay bind" 0 37)]
+    [(net.ListenerOk bound)
+      (with
+        ([listener bound net.cleanup-tcp-listener])
+        (match (net.tcp-listener-local-address! (&mut listener))
+          [(net.AddressError _) (failed "truncated: relay address" 0 37)]
+          [(net.Address address)
+            (let
+              [relay-port (net.socket-addr-port address)]
+              (match (thread_i64.spawn
+                (lambda () : i64
+                  (truncated-client relay-port)))
+                [(thread_i64.I64SpawnErr _) (failed "truncated: spawn" 0 38)]
+                [(thread_i64.I64SpawnOk worker)
+                  (let
+                    [relayed (relay (&mut listener) port (& log))]
+                    (match (thread_i64.join worker)
+                      [(thread_i64.I64JoinOk value)
+                        (if (= relayed 42)
+                          value
+                          relayed)]
+                      [(thread_i64.I64JoinErr _)
+                        (failed "truncated: join" 0 39)]))]))]))]))
 
 ;: Each certificate failure fails closed with its own typed error.
 (define (certificate-rejections

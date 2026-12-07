@@ -97,6 +97,7 @@ Summary:
     --link-lib <name>\t              Link a named native library for source builds
     --link-search <dir>\t            Add a native linker library search directory
     --link-arg <arg>\t               Pass a raw native linker argument
+    --link-explain <file>\t          Write why the internal linker kept or dropped each input
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --sysroot <dir>\t                Require the selected target bundle in this sysroot

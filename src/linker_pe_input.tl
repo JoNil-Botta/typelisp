@@ -12,6 +12,9 @@
 (import stdlib.hashmap)
 (import stdlib.str_cat_runtime as cat)
 (import (hashmap.hashmap String i64) as groups)
+(import (vector.vector String core) as stems)
+(import linker_coff_directive_reader as dr)
+(import stdlib.vector)
 
 (define code : i64
   1)
@@ -35,6 +38,19 @@
   10)
 (define codeview : i64
   -2)
+
+;; Metadata that never contributes to the image: CodeView types, linker
+;; directives, and LLVM's advisory address-significance table (no ICF).
+(define codeview-types : i64
+  -3)
+(define directives : i64
+  -4)
+(define advisory : i64
+  -5)
+
+(define (metadata? [class : i64]) : bool
+  (< class -1))
+
 (define max-bytes : i64
   536870912)
 
@@ -48,34 +64,130 @@
 (define (primary) : ObjectOrigin
   (ObjectOrigin (ar.ArchiveMemberId (ar.ArchiveIdentity 0 0) -1 -1) 0))
 
+(define (object-label [origin : (& ObjectOrigin)] [at : i64]) : String
+  (if (< origin.member.ordinal 0)
+    "primary object"
+    (cat.str-cat
+      "archive "
+      (string.int->string (cast origin.member.archive.input : i64))
+      " member "
+      (string.int->string origin.member.ordinal)
+      " (header byte "
+      (string.int->string origin.member.header-offset)
+      ", archive byte "
+      (string.int->string (+ origin.payload-offset at))
+      ")")))
+
 (define (debug-error
   [origin : (& ObjectOrigin)]
   [section : i64]
   [at : i64]
   [message : String]) : String
+  (cat.str-cat
+    "CodeView "
+    (object-label origin at)
+    " section "
+    (string.int->string section)
+    " object byte "
+    (string.int->string at)
+    ": "
+    message))
+
+;; The internal linker searches no default libraries and forwards nothing to
+;; another linker, so every directive is either already satisfied by the
+;; explicit link or rejected with its provenance.
+(define (directives!
+  [raw : (& r (__tl_dyn-array u8))]
+  [origin : (& ObjectOrigin)]
+  [index : i64]
+  [h : i64]
+  [libraries : (& stems.Vec)]) : graph.Status
   (let
-    [module
-      (if (< origin.member.ordinal 0)
-        "primary object"
-        (cat.str-cat
-          "archive "
-          (string.int->string (cast origin.member.archive.input : i64))
-          " member "
-          (string.int->string origin.member.ordinal)
-          " (header byte "
-          (string.int->string origin.member.header-offset)
-          ", archive byte "
-          (string.int->string (+ origin.payload-offset at))
-          ")"))]
-    (cat.str-cat
-      "CodeView "
-      module
-      " section "
-      (string.int->string section)
-      " object byte "
-      (string.int->string at)
-      ": "
-      message)))
+    [section
+      (dr.CoffDirectiveSection
+        (object-label origin (le.read-u32 raw (+ h 20)))
+        index
+        ".drectve"
+        (le.read-u32 raw (+ h 36))
+        (le.read-u16 raw (+ h 32))
+        (le.read-u16 raw (+ h 34)))]
+    [records
+      (match (dr.read-directives
+        (& section)
+        raw
+        (le.read-u32 raw (+ h 20))
+        (le.read-u32 raw (+ h 16))
+        (& (dr.default-limits)))
+        [(Ok records) records]
+        [(Err error) (return (Err error.message))])]
+    (for [i (iterator.range 0 records.len)]
+      (let
+        [r : (& records dr.CoffDirectiveRecord) (& (array-ref records.slots i))]
+        [detail
+          (match (& r.directive)
+            [(DefaultLib name)
+              (if (library-on-link? libraries name)
+                ""
+                (cat.str-cat
+                  (string.copy (& r.spelling))
+                  " names a library that is not on the link; add it as a native library or compile with /Zl"))]
+            [(NoDefaultLibAll) ""]
+            [(NoDefaultLib _) ""]
+            [_
+              (cat.str-cat
+                (string.copy (& r.spelling))
+                " is not supported by the internal PE linker")])]
+        (unless
+          (string.eq (& detail) "")
+          (return
+            (Err
+              (dr.directive-error
+                (& section)
+                (dr.CoffDirectiveErrorKind.UnsupportedOption)
+                r.start
+                r.end
+                detail).message)))))
+    (Ok)))
+
+;; `name` matches a library whose file stem equals it, ignoring ASCII case and
+;; an optional `.lib` suffix, as the Microsoft linker resolves /DEFAULTLIB.
+(define (library-on-link? [libraries : (& stems.Vec)] [name : (& str)]) : bool
+  (let
+    [wanted (lower-stem name)]
+    (for [i (iterator.range 0 libraries.len)]
+      (let
+        [stem (lower-stem (& (array-ref libraries.slots i)))]
+        (when (string.eq (& stem) (& wanted)) (return true))))
+    false))
+
+(define (lower-stem [path : (& str)]) : String
+  (let
+    [length (string.string-length path)]
+    [start : i64 0]
+    [out (buf.byte-buf-builder-with-capacity length)]
+    (for [i (iterator.range 0 length)]
+      (let
+        [c (cast (string.string-ref path i) : i64)]
+        (when (or (= c 47) (= c 92)) (set! start (+ i 1)))))
+    (for [i (iterator.range start length)]
+      (let
+        [c (cast (string.string-ref path i) : i64)]
+        (buf.byte-buf-builder-push
+          (&mut out)
+          (cast
+            (if (and (>= c 65) (<= c 90))
+              (+ c 32)
+              c)
+            : u8))))
+    (when
+      (and
+        (>= out.len 4)
+        (= (array-ref out.slots (- out.len 4)) (cast 46 : u8))
+        (= (array-ref out.slots (- out.len 3)) (cast 108 : u8))
+        (= (array-ref out.slots (- out.len 2)) (cast 105 : u8))
+        (= (array-ref out.slots (- out.len 1)) (cast 98 : u8)))
+      (-= out.len 4))
+    (buf.byte-buf-builder-to-string (& out))))
 
 (define (relocation-error
   [origin : (& ObjectOrigin)]
@@ -98,13 +210,22 @@
           (string.string-length name)
           end))]
     [protection (bit-and flags 0xe00000e0)]
-    ;; A release link may extract a debug-built archive member. The compiler's
-    ;; CodeView stream describes its code but does not contribute to the image.
+    [metadata (bit-and flags (bit-not (cast 0x00f00000 : i64)))]
+    ;; A release link may extract a debug-built archive member. CodeView
+    ;; describes code but does not contribute to the image; /Gy places a
+    ;; function's symbols and lines in an associative COMDAT `.debug$S`.
     (when
-      (and
-        (string.eq name ".debug$S")
-        (= (bit-and flags (bit-not (cast 0x01f00000 : i64))) 0x42000040))
-      (return codeview))
+      (= (bit-and metadata (bit-not (cast 0x01001000 : i64))) 0x42000040)
+      (cond
+        [(string.eq name ".debug$S") (return codeview)]
+        [(string.eq name ".debug$T") (return codeview-types)]
+        [else unit]))
+    (when
+      (and (string.eq name ".drectve") (= metadata 0x00000a00))
+      (return directives))
+    (when
+      (and (string.eq name ".llvm_addrsig") (= metadata 0x00000800))
+      (return advisory))
     (when (!= (bit-and flags (bit-not (cast 0xe1f010e0 : i64))) 0) (return -1))
     (cond
       [(and (code-flags? flags) (string.eq base ".text")) code]
@@ -182,12 +303,19 @@
     [(or (and (>= kind 2) (<= kind 9)) (= kind 11)) 4]
     [else 0]))
 
+(define (file-symbol? [raw : (& r (__tl_dyn-array u8))] [s : i64]) : bool
+  ;; IMAGE_SYM_CLASS_FILE in IMAGE_SYM_DEBUG; its auxiliary records hold the name.
+  (and
+    (= (le.byte-le-at raw (+ s 16)) 103)
+    (= (le.read-u16 raw (+ s 12)) 0xfffe)))
+
 (define (object!
   [g : (&mut graph.Graph)]
   [keys : (&mut groups.Map)]
   [raw : (& r (__tl_dyn-array u8))]
   [origin : (& ObjectOrigin)]
-  [inspect? : bool]) : graph.Status
+  [inspect? : bool]
+  [libraries : (& stems.Vec)]) : graph.Status
   (when
     (or
       (< (array-length raw) 20)
@@ -269,10 +397,13 @@
                 -1
                 -1
                 0)]
-            ;; CodeView describes code but never contributes to the image.
-            (if (= class codeview)
+            ;; Metadata describes or directs the link but never contributes.
+            (if (metadata? class)
               (graph.add-metadata-section! g section)
               (graph.add-section! g section))))
+        (when
+          (= class directives)
+          (try (directives! raw origin (+ i 1) h libraries)))
         (set! (array-ref sections i).flags flags)))
     ;; Record selection before admitting any symbols so a duplicate associative
     ;; child cannot become the winner just because it precedes its parent.
@@ -285,10 +416,10 @@
           [storage (le.byte-le-at raw (+ s 16))]
           [aux (le.byte-le-at raw (+ s 17))]
           (when
-            (or (>= (+ i aux) count) (> aux 1))
+            (or (>= (+ i aux) count) (and (> aux 1) (not (file-symbol? raw s))))
             (return (Err "invalid COFF auxiliary record")))
           (when
-            (= aux 1)
+            (and (= aux 1) (not (file-symbol? raw s)))
             (unless
               (and
                 (= storage 3)
@@ -362,8 +493,13 @@
             ;; The child follows its owner; the pair is one COMDAT group. The
             ;; owner is never associative itself, so every chain is one level
             ;; and acyclic by construction; marking needs no owner validation.
-            (try (graph.link! g (+ base p) (+ base i) (gc.Associative)))
-            (try (graph.link! g (+ base i) (+ base p) (gc.GroupMember)))))
+            ;; Associative CodeView is metadata: it is retained through its
+            ;; owner and never marks anything itself.
+            (if (metadata? (array-ref g.sections.slots (+ base i)).class)
+              (try (graph.link! g (+ base p) (+ base i) (gc.DebugDependency)))
+              (begin
+                (try (graph.link! g (+ base p) (+ base i) (gc.Associative)))
+                (try (graph.link! g (+ base i) (+ base p) (gc.GroupMember)))))))
         (when
           (array-ref sections i).discard
           (set! (array-ref g.sections.slots (+ base i)).class -1)
@@ -377,7 +513,7 @@
               (and
                 (!= kind 5)
                 (= (array-ref g.sections.slots (+ base i)).class callbacks)))
-            (!= (array-ref g.sections.slots (+ base i)).class codeview))
+            (not (metadata? (array-ref g.sections.slots (+ base i)).class)))
           (graph.root!
             g
             (+ base i)
@@ -398,10 +534,13 @@
           [common (and (= sec 0) (> value 0))]
           [id
             (cond
+              [(file-symbol? raw s) graph.absent]
               [(= sec 0) graph.undefined]
               [(= sec 65535) graph.absolute]
               [(<= sec n) (+ base (- sec 1))]
               [else graph.absent])]
+          ;; A source-file name names nothing a relocation may reach.
+          (when (file-symbol? raw s) (+= i (+ aux 1)) (continue))
           (when
             (or
               (string.eq (& name) "")

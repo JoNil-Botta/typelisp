@@ -1,0 +1,83 @@
+# Safety corpus cases: adversarial ownership probes (#7063) across arenas, phases, scratch clone-out, borrows, moves and cleanup.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_own_with_arena_try_error_escape_reject|check-fail|tests/safety/adversarial_own_with_arena_try_error_escape_reject.tl|-|typecheck: region-tagged value cannot escape with-arena 'r'
+adversarial_own_with_arena_store_through_mut_param_reject|check-fail|tests/safety/adversarial_own_with_arena_store_through_mut_param_reject.tl|-|typecheck: cannot store region-tagged value into box; region value
+adversarial_own_with_arena_lifetime_struct_store_reject|check-fail|tests/safety/adversarial_own_with_arena_lifetime_struct_store_reject.tl|-|source lifetime `r` does not outlive required lifetime `base`
+adversarial_own_with_arena_nested_box_store_reject|check-fail|tests/safety/adversarial_own_with_arena_nested_box_store_reject.tl|-|typecheck: cannot store region-tagged value into box; region value
+adversarial_own_scratch_clone_into_region_escape_reject|check-fail|tests/safety/adversarial_own_scratch_clone_into_region_escape_reject.tl|-|typecheck: region-tagged value cannot escape with-arena 'r'
+adversarial_own_mutex_replace_region_value_reject|check-fail|tests/safety/adversarial_own_mutex_replace_region_value_reject.tl|-|typecheck: owned heap storage needs a static/program or spanning
+adversarial_own_channel_send_region_inside_atomic_reject|check-fail|tests/safety/adversarial_own_channel_send_region_inside_atomic_reject.tl|-|typecheck: owned heap storage needs a static/program or spanning
+adversarial_own_phase_rewind_one_branch_reject|check-fail|tests/safety/adversarial_own_phase_rewind_one_branch_reject.tl|-|typecheck: use of moved value `t`
+adversarial_own_phase_rewind_closure_capture_reject|check-fail|tests/safety/adversarial_own_phase_rewind_closure_capture_reject.tl|-|typecheck: lambda cannot capture region-tagged value; region value
+adversarial_own_phase_rewind_vector_element_reject|check-fail|tests/safety/adversarial_own_phase_rewind_vector_element_reject.tl|-|typecheck: cannot pass region-tagged value to function parameter;
+adversarial_own_phase_rewind_callee_result_reject|check-fail|tests/safety/adversarial_own_phase_rewind_callee_result_reject.tl|-|typecheck: use of moved value `t`
+adversarial_own_phase_rewind_ref_in_tuple_reject|check-fail|tests/safety/adversarial_own_phase_rewind_ref_in_tuple_reject.tl|-|typecheck: use of moved value `pair`
+adversarial_own_destroy_one_of_two_arenas_reject|check-fail|tests/safety/adversarial_own_destroy_one_of_two_arenas_reject.tl|-|typecheck: use of moved value `ta`
+adversarial_own_invalidate_callee_then_use_reject|check-fail|tests/safety/adversarial_own_invalidate_callee_then_use_reject.tl|-|typecheck: use of moved value `t`
+adversarial_own_atomic_destroy_join_one_branch_reject|check-fail|tests/safety/adversarial_own_atomic_destroy_join_one_branch_reject.tl|-|typecheck: use of moved value `t`
+adversarial_own_brand_result_from_other_arena_reject|check-fail|tests/safety/adversarial_own_brand_result_from_other_arena_reject.tl|-|typecheck: cannot store region-tagged value into return value; region
+adversarial_own_brand_result_from_region_reject|check-fail|tests/safety/adversarial_own_brand_result_from_region_reject.tl|-|typecheck: region-tagged value cannot escape with-arena 'inner'
+adversarial_own_rewind_inside_active_in_arena_reject|check-fail|tests/safety/adversarial_own_rewind_inside_active_in_arena_reject.tl|-|typecheck: arena.rewind-safe! cannot run inside the arena it rewinds
+adversarial_own_destroy_ref_in_lifetime_struct_reject|check-fail|tests/safety/adversarial_own_destroy_ref_in_lifetime_struct_reject.tl|-|typecheck: use of moved value `v`
+adversarial_own_with_arena_vector_view_escape_reject|check-fail|tests/safety/adversarial_own_with_arena_vector_view_escape_reject.tl|-|typecheck: region-tagged value cannot escape with-arena 'r'
+adversarial_own_with_scratch_return_bypass_reject|check-fail|tests/safety/adversarial_own_with_scratch_return_bypass_reject.tl|-|typecheck: scratch-allocated value cannot leave with-scratch or
+adversarial_own_with_scratch_try_bypass_reject|check-fail|tests/safety/adversarial_own_with_scratch_try_bypass_reject.tl|-|typecheck: scratch-allocated value cannot leave with-scratch or
+adversarial_own_closure_env_in_arena_destroy_reject|check-fail|tests/safety/adversarial_own_closure_env_in_arena_destroy_reject.tl|-|typecheck: use of moved value `f`
+adversarial_own_closure_env_in_arena_rewind_reject|check-fail|tests/safety/adversarial_own_closure_env_in_arena_rewind_reject.tl|-|typecheck: use of moved value `f`
+adversarial_own_with_arena_closure_in_struct_reject|check-fail|tests/safety/adversarial_own_with_arena_closure_in_struct_reject.tl|-|typecheck: region-tagged value cannot escape with-arena 'r'
+adversarial_own_invalidate_callee_inside_in_arena_reject|check-fail|tests/safety/adversarial_own_invalidate_callee_inside_in_arena_reject.tl|-|typecheck: an :invalidate call cannot run inside the arena it destroys
+adversarial_own_destroy_field_owner_inside_in_arena_reject|check-fail|tests/safety/adversarial_own_destroy_field_owner_inside_in_arena_reject.tl|-|typecheck: arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_own_rewind_via_closure_inside_in_arena_reject|check-fail|tests/safety/adversarial_own_rewind_via_closure_inside_in_arena_reject.tl|-|typecheck: arena.rewind-safe! cannot end an arena reached through
+adversarial_own_spawn_capture_region_inside_atomic_reject|check-fail|tests/safety/adversarial_own_spawn_capture_region_inside_atomic_reject.tl|-|typecheck: lambda cannot capture region-tagged value; region value
+adversarial_own_fn_value_ref_identity_escape_reject|check-fail|tests/safety/adversarial_own_fn_value_ref_identity_escape_reject.tl|-|source lifetime `r` does not outlive required lifetime `base`
+adversarial_own_phase_rewind_keeps_earlier_values_ok|run-exit|tests/safety/adversarial_own_phase_rewind_keeps_earlier_values_ok.tl|9|-
+adversarial_own_destroy_one_arena_keeps_other_ok|run-exit|tests/safety/adversarial_own_destroy_one_arena_keeps_other_ok.tl|4|-
+adversarial_own_invalidate_callee_after_last_use_ok|run-exit|tests/safety/adversarial_own_invalidate_callee_after_last_use_ok.tl|5|-
+adversarial_own_in_arena_with_scratch_clone_ok|run-exit|tests/safety/adversarial_own_in_arena_with_scratch_clone_ok.tl|42|-
+adversarial_own_with_escape_clone_survives_reuse_ok|run-exit|tests/safety/adversarial_own_with_escape_clone_survives_reuse_ok.tl|42|-
+adversarial_own_in_arena_inside_with_arena_escapes_ok|run-exit|tests/safety/adversarial_own_in_arena_inside_with_arena_escapes_ok.tl|5|-
+adversarial_own_in_arena_break_restores_ok|run-exit|tests/safety/adversarial_own_in_arena_break_restores_ok.tl|42|-
+adversarial_own_with_escape_break_restores_ok|run-exit|tests/safety/adversarial_own_with_escape_break_restores_ok.tl|42|-
+adversarial_own_in_arena_try_restores_ok|run-exit|tests/safety/adversarial_own_in_arena_try_restores_ok.tl|42|-
+adversarial_own_cleanup_before_region_reset_break_ok|run-exit|tests/safety/adversarial_own_cleanup_before_region_reset_break_ok.tl|42|-
+adversarial_own_cleanup_before_scratch_reset_return_ok|run-exit|tests/safety/adversarial_own_cleanup_before_scratch_reset_return_ok.tl|42|-
+adversarial_own_in_arena_break_then_rewind_ok|run-exit|tests/safety/adversarial_own_in_arena_break_then_rewind_ok.tl|42|-
+adversarial_own_invalidate_after_in_arena_ok|run-exit|tests/safety/adversarial_own_invalidate_after_in_arena_ok.tl|9|-
+adversarial_own_spawn_string_result_survives_arena_ok|run-exit|tests/safety/adversarial_own_spawn_string_result_survives_arena_ok.tl|9|-
+adversarial_own_ref_capture_then_mutate_reject|check-fail|tests/safety/adversarial_own_ref_capture_then_mutate_reject.tl|-|typecheck: cannot assign to borrowed place `x`
+adversarial_own_two_mut_elements_dynamic_index_reject|check-fail|tests/safety/adversarial_own_two_mut_elements_dynamic_index_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs`
+adversarial_own_parent_mut_child_shared_reject|check-fail|tests/safety/adversarial_own_parent_mut_child_shared_reject.tl|-|typecheck: cannot mutably borrow borrowed place `o.inner`
+adversarial_own_match_ref_binder_reassign_scrutinee_reject|check-fail|tests/safety/adversarial_own_match_ref_binder_reassign_scrutinee_reject.tl|-|typecheck: cannot assign to borrowed place `m`
+adversarial_own_box_deref_borrow_then_store_reject|check-fail|tests/safety/adversarial_own_box_deref_borrow_then_store_reject.tl|-|typecheck: cannot assign to borrowed place `b`
+adversarial_own_overlapping_mut_and_shared_views_reject|check-fail|tests/safety/adversarial_own_overlapping_mut_and_shared_views_reject.tl|-|typecheck: cannot immutably borrow mutably borrowed place `xs`
+adversarial_own_for_borrowed_vector_push_reject|check-fail|tests/safety/adversarial_own_for_borrowed_vector_push_reject.tl|-|typecheck: cannot mutably borrow borrowed place `v`
+adversarial_own_for_borrowed_array_write_reject|check-fail|tests/safety/adversarial_own_for_borrowed_array_write_reject.tl|-|typecheck: cannot assign to borrowed place `xs[0]`
+adversarial_own_two_phase_arg_ref_into_mut_reject|check-fail|tests/safety/adversarial_own_two_phase_arg_ref_into_mut_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs`
+adversarial_own_hashmap_borrowed_value_insert_reject|check-fail|tests/safety/adversarial_own_hashmap_borrowed_value_insert_reject.tl|-|typecheck: cannot mutably borrow borrowed place `map`
+adversarial_own_mut_element_and_shared_array_args_reject|check-fail|tests/safety/adversarial_own_mut_element_and_shared_array_args_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs[0]`
+adversarial_own_mut_param_and_shared_reborrow_args_reject|check-fail|tests/safety/adversarial_own_mut_param_and_shared_reborrow_args_reject.tl|-|typecheck: cannot mutably borrow borrowed place `m`
+adversarial_own_overlapping_mut_view_args_reject|check-fail|tests/safety/adversarial_own_overlapping_mut_view_args_reject.tl|-|typecheck: cannot mutably borrow borrowed place `xs`
+adversarial_own_mut_param_and_own_field_args_reject|check-fail|tests/safety/adversarial_own_mut_param_and_own_field_args_reject.tl|-|typecheck: cannot mutably borrow borrowed place `p`
+adversarial_own_mut_param_binder_then_overwrite_reject|check-fail|tests/safety/adversarial_own_mut_param_binder_then_overwrite_reject.tl|-|typecheck: cannot assign to borrowed place `e`
+adversarial_own_loop_local_ref_carried_out_reject|check-fail|tests/safety/adversarial_own_loop_local_ref_carried_out_reject.tl|-|source lifetime `s` does not outlive required lifetime `base`
+adversarial_own_disjoint_field_two_mut_args_ok|run-exit|tests/safety/adversarial_own_disjoint_field_two_mut_args_ok.tl|21|-
+adversarial_own_disjoint_field_mut_shared_args_ok|run-exit|tests/safety/adversarial_own_disjoint_field_mut_shared_args_ok.tl|12|-
+adversarial_own_mut_param_loop_read_then_push_ok|run-exit|tests/safety/adversarial_own_mut_param_loop_read_then_push_ok.tl|21|-
+adversarial_own_vector_view_last_use_then_push_ok|run-exit|tests/safety/adversarial_own_vector_view_last_use_then_push_ok.tl|3|-
+adversarial_own_payload_move_then_whole_use_reject|check-fail|tests/safety/adversarial_own_payload_move_then_whole_use_reject.tl|-|typecheck: use of moved value `t`
+adversarial_own_field_move_then_whole_pass_reject|check-fail|tests/safety/adversarial_own_field_move_then_whole_pass_reject.tl|-|typecheck: use of moved value `s`
+adversarial_own_move_in_or_operand_reject|check-fail|tests/safety/adversarial_own_move_in_or_operand_reject.tl|-|typecheck: use of moved value `s`
+adversarial_own_box_field_moved_by_pattern_reject|check-fail|tests/safety/adversarial_own_box_field_moved_by_pattern_reject.tl|-|typecheck: use of moved value `s`
+adversarial_own_box_of_box_move_inner_reject|check-fail|tests/safety/adversarial_own_box_of_box_move_inner_reject.tl|-|typecheck: use of moved value `b`
+adversarial_own_for_by_value_moves_array_reject|check-fail|tests/safety/adversarial_own_for_by_value_moves_array_reject.tl|-|typecheck: use of moved value `xs`
+adversarial_own_cond_move_some_branches_reject|check-fail|tests/safety/adversarial_own_cond_move_some_branches_reject.tl|-|typecheck: use of moved value `s`
+adversarial_own_consuming_closure_called_twice_reject|check-fail|tests/safety/adversarial_own_consuming_closure_called_twice_reject.tl|-|typecheck: use of moved value `f`
+adversarial_own_cleanup_enum_payload_partial_reject|check-fail|tests/safety/adversarial_own_cleanup_enum_payload_partial_reject.tl|-|typecheck: cleanup obligation of `p` is only partly discharged at the
+adversarial_own_cleanup_field_moved_with_owner_reject|check-fail|tests/safety/adversarial_own_cleanup_field_moved_with_owner_reject.tl|-|typecheck: cleanup owner `t` moved before with scope exit
+adversarial_own_cleanup_closure_capture_reject|check-fail|tests/safety/adversarial_own_cleanup_closure_capture_reject.tl|-|typecheck: lambda cannot capture cleanup-required resource; resource
+adversarial_own_field_move_reinit_ok|run-exit|tests/safety/adversarial_own_field_move_reinit_ok.tl|2|-
+adversarial_own_cleanup_return_from_match_in_loop_ok|run-exit|tests/safety/adversarial_own_cleanup_return_from_match_in_loop_ok.tl|42|-
+adversarial_own_cleanup_break_through_with_arena_ok|run-exit|tests/safety/adversarial_own_cleanup_break_through_with_arena_ok.tl|42|-
+adversarial_own_cleanup_field_reinit_order_ok|run-exit|tests/safety/adversarial_own_cleanup_field_reinit_order_ok.tl|25|-
+adversarial_own_cleanup_try_through_with_arena_ok|run-exit|tests/safety/adversarial_own_cleanup_try_through_with_arena_ok.tl|42|-

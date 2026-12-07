@@ -35,6 +35,7 @@ target/
 # source; assembling, linking, and `staticlib` builds add the rest.
 *.s
 !/tools/pe-static-oracle/comdat.S
+!/tools/pe-static-oracle/typeserver.S
 !/tools/pe-static-oracle/static-tls.s
 *.o
 *.obj

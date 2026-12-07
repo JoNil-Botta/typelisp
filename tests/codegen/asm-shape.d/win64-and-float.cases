@@ -31,7 +31,7 @@ source tests/integration/win64_rbp_eighth_csr.tl
 target windows-x86_64
 in fn _tl_win64_rbp_eighth_csr_churn8
 contains pushq %rbp
-capture unwind ^[[:space:]]+\.rva _tl_win64_rbp_eighth_csr_churn8, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture unwind ^[[:space:]]+\.rva _tl_win64_rbp_eighth_csr_churn8, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 contains popq %rbp
 not-contains .seh_setframe
 not-contains movq %rsp, %rbp
@@ -51,7 +51,7 @@ source tests/fixtures/win64-seh/win64_seh_unwind.tl
 target windows-x86_64
 in fn tl_seh_victim_framed$typelisp
 contains movq %rsp, %rbp
-capture framed_unwind ^[[:space:]]+\.rva tl_seh_victim_framed[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture framed_unwind ^[[:space:]]+\.rva tl_seh_victim_framed[$]typelisp, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 not-contains .seh_
 count = 2 ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$
 match ^[[:space:]]+movq %rcx, %r[a-z0-9]+$
@@ -66,7 +66,7 @@ count = 2 # UWOP_SAVE_NONVOL %r[a-z0-9]+, [0-9]+$
 match # UWOP_ALLOC_(SMALL|LARGE) [0-9]+$
 contains # UWOP_PUSH_NONVOL %rbp
 in fn tl_seh_victim_fpo$typelisp
-capture fpo_unwind ^[[:space:]]+\.rva tl_seh_victim_fpo[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture fpo_unwind ^[[:space:]]+\.rva tl_seh_victim_fpo[$]typelisp, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 not-contains .seh_savereg
 not-contains movq %rsp, %rbp
 in asm
@@ -83,7 +83,7 @@ case win64-callee-saves-allocated
 source tests/integration/float_comparisons.tl
 target windows-x86_64
 in fn _tl_float_comparisons_return_f32
-capture return_f32_unwind ^[[:space:]]+\.rva _tl_float_comparisons_return_f32, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture return_f32_unwind ^[[:space:]]+\.rva _tl_float_comparisons_return_f32, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 not-contains .seh_
 not-match -[0-9]+\(%rbp\)
 in asm
@@ -134,7 +134,7 @@ target windows-x86_64
 in fn _tl_bit_length_loop_reference_bits
 count = 1 ^[[:space:]]+pushq %r[a-z0-9]+$
 count = 1 ^[[:space:]]+popq %r[a-z0-9]+$
-capture sw_unwind ^[[:space:]]+\.rva \.[A-Za-z0-9_.]*__shrinkwrap_save, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture sw_unwind ^[[:space:]]+\.rva \.[A-Za-z0-9_.]*__shrinkwrap_save, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 not-contains .seh_setframe
 not-contains movq %rsp, %rbp
 not-match -[0-9]+\(%rbp\)

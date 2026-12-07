@@ -183,7 +183,7 @@
     [(Err error) (report-error (& path) (& error))]))
 
 (define (main) : i64
-  (if (not (= (io.arg-count) 2))
+  (if (!= (io.arg-count) 2)
     (usage)
     (let
       [path : String (io.arg 1)]

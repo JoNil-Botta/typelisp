@@ -1271,6 +1271,111 @@
     true
     (io.panic name)))
 
+;; A pathless source has no provider (#9293): a module it declares, here
+;; one a module macro generates, reaches the (:opaque) representations of its
+;; own module family, and code of another module or another provider still
+;; does not.
+(define (compiler-typecheck-smoke-pathless-opaque-model-source) : String
+  "(defmacro (model) : Module
+  `(begin
+    (module generated.pathless_opaque_model)
+    (defstruct Reading
+      (value i64)
+      (scale i64 (:opaque)))
+    (define (make [value : i64]) : Reading
+      (Reading value 2))
+    (define (scale [reading : (& Reading)]) : i64
+      reading.scale)
+    (define (rescale! [reading : (&mut Reading)]) : unit
+      (set! reading.scale 3))
+    (define (sum [reading : Reading]) : i64
+      (match reading
+        [(Reading value scale) (+ value scale)]))
+    (define (offset) : i64
+      (comptime (offset-of (type Reading) scale)))))
+(defmacro (detail) : Module
+  `(begin
+    (module generated.pathless_opaque_model.detail)
+    (import (model) as model)
+    (define (rebuilt [value : i64]) : i64
+      (let
+        [reading : model.Reading (model.Reading value 1)]
+        (begin
+          (set! reading.scale 2)
+          (match reading
+            [(model.Reading value scale) (+ value scale)]))))))
+(import (model) as m)
+(import (detail) as d)
+")
+
+(define (compiler-typecheck-smoke-pathless-opaque-source [main : String]) : String
+  (str_cat.str-cat (compiler-typecheck-smoke-pathless-opaque-model-source) main))
+
+(define (compiler-typecheck-smoke-pathless-opaque-error-ok?
+  [main : String]
+  [want : String]) : bool
+  (tc_tests.compiler-typecheck-error-ok?
+    (compiler-typecheck-smoke-pathless-opaque-source main)
+    want))
+
+(define (compiler-typecheck-smoke-pathless-opaque-tests-ok?) : bool
+  (and
+    (compiler-typecheck-smoke-require
+      (tc_tests.compiler-typecheck-ok?
+        (compiler-typecheck-smoke-pathless-opaque-source
+          "(define (main) : i64
+  (let
+    [reading : m.Reading (m.make 30)]
+    (begin
+      (m.rescale! (&mut reading))
+      (+ (m.scale (& reading)) (+ (m.offset) (+ (m.sum reading) (d.rebuilt 0)))))))"))
+      "typecheck: pathless opaque module family failed")
+    (compiler-typecheck-smoke-require
+      (compiler-typecheck-smoke-pathless-opaque-error-ok?
+        "(define (main) : i64
+  (let [reading : m.Reading (m.Reading 1 2)] reading.value))"
+        "typecheck: cannot construct generated.pathless_opaque_model/Reading with an opaque field outside its module family")
+      "typecheck: pathless opaque foreign construct failed")
+    (compiler-typecheck-smoke-require
+      (compiler-typecheck-smoke-pathless-opaque-error-ok?
+        "(define (main) : i64
+  (let [reading : m.Reading (m.make 1)] reading.scale))"
+        "typecheck: cannot access a private field of generated.pathless_opaque_model/Reading with an opaque field outside its module family")
+      "typecheck: pathless opaque foreign field read failed")
+    (compiler-typecheck-smoke-require
+      (compiler-typecheck-smoke-pathless-opaque-error-ok?
+        "(define (main) : i64
+  (let [reading : m.Reading (m.make 1)] (begin (set! reading.scale 5) 0)))"
+        "typecheck: cannot access a private field of generated.pathless_opaque_model/Reading with an opaque field outside its module family")
+      "typecheck: pathless opaque foreign set! failed")
+    (compiler-typecheck-smoke-require
+      (compiler-typecheck-smoke-pathless-opaque-error-ok?
+        "(define (main) : i64
+  (match (m.make 1)
+    [(m.Reading value _) value]))"
+        "typecheck: cannot match generated.pathless_opaque_model/Reading with an opaque field outside its module family")
+      "typecheck: pathless opaque foreign pattern failed")
+    (compiler-typecheck-smoke-require
+      (compiler-typecheck-smoke-pathless-opaque-error-ok?
+        "(define (main) : i64
+  (comptime (offset-of (type m.Reading) scale)))"
+        "typecheck: cannot reflect an opaque field outside its module family")
+      "typecheck: pathless opaque foreign offset-of failed")
+    (compiler-typecheck-smoke-require
+      (tc_tests.compiler-typecheck-error-ok?
+        "(import stdlib.crypto_secret)
+(defmacro (spoof) : Module
+  `(begin
+    (module stdlib.crypto_secret.pathless_spoof)
+    (import stdlib.crypto_secret as cs)
+    (define (storage-state [storage : (& cs.SecretStorage)]) : u64
+      storage.state)))
+(import (spoof) as spoof)
+(define (main) : i64
+  0)"
+        "typecheck: cannot access a field of the opaque type stdlib.crypto_secret/SecretStorage outside its module family; there it is usable only behind Ptr, MutPtr, & or &mut")
+      "typecheck: pathless opaque foreign provider failed")))
+
 (define (compiler-typecheck-smoke-module-macro-identity-tests-ok?) : bool
   (and
     (compiler-typecheck-smoke-require
@@ -5672,6 +5777,9 @@
     (unless
       (compiler-typecheck-smoke-module-macro-identity-tests-ok?)
       (io.panic "typecheck: module macro identity smoke failed"))
+    (unless
+      (compiler-typecheck-smoke-pathless-opaque-tests-ok?)
+      (io.panic "typecheck: pathless opaque smoke failed"))
     (unless
       (compiler-typecheck-smoke-comptime-error-tests-ok?)
       (io.panic "typecheck: comptime-error smoke failed"))

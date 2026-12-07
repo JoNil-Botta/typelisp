@@ -84507,7 +84507,9 @@
     [representation : ctfe_support.CtfeRepresentation
       (ctfe_support.CtfeRepresentation
         (tc-context-module-id ctx)
-        (tc-context-provider-id ctx)
+        (tc-opaque-provider-key
+          (tc-context-provider-id ctx)
+          (tc-context-provider-provenance-id ctx))
         (tc-opaque-module-providers ctx))]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools-and-representation
@@ -99753,6 +99755,18 @@
           [(Err _) -1]))
       -1)))
 
+;; The provider the (:opaque) check compares for code of PROVIDER read from
+;; the source PROVENANCE-ID names. A source without a provider, such as a
+;; pathless one, is its own: it gets a key of its own source, below every
+;; provider and sentinel, so its code reaches the representations it declares
+;; and no other source's (#9293).
+(define (tc-opaque-provider-key [provider : i64] [provenance-id : i64]) : i64
+  (if (and
+    (= provider (cload.compiler-load-provider-unknown))
+    (>= provenance-id 0))
+    (- -16 provenance-id)
+    provider))
+
 ;; Whether the code CTX checks lies outside the module family of the opaque
 ;; aggregate at symbol INDEX: a module that is not its module or a dotted
 ;; descendant, or one whose source another provider holds (#8733).
@@ -99764,6 +99778,11 @@
         symbols
         index
         cbi.compiler-builtin-id-fix-empty)]
+    [def-provenance : i64
+      (csym.compiler-symbols-provenance-id-at-index-or
+        symbols
+        index
+        cbi.compiler-builtin-id-fix-empty)]
     (or
       (not
         (ctfe_support.ctfe-module-in-family?
@@ -99771,13 +99790,12 @@
           def-module))
       (not
         (tc-provider-same?
-          (tc-context-provider-id ctx)
-          (tc-provider-id-for-provenance
-            ctx
-            (csym.compiler-symbols-provenance-id-at-index-or
-              symbols
-              index
-              cbi.compiler-builtin-id-fix-empty)))))))
+          (tc-opaque-provider-key
+            (tc-context-provider-id ctx)
+            (tc-context-provider-provenance-id ctx))
+          (tc-opaque-provider-key
+            (tc-provider-id-for-provenance ctx def-provenance)
+            def-provenance))))))
 
 (define (tc-symbols-decls-data-addr [decls : (& (__tl_dyn-array ast.AstDecl))]) : u64
   (unsafe
@@ -99831,13 +99849,15 @@
                 (if (csym.compiler-symbol-root-module-id? owner-module)
                   cbi.compiler-builtin-id-fix-empty
                   owner-module)]
+              [provenance : i64
+                (csym.compiler-symbols-provenance-id-at-index-or
+                  symbols
+                  index
+                  cbi.compiler-builtin-id-fix-empty)]
               [provider : i64
-                (tc-provider-id-for-provenance
-                  ctx
-                  (csym.compiler-symbols-provenance-id-at-index-or
-                    symbols
-                    index
-                    cbi.compiler-builtin-id-fix-empty))]
+                (tc-opaque-provider-key
+                  (tc-provider-id-for-provenance ctx provenance)
+                  provenance)]
               [missing : i64 -4]
               [prior : i64
                 (tc_i64_i64_map.get-value-or (& modules) module-id missing)]

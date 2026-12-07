@@ -338,19 +338,6 @@
     known-id
     (tli-hydrate-name text)))
 
-(defstruct TliHydratedImport
-  (module-name i64)
-  (kind i64)
-  (alias i64)
-  (item i64))
-
-(define (tli-hydrate-import [row : (& tli.TliImport)]) : TliHydratedImport
-  (TliHydratedImport
-    (tli-hydrate-name (& row.module-name))
-    row.kind
-    (tli-hydrate-name (& row.alias))
-    (tli-hydrate-name (& row.item))))
-
 (define (tli-hydrate-nominal-name [name : (& str)]) : i64
   (ast.ast-nominal-name-id-key (tli-hydrate-name name)))
 
@@ -494,32 +481,6 @@
       (tli-hydrate-cleanup (& row.cleanup))
       (tli-hydrate-lifetimes (& row.lifetimes)))))
 
-(defstruct TliHydratedField
-  (name i64)
-  (type-id i64)
-  (cleanup TliHydratedCleanup)
-  (byte-offset i64)
-  (explicit-align i64)
-  (opaque? bool))
-
-(define (tli-hydrate-field [row : (& tli.TliField)]) : TliHydratedField
-  (TliHydratedField
-    (tli-hydrate-name (& row.name))
-    (tli-hydrate-type-id (& row.ty))
-    (tli-hydrate-cleanup (& row.cleanup))
-    row.byte-offset
-    row.explicit-align
-    row.opaque?))
-
-(defstruct TliHydratedPayload
-  (type-id i64)
-  (cleanup TliHydratedCleanup))
-
-(define (tli-hydrate-payload [row : (& tli.TliPayload)]) : TliHydratedPayload
-  (TliHydratedPayload
-    (tli-hydrate-type-id (& row.ty))
-    (tli-hydrate-cleanup (& row.cleanup))))
-
 (defstruct TliHydratedFunction
   (name i64)
   (module-name i64)
@@ -567,25 +528,6 @@
         abi
         row.summary.effect-flags))))
 
-(define (tli-hydrate-arena-arg-store?
-  [summary : (& tli.TliFnSummary)]
-  [index : i64]) : bool
-  (cond
-    [(< index 0) false]
-    [(< index 64) (!= 0 (bit-and summary.arena-arg-store-mask (shl 1 index)))]
-    [else
-      (for [slot
-        (iterator.range 0 (array-length summary.arena-arg-store-extra))]
-        (let
-          [stored : i64 (array-ref summary.arena-arg-store-extra slot)]
-          (when (= stored index) (return true))))
-      false]))
-
-(define (tli-hydrate-global-write [row : (& tli.TliGlobalWrite)]) : (Tuple
-    i64
-    u8)
-  (tuple (tli-hydrate-name (& row.symbol)) row.flags))
-
 (defstruct TliHydratedValue
   (name i64)
   (module-name i64)
@@ -602,11 +544,6 @@
     (tli-hydrate-type-id (& row.ty))
     row.flags
     row.is-extern))
-
-(define (tli-hydrate-const [row : (& row tli.TliValueDecl)]) : (&
-    row
-    tli.TliConst)
-  (& row.const-value))
 
 (defenum TliNativeMacro
   (Native i64 i64 u8)
@@ -756,45 +693,46 @@
     32)
   (tli-hydrate-cfg-digest-with-filter cfgs true))
 
-;; Compute a cfg digest directly from target + user cfg name strings without
-;; touching the active intern table (used for batch cache pre-warming before
-;; entry 0).
-(define (tli-hydrate-cfg-digest-for-names-with-filter
+;; Compute a stdlib-scoped cfg digest directly from target + user cfg name
+;; strings without touching the active intern table (used for batch cache
+;; pre-warming before entry 0).
+(define (tli-hydrate-stdlib-cfg-digest-for-names
   [is-windows : bool]
   [user-names : (& user-names (__tl_dyn-array String))]
-  [user-count : i64]
-  [stdlib-only : bool]) : (Array u8 32)
+  [user-count : i64]) : (Array u8 32)
   (let
     [cap : i64 (+ 4 user-count)]
     [active-names : (__tl_dyn-array String) (__tl_make-array String cap)]
     [active-values : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
-    [active-count : i64 0]
-    (if is-windows
-      (begin
-        (set! (array-ref active-names 0) "windows")
-        (set! (array-ref active-values 0) 1)
-        (set! (array-ref active-names 1) "target-windows")
-        (set! (array-ref active-values 1) 1)
-        (set! (array-ref active-names 2) "os-windows")
-        (set! (array-ref active-values 2) 1)
-        (set! active-count 3))
-      (begin
-        (set! (array-ref active-names 0) "linux")
-        (set! (array-ref active-values 0) 1)
-        (set! (array-ref active-names 1) "unix")
-        (set! (array-ref active-values 1) 1)
-        (set! (array-ref active-names 2) "target-linux")
-        (set! (array-ref active-values 2) 1)
-        (set! (array-ref active-names 3) "os-linux")
-        (set! (array-ref active-values 3) 1)
-        (set! active-count 4)))
+    [active-count : i64
+      (if is-windows
+        3
+        4)]
+    (set!
+      (array-ref active-names 0)
+      (if is-windows
+        "windows"
+        "linux"))
+    (set!
+      (array-ref active-names 1)
+      (if is-windows
+        "target-windows"
+        "unix"))
+    (set!
+      (array-ref active-names 2)
+      (if is-windows
+        "os-windows"
+        "target-linux"))
+    (unless is-windows (set! (array-ref active-names 3) "os-linux"))
+    (for [i (iterator.range 0 active-count)]
+      (set! (array-ref active-values i) 1))
     (for [index (iterator.range 0 user-count)]
       (let
         [name : String (string.copy (& (array-ref user-names index)))]
         (when
           (and
             (> (string.string-length (& name)) 0)
-            (or (not stdlib-only) (tli-hydrate-stdlib-cfg-atom? (& name))))
+            (tli-hydrate-stdlib-cfg-atom? (& name)))
           (let
             [dup? : bool false]
             (for [j (iterator.range 0 active-count)]
@@ -810,26 +748,6 @@
       (&mut active-names)
       (&mut active-values)
       active-count)))
-
-(define (tli-hydrate-cfg-digest-for-names
-  [is-windows : bool]
-  [user-names : (& user-names (__tl_dyn-array String))]
-  [user-count : i64]) : (Array u8 32)
-  (tli-hydrate-cfg-digest-for-names-with-filter
-    is-windows
-    user-names
-    user-count
-    false))
-
-(define (tli-hydrate-stdlib-cfg-digest-for-names
-  [is-windows : bool]
-  [user-names : (& user-names (__tl_dyn-array String))]
-  [user-count : i64]) : (Array u8 32)
-  (tli-hydrate-cfg-digest-for-names-with-filter
-    is-windows
-    user-names
-    user-count
-    true))
 
 ;; Archive symbol mangling matching `compiler-backend-user-symbol-uncached`
 ;; without pulling backend state into the frontend/loader import graph.
@@ -1192,40 +1110,6 @@
       (& row.link-symbol))
     (string.copy (& row.link-symbol))))
 
-(define (tli-hydrate-archive-fn-symbol
-  [source-path : (& str)]
-  [row : (& tli.TliFnDecl)]) : String
-  (tli-hydrate-archive-fn-symbol-with-mode true source-path row))
-
-(define (tli-catalog-startup-archive-symbols [catalog : (& TliCatalog)]) : (__tl_dyn-array
-    String)
-  (let
-    [count : i64 0]
-    (when catalog.failed (return (__tl_make-array String 0)))
-    (for [position (iterator.range 0 catalog.ready-count)]
-      (+=
-        count
-        (array-length
-          (array-ref catalog.records (array-ref catalog.startup-order position)).global-inits)))
-    (let
-      [symbols : (__tl_dyn-array String) (__tl_make-array String count)]
-      [next : i64 0]
-      (for [position (iterator.range 0 catalog.ready-count)]
-        (let
-          [module-index : i64 (array-ref catalog.startup-order position)]
-          [init-count : i64
-            (array-length (array-ref catalog.records module-index).global-inits)]
-          (for [index (iterator.range 0 init-count)]
-            (set!
-              (array-ref symbols next)
-              (tli-hydrate-archive-user-symbol
-                (&
-                  (array-ref
-                    (array-ref catalog.records module-index).global-inits
-                    index))))
-            (+= next 1))))
-      symbols)))
-
 (define (tli-hydrate-archive-value-symbol-with-mode
   [is-stdlib : bool]
   [source-path : (& str)]
@@ -1236,11 +1120,6 @@
       source-path
       (& row.module-name)
       (& row.link-symbol))))
-
-(define (tli-hydrate-archive-value-symbol
-  [source-path : (& str)]
-  [row : (& tli.TliValueDecl)]) : String
-  (tli-hydrate-archive-value-symbol-with-mode true source-path row))
 
 ;; Compact sidecar facts projected alongside body-less interface ASTs.
 (defstruct TliHydratedGlobalWrite
@@ -1487,11 +1366,6 @@
   [facts : (& TliHydratedFacts)]
   [nominal-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.type-layout-slots) nominal-id -1))
-
-(define (tli-hydrated-facts-type-layout-at
-  [facts : (& facts TliHydratedFacts)]
-  [slot : i64]) : (& facts TliHydratedTypeLayout)
-  (& (array-ref facts.type-layouts.slots slot)))
 
 (define (tli-hydrate-decl-meta [comptime-only : bool] [markers : i64]) : ast.AstDeclMeta
   (if comptime-only
@@ -1851,22 +1725,24 @@
     (arena.destroy-safe! scratch)
     decoded))
 
+(define (tli-hydrate-cleanup-syntax-id [full-name : (& str)] [leaf? : bool]) : intern.InternSyntaxId
+  (intern.intern-syntax-id-from-raw
+    (if leaf?
+      (let
+        [leaf : String (tli-hydrate-symbol-leaf full-name)]
+        (tli-hydrate-name (& leaf)))
+      (tli-hydrate-name full-name))))
+
 (define (tli-hydrate-struct-cleanup [row : (& tli.TliCleanup)]) : ast.AstStructCleanup
   (match row
     [(Fn full-name)
-      (let
-        [leaf : String (tli-hydrate-symbol-leaf full-name)]
-        (ast.AstStructCleanup.Fn
-          (intern.intern-syntax-id-from-raw (tli-hydrate-name (& leaf)))))]
+      (ast.AstStructCleanup.Fn (tli-hydrate-cleanup-syntax-id full-name true))]
     [_ (ast.AstStructCleanup.No)]))
 
 (define (tli-hydrate-enum-cleanup [row : (& tli.TliCleanup)]) : ast.AstEnumCleanup
   (match row
     [(Fn full-name)
-      (let
-        [leaf : String (tli-hydrate-symbol-leaf full-name)]
-        (ast.AstEnumCleanup.Fn
-          (intern.intern-syntax-id-from-raw (tli-hydrate-name (& leaf)))))]
+      (ast.AstEnumCleanup.Fn (tli-hydrate-cleanup-syntax-id full-name true))]
     [_ (ast.AstEnumCleanup.No)]))
 
 (define (tli-hydrate-field-cleanup [row : (& tli.TliCleanup)]) : ast.AstFieldCleanup
@@ -1874,8 +1750,7 @@
     [(No) (ast.AstFieldCleanup.No)]
     [(Owned) (ast.AstFieldCleanup.Owned)]
     [(Fn full-name)
-      (ast.AstFieldCleanup.Fn
-        (intern.intern-syntax-id-from-raw (tli-hydrate-name full-name)))]))
+      (ast.AstFieldCleanup.Fn (tli-hydrate-cleanup-syntax-id full-name false))]))
 
 (define (tli-hydrate-payload-cleanup [row : (& tli.TliCleanup)]) : ast.AstVariantPayloadCleanup
   (match row
@@ -1883,7 +1758,7 @@
     [(Owned) (ast.AstVariantPayloadCleanup.Owned)]
     [(Fn full-name)
       (ast.AstVariantPayloadCleanup.Fn
-        (intern.intern-syntax-id-from-raw (tli-hydrate-name full-name)))]))
+        (tli-hydrate-cleanup-syntax-id full-name false))]))
 
 (define (tli-hydrate-field-aligns
   [fields : (& fields (__tl_dyn-array tli.TliField))]) : ast.AstFieldAligns
@@ -2390,6 +2265,41 @@
           (intern.intern-generated-canonical-name canonical))
         (box callables)))))
 
+(define (tli-hydrate-record-fn-summary!
+  [facts : (&mut TliHydratedFacts)]
+  [mod-id : i64]
+  [name-id : i64]
+  [summary : (& tli.TliFnSummary)]
+  [archive-sym-id : i64]
+  [is-extern : bool]
+  [program-shadowed : bool]
+  [record-index : i64]
+  [fn-index : i64]) : unit
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle facts.owner-arena))
+    (let
+      [canonical-id : i64
+        (csym.compiler-symbol-module-key-id-by-id mod-id name-id)]
+      [slot : i64 (fn_summary_vec.len (& facts.fn-summaries))]
+      (when program-shadowed (set! facts.any-fn-program-shadow true))
+      (fn_summary_vec.push-ref!
+        (&mut facts.fn-summaries)
+        (tli-hydrate-summary-row
+          summary
+          archive-sym-id
+          is-extern
+          program-shadowed
+          record-index
+          fn-index))
+      (tli_i64_map.insert-ref! (&mut facts.fn-summary-slots) canonical-id slot)
+      (unless
+        is-extern
+        (tli_i64_map.insert-ref!
+          (&mut facts.fn-summary-by-link-slots)
+          archive-sym-id
+          slot)))))
+
 (define (tli-hydrate-project-fn-with-context!
   [facts : (&mut TliHydratedFacts)]
   [decls : (&mut ast.AstDeclList)]
@@ -2459,35 +2369,16 @@
           (box ext-meta)
           (ast.ty-node-get fn-info.signature-id)))]
     (tli-hydrate-push-decl! decls paths modules decl source-path mod-id prov-id)
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle facts.owner-arena))
-      (let
-        [canonical-id : i64
-          (csym.compiler-symbol-module-key-id-by-id mod-id fn-info.name)]
-        [slot : i64 (fn_summary_vec.len (& facts.fn-summaries))]
-        [program-shadowed? : bool
-          (tli-hydrate-fn-params-shadow-program? (& row.params))]
-        (when program-shadowed? (set! facts.any-fn-program-shadow true))
-        (fn_summary_vec.push-ref!
-          (&mut facts.fn-summaries)
-          (tli-hydrate-summary-row
-            (& row.summary)
-            archive-sym-id
-            row.is-extern
-            program-shadowed?
-            record-index
-            fn-index))
-        (tli_i64_map.insert-ref!
-          (&mut facts.fn-summary-slots)
-          canonical-id
-          slot)
-        (unless
-          row.is-extern
-          (tli_i64_map.insert-ref!
-            (&mut facts.fn-summary-by-link-slots)
-            archive-sym-id
-            slot))))
+    (tli-hydrate-record-fn-summary!
+      facts
+      mod-id
+      fn-info.name
+      (& row.summary)
+      archive-sym-id
+      row.is-extern
+      (tli-hydrate-fn-params-shadow-program? (& row.params))
+      record-index
+      fn-index)
     (if row.is-extern
       -1
       archive-sym-id)))
@@ -2603,32 +2494,18 @@
           (box ext-meta)
           sig))]
     (tli-hydrate-push-decl! decls paths modules decl source-path mod-id prov-id)
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle facts.owner-arena))
-      (let
-        [canonical-id : i64
-          (csym.compiler-symbol-module-key-id-by-id mod-id name-id)]
-        [slot : i64 (fn_summary_vec.len (& facts.fn-summaries))]
-        (fn_summary_vec.push-ref!
-          (&mut facts.fn-summaries)
-          (tli-hydrate-summary-row
-            (& row.summary)
-            archive-sym-id
-            false
-            false
-            -1
-            -1))
-        (tli_i64_map.insert-ref!
-          (&mut facts.fn-summary-slots)
-          canonical-id
-          slot)
-        ;; The joined variant summary lets O2 external summaries cover calls
-        ;; to the dispatch's archive symbol too.
-        (tli_i64_map.insert-ref!
-          (&mut facts.fn-summary-by-link-slots)
-          archive-sym-id
-          slot)))
+    ;; The joined variant summary lets O2 external summaries cover calls
+    ;; to the dispatch's archive symbol too.
+    (tli-hydrate-record-fn-summary!
+      facts
+      mod-id
+      name-id
+      (& row.summary)
+      archive-sym-id
+      false
+      false
+      -1
+      -1)
     archive-sym-id))
 
 (define (tli-hydrate-project-value-with-mode!
@@ -2715,27 +2592,6 @@
           mod-id
           prov-id)
         archive-sym-id))))
-
-(define (tli-hydrate-project-value!
-  [pools : ast.AstNodePoolContext]
-  [decls : (&mut ast.AstDeclList)]
-  [paths : (&mut ast.AstDeclPathList)]
-  [modules : (&mut ast.AstDeclModuleList)]
-  [row : (& tli.TliValueDecl)]
-  [source-path : (& str)]
-  [mod-id : i64]
-  [prov-id : i64]) : unit
-  (tli-hydrate-project-value-with-mode!
-    pools
-    decls
-    paths
-    modules
-    row
-    true
-    source-path
-    mod-id
-    prov-id)
-  unit)
 
 (define (tli-hydrate-macro-param [p : (& tli.TliMacroParam)]) : ast.AstMacroParam
   (let
@@ -3073,33 +2929,6 @@
             mod-id
             prov-id))))))
 
-(define (tli-hydrate-project-record!
-  [facts : (&mut TliHydratedFacts)]
-  [pools : ast.AstNodePoolContext]
-  [dummy-body-id : i64]
-  [decls : (&mut ast.AstDeclList)]
-  [paths : (&mut ast.AstDeclPathList)]
-  [modules : (&mut ast.AstDeclModuleList)]
-  [record : (& tli.TliModuleRecord)]
-  [slot-index : i64]) : unit
-  (let
-    [empty-spmd : tlci.TlciSpmdCallables (tlci.tlci-spmd-callables-empty)]
-    (tli-hydrate-project-record-with-context!
-      facts
-      pools
-      dummy-body-id
-      decls
-      paths
-      modules
-      record
-      slot-index
-      true
-      ""
-      ""
-      ""
-      (& empty-spmd)
-      (& (__tl_make-array String 0)))))
-
 (defenum TliProjectClosureResult
   (Ok
     ast.AstDeclList
@@ -3107,71 +2936,6 @@
     ast.AstDeclModuleList
     sym_i64_env.SymI64Env)
   (Err tli.TliDecodeFailure))
-
-;; Hydrate `module-name` and its transitive closure from `catalog`, projecting
-;; only newly-ready modules not yet emitted into `decls`/`paths`/`modules`.
-(define (tli-hydrate-project-closure!
-  [catalog : (&mut TliCatalog)]
-  [facts : (&mut TliHydratedFacts)]
-  [module-name : (& str)]
-  [seen : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [tli-arena : i64]) : TliProjectClosureResult
-  (let
-    [hydrated : TliHydrateResult
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle tli-arena))
-        (tli-catalog-hydrate! catalog module-name))]
-    (match hydrated
-      [(Err failure) (Err failure)]
-      [(Ok _)
-        (let
-          [decls : ast.AstDeclList (ast.ast-decl-list-new)]
-          [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
-          [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
-          [out-seen : sym_i64_env.SymI64Env seen]
-          [dummy-body-id : i64 -1]
-          (for [pos (iterator.range 0 catalog.ready-count)]
-            (let
-              [idx : i64 (array-ref catalog.startup-order pos)]
-              (when
-                (not (array-ref facts.emitted idx))
-                (set! (array-ref facts.emitted idx) true)
-                (+= facts.hydrated-module-count 1)
-                (let
-                  [mod-id : i64
-                    (tli-hydrate-name (& (array-ref catalog.records idx).name))]
-                  [path-id : i64
-                    (tli-hydrate-name
-                      (& (array-ref catalog.records idx).source-path))]
-                  (when
-                    (and
-                      (< dummy-body-id 0)
-                      (>
-                        (array-length (array-ref catalog.records idx).macros)
-                        0))
-                    (set!
-                      dummy-body-id
-                      (ast.ast-node-pool-context-expr-push
-                        pools
-                        (ast.AstExpr.Literal (ast.AstLiteral.Unit)))))
-                  (tli-hydrate-project-record!
-                    facts
-                    pools
-                    dummy-body-id
-                    (&mut decls)
-                    (&mut paths)
-                    (&mut modules)
-                    (& (array-ref catalog.records idx))
-                    idx)
-                  (set!
-                    out-seen
-                    (sym_i64_env.sym-i64-bind-id out-seen path-id 1))
-                  (set!
-                    out-seen
-                    (sym_i64_env.sym-i64-bind-id out-seen mod-id path-id))))))
-          (Ok decls paths modules out-seen))])))
 
 (defenum TliOptionalDigest
   (Some (Array u8 32))
@@ -3366,22 +3130,9 @@
       (> owned codec.tli-max-owned-bytes)
       (return
         (TliMultiAttachResult.Err "TLI catalog exceeds the owned-byte limit")))
-    (let
-      [records : (__tl_dyn-array tli.TliModuleRecord)
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle bundle-arena))
-          (__tl_make-array tli.TliModuleRecord count))]
-      [record-decoded : (__tl_dyn-array bool)
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle bundle-arena))
-          (__tl_make-array bool count))]
-      [owned-bytes-cell : (__tl_dyn-array i64)
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle bundle-arena))
-          (__tl_make-array owned))]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle bundle-arena))
       (tli-multi-catalog-attach-bundle-with-storage!
         multi
         bundle-arena
@@ -3395,9 +3146,9 @@
         directory
         cfg-digest
         cfgs
-        records
-        record-decoded
-        owned-bytes-cell))))
+        (__tl_make-array tli.TliModuleRecord count)
+        (__tl_make-array bool count)
+        (__tl_make-array owned)))))
 
 ;; Attach a batch-cached bundle whose arena and decoded-record cache are owned
 ;; by the enclosing batch rather than this session's multi-catalog.

@@ -313,53 +313,100 @@
       (set! bits (+ bits 1)))
     bits))
 
+;; Deflate-style ladder shared by length (offset 3, group-shift 2, linear 8)
+;; and distance (offset 1, group-shift 1, linear 4).
+(define (compiler-lzss-ladder-slot
+  [value : i64]
+  [offset : i64]
+  [group-shift : i64]) : i64
+  (let
+    [linear : i64 (shl 2 group-shift)]
+    [shifted : i64 (- value offset)]
+    (if (< shifted linear)
+      shifted
+      (let
+        [e : i64 (- (compiler-lzss-bit-length shifted) (+ group-shift 1))]
+        (+
+          linear
+          (shl (- e 1) group-shift)
+          (shr (- shifted (shl 1 (+ e group-shift))) e))))))
+
+(define (compiler-lzss-ladder-extra [slot : i64] [group-shift : i64]) : i64
+  (let
+    [linear : i64 (shl 2 group-shift)]
+    (if (< slot linear)
+      0
+      (+ 1 (shr (- slot linear) group-shift)))))
+
+(define (compiler-lzss-ladder-base
+  [slot : i64]
+  [offset : i64]
+  [group-shift : i64]) : i64
+  (let
+    [linear : i64 (shl 2 group-shift)]
+    (if (< slot linear)
+      (+ slot offset)
+      (let
+        [e : i64 (+ 1 (shr (- slot linear) group-shift))]
+        [sub : i64 (bit-and (- slot linear) (- (shl 1 group-shift) 1))]
+        (+ (shl 1 (+ e group-shift)) offset (shl sub e))))))
+
 ;; Length 3..258 -> symbol 0..28 (the deflate ladder, with 258 on its own).
 (define (compiler-lzss-length-slot [length : i64]) : i64
-  (if (<= length 10)
-    (- length 3)
-    (if (>= length 258)
-      28
-      (let
-        [e : i64 (- (compiler-lzss-bit-length (- length 3)) 3)]
-        (+ 8 (* 4 (- e 1)) (shr (- length (+ (shl 1 (+ e 2)) 3)) e))))))
+  (if (>= length 258)
+    28
+    (compiler-lzss-ladder-slot length 3 2)))
 
 (define (compiler-lzss-length-extra [slot : i64]) : i64
-  (cond [(< slot 8) 0] [(> slot 27) 0] [else (+ 1 (/ (- slot 8) 4))]))
+  (if (> slot 27)
+    0
+    (compiler-lzss-ladder-extra slot 2)))
 
 (define (compiler-lzss-length-base [slot : i64]) : i64
-  (if (< slot 8)
-    (+ slot 3)
-    (if (> slot 27)
-      258
-      (let
-        [e : i64 (+ 1 (/ (- slot 8) 4))]
-        (+ (shl 1 (+ e 2)) 3 (* (% (- slot 8) 4) (shl 1 e)))))))
+  (if (> slot 27)
+    258
+    (compiler-lzss-ladder-base slot 3 2)))
 
 (define (compiler-lzss-length-bucket [length : i64]) : i64
   (cond [(<= length 4) 0] [(<= length 8) 1] [(<= length 16) 2] [else 3]))
 
 ;; Distance 1..16777216 -> symbol 0..47.
 (define (compiler-lzss-distance-slot [distance : i64]) : i64
-  (if (<= distance 4)
-    (- distance 1)
-    (let
-      [e : i64 (- (compiler-lzss-bit-length (- distance 1)) 2)]
-      (+ 4 (* 2 (- e 1)) (shr (- distance (+ (shl 1 (+ e 1)) 1)) e)))))
+  (compiler-lzss-ladder-slot distance 1 1))
 
 (define (compiler-lzss-distance-extra [slot : i64]) : i64
-  (if (< slot 4)
-    0
-    (+ 1 (/ (- slot 4) 2))))
+  (compiler-lzss-ladder-extra slot 1))
 
 (define (compiler-lzss-distance-base [slot : i64]) : i64
-  (if (< slot 4)
-    (+ slot 1)
-    (let
-      [e : i64 (+ 1 (/ (- slot 4) 2))]
-      (+ (shl 1 (+ e 1)) 1 (* (% (- slot 4) 2) (shl 1 e))))))
+  (compiler-lzss-ladder-base slot 1 1))
 
 ;; --- canonical codes ---------------------------------------------------------
 ;; A code length of 0 means the symbol has no code; callers never emit one.
+;; Fill `counts` (per-length frequencies) and `firsts` (first canonical code per
+;; length) for `n` symbols whose lengths are `lengths[start..]`.
+(define (compiler-lzss-canonical-prefix!
+  [lengths : (& lengths (__tl_dyn-array i64))]
+  [start : i64]
+  [n : i64]
+  [counts : (&mut counts (__tl_dyn-array i64))]
+  [firsts : (&mut firsts (__tl_dyn-array i64))]) : unit
+  (let
+    [limit : i64 (+ (compiler-lzss-max-code-bits) 1)]
+    [code : i64 0]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [length : i64 (array-ref lengths (+ start i))]
+        (if (> length 0)
+          (set! (array-ref counts length) (+ (array-ref counts length) 1))
+          unit))
+      (set! i (+ i 1)))
+    (set! i 1)
+    (while (< i limit)
+      (set! code (shl (+ code (array-ref counts (- i 1))) 1))
+      (set! (array-ref firsts i) code)
+      (set! i (+ i 1)))))
+
 ;; Canonical codes for `n` symbols whose lengths are `lengths[start..]`.
 (define (compiler-lzss-fill-codes!
   [lengths : (& lengths (__tl_dyn-array i64))]
@@ -370,70 +417,17 @@
     [limit : i64 (+ (compiler-lzss-max-code-bits) 1)]
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
     [next : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [len : i64 1]
-    [index : i64 0]
-    [code : i64 0]
-    (while (< index n)
+    [i : i64 0]
+    (compiler-lzss-canonical-prefix! lengths start n (&mut counts) (&mut next))
+    (while (< i n)
       (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (when
-          (> length 0)
-          (set! (array-ref counts length) (+ (array-ref counts length) 1))))
-      (set! index (+ index 1)))
-    (while (< len limit)
-      (set! code (shl (+ code (array-ref counts (- len 1))) 1))
-      (set! (array-ref next len) code)
-      (set! len (+ len 1)))
-    (set! index 0)
-    (while (< index n)
-      (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (when
-          (> length 0)
-          (set! (array-ref codes (+ start index)) (array-ref next length))
-          (set! (array-ref next length) (+ (array-ref next length) 1))))
-      (set! index (+ index 1)))))
-
-(define (compiler-lzss-decode-table
-  [lengths : (& lengths (__tl_dyn-array i64))]
-  [start : i64]
-  [n : i64]) : CompilerLzssDecode
-  (let
-    [limit : i64 (+ (compiler-lzss-max-code-bits) 1)]
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [firsts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [symbols : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-    [len : i64 1]
-    [index : i64 0]
-    [placed : i64 0]
-    [code : i64 0]
-    (while (< index n)
-      (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (when
-          (> length 0)
-          (set! (array-ref counts length) (+ (array-ref counts length) 1))))
-      (set! index (+ index 1)))
-    (while (< len limit)
-      (set! code (shl (+ code (array-ref counts (- len 1))) 1))
-      (set! (array-ref firsts len) code)
-      (set! (array-ref starts len) placed)
-      (set! placed (+ placed (array-ref counts len)))
-      (set! len (+ len 1)))
-    ;; Symbols sorted by length, then symbol.
-    (set! len 1)
-    (set! placed 0)
-    (while (< len limit)
-      (set! index 0)
-      (while (< index n)
-        (when
-          (= (array-ref lengths (+ start index)) len)
-          (set! (array-ref symbols placed) index)
-          (set! placed (+ placed 1)))
-        (set! index (+ index 1)))
-      (set! len (+ len 1)))
-    (CompilerLzssDecode counts firsts starts symbols)))
+        [length : i64 (array-ref lengths (+ start i))]
+        (if (> length 0)
+          (begin
+            (set! (array-ref codes (+ start i)) (array-ref next length))
+            (set! (array-ref next length) (+ (array-ref next length) 1)))
+          unit))
+      (set! i (+ i 1)))))
 
 (define (compiler-lzss-fill-lookup!
   [entries : (&mut entries (__tl_dyn-array i64))]
@@ -444,40 +438,49 @@
   [bits : i64]) : CompilerLzssDecode
   (let
     [limit : i64 (+ (compiler-lzss-max-code-bits) 1)]
-    [next : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-    [index : i64 0]
-    [len : i64 1]
-    [code : i64 0]
-    (while (< index n)
+    [firsts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
+    [next : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
+    [cursor : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
+    [symbols : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [placed : i64 0]
+    [i : i64 1]
+    (compiler-lzss-canonical-prefix!
+      lengths
+      start
+      n
+      (&mut counts)
+      (&mut firsts))
+    (while (< i limit)
+      (set! (array-ref next i) (array-ref firsts i))
+      (set! (array-ref starts i) placed)
+      (set! (array-ref cursor i) placed)
+      (set! placed (+ placed (array-ref counts i)))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i n)
       (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (when
-          (> length 0)
-          (set! (array-ref counts length) (+ (array-ref counts length) 1))))
-      (set! index (+ index 1)))
-    (while (< len limit)
-      (set! code (shl (+ code (array-ref counts (- len 1))) 1))
-      (set! (array-ref next len) code)
-      (set! len (+ len 1)))
-    (set! index 0)
-    (while (< index n)
-      (let
-        [length : i64 (array-ref lengths (+ start index))]
-        (when
-          (and (> length 0) (<= length bits))
-          (let
-            [first : i64 (shl (array-ref next length) (- bits length))]
-            [span : i64 (shl 1 (- bits length))]
-            [k : i64 0]
-            (while (< k span)
-              (set!
-                (array-ref entries (+ offset first k))
-                (+ (* index 16) length))
-              (set! k (+ k 1))))
-          (set! (array-ref next length) (+ (array-ref next length) 1))))
-      (set! index (+ index 1)))
-    (compiler-lzss-decode-table lengths start n)))
+        [length : i64 (array-ref lengths (+ start i))]
+        (if (> length 0)
+          (begin
+            (set! (array-ref symbols (array-ref cursor length)) i)
+            (set! (array-ref cursor length) (+ (array-ref cursor length) 1))
+            (if (<= length bits)
+              (let
+                [first : i64 (shl (array-ref next length) (- bits length))]
+                [span : i64 (shl 1 (- bits length))]
+                [k : i64 0]
+                (while (< k span)
+                  (set!
+                    (array-ref entries (+ offset first k))
+                    (+ (* i 16) length))
+                  (set! k (+ k 1)))
+                (set! (array-ref next length) (+ (array-ref next length) 1)))
+              unit))
+          unit))
+      (set! i (+ i 1)))
+    (CompilerLzssDecode counts firsts starts symbols)))
 
 ;; --- model -------------------------------------------------------------------
 ;; `spec` holds every model's code lengths in order: the 16 context tables, the
@@ -1849,36 +1852,6 @@
     false
     model))
 
-;; Decode a stream prefix ending on a token boundary, without tail checks.
-(define (compiler-lzss-decode-prefix
-  [payload : (& payload (__tl_dyn-array u8))]
-  [start : i64]
-  [raw-len : i64]
-  [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (compiler-lzss-decode-range
-    payload
-    start
-    (& (__tl_make-array u8 0))
-    raw-len
-    0
-    false
-    model))
-
-;; Decode one complete bitstream of `raw-len` bytes under `model`.
-(define (compiler-lzss-decode-stream
-  [payload : (& payload (__tl_dyn-array u8))]
-  [start : i64]
-  [raw-len : i64]
-  [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (compiler-lzss-decode-range
-    payload
-    start
-    (& (__tl_make-array u8 0))
-    raw-len
-    0
-    true
-    model))
-
 ;; Decode one `include-str-lzss` payload after bounded validation of its
 ;; envelope. A frame marked `+` is decoded after `history`, which must then be
 ;; the window it was coded after; other frames ignore it.
@@ -1889,26 +1862,22 @@
   (match (compiler-lzss-frame payload raw-limit)
     [(Err message) (Err message)]
     [(Ok raw-len compressed-start after)
-      (cond
-        [(and after (= (array-length history) 0))
-          (Err "compiler lzss: frame needs its preset window")]
-        [after
+      (if (and after (= (array-length history) 0))
+        (Err "compiler lzss: frame needs its preset window")
+        (begin
           (compiler-lzss-fixed-model-ensure!)
-          (compiler-lzss-decode-range
-            payload
-            compressed-start
-            history
-            raw-len
-            0
-            true
-            (& (array-ref compiler-lzss-fixed-model-cell 0)))]
-        [else
-          (compiler-lzss-fixed-model-ensure!)
-          (compiler-lzss-decode-stream
-            payload
-            compressed-start
-            raw-len
-            (& (array-ref compiler-lzss-fixed-model-cell 0)))])]))
+          (let
+            [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+            (compiler-lzss-decode-range
+              payload
+              compressed-start
+              (if after
+                history
+                (& none))
+              raw-len
+              0
+              true
+              (& (array-ref compiler-lzss-fixed-model-cell 0))))))]))
 
 ;; Decode a bounded prefix of a trusted embedded source frame. The final
 ;; token may cross the requested boundary into the decoder's match slack.

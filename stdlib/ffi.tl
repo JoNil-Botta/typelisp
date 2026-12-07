@@ -139,8 +139,9 @@
 
 ;: Copy exactly `n` bytes from `text` into `dst`.
 ;:
-;: The caller must ensure `n` is at most `(string-length text)` and that `dst`
-;: points to writable storage for at least `n` bytes.
+;: Traps before writing when `n` is negative or exceeds `(string-length text)`.
+;: The caller must ensure `dst` points to writable storage for at least `n`
+;: bytes.
 (unsafe
   (define (c-string-copy-bytes!
     [text : (& text str)]

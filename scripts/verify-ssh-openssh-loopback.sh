@@ -71,6 +71,7 @@ timeout -k 2s 5s ssh-keygen -q -t ed25519 -N '' -f "$run_dir/client"
 
 host=127.0.0.1
 port=$(( 49152 + $$ % 15000 ))
+sshd_extra=
 write_config() {
     cat > "$run_dir/sshd.conf" <<CONFIG
 AddressFamily inet
@@ -98,6 +99,7 @@ PubkeyAcceptedAlgorithms ssh-ed25519
 Ciphers aes128-gcm@openssh.com
 Compression no
 LogLevel VERBOSE
+$sshd_extra
 CONFIG
 }
 
@@ -119,30 +121,33 @@ bin="$run_dir/client-test"
 
 # The banner-ready message comes from our daemon. Retry only a reported bind
 # collision, and never connect based on a probe of an unknown listener.
-ready=0
-for attempt in 1 2 3 4; do
-    write_config
-    timeout -k 2s 60s "$sshd" -D -e -f "$run_dir/sshd.conf" > "$run_dir/sshd.log" 2>&1 &
-    daemon_pid=$!
-    polls=0
-    while [ "$polls" -lt 100 ]; do
-        if grep -Fq "Server listening on $host port $port." "$run_dir/sshd.log"; then
-            ready=1
-            break 2
+start_daemon() {
+    ready=0
+    for attempt in 1 2 3 4; do
+        write_config
+        timeout -k 2s 60s "$sshd" -D -e -f "$run_dir/sshd.conf" > "$run_dir/sshd.log" 2>&1 &
+        daemon_pid=$!
+        polls=0
+        while [ "$polls" -lt 100 ]; do
+            if grep -Fq "Server listening on $host port $port." "$run_dir/sshd.log"; then
+                ready=1
+                break 2
+            fi
+            if ! kill -0 "$daemon_pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.05
+            polls=$(( polls + 1 ))
+        done
+        stop_daemon
+        if ! grep -Fq 'Address already in use' "$run_dir/sshd.log"; then
+            fail_fixture "sshd did not become ready"
         fi
-        if ! kill -0 "$daemon_pid" 2>/dev/null; then
-            break
-        fi
-        sleep 0.05
-        polls=$(( polls + 1 ))
+        port=$(( port + 1 ))
     done
-    stop_daemon
-    if ! grep -Fq 'Address already in use' "$run_dir/sshd.log"; then
-        fail_fixture "sshd did not become ready"
-    fi
-    port=$(( port + 1 ))
-done
-[ "$ready" -eq 1 ] || fail_fixture "sshd loopback ports were occupied"
+    [ "$ready" -eq 1 ] || fail_fixture "sshd loopback ports were occupied"
+}
+start_daemon
 
 read -r algorithm host_key comment < "$run_dir/host.pub"
 [ "$algorithm" = ssh-ed25519 ] && [ -n "$host_key" ] || fail_fixture "generated host public key is malformed"
@@ -160,3 +165,45 @@ if ! timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519
     fail_fixture "authenticated SSH exec check failed"
 fi
 printf '[ssh-interop] PASS: wrong host pin rejected, Ed25519 auth and exec verified on loopback\n'
+
+# Git upload-pack phase (#7080) on its own daemon instances: a daemon that
+# accepts GIT_PROTOCOL serves protocol v2; the default environment policy
+# refuses the env request and the exec on the same channel fetches v0. Both
+# fetch refs and a pack from real git-upload-pack over one authenticated
+# connection and one exec session, and verify every object.
+stop_daemon
+command -v git >/dev/null 2>&1 || fail_fixture "git is missing (the Git upload-pack phase needs it)"
+repo="$run_dir/repo"
+git init -q "$repo" || fail_fixture "git init failed"
+git -C "$repo" symbolic-ref HEAD refs/heads/main
+mkdir "$repo/dir"
+printf 'typelisp\n' > "$repo/README"
+printf 'fixture\n' > "$repo/dir/file"
+git -C "$repo" add README dir/file
+git -C "$repo" -c user.name=typelisp -c user.email=typelisp@example.invalid \
+    -c commit.gpgsign=false commit -q -m fixture || fail_fixture "git commit failed"
+head=$(git -C "$repo" rev-parse refs/heads/main)
+objects=$(git -C "$repo" rev-list --objects refs/heads/main | wc -l | tr -d ' ')
+
+git_bin="$run_dir/git-client"
+"$COMPILER" build "$ROOT/tests/fixtures/git_ssh_upload_pack_loopback.tl" -o "$git_bin" \
+    --target linux-x86_64 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT" \
+    --stdlib-root "$ROOT/src"
+
+run_git_phase() {
+    sshd_extra=$1
+    # The previous daemon's log still says it was listening on this port.
+    rm -f "$run_dir/sshd.log"
+    start_daemon
+    timeout -k 2s 60s "$git_bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" \
+        "$run_dir/client" "ssh://$user@$host:$port$repo" "$2" "$head" "$objects" ||
+        fail_fixture "Git upload-pack $2 fetch failed"
+    stop_daemon
+    [ "$(grep -c 'Accepted publickey for ' "$run_dir/sshd.log")" = 1 ] ||
+        fail_fixture "Git upload-pack $2 fetch did not use exactly one connection"
+    [ "$(grep -c 'Starting session: command ' "$run_dir/sshd.log")" = 1 ] ||
+        fail_fixture "Git upload-pack $2 fetch did not use exactly one exec channel"
+}
+run_git_phase 'AcceptEnv GIT_PROTOCOL' v2
+run_git_phase '' v0
+printf '[ssh-interop] PASS: Git upload-pack v2 and env-refused v0 fetches verified on loopback\n'

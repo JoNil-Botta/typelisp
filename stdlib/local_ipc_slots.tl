@@ -1,8 +1,8 @@
-;# Internal to the `stdlib.local_ipc` host adapters: the generation-checked slot
+;# Internal to the socket and local IPC adapters: the generation-checked slot
 ;# table that keeps host resources away from the tokens the contract sees.
 ;#
 ;# Each adapter owns one `SlotTable` of `slot-capacity` slots. A slot holds a
-;# state word, a lease count and a poison word, then `payload` words of the
+;# generation/phase/lease word and a poison word, then `payload` words of the
 ;# adapter's own (a descriptor; a pipe, its event and its allocation). The
 ;# contract sees only a token encoding a slot and that slot's generation, so a
 ;# stale or forged token never reaches a resource.
@@ -15,30 +15,26 @@
 ;# the adapter's resources once and then calls `slot-free!`. Nothing here
 ;# touches a host resource.
 ;#
-;# The table is allocated once per adapter for the process lifetime; no other
+;# The table is allocated once in the owning adapter's arena; no other
 ;# operation allocates.
 ;: Slots in a table: the most connections one adapter holds at once.
 (define slot-capacity : i64
   256)
 
-;: Words every slot holds before its payload: state, leases, poison.
+;: Words every slot holds before its payload: state and poison.
 (define header-words : i64
-  3)
+  2)
 
 ;: Header word indexes.
 (define word-state : i64
   0)
 
 ;: See `word-state`.
-(define word-leases : i64
+(define word-poison : i64
   1)
 
-;: See `word-state`.
-(define word-poison : i64
-  2)
-
-;: Slot states, the low three bits of the state word; the other bits hold the
-;: slot's generation. Free and reserved slots own nothing; a live slot can be
+;: Slot states, the low three bits of the state word; the next 16 bits count leases,
+;: and the upper bits encode the generation. Free and reserved slots own nothing; a live slot can be
 ;: leased; a closing slot waits for its last lease; exactly one party claims
 ;: the close; a retired slot exhausted its generations.
 (define state-free : i64
@@ -64,9 +60,13 @@
 (define state-retired : i64
   5)
 
-;: Largest generation, so a token stays below 2^63.
+;: One generation spans eight phases and 65536 lease counts.
+(define generation-stride : i64
+  524288)
+
+;: Largest generation whose complete state word fits in a signed i64.
 (define generation-max : i64
-  18014398509481984)
+  17592186044415)
 
 ;: Poison: none; the resource is still the adapter's but its results are
 ;: corrupt; the resource is not valid any more and must never be released.
@@ -89,11 +89,11 @@
 (define lease-poisoned : i64
   -2)
 
-;: `lease-acquire` result while another call holds an exclusive slot.
+;: Contended exclusive acquisition or a shared lease count at capacity.
 (define lease-busy : i64
   -3)
 
-;: `lease-acquire` result when the token was closed and the failed attempt's own
+;: `lease-acquire` result when a poisoned token was revoked and the failed attempt's own
 ;: release won the close claim: the caller must finish that close.
 (define lease-claimed : i64
   -4)
@@ -172,7 +172,7 @@
 
 ;: The state word for `generation` and `state`.
 (define (state-word [generation : i64] [state : i64]) : i64
-  (+ (* generation 8) state))
+  (+ (* generation generation-stride) state))
 
 ;: Reserve a free slot for one construction attempt, or -1 when none is free.
 (unsafe
@@ -221,7 +221,7 @@
           (/
             (unsafe
               (slot-state table slot))
-            8)
+            generation-stride)
           1)]
       (if (> generation generation-max)
         (begin
@@ -249,35 +249,34 @@
     -1
     (state-word (/ token slot-capacity) state-live)))
 
-;: Claim the close of a closing slot observed at `word`. True for the one
-;: party whose claim succeeds.
-(unsafe
-  (define (slot-claim! [table : (& SlotTable)] [slot : i64] [word : i64]) : bool
-    (=
-      (unsafe
-        (atomic-cas!
-          (header-word table slot word-state)
-          word
-          (+ (- word state-closing) state-close-claimed)))
-      word)))
+;: Remove the lease count to compare the generation and phase together.
+(define (generation-phase [word : i64]) : i64
+  (+ (- word (% word generation-stride)) (% word 8)))
 
-;: Drop one lease. True when this was the last lease on a closing slot and the
-;: caller won its close claim: the caller must release the slot's resources and
-;: then call `slot-free!`.
+;: Drop a held lease and claim cleanup in the same transition if it is the
+;: last lease of a revoked generation. No slot accesses follow a losing release.
 (unsafe
   (define (lease-release! [table : (& SlotTable)] [slot : i64]) : bool
-    (if (=
-      (unsafe
-        (atomic-fetch-add! (header-word table slot word-leases) -1))
-      1)
-      (let
-        [word : i64
-          (unsafe
-            (slot-state table slot))]
-        (and
-          (= (% word 8) state-closing)
-          (unsafe
-            (slot-claim! table slot word))))
+    (let
+      [state
+        (unsafe
+          (header-word table slot word-state))]
+      (while true
+        (let
+          [word
+            (unsafe
+              (atomic-load state))]
+          [claim? (= (% word generation-stride) (+ state-closing 8))]
+          [next
+            (if claim?
+              (state-word (/ word generation-stride) state-close-claimed)
+              (- word 8))]
+          (when
+            (=
+              (unsafe
+                (atomic-cas! state word next))
+              word)
+            (return claim?))))
       false)))
 
 ;: Drop the lease of a failed `lease-acquire` and return `failure`, or
@@ -289,45 +288,43 @@
       lease-claimed
       failure)))
 
-;: Lease the slot a token names. A result of at least 0 is the slot, held until
-;: `lease-release!`; otherwise no lease is held. An `exclusive?` lease fails
-;: with `lease-busy` while any other lease is held. The lease count is raised
-;: before the state word is read and a close moves the state before it reads
-;: the lease count, so either the close sees this lease or this lease sees the
-;: close.
+;: A successful CAS pins exactly this live generation through the host call.
 (unsafe
   (define (lease-acquire
     [table : (& SlotTable)]
     [token : i64]
     [exclusive? : bool]) : i64
     (let
-      [expected : i64 (token-word token)]
-      (if (< expected 0)
-        lease-stale
-        (let
-          [slot : i64 (token-slot token)]
-          [earlier : i64
-            (unsafe
-              (atomic-fetch-add! (header-word table slot word-leases) 1))]
-          (cond
-            [(not
-                (=
+      [expected (token-word token)]
+      [slot (token-slot token)]
+      (when (< expected 0) (return lease-stale))
+      (let
+        [state
+          (unsafe
+            (header-word table slot word-state))]
+        (while true
+          (let
+            [word
+              (unsafe
+                (atomic-load state))]
+            [count (/ (% word generation-stride) 8)]
+            (unless (= (generation-phase word) expected) (return lease-stale))
+            (when (and exclusive? (> count 0)) (return lease-busy))
+            (when (= count 65535) (return lease-busy))
+            (when
+              (=
+                (unsafe
+                  (atomic-cas! state word (+ word 8)))
+                word)
+              (if (=
+                (unsafe
+                  (slot-poison table slot))
+                poison-none)
+                (return slot)
+                (return
                   (unsafe
-                    (slot-state table slot))
-                  expected))
-              (unsafe
-                (lease-fail table slot lease-stale))]
-            [(and exclusive? (not (= earlier 0)))
-              (unsafe
-                (lease-fail table slot lease-busy))]
-            [(not
-                (=
-                  (unsafe
-                    (slot-poison table slot))
-                  poison-none))
-              (unsafe
-                (lease-fail table slot lease-poisoned))]
-            [else slot]))))))
+                    (lease-fail table slot lease-poisoned))))))))
+      lease-stale)))
 
 ;: Raise the poison of a leased slot. Poison only rises, so a racing forged
 ;: lease can never turn a lost resource back into one the adapter would
@@ -357,27 +354,35 @@
 (unsafe
   (define (token-close! [table : (& SlotTable)] [token : i64]) : i64
     (let
-      [live : i64 (token-word token)]
-      [slot : i64 (token-slot token)]
-      [closing : i64 (+ (- live state-live) state-closing)]
-      (cond
-        [(or
-            (< live 0)
-            (not
-              (=
-                (unsafe
-                  (atomic-cas! (header-word table slot word-state) live closing))
-                live)))
-          close-stale]
-        [(and
-            (=
+      [live (token-word token)]
+      [slot (token-slot token)]
+      (when (< live 0) (return close-stale))
+      (let
+        [state
+          (unsafe
+            (header-word table slot word-state))]
+        (while true
+          (let
+            [word
               (unsafe
-                (atomic-load (header-word table slot word-leases)))
-              0)
-            (unsafe
-              (slot-claim! table slot closing)))
-          slot]
-        [else close-deferred]))))
+                (atomic-load state))]
+            [idle? (= word live)]
+            (unless (= (generation-phase word) live) (return close-stale))
+            (let
+              [phase
+                (if idle?
+                  state-close-claimed
+                  state-closing)]
+              (when
+                (=
+                  (unsafe
+                    (atomic-cas! state word (+ (- word state-live) phase)))
+                  word)
+                (return
+                  (if idle?
+                    slot
+                    close-deferred)))))))
+      close-stale)))
 
 ;: Finish the close of a slot whose claim the caller won, after the adapter
 ;: released its resources: clear the payload and poison and free the slot for

@@ -13,8 +13,13 @@
 (import stdlib.string)
 (import stdlib.hashmap)
 (import stdlib.clone)
+(import stdlib.sort)
+(import stdlib.vector)
+(import (vector.vector i64) as position_vec)
 (import stdlib.str_cat_runtime as str_cat)
 (import (hashmap.hashmap (Tuple i64 i64) i64) as span_index)
+(import (hashmap.hashmap String i64) as variant_index)
+(import (sort.vec i64) as position_sort)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_semantic_lint_facts as facts)
@@ -192,16 +197,20 @@
 (define (coverage-child [scan : (& scan CoverageScan)] [id : i64] [index : i64]) : i64
   (array-ref scan.children (+ (coverage-node scan id).first index)))
 
-;; The top-level alternatives of an arm: its or-pattern's, or itself.
-(define (coverage-alternatives [scan : (& scan CoverageScan)] [root : i64]) : (__tl_dyn-array
-    i64)
-  (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (if (= (coverage-node scan root).kind coverage-or)
-      (for [index (iterator.range 0 (coverage-node scan root).count)]
-        (__tl_array-push! out (coverage-child scan root index)))
-      (__tl_array-push! out root))
-    out))
+;; The number of top-level alternatives of an arm: its or-pattern's, or one.
+(define (coverage-alternative-count [scan : (& scan CoverageScan)] [root : i64]) : i64
+  (if (= (coverage-node scan root).kind coverage-or)
+    (coverage-node scan root).count
+    1))
+
+;; Top-level alternative `index` of an arm: its or-pattern's, or itself.
+(define (coverage-alternative
+  [scan : (& scan CoverageScan)]
+  [root : i64]
+  [index : i64]) : i64
+  (if (= (coverage-node scan root).kind coverage-or)
+    (coverage-child scan root index)
+    root))
 
 ;; Whether pattern name `id` spells variant `name` after any qualifier.
 (define (coverage-spelled? [id : i64] [name : (& name str)]) : bool
@@ -390,29 +399,41 @@
 (define (coverage-positions [scan : (& scan CoverageScan)]) : (__tl_dyn-array
     i64)
   (let
-    [positions : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [sorted : position_vec.Vec
+      (position_vec.with-capacity (array-length scan.candidates))]
+    [distinct : i64 0]
     (for [index (iterator.range 0 (array-length scan.candidates))]
       (let
         [span : ast.AstSourceSpan (array-ref scan.candidates index).scrutinee]
-        [position : i64
-          (lint_manual_result.manual-result-pack span.start-line span.start-col)]
-        [slot : i64 (array-length positions)]
         (when
           (> span.start-line 0)
-          (while (and (> slot 0) (> (array-ref positions (- slot 1)) position))
-            (-= slot 1))
-          (unless
-            (and (> slot 0) (= (array-ref positions (- slot 1)) position))
-            (__tl_array-push! positions position)
-            (let
-              [cursor : i64 (- (array-length positions) 1)]
-              (while (> cursor slot)
-                (set!
-                  (array-ref positions cursor)
-                  (array-ref positions (- cursor 1)))
-                (-= cursor 1))
-              (set! (array-ref positions slot) position))))))
-    positions))
+          (position_vec.push-ref!
+            (&mut sorted)
+            (lint_manual_result.manual-result-pack
+              span.start-line
+              span.start-col)))))
+    (position_sort.sort! (&mut sorted))
+    (for [index (iterator.range 0 sorted.len)]
+      (when
+        (or
+          (= index 0)
+          (!=
+            (array-ref sorted.slots index)
+            (array-ref sorted.slots (- index 1))))
+        (+= distinct 1)))
+    (let
+      [positions : (__tl_dyn-array i64) (__tl_make-array i64 distinct)]
+      [slot : i64 0]
+      (for [index (iterator.range 0 sorted.len)]
+        (when
+          (or
+            (= index 0)
+            (!=
+              (array-ref sorted.slots index)
+              (array-ref sorted.slots (- index 1))))
+          (set! (array-ref positions slot) (array-ref sorted.slots index))
+          (+= slot 1)))
+      positions)))
 
 ;; Usefulness steps one match may spend; when they run out every remaining
 ;; arm of that match counts as reachable.
@@ -424,29 +445,52 @@
 (defstruct CoverageRows
   (rows (__tl_dyn-array (__tl_dyn-array i64))))
 
+;; The coverage table with, per enum, the index of the first variant of each
+;; spelling, so a pattern resolves its variant without a scan of the enum.
+(defstruct CoverageFacts
+  (table facts.CompilerSemanticCoverageTable)
+  (names (__tl_dyn-array variant_index.Map)))
+
+(define (coverage-facts [table : facts.CompilerSemanticCoverageTable]) : CoverageFacts
+  (let
+    [names : (__tl_dyn-array variant_index.Map)
+      (__tl_make-array variant_index.Map (array-length table.enums))]
+    (for [type (iterator.range 0 (array-length table.enums))]
+      (let
+        [variants (& (array-ref table.enums type).variants)]
+        [map : variant_index.Map
+          (variant_index.with-capacity (+ 16 (array-length variants)))]
+        (for [index (iterator.range 0 (array-length variants))]
+          (variant_index.insert-if-absent-ref!
+            (&mut map)
+            (string.copy (& (array-ref variants index).name))
+            index))
+        (set! (array-ref names type) map)))
+    (CoverageFacts table names)))
+
 ;; The variant of enum `type` named by ctor node `node`, or -1 when the node
 ;; does not name one of its variants.
 (define (coverage-variant
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [type : i64]
   [node : (& node CoverageNode)]) : i64
   (let
-    [enum (& (array-ref fact.enums type))]
+    [enum (& (array-ref fact.table.enums type))]
     (when
       (and
         (not (string.eq (& node.qualifier) ""))
         (not (string.eq (& node.qualifier) (& enum.name))))
       (return -1))
-    (for [index (iterator.range 0 (array-length enum.variants))]
-      (let
-        [variant (& (array-ref enum.variants index))]
-        (when
-          (string.eq (& variant.name) (& node.name))
-          (return
-            (if (= (array-length variant.payload) node.count)
-              index
-              -1)))))
-    -1))
+    (match (variant_index.get-borrowed
+      (& (array-ref fact.names type))
+      (& node.name))
+      [(LookupFound index)
+        (if (=
+          (array-length (array-ref enum.variants index).payload)
+          node.count)
+          index
+          -1)]
+      [(LookupMissing) -1])))
 
 ;; Rows with every top-level or-pattern head expanded into its alternatives.
 (define (coverage-expand-heads
@@ -454,25 +498,31 @@
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]) : (__tl_dyn-array
     (__tl_dyn-array i64))
   (let
-    [out : (__tl_dyn-array (__tl_dyn-array i64))
-      (__tl_make-array (__tl_dyn-array i64) 0)]
+    [count : i64 0]
     (for [index (iterator.range 0 (array-length rows))]
-      (let
-        [row (& (array-ref rows index))]
-        [head (coverage-node scan (array-ref row 0))]
-        (if (= head.kind coverage-or)
-          (for [alternative (iterator.range 0 head.count)]
-            (__tl_array-push!
-              out
+      (+=
+        count
+        (coverage-alternative-count scan (array-ref (array-ref rows index) 0))))
+    (let
+      [out : (__tl_dyn-array (__tl_dyn-array i64))
+        (__tl_make-array (__tl_dyn-array i64) count)]
+      [slot : i64 0]
+      (for [index (iterator.range 0 (array-length rows))]
+        (let
+          [row (& (array-ref rows index))]
+          (for [alternative
+            (iterator.range
+              0
+              (coverage-alternative-count scan (array-ref row 0)))]
+            (set!
+              (array-ref out slot)
               (coverage-replace-head
                 scan
                 row
-                (coverage-child scan (array-ref row 0) alternative)
-                false)))
-          (__tl_array-push!
-            out
-            (coverage-replace-head scan row (array-ref row 0) false)))))
-    out))
+                (coverage-alternative scan (array-ref row 0) alternative)
+                false))
+            (+= slot 1))))
+      out)))
 
 ;; `row` with its head replaced by `head`, or by `head`'s children (`_` for
 ;; each of `arity` columns when it is the wildcard) when `spread?` holds.
@@ -482,23 +532,29 @@
   [head : i64]
   [spread? : bool]) : (__tl_dyn-array i64)
   (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [width : i64
+      (if spread?
+        (coverage-node scan head).count
+        1)]
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ width (- (array-length row) 1)))]
     (if spread?
-      (for [index (iterator.range 0 (coverage-node scan head).count)]
-        (__tl_array-push! out (coverage-child scan head index)))
-      (__tl_array-push! out head))
+      (for [index (iterator.range 0 width)]
+        (set! (array-ref out index) (coverage-child scan head index)))
+      (set! (array-ref out 0) head))
     (for [index (iterator.range 1 (array-length row))]
-      (__tl_array-push! out (array-ref row index)))
+      (set! (array-ref out (+ width (- index 1))) (array-ref row index)))
     out))
 
 (define (coverage-wilds-then [arity : i64] [row : (& row (__tl_dyn-array i64))]) : (__tl_dyn-array
     i64)
   (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (for [_index (iterator.range 0 arity)]
-      (__tl_array-push! out coverage-wild))
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ arity (- (array-length row) 1)))]
+    (for [index (iterator.range 0 arity)]
+      (set! (array-ref out index) coverage-wild))
     (for [index (iterator.range 1 (array-length row))]
-      (__tl_array-push! out (array-ref row index)))
+      (set! (array-ref out (+ arity (- index 1))) (array-ref row index)))
     out))
 
 ;; Column types after specializing the first column to a constructor whose
@@ -507,17 +563,19 @@
   [payload : (& payload (__tl_dyn-array i64))]
   [types : (& types (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
   (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (for [index (iterator.range 0 (array-length payload))]
-      (__tl_array-push! out (array-ref payload index)))
+    [arity : i64 (array-length payload)]
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ arity (- (array-length types) 1)))]
+    (for [index (iterator.range 0 arity)]
+      (set! (array-ref out index) (array-ref payload index)))
     (for [index (iterator.range 1 (array-length types))]
-      (__tl_array-push! out (array-ref types index)))
+      (set! (array-ref out (+ arity (- index 1))) (array-ref types index)))
     out))
 
 ;; The payload column types of `variant` in typed column `type`, or -1 for
 ;; each of `arity` payloads in an unknown column.
 (define (coverage-payload-types
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [type : i64]
   [variant : i64]
   [arity : i64]) : (__tl_dyn-array i64)
@@ -528,7 +586,7 @@
         (array-ref out index)
         (if (>= type 0)
           (array-ref
-            (array-ref (array-ref fact.enums type).variants variant).payload
+            (array-ref (array-ref fact.table.enums type).variants variant).payload
             index)
           -1)))
     out))
@@ -538,7 +596,7 @@
 ;; columns compare variant indices; an unknown column compares spellings,
 ;; which all resolve in that one column's enum.
 (define (coverage-same-ctor
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [type : i64]
   [node : (& node CoverageNode)]
   [variant : i64]
@@ -555,10 +613,18 @@
 
 ;; The rows specialized to constructor `variant` (its index in a typed column,
 ;; else -1) spelled `name` with `arity` payloads, or none plus `false` when a
-;; row head cannot be placed.
+;; row head cannot be placed. Each row's fate is decided once, then the kept
+;; rows fill an array of exactly their number.
+(define coverage-row-dropped : i64
+  0)
+(define coverage-row-wild : i64
+  1)
+(define coverage-row-spread : i64
+  2)
+
 (define (coverage-specialize
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [type : i64]
   [variant : i64]
@@ -566,15 +632,15 @@
   [arity : i64]
   [placed : (&mut placed bool)]) : (__tl_dyn-array (__tl_dyn-array i64))
   (let
-    [out : (__tl_dyn-array (__tl_dyn-array i64))
-      (__tl_make-array (__tl_dyn-array i64) 0)]
+    [fates : (__tl_dyn-array i64) (__tl_make-array i64 (array-length rows))]
+    [count : i64 0]
     (for [index (iterator.range 0 (array-length rows))]
       (let
-        [row (& (array-ref rows index))]
-        [head (coverage-node scan (array-ref row 0))]
+        [head (coverage-node scan (array-ref (array-ref rows index) 0))]
         (cond
           [(= head.kind coverage-wild)
-            (__tl_array-push! out (coverage-wilds-then arity row))]
+            (set! (array-ref fates index) coverage-row-wild)
+            (+= count 1)]
           [(= head.kind coverage-ctor)
             (let
               [same : i64
@@ -582,25 +648,143 @@
               (cond
                 [(< same 0) (set! (deref placed) false)]
                 [(= same 1)
-                  (__tl_array-push!
-                    out
-                    (coverage-replace-head scan row (array-ref row 0) true))]
+                  (set! (array-ref fates index) coverage-row-spread)
+                  (+= count 1)]
                 [else unit]))]
           ;; An opaque head never covers here: dropping its row can only
           ;; keep the arm reachable.
           [else unit])))
+    (let
+      [out : (__tl_dyn-array (__tl_dyn-array i64))
+        (__tl_make-array (__tl_dyn-array i64) count)]
+      [slot : i64 0]
+      (for [index (iterator.range 0 (array-length rows))]
+        (let
+          [row (& (array-ref rows index))]
+          [fate : i64 (array-ref fates index)]
+          (unless
+            (= fate coverage-row-dropped)
+            (set!
+              (array-ref out slot)
+              (if (= fate coverage-row-wild)
+                (coverage-wilds-then arity row)
+                (coverage-replace-head scan row (array-ref row 0) true)))
+            (+= slot 1))))
+      out)))
+
+;; The rows of a typed column whose heads all name its variants, grouped once
+;; so each variant's specialization reads only its own rows and the `_` rows
+;; (`coverage-specialize` would test every row for every variant). `wild`
+;; holds the `_` rows; variant `v`'s rows are `rows` from `starts[v]` to
+;; `starts[v + 1]`. Both keep the rows' order.
+(defstruct CoverageBuckets
+  (wild (__tl_dyn-array i64))
+  (starts (__tl_dyn-array i64))
+  (rows (__tl_dyn-array i64)))
+
+(define (coverage-buckets
+  [scan : (& scan CoverageScan)]
+  [fact : (& fact CoverageFacts)]
+  [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
+  [type : i64]) : CoverageBuckets
+  (let
+    [count : i64 (array-length (array-ref fact.table.enums type).variants)]
+    [variants : (__tl_dyn-array i64) (__tl_make-array i64 (array-length rows))]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [wild-count : i64 0]
+    [ctor-count : i64 0]
+    (for [index (iterator.range 0 (array-length rows))]
+      (let
+        [head (coverage-node scan (array-ref (array-ref rows index) 0))]
+        (set! (array-ref variants index) -1)
+        (cond
+          [(= head.kind coverage-wild) (+= wild-count 1)]
+          [(= head.kind coverage-ctor)
+            (let
+              [variant : i64 (coverage-variant fact type head)]
+              (set! (array-ref variants index) variant)
+              (set!
+                (array-ref starts (+ variant 1))
+                (+ (array-ref starts (+ variant 1)) 1))
+              (+= ctor-count 1))]
+          [else unit])))
+    (for [variant (iterator.range 0 count)]
+      (set!
+        (array-ref starts (+ variant 1))
+        (+ (array-ref starts (+ variant 1)) (array-ref starts variant))))
+    (let
+      [wild : (__tl_dyn-array i64) (__tl_make-array i64 wild-count)]
+      [grouped : (__tl_dyn-array i64) (__tl_make-array i64 ctor-count)]
+      [cursors : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [wild-slot : i64 0]
+      (for [index (iterator.range 0 (array-length rows))]
+        (let
+          [variant : i64 (array-ref variants index)]
+          (cond
+            [(>= variant 0)
+              (set!
+                (array-ref
+                  grouped
+                  (+ (array-ref starts variant) (array-ref cursors variant)))
+                index)
+              (set!
+                (array-ref cursors variant)
+                (+ (array-ref cursors variant) 1))]
+            [(=
+              (coverage-node scan (array-ref (array-ref rows index) 0)).kind
+              coverage-wild)
+              (set! (array-ref wild wild-slot) index)
+              (+= wild-slot 1)]
+            [else unit])))
+      (CoverageBuckets wild starts grouped))))
+
+;; The rows specialized to `variant` with `arity` payloads: its own rows
+;; spread and the `_` rows widened, in the rows' order.
+(define (coverage-specialize-bucket
+  [scan : (& scan CoverageScan)]
+  [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
+  [buckets : (& buckets CoverageBuckets)]
+  [variant : i64]
+  [arity : i64]) : (__tl_dyn-array (__tl_dyn-array i64))
+  (let
+    [own : i64 (array-ref buckets.starts variant)]
+    [own-end : i64 (array-ref buckets.starts (+ variant 1))]
+    [wild : i64 0]
+    [out : (__tl_dyn-array (__tl_dyn-array i64))
+      (__tl_make-array
+        (__tl_dyn-array i64)
+        (+ (- own-end own) (array-length buckets.wild)))]
+    (for [slot (iterator.range 0 (array-length out))]
+      (if (and
+        (< own own-end)
+        (or
+          (= wild (array-length buckets.wild))
+          (< (array-ref buckets.rows own) (array-ref buckets.wild wild))))
+        (let
+          [row (& (array-ref rows (array-ref buckets.rows own)))]
+          (set!
+            (array-ref out slot)
+            (coverage-replace-head scan row (array-ref row 0) true))
+          (+= own 1))
+        (begin
+          (set!
+            (array-ref out slot)
+            (coverage-wilds-then
+              arity
+              (& (array-ref rows (array-ref buckets.wild wild)))))
+          (+= wild 1))))
     out))
 
 ;; Whether the row heads name every variant of typed column `type`; `placed`
 ;; turns false when a head names none of them.
 (define (coverage-complete?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [type : i64]
   [placed : (&mut placed bool)]) : bool
   (let
-    [count : i64 (array-length (array-ref fact.enums type).variants)]
+    [count : i64 (array-length (array-ref fact.table.enums type).variants)]
     [seen : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [found : i64 0]
     (for [index (iterator.range 0 (array-length rows))]
@@ -624,15 +808,26 @@
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]) : (__tl_dyn-array
     (__tl_dyn-array i64))
   (let
-    [out : (__tl_dyn-array (__tl_dyn-array i64))
-      (__tl_make-array (__tl_dyn-array i64) 0)]
+    [count : i64 0]
     (for [index (iterator.range 0 (array-length rows))]
-      (let
-        [row (& (array-ref rows index))]
-        (when
-          (= (coverage-node scan (array-ref row 0)).kind coverage-wild)
-          (__tl_array-push! out (coverage-wilds-then 0 row)))))
-    out))
+      (when (coverage-wild-head? scan (& (array-ref rows index))) (+= count 1)))
+    (let
+      [out : (__tl_dyn-array (__tl_dyn-array i64))
+        (__tl_make-array (__tl_dyn-array i64) count)]
+      [slot : i64 0]
+      (for [index (iterator.range 0 (array-length rows))]
+        (let
+          [row (& (array-ref rows index))]
+          (when
+            (coverage-wild-head? scan row)
+            (set! (array-ref out slot) (coverage-wilds-then 0 row))
+            (+= slot 1))))
+      out)))
+
+(define (coverage-wild-head?
+  [scan : (& scan CoverageScan)]
+  [row : (& row (__tl_dyn-array i64))]) : bool
+  (= (coverage-node scan (array-ref row 0)).kind coverage-wild))
 
 (define (coverage-tail [row : (& row (__tl_dyn-array i64))]) : (__tl_dyn-array
     i64)
@@ -643,7 +838,7 @@
 ;; budget, answer true: the arm then counts as reachable.
 (define (coverage-useful?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [q : (& q (__tl_dyn-array i64))]
   [types : (& types (__tl_dyn-array i64))]) : bool
@@ -717,30 +912,26 @@
         (if (not placed)
           true
           (let
-            [enum (& (array-ref fact.enums type))]
+            [enum (& (array-ref fact.table.enums type))]
+            [buckets : CoverageBuckets
+              (coverage-buckets scan fact (& expanded) type)]
             (for [variant (iterator.range 0 (array-length enum.variants))]
               (let
                 [payload (& (array-ref enum.variants variant).payload)]
                 [arity : i64 (array-length payload)]
-                [specialized : (__tl_dyn-array (__tl_dyn-array i64))
-                  (coverage-specialize
+                (when
+                  (coverage-useful?
                     scan
                     fact
-                    (& expanded)
-                    type
-                    variant
-                    (& (array-ref enum.variants variant).name)
-                    arity
-                    (&mut placed))]
-                (when
-                  (or
-                    (not placed)
-                    (coverage-useful?
-                      scan
-                      fact
-                      (& specialized)
-                      (& (coverage-wilds-then arity q))
-                      (& (coverage-types-then payload types))))
+                    (&
+                      (coverage-specialize-bucket
+                        scan
+                        (& expanded)
+                        (& buckets)
+                        variant
+                        arity))
+                    (& (coverage-wilds-then arity q))
+                    (& (coverage-types-then payload types)))
                   (return true))))
             false))]
       [(not placed) true]
@@ -759,37 +950,38 @@
 ;; would not compile.
 (define (coverage-removable?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [candidate : (& candidate CoverageCandidate)]
   [root : i64]
   [skip : i64]) : bool
   (let
-    [enum (& (array-ref fact.enums root))]
-    (for [variant (iterator.range 0 (array-length enum.variants))]
-      (let
-        [covered : bool false]
-        (for [arm (iterator.range 0 candidate.arm-count)]
-          (unless
-            (= arm skip)
+    [count : i64 (array-length (array-ref fact.table.enums root).variants)]
+    [covered : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [found : i64 0]
+    (for [arm (iterator.range 0 candidate.arm-count)]
+      (unless
+        (= arm skip)
+        (let
+          [arm-root : i64
+            (array-ref scan.arms (+ candidate.first-arm arm)).root]
+          (for [index
+            (iterator.range 0 (coverage-alternative-count scan arm-root))]
             (let
-              [alternatives : (__tl_dyn-array i64)
-                (coverage-alternatives
-                  scan
-                  (array-ref scan.arms (+ candidate.first-arm arm)).root)]
-              (for [index (iterator.range 0 (array-length alternatives))]
-                (let
-                  [id : i64 (array-ref alternatives index)]
-                  [node (coverage-node scan id)]
-                  (when
-                    (or
-                      (= node.kind coverage-wild)
-                      (and
-                        (= node.kind coverage-ctor)
-                        (= (coverage-variant fact root node) variant)
-                        (coverage-wild-payload? scan id)))
-                    (set! covered true)))))))
-        (unless covered (return false))))
-    true))
+              [id : i64 (coverage-alternative scan arm-root index)]
+              [node (coverage-node scan id)]
+              (cond
+                [(= node.kind coverage-wild) (return true)]
+                [(and
+                    (= node.kind coverage-ctor)
+                    (coverage-wild-payload? scan id))
+                  (let
+                    [variant : i64 (coverage-variant fact root node)]
+                    (when
+                      (and (>= variant 0) (not (array-ref covered variant)))
+                      (set! (array-ref covered variant) true)
+                      (+= found 1)))]
+                [else unit]))))))
+    (= found count)))
 
 (define (coverage-wild-payload? [scan : (& scan CoverageScan)] [id : i64]) : bool
   (for [index (iterator.range 0 (coverage-node scan id).count)]
@@ -801,7 +993,7 @@
 ;; Whether target arm `later` of `candidate` is unreachable and removable.
 (define (coverage-arm-covered?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageTable)]
+  [fact : (& fact CoverageFacts)]
   [candidate : (& candidate CoverageCandidate)]
   [root : i64]
   [later : i64]) : bool
@@ -900,8 +1092,8 @@
     findings
     (let
       [index : span_index.Map (coverage-fact-index snapshot)]
-      [table : facts.CompilerSemanticCoverageTable
-        (facts.compiler-semantic-facts-coverage-table snapshot)]
+      [fact : CoverageFacts
+        (coverage-facts (facts.compiler-semantic-facts-coverage-table snapshot))]
       [out : lint_core.LintFindings findings]
       (for [candidate-index (iterator.range 0 (array-length scan.candidates))]
         (let
@@ -914,14 +1106,14 @@
           (when
             (and
               (>= root 0)
-              (> (array-length (array-ref table.enums root).variants) 0))
+              (> (array-length (array-ref fact.table.enums root).variants) 0))
             (set! coverage-steps coverage-step-budget)
             (for [later (iterator.range 1 candidate.arm-count)]
               (when
                 (and
                   (array-ref scan.arms (+ candidate.first-arm later)).target
                   (with-scratch
-                    (coverage-arm-covered? scan (& table) candidate root later)))
+                    (coverage-arm-covered? scan (& fact) candidate root later)))
                 (set!
                   out
                   (lint_core.lint-findings-add

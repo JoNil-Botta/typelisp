@@ -1608,7 +1608,7 @@
                 (match (tli-open-transitive-deps-walk!
                   load-state
                   (& dep-dir)
-                  (& manifest.deps)
+                  (& (compiler_load.compiler-pkg-deps-normal (& manifest.deps)))
                   target
                   cfgs
                   require-archive
@@ -1702,7 +1702,7 @@
                 (match (tli-check-overlay-dep-tlci-walk!
                   profile
                   (& dep-dir)
-                  (& manifest.deps)
+                  (& (compiler_load.compiler-pkg-deps-normal (& manifest.deps)))
                   visited)
                   [(Err msg) (return (ResultTliPackageCatalogOpen.Err msg))]
                   [(Ok)

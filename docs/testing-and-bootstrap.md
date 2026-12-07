@@ -40,6 +40,14 @@ means no case runs. Output order, summaries, and exit codes are identical for
 every job count. With `--fail-fast`, cases launch in waves of N and the wave
 holding the first failure still finishes. Package integration programs share
 the case deadline, suite budget, and 1 MiB capture limits.
+`--message-format json` writes discovery, start, result, and summary records
+to stdout ([CLI events](cli-events.md)). `--junit <path>` writes a JUnit XML
+report atomically; both list cases in selection order for every job count.
+The JUnit report keeps `system-out` and `system-err` only for cases the
+effective `--show-output` policy shows (failures by default), so its memory
+is bounded by the shown output rather than by every case's capture. A
+nonzero exit with no failed case, such as a failed event write, adds a
+`typelisp test` error case.
 
 `--filter <substring>` selects inline-test names and package integration
 paths. `--exact <name>` selects a complete name or normalized integration

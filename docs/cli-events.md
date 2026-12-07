@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
 Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
-`run`, `new`, `init`, `clean`, or `cache` with the command's usual arguments. Add the option
+`run`, `test`, `new`, `init`, `clean`, or `cache` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -14,6 +14,10 @@ external tool output. Keep the two descriptors separate. Drain stdout as the
 command runs. A stream ending without `command-status` is incomplete. If the
 event destination fails, the CLI returns nonzero and reports the write failure
 on stderr when possible.
+
+In `test` JSON mode, human progress goes to stderr, and test programs' streams
+go to stderr under `--show-output`. Each result record carries the complete
+captured streams.
 
 In `run` JSON mode, both of the child program's output streams go directly to
 stderr. The child inherits stdin and its exit code becomes the command's exit
@@ -163,6 +167,31 @@ require a schema version increment.
   The streams use the doctest comparison's newline normalization. Build and
   check preflights typecheck runnable examples. Use `doc --test` to execute
   those examples and compare their output.
+- **`test-discovery`** precedes every other test record, once per discovered
+  case in selection order. It carries the case `ordinal` (0-based, shared by
+  the case's other records), `suite` (the source), `name`, `path`, one-based
+  `line` (null for an integration program), `test_kind` (`inline` or
+  `integration`), `selection` (`run`, `ignored` or `slow-skipped`), nullable
+  `skip_reason` and `should_fail` rationales, and nullable `timeout_ms`.
+- **`test-start`** marks the position of a case that was scheduled to run.
+  It carries the identity fields of `test-discovery`. Records follow
+  selection order rather than launch time, so `--jobs` and child completion
+  order do not change the stream.
+- **`test-result`** follows each case's start, or stands alone for a case that
+  never started. It carries the identity fields, `status` (`pass`, `fail`,
+  `should-fail`, `ignored`, `slow-skipped`, `crash`, `timeout`, `spawn-error`
+  or `not-run`), nullable `duration_ms`, nullable `message` (the failure,
+  skip or not-run reason), nullable `details` (assertion diagnostics),
+  nullable `exit_code`, and the captured `stdout` and `stderr`. Valid UTF-8
+  output is a JSON string with `stdout_encoding` or `stderr_encoding` set to
+  `utf-8`. Any other byte sequence is RFC 4648 base64 with encoding `base64`.
+  With `--isolation in-process` the source shares one child, so per-case
+  streams are empty and the source's output follows `--show-output`.
+- **`test-summary`** closes each source with its `suite` and per-status
+  counts (`pass`, `fail`, `should_fail`, `ignored`, `slow_skipped`, `crash`,
+  `timeout`, `spawn_error`, `not_run`), `total`, summed `duration_ms`, and the
+  nullable `--shuffle` replay `seed` as a decimal string. A final summary
+  with a null `suite` covers the whole command.
 - **`command-status`** carries `command` and the exit code. It occurs exactly
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status

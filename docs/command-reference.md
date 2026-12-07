@@ -38,7 +38,7 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, lint, run, new, init, clean, and cache
+                                   doc, lint, run, test, new, init, clean, and cache
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -552,6 +552,8 @@ Options:
     --fail-fast                    Stop launching cases after the first unexpected failure
     --jobs <auto|N>                Limit concurrent test processes to auto or 1 to 64 (default 1)
     --verbose                      Report effective jobs and staging usage
+    --message-format <human|json>  Write versioned NDJSON test events to stdout in json mode
+    --junit <path>                 Also write a JUnit XML report atomically to path
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release          Package profile (default dev)

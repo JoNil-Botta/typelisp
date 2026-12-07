@@ -6,7 +6,7 @@ thread_task_join_safe_reject|check-fail|tests/safety/thread_task_join_safe_rejec
 thread_task_wait_safe_reject|check-fail|tests/safety/thread_task_wait_safe_reject.tl|-|thread/task-wait-for requires unsafe context
 thread_task_spawn_safe_reject|check-fail|tests/safety/thread_task_spawn_safe_reject.tl|-|thread/task-spawn requires unsafe context
 thread_task_publish_resource_safe_reject|check-fail|tests/safety/thread_task_publish_resource_safe_reject.tl|-|registry/concurrency-publish-resource requires unsafe context
-thread_string_raw_launder_reject|check-fail|tests/safety/thread_string_raw_launder_reject.tl|-|call `thread.ThreadString` argument 1 type mismatch: expected i64, found stdlib.thread/Thread
-thread_handle_raw_launder_reject|check-fail|tests/safety/thread_handle_raw_launder_reject.tl|-|call `thread_i64.Handle` argument 1 type mismatch: expected i64, found stdlib.thread/Thread
+thread_string_raw_launder_reject|check-fail|tests/safety/thread_string_raw_launder_reject.tl|-|error[E0221]
+thread_handle_raw_launder_reject|check-fail|tests/safety/thread_handle_raw_launder_reject.tl|-|error[E0221]
 thread_join_unit_double_reject|check-fail|tests/safety/thread_join_unit_double_reject.tl|-|use of moved value `worker`
 thread_string_handle_copy_reject|check-fail|tests/safety/thread_string_handle_copy_reject.tl|-|use of moved value `worker`

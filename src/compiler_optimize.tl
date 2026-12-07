@@ -100305,7 +100305,7 @@
   (OptMarkSet (__tl_make-array i64 0) 0 (__tl_make-array i64 0) 0))
 
 (define (opt-mark-reset! [ms : (&mut OptMarkSet)] [n : i64] [cap : i64]) : unit
-  (when (= (array-length ms.marks) 0) (set! ms.marks (__tl_make-array i64 n)))
+  (when (< (array-length ms.marks) n) (set! ms.marks (__tl_make-array i64 n)))
   (when (< (array-length ms.list) cap) (set! ms.list (__tl_make-array i64 cap)))
   (+= ms.gen 1)
   (set! ms.len 0))

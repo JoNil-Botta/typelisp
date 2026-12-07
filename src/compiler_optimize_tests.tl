@@ -979,7 +979,8 @@
     [s-cmp : i64 (ir.compiler-ir-symbol "ptr_cmp_fn")]
     [s-ret : i64 (ir.compiler-ir-symbol "ptr_ret_fn")]
     [s-bc : i64 (ir.compiler-ir-symbol "ptr_bitcast_fn")]
-    [bldr (ir.compiler-ir-function-builder-with-capacity 7)]
+    [s-big : i64 (ir.compiler-ir-symbol "big_deref_ok")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 8)]
     (ir.compiler-ir-function-builder-push!
       (&mut bldr)
       (ir.CompilerIrFunction.Function
@@ -1053,6 +1054,17 @@
         (irt.blocks "entry:\n%1 = bitcast %0 : u64 to i64\nreturn %1")
         (ir.CompilerIrFunctionAbi.Ordinary)
         false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-big
+        (irt.params "p=%0:u64")
+        (ast.AstType.I64)
+        10
+        (irt.blocks
+          "entry:\n%5 = gep %0, 8 : u8\n%6 = load %5 : i64\nreturn %6")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
     (let
       [fns (ir.compiler-ir-function-builder-to-seq bldr)]
       [cm
@@ -1073,6 +1085,7 @@
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-cmp b1) 7]
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-ret b0) 8]
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-bc b0) 9]
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-big b0)) 10]
         [else 42]))))
 
 (test

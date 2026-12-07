@@ -435,6 +435,467 @@
     42
     "a call result copied into this function's own result is built there; window accesses to the field, slot escapes, derived arguments, narrow copies and second uses keep the copy"))
 
+;; Local Alloc (> aggregate_split word limit) and simple control-flow join slot
+;; forwarding fixtures.
+;; Modes 0..2 test local Alloc forwarding (0: pre-allocated 9-word local,
+;; 1: post-call 9-word local with field gep hoisted in acyclic block,
+;; 2: copy from Sret call result into 9-word local).
+;; Modes 3..5 are negative local alias-soundness cases (3: escaped local in loop,
+;; 4: local passed as input arg to Sret call, 5: local smaller than copy).
+;; Modes 6..7 test simple join forwarding (6: diamond into join-defined 9-word
+;; local hoisted to entry, 7: diamond into $__sret field hoisted to entry).
+;; Modes 8..11 are negative soundness / SROA cases (8: arm ends in branch instead
+;; of jump, 9: phi has second use, 10: arm passes destination as extra arg,
+;; 11: <= 8-word local Alloc preserved for aggregate_split SROA).
+(define (opt-slot-fwd-local-join-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (let
+    [a9
+      "%25 = alloc i64\n%26 = alloc i64\n%27 = alloc i64\n%28 = alloc i64\n%29 = alloc i64\n%30 = alloc i64\n%31 = alloc i64\n%32 = alloc i64\n%33 = alloc i64\n%13 = addr_of %33 storage 9\n"]
+    (cond
+      [(= mode 0)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              (str_cat.str-cat
+                "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n")
+                  "%14 = load %13 : i64\nreturn %14")))))]
+      [(= mode 1)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (str_cat.str-cat
+              (if fwd?
+                (str_cat.str-cat
+                  a9
+                  "%16 = gep %13, 8 : u8\n%4 = call make(%16, %0) : u64\n%15 = gep %13, 0 : u8\nstore_ptr %15, %0 : i64\n")
+                (str_cat.str-cat
+                  "%4 = call make([sret arg 0] %3, %0) : u64\n"
+                  (str_cat.str-cat
+                    a9
+                    "%15 = gep %13, 0 : u8\nstore_ptr %15, %0 : i64\n%16 = gep %13, 8 : u8\ncopy_bytes %16, %3, 24\n")))
+              "%17 = load %13 : i64\nreturn %17")))]
+      [(= mode 2)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              (str_cat.str-cat
+                "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %4, 24\n")
+                  "%14 = load %13 : i64\nreturn %14")))))]
+      [(= mode 3)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\njump body\nbody:\n%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (str_cat.str-cat
+              "%4 = call make([sret arg 0] %3, %0) : u64\n"
+              (str_cat.str-cat
+                a9
+                "copy_bytes %13, %3, 24\nstore_ptr %0, %13 : u64\nbranch %2, body, exit\nexit:\nreturn 0"))))]
+      [(= mode 4)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              a9
+              "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n%4 = call make([sret arg 0] %3, %13) : u64\ncopy_bytes %13, %3, 24\n%14 = load %13 : i64\nreturn %14")))]
+      [(= mode 5)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%13 = addr_of %11 storage 2\n"
+            "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n"
+            "%14 = load %13 : i64\nreturn %14"))]
+      [(= mode 6)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (str_cat.str-cat
+              (if fwd?
+                (string.copy (& a9))
+                "")
+              (str_cat.str-cat
+                "branch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+                (str_cat.str-cat
+                  (if fwd?
+                    "%4 = call make(%13, %0) : u64\n"
+                    "%4 = call make([sret arg 0] %3, %0) : u64\n")
+                  (str_cat.str-cat
+                    "jump merge\nright:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+                    (str_cat.str-cat
+                      (if fwd?
+                        "%6 = call make(%13, %0) : u64\n"
+                        "%6 = call make([sret arg 0] %5, %0) : u64\n")
+                      (str_cat.str-cat
+                        "jump merge\nmerge:\n"
+                        (str_cat.str-cat
+                          (if fwd?
+                            ""
+                            (str_cat.str-cat
+                              "%7 = phi [%3, left], [%5, right] : u64\n"
+                              (str_cat.str-cat a9 "copy_bytes %13, %7, 24\n")))
+                          "%14 = load %13 : i64\nreturn %14")))))))))]
+      [(= mode 7)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%8 = gep %1, 8 : u8\n"
+              "")
+            "branch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            (if fwd?
+              "%4 = call make(%8, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "jump merge\nright:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            (if fwd?
+              "%6 = call make(%8, %0) : u64\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\n")
+            "jump merge\nmerge:\n"
+            (if fwd?
+              ""
+              "%7 = phi [%3, left], [%5, right] : u64\n%8 = gep %1, 8 : u8\ncopy_bytes %8, %7, 24\n")
+            "return %1"))]
+      [(= mode 8)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\nbranch %2, merge, alt\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "alt:\nreturn 0\nmerge:\n%7 = phi [%3, left], [%5, right] : u64\n"
+            (str_cat.str-cat
+              a9
+              "copy_bytes %13, %7, 24\n%14 = load %13 : i64\nreturn %14")))]
+      [(= mode 9)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\njump merge\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "merge:\n%7 = phi [%3, left], [%5, right] : u64\n"
+            (str_cat.str-cat
+              a9
+              "copy_bytes %13, %7, 24\n%14 = load %7 : i64\nreturn %14")))]
+      [(= mode 10)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\nbranch %2, left, right\nleft:\n%15 = alloc i64\n%16 = alloc i64\n%17 = alloc i64\n%3 = addr_of %17 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %1) : u64\njump merge\n"
+            "right:\n%18 = alloc i64\n%19 = alloc i64\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
+            "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\n"
+            "merge:\n%7 = phi [%3, left], [%5, right] : u64\n%8 = gep %1, 8 : u8\ncopy_bytes %8, %7, 24\nreturn %1"))]
+      [else
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = alloc i64\n%13 = addr_of %12 storage 3\n"
+            "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\ncopy_bytes %13, %3, 24\n"
+            "%14 = load %13 : i64\nreturn %14"))])))
+
+(define (compiler-optimize-slot-fwd-local-join-self-test) : i64
+  (let
+    [mode : i64 0]
+    (while (<= mode 11)
+      (let
+        [sret-mode? : bool (or (= mode 7) (= mode 10))]
+        [fwd? : bool
+          (or (= mode 0) (= mode 1) (= mode 2) (= mode 6) (= mode 7))]
+        [params : ir.CompilerIrParamSeq
+          (if sret-mode?
+            (ir.compiler-ir-param-seq-prepend
+              (ir.CompilerIrParam.Param
+                (ir.compiler-ir-hidden-sret-param-name)
+                (ast.AstType.U64)
+                1)
+              (irt.params "x=%0:u64, c=%2:bool"))
+            (irt.params "x=%0:u64, c=%2:bool"))]
+        [abi : ir.CompilerIrFunctionAbi
+          (if sret-mode?
+            (opt-test-sret-abi (& params) 0)
+            (ir.CompilerIrFunctionAbi.Ordinary))]
+        [ret-ty : ast.AstType
+          (if sret-mode?
+            (ast.AstType.U64)
+            (ast.AstType.I64))]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "slot_fwd_local_join")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.clone-ast-type (& ret-ty))
+            36
+            (opt-slot-fwd-local-join-blocks mode false)
+            (if sret-mode?
+              (opt-test-sret-abi (& params) 0)
+              (ir.CompilerIrFunctionAbi.Ordinary))
+            false)]
+        [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
+        [empty-clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-slot-fwd-function-blocks-with-clean
+            36
+            sret-var
+            (& params)
+            (& empty-clean)
+            (opt-slot-fwd-local-join-blocks mode false))]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "slot_fwd_local_join")
+            params
+            ret-ty
+            36
+            out
+            abi
+            false)]
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList
+            (opt-slot-fwd-local-join-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+(test
+  slot-fwd-local-and-join
+  (test.assert-i64-eq
+    (compiler-optimize-slot-fwd-local-join-self-test)
+    42
+    "slot_fwd forwards into local Alloc destinations (including hoisted post-call runs) and across clean unconditional-jump joins, while rejecting escaped, aliased, undersized, branch-armed, and multi-use phi cases"))
+
+;; Read-only aggregate copy elision (`copy_fwd`) positive + negative alias
+;; soundness fixtures.
+;; Positive modes (0..6):
+;;   0: intra-block CopyBytes from param, gep + load
+;;   1: intra-block tl_memcpy from param, load
+;;   2: cross-block dominated reads in both branches
+;;   3: read-only direct-call-clean callee returning i64
+;;   4: confined local src across unrelated store to param
+;;   5: param src across store to disjoint confined local
+;;   6: dst read as source of CopyBytes into disjoint local (opt-load-copy-rewrite! shape)
+;; Negative fail-closed modes (7..16):
+;;   7: dst mutated via store_ptr
+;;   8: dst escapes as stored value
+;;   9: dst passed to unknown (non-clean) callee
+;;  10: param src clobbered by store through other param
+;;  11: param src clobbered by unknown call
+;;  12: cross-block loop clobber of src after load of dst
+;;  13: confined local src mutated before load of dst
+;;  14: partial copy (8B into 16B storage 2 alloc)
+;;  15: dst pointer identity observed in BinOp
+;;  16: dst used as CopyBytes destination overwrite
+(define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match blocks
+    [(ir.CompilerIrBlockList.Array seq)
+      (let
+        [slots : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock seq.len)]
+        (for [b (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(ir.CompilerIrBlock.Block lbl ins)
+              (let
+                [bldr : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity ins.len)]
+                (for [i (iterator.range 0 ins.len)]
+                  (let
+                    [instr : ir.CompilerIrInstr
+                      (ir.compiler-ir-instr-seq-ref ins i)]
+                    [mc-dst : i64
+                      (match (& instr)
+                        [(ir.CompilerIrInstr.Call d name _ _)
+                          (if (string.eq
+                            (ir.compiler-ir-symbol-text name)
+                            "tl_memcpy")
+                            d
+                            -1)]
+                        [_ -1])]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut bldr)
+                      (if (>= mc-dst 0)
+                        (ir.CompilerIrInstr.Call
+                          mc-dst
+                          cbi.compiler-builtin-id-tl-memcpy
+                          (ir.compiler-ir-call-args-from-seq
+                            (&
+                              (ir.compiler-ir-value-seq3
+                                (ir.CompilerIrValue.Var 5)
+                                (ir.CompilerIrValue.Var 0)
+                                (ir.CompilerIrValue.I64 16))))
+                          (ast.AstType.U64))
+                        instr))))
+                (set!
+                  (array-ref slots b)
+                  (ir.CompilerIrBlock.Block
+                    lbl
+                    (ir.compiler-ir-instr-builder-to-seq bldr))))]))
+        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots seq.len)))]))
+
+(define (opt-copy-fwd-test-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (opt-copy-fwd-patch-memcpy
+    (irt.blocks
+      (cond
+        [(= mode 0)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%6 = gep %5, 8 : u8\n%7 = load %6 : i64\nreturn %7")]
+        [(= mode 1)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\n%8 = call tl_memcpy(%5, %0, 16) : u64\n")
+            "%7 = load %5 : i64\nreturn %7")]
+        [(= mode 2)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "branch %2, left, right\nleft:\n%6 = load %5 : i64\nreturn %6\nright:\n%7 = gep %5, 8 : u8\n%8 = load %7 : i64\nreturn %8")]
+        [(= mode 3)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%7 = call ro_reader(%5) : i64\nreturn %7")]
+        [(= mode 4)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            (if fwd?
+              "%5 = mov %12 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n")
+            "store_ptr %0, 99 : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 5)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "store_ptr %12, 42 : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 6)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            (if fwd?
+              "%5 = mov %12 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n")
+            "%13 = alloc i64\n%14 = alloc i64\n%15 = addr_of %14 storage 2\ncopy_bytes %15, %5, 16\n%7 = load %15 : i64\nreturn %7")]
+        [(= mode 7)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %5, 1 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 8)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %1, %5 : u64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 9)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call unknown_fn(%5) : i64\nreturn %7"]
+        [(= mode 10)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\nstore_ptr %1, 99 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 11)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call mutate_any() : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 12)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\njump loop\nloop:\n%7 = load %5 : i64\nstore_ptr %0, 5 : i64\nbranch %2, loop, exit\nexit:\nreturn %7"]
+        [(= mode 13)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\nstore_ptr %12, 99 : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 14)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 8\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 15)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%6 = eq %5, %0 : bool\nbranch %6, yes, no\nyes:\nreturn 1\nno:\nreturn 0"]
+        [(= mode 16)
+          "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\ncopy_bytes %5, %1, 16\n%7 = load %5 : i64\nreturn %7"]
+        [else
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\njump cont\ncont:\n%7 = load %5 : i64\nreturn %7"]))))
+
+(define (compiler-optimize-copy-fwd-self-test) : i64
+  (let
+    [params : ir.CompilerIrParamSeq
+      (irt.params "src=%0:u64, other=%1:u64, cond=%2:bool")]
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [ro-sym : i64 (ir.compiler-ir-symbol "ro_reader")]
+    [mode : i64 0]
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id ro-sym)
+      (opt.opt-direct-call-clean-memory-bit))
+    (while (<= mode 17)
+      (let
+        [fwd? : bool (<= mode 6)]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            16
+            (opt-copy-fwd-test-blocks mode false)
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-copy-fwd-function-blocks
+            16
+            (& params)
+            (& clean)
+            (& mem)
+            (opt-copy-fwd-test-blocks mode false))]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            16
+            out
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList
+            (opt-copy-fwd-test-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+(test
+  copy-fwd-readonly-alias-soundness
+  (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-self-test)
+    42
+    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, read-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, and pointer-identity uses"))
+
 ;; Dense fixture literals expand to one right-sized builder and forward pushes.
 ;; Each expansion owns its backing array, so separate tests cannot accidentally
 ;; share mutable instruction storage.
@@ -89019,6 +89480,14 @@ exit:
     (compiler-optimize-slot-fwd-self-test)
     42
     "compiler-optimize-slot-fwd-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-slot-fwd-local-join-self-test)
+    42
+    "compiler-optimize-slot-fwd-local-join-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-self-test)
+    42
+    "compiler-optimize-copy-fwd-self-test")
   (test.assert-i64-eq
     (compiler-optimize-dense-storage-self-test)
     42

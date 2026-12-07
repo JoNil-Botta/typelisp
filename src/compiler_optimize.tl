@@ -23915,6 +23915,7 @@
       [(string.eq pass "affine") (Shared)]
       [(string.eq pass "ctor_fwd") (Effect)]
       [(string.eq pass "slot_fwd") (Effect)]
+      [(string.eq pass "copy_fwd") (Effect)]
       [(string.eq pass "group_addrof") (Effect)]
       [(string.eq pass "aggregate_split") (Effect)]
       [(string.eq pass "loop_promote")
@@ -100311,90 +100312,837 @@
           [instr (ir.compiler-ir-instr-seq-ref instrs def-index)]
           (opt-ctor-fwd-gep-offset instr sret))))))
 
-;; Plan actions: -1 keep, -2 drop, -3 the forwarded call (emit `hoist[i]`'s
-;; instruction first when it is >= 0, then the call with `slot[i]` as its
-;; hidden result argument).
-(define (opt-slot-fwd-try-site
+;; --- Shared helpers for slot_fwd (locals/joins) and copy_fwd -----------------
+(defstruct OptFwdDest
+  (base i64)
+  (off i64)
+  (def-idx i64))
+
+(defstruct OptFwdScratch
+  (frame i64)
+  (ready bool)
+  (defs (__tl_dyn-array i64))
+  (def-b (__tl_dyn-array i64))
+  (def-p (__tl_dyn-array i64))
+  (is-param (__tl_dyn-array bool))
+  (doms-ready bool)
+  (doms OptDomInfo)
+  (once (__tl_dyn-array bool))
+  (marks (__tl_dyn-array i64))
+  (gen i64)
+  (local-derived (__tl_dyn-array bool))
+  ;; copy_fwd scratch (lazily initialized)
+  (fwd-dst (__tl_dyn-array bool))
+  (locked-src (__tl_dyn-array bool))
+  (dst-marks (__tl_dyn-array i64))
+  (dst-gen i64)
+  (dlist (__tl_dyn-array i64))
+  (dlen i64)
+  (dst-call bool)
+  (src-ready bool)
+  (src-roots (__tl_dyn-array i64))
+  (src-rc i64)
+  (src-marks (__tl_dyn-array i64))
+  (src-gen i64)
+  (slot-marks (__tl_dyn-array i64))
+  (slot-gen i64)
+  (cache (__tl_dyn-array i64))
+  (max-use (__tl_dyn-array i64)))
+
+(defstruct OptSlotPlan
+  (plan (__tl_dyn-array i64))
+  (slots (__tl_dyn-array i64))
+  (hoists (__tl_dyn-array i64))
+  (hlo (__tl_dyn-array i64))
+  (hhi (__tl_dyn-array i64)))
+
+(define (opt-fwd-scratch-empty [frame : i64]) : OptFwdScratch
+  (let
+    [z0 (__tl_make-array i64 0)]
+    [idx
+      (OptCfgIndex
+        false
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array ir.CompilerIrBlock 0)
+        (OptCfgCsr (__tl_make-array i64 0) (__tl_make-array i64 0))
+        (OptCfgCsr (__tl_make-array i64 0) (__tl_make-array i64 0))
+        (__tl_make-array bool 0)
+        0
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        false
+        z0)]
+    (OptFwdScratch
+      frame
+      false
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array bool 0)
+      false
+      (OptDomInfo
+        idx
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0))
+      (__tl_make-array bool 0)
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array bool 0)
+      (__tl_make-array bool 0)
+      (__tl_make-array bool 0)
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i64 0)
+      0
+      false
+      false
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0))))
+
+(define (opt-fwd-ensure-defs!
+  [sc : (&mut OptFwdScratch)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
+  (when sc.ready (return unit))
+  (let
+    [f : i64 sc.frame]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    (set! sc.defs (opt-used-array-new (+ f 1)))
+    (set! sc.def-b (__tl_make-array i64 f))
+    (set! sc.def-p (__tl_make-array i64 f))
+    (set! sc.is-param (__tl_make-array bool f))
+    (set! sc.marks (__tl_make-array i64 f))
+    (set! sc.gen 0)
+    (opt-def-counts-params! (&mut sc.defs) params)
+    (opt-def-counts-blocks! (&mut sc.defs) blocks)
+    (for [v (iterator.range 0 f)]
+      (set! (array-ref sc.def-b v) -1)
+      (set! (array-ref sc.def-p v) -1))
+    (for [i (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params i)
+        [(Param _ _ v)
+          (when (and (>= v 0) (< v f)) (set! (array-ref sc.is-param v) true))]))
+    (for [b (iterator.range 0 (array-length view))]
+      (match (& (array-ref view b))
+        [(Block _ ins)
+          (for [p (iterator.range 0 ins.len)]
+            (let
+              [d : i64
+                (ir.compiler-ir-instr-dst-or
+                  (ir.compiler-ir-instr-seq-borrow ins p)
+                  -1)]
+              (when
+                (and (>= d 0) (< d f))
+                (set! (array-ref sc.def-b d) b)
+                (set! (array-ref sc.def-p d) p))))]))
+    (set! sc.ready true)))
+
+(define (opt-fwd-ensure-doms!
+  [sc : (&mut OptFwdScratch)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [need-once? : bool]) : unit
+  (unless
+    sc.doms-ready
+    (set!
+      sc.doms
+      (opt-cfg-dominators-with
+        (opt-cfg-index-build blocks)
+        (opt-cfg-entry-label blocks)))
+    (set! sc.doms-ready true))
+  (when
+    (and need-once? (= (array-length sc.once) 0))
+    (set! sc.once (opt-ctor-adopt-once-blocks (& sc.doms.index))))
+  (when
+    (= (array-length sc.local-derived) 0)
+    (set! sc.local-derived (__tl_make-array bool sc.frame))))
+
+(define (opt-fwd-non-ptr-scalar? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (I32) (I16) (I8) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
+         (Unit))
+      true]
+    [_ false]))
+
+(define (opt-fwd-tracked-ptr? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (U64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)) true]
+    [_ false]))
+
+(define (opt-fwd-argc [args : (& ir.CompilerIrCallArgs)]) : i64
+  (match args
+    [(Nil) 0]
+    [(One _) 1]
+    [(Two _) 2]
+    [(or (Array vs) (Sret vs _)) (array-length vs)]))
+
+(define (opt-fwd-arg [args : (& ir.CompilerIrCallArgs)] [idx : i64]) : i64
+  (match args
+    [(Nil) -1]
+    [(One v)
+      (if (= idx 0)
+        (opt-aggregate-split-value-var-or v -1)
+        -1)]
+    [(Two p)
+      (cond
+        [(= idx 0) (opt-aggregate-split-value-var-or (& p.first) -1)]
+        [(= idx 1) (opt-aggregate-split-value-var-or (& p.second) -1)]
+        [else -1])]
+    [(or (Array vs) (Sret vs _))
+      (if (and (>= idx 0) (< idx (array-length vs)))
+        (opt-aggregate-split-value-var-or (& (array-ref vs idx)) -1)
+        -1)]))
+
+(define (opt-fwd-marked? [m : (& (__tl_dyn-array i64))] [g : i64] [v : i64]) : bool
+  (and (>= v 0) (< v (array-length m)) (= (array-ref m v) g)))
+
+(define (opt-fwd-val-marked?
+  [m : (& (__tl_dyn-array i64))]
+  [g : i64]
+  [v : (& ir.CompilerIrValue)]) : bool
+  (opt-fwd-marked? m g (opt-aggregate-split-value-var-or v -1)))
+
+(define (opt-fwd-instr-mark-hits
+  [instr : (& ir.CompilerIrInstr)]
+  [m : (& (__tl_dyn-array i64))]
+  [g : i64]) : i64
+  (let
+    [short (ir.compiler-ir-instr-short-var-uses instr)]
+    (if short.fits?
+      (+
+        (if (opt-fwd-marked? m g short.first)
+          1
+          0)
+        (if (opt-fwd-marked? m g short.second)
+          1
+          0))
+      (let
+        [ids (ir.compiler-ir-id-list-new)]
+        [hits : i64 0]
+        (ir.compiler-ir-instr-complex-use-var-ids-into! instr (&mut ids))
+        (for [id (& ids)]
+          (when (opt-fwd-marked? m g (deref id)) (+= hits 1)))
+        hits))))
+
+(define (opt-fwd-instr-uses-var? [instr : (& ir.CompilerIrInstr)] [v : i64]) : bool
+  (let
+    [short (ir.compiler-ir-instr-short-var-uses instr)]
+    (if short.fits?
+      (or (= short.first v) (= short.second v))
+      (let
+        [ids (ir.compiler-ir-id-list-new)]
+        (ir.compiler-ir-instr-complex-use-var-ids-into! instr (&mut ids))
+        (for [id (& ids)]
+          (when (= (deref id) v) (return true)))
+        false))))
+
+(define (opt-fwd-exclusive-run?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [derived : (& derived (__tl_dyn-array bool))]
+  [defs : (& (__tl_dyn-array i64))]
+  [uses : (& (__tl_dyn-array i64))]
+  [ai : i64]
+  [slot : i64]
+  [words : i64]) : bool
+  (when (or (<= words 0) (< ai words) (< slot (- words 1))) (return false))
+  (for [k (iterator.range 0 words)]
+    (let
+      [s : i64 (- slot k)]
+      (match (ir.compiler-ir-instr-seq-borrow instrs (- (- ai 1) k))
+        [(Alloc av _)
+          (unless
+            (and
+              (= av s)
+              (= (opt-ctor-fwd-use-count defs s) 1)
+              (=
+                (opt-ctor-fwd-use-count uses s)
+                (if (= k 0)
+                  1
+                  0)))
+            (return false))]
+        [_ (return false)])))
+  true)
+
+(define (opt-fwd-local-root-words
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (& OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [v : i64]) : i64
+  (when
+    (or
+      (< v 0)
+      (>= v sc.frame)
+      (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1)
+      (opt-addr-taken-var? (& opt-function-addr-taken.marks) v))
+    (return -1))
+  (let
+    [db : i64 (array-ref sc.def-b v)]
+    [dp : i64 (array-ref sc.def-p v)]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    (when (or (< db 0) (< dp 0)) (return -1))
+    (match (& (array-ref view db))
+      [(Block _ ins)
+        (match (ir.compiler-ir-instr-seq-borrow ins dp)
+          [(AddrOf _ slot w)
+            (if (opt-fwd-exclusive-run? ins (& sc.defs) uses dp slot w)
+              w
+              -1)]
+          [_ -1])])))
+
+(define (opt-fwd-resolve-dest
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [ci : i64]
   [sret : i64]
-  [copy-index : i64]
-  [dest-value : ir.CompilerIrValue]
+  [dest : i64]) : OptFwdDest
+  (when (= dest sret) (return (OptFwdDest dest 0 -1)))
+  (let
+    [di : i64 (opt-ctor-fwd-find-def instrs (- ci 1) dest)]
+    (when
+      (>= di 0)
+      (match (ir.compiler-ir-instr-seq-borrow instrs di)
+        [(Gep _ (Var base) (I64 k) (U8))
+          (when (>= k 0) (return (OptFwdDest base k di)))]
+        [_ unit]))
+    (OptFwdDest dest 0 -1)))
+
+;; Allowed non-escaping operand count for `instr`; sets `prop` if dst derives from `m[v] == g`.
+(define (opt-fwd-local-step
+  [instr : (& instr ir.CompilerIrInstr)]
+  [m : (& (__tl_dyn-array i64))]
+  [g : i64]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [prop : (&mut bool)]) : i64
+  (set! (deref prop) false)
+  (match instr
+    [(or (Gep _ p _ _) (Mov _ p _) (Bitcast _ p _ _))
+      (let
+        [h : bool (opt-fwd-val-marked? m g p)]
+        (set! (deref prop) h)
+        (if h
+          1
+          0))]
+    [(Cast _ p ft tt)
+      (let
+        [h : bool
+          (and
+            (ir.compiler-ir-storage-address-cast? ft tt)
+            (opt-fwd-val-marked? m g p))]
+        (set! (deref prop) h)
+        (if h
+          1
+          0))]
+    [(or (Load _ p _) (StorePtr p _ _) (StoreOwned p _ _))
+      (if (opt-fwd-val-marked? m g p)
+        1
+        0)]
+    [(Phi _ inputs _)
+      (let
+        [h : i64 0]
+        (for [k (iterator.range 0 inputs.len)]
+          (let
+            [inp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+            (when (opt-fwd-val-marked? m g (& inp.value)) (+= h 1))))
+        (when (> h 0) (set! (deref prop) true))
+        h)]
+    [(CopyBytes d s _)
+      (+
+        (if (opt-fwd-val-marked? m g d)
+          1
+          0)
+        (if (opt-fwd-val-marked? m g s)
+          1
+          0))]
+    [(Call dst name args ty)
+      (cond
+        [(ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-memcpy)
+          (let
+            [hd : bool (opt-fwd-marked? m g (opt-fwd-arg args 0))]
+            (set! (deref prop) hd)
+            (+
+              (if hd
+                1
+                0)
+              (if (opt-fwd-marked? m g (opt-fwd-arg args 1))
+                1
+                0)))]
+        [else
+          (match args
+            [(Sret vals idx)
+              (for [k (iterator.range 0 (array-length vals))]
+                (when
+                  (and
+                    (!= k idx)
+                    (opt-fwd-val-marked? m g (& (array-ref vals k))))
+                  (return 0)))
+              (let
+                [hs : bool
+                  (and
+                    (>= idx 0)
+                    (< idx (array-length vals))
+                    (opt-fwd-val-marked? m g (& (array-ref vals idx))))]
+                (set! (deref prop) hs)
+                (if hs
+                  1
+                  0))]
+            [_
+              (if (and
+                (opt-direct-call-clean-has-bit?
+                  clean
+                  name
+                  (opt-direct-call-clean-memory-bit))
+                (or
+                  (< dst 0)
+                  (= (opt-ctor-fwd-use-count uses dst) 0)
+                  (opt-fwd-non-ptr-scalar? ty)
+                  (opt-fwd-tracked-ptr? ty)))
+                (let
+                  [h : i64 0]
+                  (for [k (iterator.range 0 (opt-fwd-argc args))]
+                    (when (opt-fwd-marked? m g (opt-fwd-arg args k)) (+= h 1)))
+                  (when
+                    (and
+                      (> h 0)
+                      (> (opt-ctor-fwd-use-count uses dst) 0)
+                      (opt-fwd-tracked-ptr? ty))
+                    (set! (deref prop) true))
+                  h)
+                0)])])]
+    [_ 0]))
+
+(define (opt-fwd-locals-non-escaping?
+  [frame : i64]
+  [roots : (& (__tl_dyn-array i64))]
+  [rc : i64]
+  [hint-b : i64]
+  [uses : (& (__tl_dyn-array i64))]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [clean : (& opt_i64_i64_map.Map)]
+  [m : (&mut (__tl_dyn-array i64))]
+  [g-ref : (&mut i64)]) : bool
+  (when (<= rc 0) (return false))
+  (let
+    [g : i64 (+ (deref g-ref) 1)]
+    [list (__tl_make-array i64 64)]
+    [llen : i64 0]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [prop : bool false]
+    (set! (deref g-ref) g)
+    (for [r (iterator.range 0 rc)]
+      (let
+        [rv : i64 (array-ref roots r)]
+        (unless (and (>= rv 0) (< rv frame) (< llen 64)) (return false))
+        (when
+          (!= (array-ref m rv) g)
+          (set! (array-ref m rv) g)
+          (set! (array-ref list llen) rv)
+          (+= llen 1))))
+    (when
+      (and (>= hint-b 0) (< hint-b (array-length view)))
+      (let
+        [seen : i64 0]
+        [exp : i64 0]
+        (match (& (array-ref view hint-b))
+          [(Block _ ins)
+            (for [i (iterator.range 0 ins.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+                [hits : i64 (opt-fwd-instr-mark-hits instr (& m) g)]
+                (when
+                  (> hits 0)
+                  (unless
+                    (=
+                      (opt-fwd-local-step instr (& m) g uses clean (&mut prop))
+                      hits)
+                    (return false))
+                  (+= seen hits)
+                  (let
+                    [dst : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+                    (when
+                      (and
+                        prop
+                        (>= dst 0)
+                        (< dst frame)
+                        (!= (array-ref m dst) g))
+                      (when (>= llen 64) (return false))
+                      (set! (array-ref m dst) g)
+                      (set! (array-ref list llen) dst)
+                      (+= llen 1))))))])
+        (for [k (iterator.range 0 llen)]
+          (+= exp (opt-ctor-fwd-use-count uses (array-ref list k))))
+        (when (= seen exp) (return true))))
+    (let
+      [chg : bool true]
+      [rds : i64 0]
+      [seen : i64 0]
+      [exp : i64 0]
+      (while (and chg (< rds 16))
+        (set! chg false)
+        (+= rds 1)
+        (for [b (iterator.range 0 (array-length view))]
+          (match (& (array-ref view b))
+            [(Block _ ins)
+              (for [i (iterator.range 0 ins.len)]
+                (let
+                  [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+                  [dst : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+                  (when
+                    (and (>= dst 0) (< dst frame) (!= (array-ref m dst) g))
+                    (let
+                      [_ : i64
+                        (opt-fwd-local-step
+                          instr
+                          (& m)
+                          g
+                          uses
+                          clean
+                          (&mut prop))]
+                      (when
+                        prop
+                        (when (>= llen 64) (return false))
+                        (set! (array-ref m dst) g)
+                        (set! (array-ref list llen) dst)
+                        (+= llen 1)
+                        (set! chg true))))))])))
+      (when chg (return false))
+      (for [b (iterator.range 0 (array-length view))]
+        (match (& (array-ref view b))
+          [(Block _ ins)
+            (for [i (iterator.range 0 ins.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+                [hits : i64 (opt-fwd-instr-mark-hits instr (& m) g)]
+                (when
+                  (> hits 0)
+                  (unless
+                    (=
+                      (opt-fwd-local-step instr (& m) g uses clean (&mut prop))
+                      hits)
+                    (return false))
+                  (+= seen hits))))]))
+      (for [k (iterator.range 0 llen)]
+        (+= exp (opt-ctor-fwd-use-count uses (array-ref list k))))
+      (= seen exp))))
+
+(define (opt-fwd-local-non-escaping?
+  [frame : i64]
+  [root : i64]
+  [hint-b : i64]
+  [uses : (& (__tl_dyn-array i64))]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [clean : (& opt_i64_i64_map.Map)]
+  [m : (&mut (__tl_dyn-array i64))]
+  [g-ref : (&mut i64)]) : bool
+  (let
+    [r (__tl_make-array i64 1)]
+    (set! (array-ref r 0) root)
+    (opt-fwd-locals-non-escaping?
+      frame
+      (& r)
+      1
+      hint-b
+      uses
+      blocks
+      clean
+      m
+      g-ref)))
+
+(define (opt-slot-fwd-window-local-confined?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [dp : i64]
+  [ci : i64]
+  [base : i64]
+  [m : (&mut (__tl_dyn-array i64))]
+  [g-ref : (&mut i64)]) : bool
+  (let
+    [g : i64 (+ (deref g-ref) 1)]
+    (set! (deref g-ref) g)
+    (set! (array-ref m base) g)
+    (for [i (iterator.range (+ dp 1) ci)]
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+        [dst : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+        (match instr
+          [(Gep _ p off _)
+            (when (opt-fwd-val-marked? (& m) g off) (return false))
+            (when
+              (opt-fwd-val-marked? (& m) g p)
+              (unless (and (>= dst 0) (< dst (array-length m))) (return false))
+              (set! (array-ref m dst) g))]
+          [(or (Mov _ p _) (Bitcast _ p _ _))
+            (when
+              (opt-fwd-val-marked? (& m) g p)
+              (unless (and (>= dst 0) (< dst (array-length m))) (return false))
+              (set! (array-ref m dst) g))]
+          [(or (Load _ _ _) (CopyBytes _ _ _)) unit]
+          [(or (StorePtr _ val _) (StoreOwned _ val _))
+            (when (opt-fwd-val-marked? (& m) g val) (return false))]
+          [_
+            (when (> (opt-fwd-instr-mark-hits instr (& m) g) 0) (return false))])))
+    true))
+
+(define (opt-slot-fwd-window-ok?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [der : (& der (__tl_dyn-array bool))]
+  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [index : i64]
+  [base : i64]
+  [off : i64]
+  [size : i64]
+  [lo : i64]
+  [hi : i64]
+  [skip1 : i64]
+  [slo : i64]
+  [shi : i64]) : bool
+  (unless (opt-slot-fwd-args-underived? der values index) (return false))
+  (let
+    [win (OptSlotFwdWindow instrs der base off size)]
+    (for [i (iterator.range lo hi)]
+      (unless
+        (or
+          (= i skip1)
+          (and (>= slo 0) (>= i slo) (<= i shi))
+          (opt-slot-fwd-window-instr-ok? win i))
+        (return false)))
+    true))
+
+(define (opt-slot-fwd-slot-addr-ok?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [uses : (& (__tl_dyn-array i64))]
+  [ai : i64]
+  [size : i64]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs ai)
+    [(AddrOf _ t sw)
+      (and (>= t 0) (= size (* 8 sw)) (= (opt-ctor-fwd-use-count uses t) 1))]
+    [_ false]))
+
+(define (opt-slot-fwd-find-sret-producer
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [uses : (& (__tl_dyn-array i64))]
+  [ci : i64]
   [src : i64]
   [size : i64]
-  [result-var : i64]
-  [plan : (&mut plan (__tl_dyn-array i64))]
-  [slots : (&mut slots (__tl_dyn-array i64))]
-  [hoists : (&mut hoists (__tl_dyn-array i64))]) : bool
+  [out-slot : (&mut i64)]) : i64
   (let
-    [dest : i64 (ir.compiler-ir-value-var-or dest-value -1)]
-    [dest-off : i64
-      (if (< dest 0)
-        -1
-        (opt-slot-fwd-dest-offset instrs copy-index sret dest))]
-    [dest-def : i64
-      (if (or (< dest 0) (= dest sret))
-        -1
-        (opt-ctor-fwd-find-def instrs (- copy-index 1) dest))]
-    [addr-index : i64 (opt-ctor-fwd-find-addr-of instrs (- copy-index 1) src)]
-    [call-index : i64
-      (if (< addr-index 0)
-        -1
-        (opt-slot-fwd-find-call instrs addr-index copy-index src))]
-    (if (or
-      (< dest-off 0)
-      (< call-index 0)
+    [ai : i64 (opt-ctor-fwd-find-addr-of instrs (- ci 1) src)]
+    (when
       (and
-        (>= result-var 0)
-        (not (= (opt-ctor-fwd-use-count uses result-var) 0)))
-      (not (= (opt-ctor-fwd-use-count uses src) 2))
-      (and (not (= dest sret)) (not (= (opt-ctor-fwd-use-count uses dest) 1)))
-      (not (= (array-ref plan call-index) -1)))
-      false
-      (match (opt-slot-fwd-match-call
-        (ir.compiler-ir-instr-seq-ref instrs call-index)
-        src)
-        [(OptSlotFwdCall.NoCall) false]
-        [(OptSlotFwdCall.Call call-dst values index)
-          (let
-            [words : i64
-              (match (ir.compiler-ir-instr-seq-ref instrs addr-index)
-                [(ir.CompilerIrInstr.AddrOf _ _ storage-words) storage-words]
-                [_ -1])]
-            [temp : i64
-              (opt-ctor-fwd-addr-of-slot
-                (& (ir.compiler-ir-instr-seq-ref instrs addr-index)))]
-            (if (or
-              (< temp 0)
-              (not (= size (* 8 words)))
-              (not (= (opt-ctor-fwd-use-count uses call-dst) 0))
-              (not (= (opt-ctor-fwd-use-count uses temp) 1))
-              (not (opt-slot-fwd-args-underived? derived (& values) index)))
-              false
+        (>= ai 0)
+        (= (opt-ctor-fwd-use-count uses src) 2)
+        (opt-slot-fwd-slot-addr-ok? instrs uses ai size))
+      (let
+        [k : i64 (opt-slot-fwd-find-call instrs ai ci src)]
+        (when
+          (>= k 0)
+          (match (opt-slot-fwd-match-call
+            (ir.compiler-ir-instr-seq-ref instrs k)
+            src)
+            [(OptSlotFwdCall.Call cd _ _)
+              (when
+                (= (opt-ctor-fwd-use-count uses cd) 0)
+                (set! (deref out-slot) src)
+                (return k))]
+            [_ unit])))))
+  (when
+    (= (opt-ctor-fwd-use-count uses src) 1)
+    (let
+      [k : i64 (opt-ctor-fwd-find-def instrs (- ci 1) src)]
+      (when
+        (>= k 0)
+        (match (ir.compiler-ir-instr-seq-borrow instrs k)
+          [(Call _ _ (Sret vals idx) _)
+            (let
+              [p : i64
+                (if (and (>= idx 0) (< idx (array-length vals)))
+                  (opt-aggregate-split-value-var-or (& (array-ref vals idx)) -1)
+                  -1)]
+              (when
+                (and (>= p 0) (= (opt-ctor-fwd-use-count uses p) 1))
+                (let
+                  [ai : i64 (opt-ctor-fwd-find-addr-of instrs (- k 1) p)]
+                  (when
+                    (and
+                      (>= ai 0)
+                      (opt-slot-fwd-slot-addr-ok? instrs uses ai size))
+                    (set! (deref out-slot) p)
+                    (return k)))))]
+          [_ unit]))))
+  -1)
+
+(define (opt-slot-fwd-try-site
+  [bid : i64]
+  [allow-local? : bool]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& opt_i64_i64_map.Map)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [uses : (& (__tl_dyn-array i64))]
+  [sret-conf? : bool]
+  [sret-der : (& sret-der (__tl_dyn-array bool))]
+  [sret : i64]
+  [ci : i64]
+  [dest : i64]
+  [src : i64]
+  [size : i64]
+  [rv : i64]
+  [sp : (&mut OptSlotPlan)]
+  [sc : (&mut OptFwdScratch)]) : bool
+  (when
+    (or
+      (< dest 0)
+      (= dest src)
+      (and (>= rv 0) (!= (opt-ctor-fwd-use-count uses rv) 0)))
+    (return false))
+  (let
+    [sv : i64 -1]
+    [call-i : i64
+      (opt-slot-fwd-find-sret-producer instrs uses ci src size (&mut sv))]
+    (when (or (< call-i 0) (!= (array-ref sp.plan call-i) -1)) (return false))
+    (match (opt-slot-fwd-match-call
+      (ir.compiler-ir-instr-seq-ref instrs call-i)
+      sv)
+      [(OptSlotFwdCall.NoCall) false]
+      [(OptSlotFwdCall.Call _ values index)
+        (let
+          [rd : OptFwdDest (opt-fwd-resolve-dest instrs ci sret dest)]
+          [dbase : i64 rd.base]
+          [doff : i64 rd.off]
+          [ddef : i64 rd.def-idx]
+          [is-sret? : bool (= dbase sret)]
+          [hrun? : bool false]
+          [rlo : i64 -1]
+          [rhi : i64 -1]
+          (when
+            (or
+              (< dbase 0)
+              (= dbase src)
+              (= dbase sv)
+              (and (> ddef call-i) (!= (array-ref sp.plan ddef) -1)))
+            (return false))
+          (if is-sret?
+            (when
+              (or
+                (not sret-conf?)
+                (and (!= dest sret) (!= (opt-ctor-fwd-use-count uses dest) 1)))
+              (return false))
+            (begin
+              (unless allow-local? (return false))
+              (opt-fwd-ensure-defs! sc params blocks)
+              (opt-fwd-ensure-doms! sc blocks true)
+              (when
+                (> ddef call-i)
+                (when
+                  (or
+                    (!= (opt-ctor-fwd-use-count (& sc.defs) dest) 1)
+                    (opt-addr-taken-var? (& opt-function-addr-taken.marks) dest))
+                  (return false))
+                (for [u (iterator.range (+ ddef 1) ci)]
+                  (when
+                    (opt-fwd-instr-uses-var?
+                      (ir.compiler-ir-instr-seq-borrow instrs u)
+                      dest)
+                    (return false))))
+              ;; Leave <= aggregate_split word limit locals for SROA scalarization.
               (let
-                [ok : bool true]
-                [window (OptSlotFwdWindow instrs derived sret dest-off size)]
-                [i : i64 (+ call-index 1)]
-                (while (and ok (< i copy-index))
-                  (if (or
-                    (= i dest-def)
-                    (opt-slot-fwd-window-instr-ok? window i))
-                    unit
-                    (set! ok false))
-                  (set! i (+ i 1)))
-                (if ok
-                  (begin
-                    (set! (array-ref plan copy-index) -2)
-                    (set! (array-ref plan call-index) -3)
-                    (set! (array-ref slots call-index) dest)
-                    (if (> dest-def call-index)
-                      (begin
-                        (set! (array-ref plan dest-def) -2)
-                        (set! (array-ref hoists call-index) dest-def))
-                      unit)
-                    true)
-                  false))))]))))
+                [dw : i64 (opt-fwd-local-root-words blocks (& sc) uses dbase)]
+                (when
+                  (or
+                    (<= dw (opt-aggregate-split-word-limit))
+                    (> (+ doff size) (* 8 dw)))
+                  (return false))
+                (let
+                  [db : i64 (array-ref sc.def-b dbase)]
+                  [dp : i64 (array-ref sc.def-p dbase)]
+                  (unless
+                    (or
+                      (and (= db bid) (< dp ci))
+                      (and
+                        (!= db bid)
+                        (opt-dom-info-dominates-id? (& sc.doms) db bid)))
+                    (return false))
+                  (when
+                    (and (= db bid) (>= ddef 0) (>= dp ddef))
+                    (return false))
+                  (when
+                    (and (= db bid) (> dp call-i))
+                    (set! hrun? true)
+                    (set! rlo (- dp dw))
+                    (set! rhi dp)
+                    (when (<= rlo call-i) (return false))
+                    (for [j (iterator.range rlo (+ rhi 1))]
+                      (when (!= (array-ref sp.plan j) -1) (return false))))
+                  (unless
+                    (if (and hrun? (array-ref sc.once bid))
+                      (opt-slot-fwd-window-local-confined?
+                        instrs
+                        dp
+                        ci
+                        dbase
+                        (&mut sc.marks)
+                        (&mut sc.gen))
+                      (opt-fwd-local-non-escaping?
+                        sc.frame
+                        dbase
+                        db
+                        uses
+                        blocks
+                        clean
+                        (&mut sc.marks)
+                        (&mut sc.gen)))
+                    (return false))
+                  (for [k (iterator.range 0 sc.frame)]
+                    (set!
+                      (array-ref sc.local-derived k)
+                      (= (array-ref sc.marks k) sc.gen)))))))
+          (unless
+            (if is-sret?
+              (opt-slot-fwd-window-ok?
+                instrs
+                sret-der
+                (& values)
+                index
+                dbase
+                doff
+                size
+                (+ call-i 1)
+                ci
+                ddef
+                rlo
+                rhi)
+              (opt-slot-fwd-window-ok?
+                instrs
+                (& sc.local-derived)
+                (& values)
+                index
+                dbase
+                doff
+                size
+                (+ call-i 1)
+                ci
+                ddef
+                rlo
+                rhi))
+            (return false))
+          (set! (array-ref sp.plan ci) -2)
+          (set! (array-ref sp.plan call-i) -3)
+          (set! (array-ref sp.slots call-i) dest)
+          (when
+            hrun?
+            (for [j (iterator.range rlo (+ rhi 1))]
+              (set! (array-ref sp.plan j) -2))
+            (set! (array-ref sp.hlo call-i) rlo)
+            (set! (array-ref sp.hhi call-i) rhi))
+          (when
+            (> ddef call-i)
+            (set! (array-ref sp.plan ddef) -2)
+            (set! (array-ref sp.hoists call-i) ddef))
+          true)])))
 
 ;; The call with `slot` replacing its hidden result argument. The slot rides
 ;; unmarked in the same leading position, as in lowering's call-slot RVO: the `Sret`
@@ -100409,14 +101157,12 @@
             [count : i64 (array-length values)]
             [out : (__tl_dyn-array ir.CompilerIrValue)
               (__tl_make-array ir.CompilerIrValue count)]
-            [i : i64 0]
-            (while (< i count)
+            (for [i (iterator.range 0 count)]
               (set!
                 (array-ref out i)
                 (if (= i index)
                   (ir.CompilerIrValue.Var slot)
-                  (compiler-opt-global-array-element-shared-view values i)))
-              (set! i (+ i 1)))
+                  (compiler-opt-global-array-element-shared-view values i))))
             (ir.CompilerIrInstr.Call
               dst
               name
@@ -100433,143 +101179,1537 @@
         [_ instr])]
     [_ instr]))
 
-(define (opt-slot-fwd-rewrite-instr-seq
-  [instrs : ir.CompilerIrInstrSeq]
-  [plan : (__tl_dyn-array i64)]
-  [slots : (__tl_dyn-array i64)]
-  [hoists : (__tl_dyn-array i64)]) : ir.CompilerIrInstrSeq
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
-    [index : i64 0]
-    (while (< index count)
-      (let
-        [action : i64 (array-ref plan index)]
-        [instr : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref instrs index)]
-        (cond
-          [(= action -2) unit]
-          [(= action -3)
-            (if (>= (array-ref hoists index) 0)
-              (ir.compiler-ir-instr-builder-push!
-                (&mut builder)
-                (ir.compiler-ir-instr-seq-ref instrs (array-ref hoists index)))
-              unit)
-            (ir.compiler-ir-instr-builder-push!
-              (&mut builder)
-              (opt-slot-fwd-retarget-call instr (array-ref slots index)))]
-          [else (ir.compiler-ir-instr-builder-push! (&mut builder) instr)])
-        (set! index (+ index 1))))
-    (ir.compiler-ir-instr-builder-to-seq builder)))
+(define (opt-slot-fwd-push-range!
+  [bldr : (&mut ir.CompilerIrInstrBuilder)]
+  [ins : (& ins ir.CompilerIrInstrSeq)]
+  [lo : i64]
+  [hi : i64]) : unit
+  (for [j (iterator.range lo hi)]
+    (ir.compiler-ir-instr-builder-push!
+      bldr
+      (ir.compiler-ir-instr-seq-ref ins j))))
 
-;; A block can only hold the pattern when it has both a call with a marked
-;; hidden result and a whole-aggregate copy out of a var.
+(define (opt-slot-fwd-rewrite-instr-seq
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [sp : (& OptSlotPlan)]) : ir.CompilerIrInstrSeq
+  (let
+    [n : i64 instrs.len]
+    [bldr (ir.compiler-ir-instr-builder-with-capacity n)]
+    (for [i (iterator.range 0 n)]
+      (let
+        [act : i64 (array-ref sp.plan i)]
+        (cond
+          [(= act -2) unit]
+          [(= act -3)
+            (when
+              (>= (array-ref sp.hlo i) 0)
+              (opt-slot-fwd-push-range!
+                (&mut bldr)
+                instrs
+                (array-ref sp.hlo i)
+                (+ (array-ref sp.hhi i) 1)))
+            (when
+              (>= (array-ref sp.hoists i) 0)
+              (ir.compiler-ir-instr-builder-push!
+                (&mut bldr)
+                (ir.compiler-ir-instr-seq-ref instrs (array-ref sp.hoists i))))
+            (ir.compiler-ir-instr-builder-push!
+              (&mut bldr)
+              (opt-slot-fwd-retarget-call
+                (ir.compiler-ir-instr-seq-ref instrs i)
+                (array-ref sp.slots i)))]
+          [else
+            (ir.compiler-ir-instr-builder-push!
+              (&mut bldr)
+              (ir.compiler-ir-instr-seq-ref instrs i))])))
+    (ir.compiler-ir-instr-builder-to-seq bldr)))
+
 (define (opt-slot-fwd-block-candidate?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
   (let
-    [saw-call : bool false]
-    [saw-copy : bool false]
+    [sc : bool false]
+    [sk : bool false]
     (for [i (iterator.range 0 instrs.len)]
       (let
-        [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-        (match instr
-          [(Call _ _ (Sret _ _) _) (set! saw-call true)]
+        [ins (ir.compiler-ir-instr-seq-borrow instrs i)]
+        (match ins
+          [(Call _ _ (Sret _ _) _) (set! sc true)]
           [_ unit])
-        (match (opt-ctor-fwd-match-copy instr)
-          [(OptCtorFwdCopy.Copy _ _ _ _) (set! saw-copy true)]
-          [(OptCtorFwdCopy.NoCopy) unit])
-        (when (and saw-call saw-copy) (return true))))
+        (match (opt-ctor-fwd-match-copy ins)
+          [(OptCtorFwdCopy.Copy _ _ _ _) (set! sk true)]
+          [_ unit])
+        (when (and sc sk) (return true))))
     false))
 
-(define (opt-slot-fwd-block
-  [uses : (& uses (__tl_dyn-array i64))]
-  [derived : (& derived (__tl_dyn-array bool))]
-  [sret : i64]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (match (compiler-opt-global-shared-view block)
-    [(ir.CompilerIrBlock.Block label instrs)
-      (if (not (opt-slot-fwd-block-candidate? (& instrs)))
-        block
-        (let
-          [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-          [plan : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [slots : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [hoists : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [changed : bool false]
-          [i : i64 0]
-          (while (< i count)
-            (set! (array-ref plan i) -1)
-            (set! (array-ref slots i) -1)
-            (set! (array-ref hoists i) -1)
-            (set! i (+ i 1)))
-          (set! i 0)
-          (while (< i count)
-            (begin
-              (match (opt-ctor-fwd-match-copy
-                (& (ir.compiler-ir-instr-seq-ref instrs i)))
-                [(OptCtorFwdCopy.Copy dest-value src size result-var)
-                  (if (opt-slot-fwd-try-site
-                    instrs
-                    uses
-                    derived
-                    sret
-                    i
-                    (ir.CompilerIrValue.Var dest-value)
-                    src
-                    size
-                    result-var
-                    (&mut plan)
-                    (&mut slots)
-                    (&mut hoists))
-                    (set! changed true)
-                    unit)]
-                [(OptCtorFwdCopy.NoCopy) unit])
-              (set! i (+ i 1))))
-          (if changed
-            (ir.CompilerIrBlock.Block
-              label
-              (opt-slot-fwd-rewrite-instr-seq instrs plan slots hoists))
-            block)))]))
+(define (opt-slot-fwd-scan-modes [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [any-c : bool false]
+    [intra : bool false]
+    [join : bool false]
+    (for [b (iterator.range 0 (array-length view))]
+      (match (& (array-ref view b))
+        [(Block _ ins)
+          (let
+            [bc : bool false]
+            [bk : bool false]
+            [pe : i64 0]
+            (while (and
+              (< pe ins.len)
+              (match (ir.compiler-ir-instr-seq-borrow ins pe)
+                [(Phi _ _ _) true]
+                [_ false]))
+              (+= pe 1))
+            (for [i (iterator.range pe ins.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+                (match instr
+                  [(Call _ _ (Sret _ _) _)
+                    (set! bc true)
+                    (set! any-c true)]
+                  [_ unit])
+                (match (opt-ctor-fwd-match-copy instr)
+                  [(OptCtorFwdCopy.Copy _ src _ _)
+                    (set! bk true)
+                    (when
+                      (and (not join) (> pe 0))
+                      (for [p (iterator.range 0 pe)]
+                        (when
+                          (=
+                            (ir.compiler-ir-instr-dst-or
+                              (ir.compiler-ir-instr-seq-borrow ins p)
+                              -1)
+                            src)
+                          (set! join true))))]
+                  [_ unit])))
+            (when (and bc bk) (set! intra true)))]))
+    (+
+      (if intra
+        1
+        0)
+      (if (and (>= (array-length view) 3) any-c join)
+        2
+        0))))
 
-(define (opt-slot-fwd-blocks
-  [uses : (& uses (__tl_dyn-array i64))]
-  [derived : (& derived (__tl_dyn-array bool))]
+(define (opt-slot-fwd-check-arm
+  [pins : (& pins ir.CompilerIrInstrSeq)]
+  [jlabel : i64]
+  [uses : (& (__tl_dyn-array i64))]
+  [pvar : i64]
+  [size : i64]
+  [der : (& der (__tl_dyn-array bool))]
+  [dbase : i64]
+  [doff : i64]) : i64
+  (when (< pins.len 2) (return -1))
+  (let
+    [last : i64 (- pins.len 1)]
+    [sv : i64 -1]
+    (unless
+      (match (ir.compiler-ir-instr-seq-borrow pins last)
+        [(Jump t) (= t jlabel)]
+        [_ false])
+      (return -1))
+    (let
+      [kci : i64
+        (opt-slot-fwd-find-sret-producer pins uses last pvar size (&mut sv))]
+      (when (< kci 0) (return -1))
+      (match (opt-slot-fwd-match-call
+        (ir.compiler-ir-instr-seq-ref pins kci)
+        sv)
+        [(OptSlotFwdCall.Call _ vals idx)
+          (if (opt-slot-fwd-window-ok?
+            pins
+            der
+            (& vals)
+            idx
+            dbase
+            doff
+            size
+            (+ kci 1)
+            last
+            -1
+            -1
+            -1)
+            kci
+            -1)]
+        [_ -1]))))
+
+(define (opt-slot-fwd-try-join-site
+  [jid : i64]
+  [jlabel : i64]
+  [jins : (& jins ir.CompilerIrInstrSeq)]
+  [ci : i64]
+  [dest : i64]
+  [src : i64]
+  [size : i64]
+  [rv : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [sret-conf? : bool]
+  [sret-der : (& sret-der (__tl_dyn-array bool))]
   [sret : i64]
+  [touched : (& (__tl_dyn-array bool))]
+  [sc : (&mut OptFwdScratch)]
+  [arm-b : (&mut (__tl_dyn-array i64))]
+  [arm-c : (&mut (__tl_dyn-array i64))]
+  [meta : (&mut (__tl_dyn-array i64))]) : bool
+  (when
+    (or
+      (< dest 0)
+      (< src 0)
+      (= dest src)
+      (<= size 0)
+      (and (>= rv 0) (!= (opt-ctor-fwd-use-count uses rv) 0))
+      (!= (opt-ctor-fwd-use-count (& sc.defs) src) 1)
+      (!= (opt-ctor-fwd-use-count uses src) 1)
+      (!= (array-ref sc.def-b src) jid))
+    (return false))
+  (let
+    [pi : i64 (array-ref sc.def-p src)]
+    (when (or (< pi 0) (>= pi ci)) (return false))
+    (match (ir.compiler-ir-instr-seq-borrow jins pi)
+      [(Phi _ inputs _)
+        (when (or (< inputs.len 2) (> inputs.len 8)) (return false))
+        (let
+          [view (ir.compiler-ir-block-list-view blocks)]
+          [rd (opt-fwd-resolve-dest jins ci sret dest)]
+          [dbase : i64 rd.base]
+          [doff : i64 rd.off]
+          [ddef : i64 rd.def-idx]
+          [ac : i64 inputs.len]
+          [aptrs (__tl_make-array i64 ac)]
+          [is-sret? : bool (= dbase sret)]
+          [idom-j : i64 (array-ref sc.doms.idom jid)]
+          [idom-ok? : bool
+            (and (>= idom-j 0) (!= idom-j jid) (not (array-ref touched idom-j)))]
+          [ht : i64 -1]
+          [rlo : i64 -1]
+          [rhi : i64 -1]
+          [hgep : i64 -1]
+          (when (or (< dbase 0) (= dbase src)) (return false))
+          (for [k (iterator.range 0 ac)]
+            (let
+              [inp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+              [pv : i64 (opt-aggregate-split-value-var-or (& inp.value) -1)]
+              [pb : i64
+                (match (opt-cfg-index-id (& sc.doms.index) inp.label)
+                  [(Some id) id]
+                  [(None) -1])]
+              (when
+                (or
+                  (< pv 0)
+                  (< pb 0)
+                  (= pb jid)
+                  (not (array-ref sc.doms.index.reachable pb))
+                  (array-ref touched pb)
+                  (!= (opt-ctor-fwd-use-count (& sc.defs) pv) 1))
+                (return false))
+              (when (= pb idom-j) (set! idom-ok? false))
+              (for [prev (iterator.range 0 k)]
+                (when
+                  (or
+                    (= (array-ref arm-b prev) pb)
+                    (= (array-ref aptrs prev) pv))
+                  (return false)))
+              (set! (array-ref arm-b k) pb)
+              (set! (array-ref aptrs k) pv)))
+          (if is-sret?
+            (begin
+              (unless sret-conf? (return false))
+              (when
+                (>= ddef 0)
+                (unless
+                  (and
+                    idom-ok?
+                    (= (opt-ctor-fwd-use-count uses dest) 1)
+                    (= (opt-ctor-fwd-use-count (& sc.defs) dest) 1))
+                  (return false))
+                (set! ht idom-j)
+                (set! hgep ddef)))
+            (let
+              [dw : i64 (opt-fwd-local-root-words blocks (& sc) uses dbase)]
+              (when
+                (or
+                  (<= dw (opt-aggregate-split-word-limit))
+                  (> (+ doff size) (* 8 dw)))
+                (return false))
+              (let
+                [db : i64 (array-ref sc.def-b dbase)]
+                [dp : i64 (array-ref sc.def-p dbase)]
+                (if (= db jid)
+                  (begin
+                    (unless
+                      (and
+                        idom-ok?
+                        (< dp ci)
+                        (or
+                          (< ddef 0)
+                          (and
+                            (< dp ddef)
+                            (= (opt-ctor-fwd-use-count uses dest) 1)
+                            (= (opt-ctor-fwd-use-count (& sc.defs) dest) 1))))
+                      (return false))
+                    (set! ht idom-j)
+                    (set! rlo (- dp dw))
+                    (set! rhi dp)
+                    (when (>= ddef 0) (set! hgep ddef)))
+                  (begin
+                    (for [k (iterator.range 0 ac)]
+                      (unless
+                        (opt-dom-info-dominates-id?
+                          (& sc.doms)
+                          db
+                          (array-ref arm-b k))
+                        (return false)))
+                    (when
+                      (>= ddef 0)
+                      (unless
+                        (and
+                          idom-ok?
+                          (= (opt-ctor-fwd-use-count uses dest) 1)
+                          (= (opt-ctor-fwd-use-count (& sc.defs) dest) 1))
+                        (return false))
+                      (set! ht idom-j)
+                      (set! hgep ddef))))
+                (unless
+                  (opt-fwd-local-non-escaping?
+                    sc.frame
+                    dbase
+                    -1
+                    uses
+                    blocks
+                    clean
+                    (&mut sc.marks)
+                    (&mut sc.gen))
+                  (return false))
+                (for [k (iterator.range 0 sc.frame)]
+                  (set!
+                    (array-ref sc.local-derived k)
+                    (= (array-ref sc.marks k) sc.gen))))))
+          (for [k (iterator.range 0 ac)]
+            (match (& (array-ref view (array-ref arm-b k)))
+              [(Block _ pins)
+                (let
+                  [kci : i64
+                    (if is-sret?
+                      (opt-slot-fwd-check-arm
+                        pins
+                        jlabel
+                        uses
+                        (array-ref aptrs k)
+                        size
+                        sret-der
+                        dbase
+                        doff)
+                      (opt-slot-fwd-check-arm
+                        pins
+                        jlabel
+                        uses
+                        (array-ref aptrs k)
+                        size
+                        (& sc.local-derived)
+                        dbase
+                        doff))]
+                  (when (< kci 0) (return false))
+                  (set! (array-ref arm-c k) kci))]))
+          (for [ji (iterator.range 0 ci)]
+            (unless
+              (or
+                (= ji pi)
+                (= ji hgep)
+                (and (>= rlo 0) (>= ji rlo) (<= ji rhi))
+                (match (ir.compiler-ir-instr-seq-borrow jins ji)
+                  [(Phi _ _ _)
+                    (not
+                      (opt-addr-taken-write?
+                        (ir.compiler-ir-instr-seq-borrow jins ji)))]
+                  [_
+                    (if is-sret?
+                      (opt-slot-fwd-window-instr-ok?
+                        (OptSlotFwdWindow jins sret-der dbase doff size)
+                        ji)
+                      (opt-slot-fwd-window-instr-ok?
+                        (OptSlotFwdWindow
+                          jins
+                          (& sc.local-derived)
+                          dbase
+                          doff
+                          size)
+                        ji))]))
+              (return false)))
+          (set! (array-ref meta 0) ac)
+          (set! (array-ref meta 1) dest)
+          (set! (array-ref meta 2) pi)
+          (set! (array-ref meta 3) ci)
+          (set! (array-ref meta 4) ht)
+          (set! (array-ref meta 5) rlo)
+          (set! (array-ref meta 6) rhi)
+          (set! (array-ref meta 7) hgep)
+          true)]
+      [_ false])))
+
+(define (opt-slot-fwd-apply-joins
+  [sret : i64]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [sret-conf? : bool]
+  [sret-der : (& sret-der (__tl_dyn-array bool))]
+  [sc : (&mut OptFwdScratch)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match blocks
-    [(ir.CompilerIrBlockList.Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [slots : (__tl_dyn-array ir.CompilerIrBlock)
-          (__tl_make-array ir.CompilerIrBlock count)]
-        [index : i64 0]
-        (while (< index count)
-          (set!
-            (array-ref slots index)
-            (opt-slot-fwd-block
-              uses
-              derived
-              sret
-              (ir.compiler-ir-block-seq-ref seq index)))
-          (set! index (+ index 1)))
-        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots count)))]))
+  (unless
+    (and sc.doms.index.labels-unique sc.doms.index.targets-known)
+    (return blocks))
+  (let
+    [count : i64 (array-length (ir.compiler-ir-block-list-view (& blocks)))]
+    [touched (__tl_make-array bool count)]
+    [arm-b (__tl_make-array i64 8)]
+    [arm-c (__tl_make-array i64 8)]
+    [meta (__tl_make-array i64 8)]
+    [cur : ir.CompilerIrBlockList blocks]
+    (for [jid (iterator.range 0 count)]
+      (unless
+        (array-ref touched jid)
+        (let
+          [jlbl : i64 (opt-cfg-index-label (& sc.doms.index) jid)]
+          [hit? : bool false]
+          (when
+            (>= jlbl 0)
+            (let
+              [cview (ir.compiler-ir-block-list-view (& cur))]
+              (match (& (array-ref cview jid))
+                [(Block _ jins)
+                  (for [ci (iterator.range 1 jins.len)]
+                    (unless
+                      hit?
+                      (match (opt-ctor-fwd-match-copy
+                        (ir.compiler-ir-instr-seq-borrow jins ci))
+                        [(OptCtorFwdCopy.Copy dv sv sz rv)
+                          (when
+                            (opt-slot-fwd-try-join-site
+                              jid
+                              jlbl
+                              jins
+                              ci
+                              dv
+                              sv
+                              sz
+                              rv
+                              (& cur)
+                              uses
+                              clean
+                              sret-conf?
+                              sret-der
+                              sret
+                              (& touched)
+                              sc
+                              (&mut arm-b)
+                              (&mut arm-c)
+                              (&mut meta))
+                            (set! hit? true))]
+                        [_ unit])))])))
+          (when
+            hit?
+            (let
+              [ac (array-ref meta 0)]
+              [dest (array-ref meta 1)]
+              [pi (array-ref meta 2)]
+              [ci (array-ref meta 3)]
+              [ht (array-ref meta 4)]
+              [rlo (array-ref meta 5)]
+              [rhi (array-ref meta 6)]
+              [hgep (array-ref meta 7)]
+              (set! (array-ref touched jid) true)
+              (when (>= ht 0) (set! (array-ref touched ht) true))
+              (for [k (iterator.range 0 ac)]
+                (set! (array-ref touched (array-ref arm-b k)) true))
+              (match (replace! cur (ir.compiler-ir-block-list-empty))
+                [(ir.CompilerIrBlockList.Array seq)
+                  (when
+                    (>= ht 0)
+                    (let
+                      [htb (ir.compiler-ir-block-seq-ref (& seq) ht)]
+                      [jb (ir.compiler-ir-block-seq-ref (& seq) jid)]
+                      (match (& htb)
+                        [(Block hlbl hins)
+                          (match (& jb)
+                            [(Block _ jins)
+                              (let
+                                [bldr
+                                  (ir.compiler-ir-instr-builder-with-capacity
+                                    (+ hins.len 16))]
+                                (opt-slot-fwd-push-range!
+                                  (&mut bldr)
+                                  hins
+                                  0
+                                  (- hins.len 1))
+                                (when
+                                  (>= rlo 0)
+                                  (opt-slot-fwd-push-range!
+                                    (&mut bldr)
+                                    jins
+                                    rlo
+                                    (+ rhi 1)))
+                                (when
+                                  (>= hgep 0)
+                                  (ir.compiler-ir-instr-builder-push!
+                                    (&mut bldr)
+                                    (ir.compiler-ir-instr-seq-ref jins hgep)))
+                                (when
+                                  (> hins.len 0)
+                                  (ir.compiler-ir-instr-builder-push!
+                                    (&mut bldr)
+                                    (ir.compiler-ir-instr-seq-ref
+                                      hins
+                                      (- hins.len 1))))
+                                (set!
+                                  (array-ref seq.slots ht)
+                                  (ir.CompilerIrBlock.Block
+                                    hlbl
+                                    (ir.compiler-ir-instr-builder-to-seq bldr))))])])))
+                  (for [k (iterator.range 0 ac)]
+                    (let
+                      [pb (array-ref arm-b k)]
+                      [kci (array-ref arm-c k)]
+                      [pblk (ir.compiler-ir-block-seq-ref (& seq) pb)]
+                      (match (& pblk)
+                        [(Block plbl pins)
+                          (let
+                            [bldr
+                              (ir.compiler-ir-instr-builder-with-capacity
+                                pins.len)]
+                            (for [i (iterator.range 0 pins.len)]
+                              (let
+                                [ins (ir.compiler-ir-instr-seq-ref pins i)]
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut bldr)
+                                  (if (= i kci)
+                                    (opt-slot-fwd-retarget-call ins dest)
+                                    ins))))
+                            (set!
+                              (array-ref seq.slots pb)
+                              (ir.CompilerIrBlock.Block
+                                plbl
+                                (ir.compiler-ir-instr-builder-to-seq bldr))))])))
+                  (let
+                    [jb (ir.compiler-ir-block-seq-ref (& seq) jid)]
+                    (match (& jb)
+                      [(Block jlbl jins)
+                        (let
+                          [bldr
+                            (ir.compiler-ir-instr-builder-with-capacity
+                              jins.len)]
+                          (for [i (iterator.range 0 jins.len)]
+                            (unless
+                              (or
+                                (= i pi)
+                                (= i ci)
+                                (= i hgep)
+                                (and (>= rlo 0) (>= i rlo) (<= i rhi)))
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut bldr)
+                                (ir.compiler-ir-instr-seq-ref jins i))))
+                          (set!
+                            (array-ref seq.slots jid)
+                            (ir.CompilerIrBlock.Block
+                              jlbl
+                              (ir.compiler-ir-instr-builder-to-seq bldr))))]))
+                  (set! cur (ir.CompilerIrBlockList.Array seq))]))))))
+    cur))
+
+(define (opt-slot-fwd-run
+  [frame : i64]
+  [sret : i64]
+  [allow-local-join? : bool]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (when (and (not allow-local-join?) (< sret 0)) (return blocks))
+  (let
+    [modes : i64
+      (if allow-local-join?
+        (opt-slot-fwd-scan-modes (& blocks))
+        (if (opt-blocks-any-seq? blocks opt-slot-fwd-block-candidate?)
+          1
+          0))]
+    (when (= modes 0) (return blocks))
+    (opt-addr-taken-refresh! frame (& blocks))
+    (let
+      [uses : (__tl_dyn-array i64)
+        (opt-collect-blocks-uses-array frame (& blocks))]
+      [sret-der : (__tl_dyn-array bool)
+        (__tl_make-array
+          bool
+          (if (>= sret 0)
+            frame
+            0))]
+      [sret-conf? : bool
+        (if (>= sret 0)
+          (opt-slot-fwd-confined?
+            frame
+            sret
+            (& uses)
+            (& blocks)
+            (&mut sret-der))
+          false)]
+      [sc : OptFwdScratch (opt-fwd-scratch-empty frame)]
+      [intra-chg? : bool false]
+      [cur : ir.CompilerIrBlockList blocks]
+      (when (and (not allow-local-join?) (not sret-conf?)) (return cur))
+      (when
+        (!= (bit-and modes 1) 0)
+        (let
+          [count : i64 (array-length (ir.compiler-ir-block-list-view (& cur)))]
+          [out-slots (__tl_make-array ir.CompilerIrBlock count)]
+          (for [bid (iterator.range 0 count)]
+            (let
+              [cview (ir.compiler-ir-block-list-view (& cur))]
+              [rewritten (ir.compiler-ir-instr-seq-empty)]
+              [out-lbl : i64 0]
+              [bchg : bool false]
+              (match (& (array-ref cview bid))
+                [(Block lbl instrs)
+                  (set! out-lbl lbl)
+                  (when
+                    (opt-slot-fwd-block-candidate? instrs)
+                    (let
+                      [n : i64 instrs.len]
+                      [sp
+                        (OptSlotPlan
+                          (__tl_make-array i64 n)
+                          (__tl_make-array i64 n)
+                          (__tl_make-array i64 n)
+                          (__tl_make-array i64 n)
+                          (__tl_make-array i64 n))]
+                      (for [i (iterator.range 0 n)]
+                        (set! (array-ref sp.plan i) -1)
+                        (set! (array-ref sp.slots i) -1)
+                        (set! (array-ref sp.hoists i) -1)
+                        (set! (array-ref sp.hlo i) -1)
+                        (set! (array-ref sp.hhi i) -1))
+                      (for [i (iterator.range 0 n)]
+                        (match (opt-ctor-fwd-match-copy
+                          (ir.compiler-ir-instr-seq-borrow instrs i))
+                          [(OptCtorFwdCopy.Copy dv sv sz rv)
+                            (when
+                              (opt-slot-fwd-try-site
+                                bid
+                                allow-local-join?
+                                (& cur)
+                                params
+                                clean
+                                instrs
+                                (& uses)
+                                sret-conf?
+                                (& sret-der)
+                                sret
+                                i
+                                dv
+                                sv
+                                sz
+                                rv
+                                (&mut sp)
+                                (&mut sc))
+                              (set! bchg true))]
+                          [_ unit]))
+                      (when
+                        bchg
+                        (set! intra-chg? true)
+                        (set!
+                          rewritten
+                          (opt-slot-fwd-rewrite-instr-seq instrs (& sp))))))])
+              (if bchg
+                (set!
+                  (array-ref out-slots bid)
+                  (ir.CompilerIrBlock.Block out-lbl rewritten))
+                (match (& cur)
+                  [(ir.CompilerIrBlockList.Array seq)
+                    (set!
+                      (array-ref out-slots bid)
+                      (ir.compiler-ir-block-seq-ref seq bid))]))))
+          (when
+            intra-chg?
+            (set!
+              cur
+              (ir.CompilerIrBlockList.Array
+                (ir.CompilerIrBlockSeq out-slots count))))))
+      (when
+        (and allow-local-join? (!= (bit-and modes 2) 0))
+        (when
+          intra-chg?
+          (set! uses (opt-collect-blocks-uses-array frame (& cur)))
+          (when
+            (>= sret 0)
+            (set!
+              sret-conf?
+              (opt-slot-fwd-confined?
+                frame
+                sret
+                (& uses)
+                (& cur)
+                (&mut sret-der))))
+          (set! sc.ready false)
+          (set! sc.doms-ready false))
+        (opt-fwd-ensure-defs! (&mut sc) params (& cur))
+        (opt-fwd-ensure-doms! (&mut sc) (& cur) false)
+        (set!
+          cur
+          (opt-slot-fwd-apply-joins
+            sret
+            (& uses)
+            clean
+            sret-conf?
+            (& sret-der)
+            (&mut sc)
+            cur)))
+      cur)))
+
+(define (opt-slot-fwd-function-blocks-with-clean
+  [frame : i64]
+  [sret : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (opt-slot-fwd-run frame sret true params clean blocks))
 
 (define (opt-slot-fwd-function-blocks
   [frame : i64]
   [sret : i64]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (if (or
-    (< sret 0)
-    (not (opt-blocks-any-seq? blocks opt-slot-fwd-block-candidate?)))
-    blocks
+  (let
+    [ep (ir.compiler-ir-param-seq-empty)]
+    [ec (opt_i64_i64_map.with-capacity 1)]
+    (opt-slot-fwd-run frame sret false (& ep) (& ec) blocks)))
+
+;; --- G1c: read-only aggregate copy elision (`copy_fwd`) ----------------------
+;;
+;; Forward fresh local `Alloc` `dst` initialized solely by `CopyBytes` or
+;; `tl_memcpy(dst, src, size)` directly to `src` (`dst = mov src : u64`,
+;; retiring `dst`'s `Alloc` run + `AddrOf`) when `dst` is strictly read-only
+;; across all dominated uses and `src` is proven unmodified along every path
+;; from copy to use (intra-block AND cross-block).
+(define (opt-copy-fwd-push!
+  [w : (&mut (__tl_dyn-array i64))]
+  [n : (&mut i64)]
+  [v : i64]) : bool
+  (when (< v 0) (return false))
+  (for [j (iterator.range 0 (deref n))]
+    (when (= (array-ref w j) v) (return true)))
+  (when (>= (deref n) (array-length w)) (return false))
+  (set! (array-ref w (deref n)) v)
+  (set! (deref n) (+ (deref n) 1))
+  true)
+
+(define (opt-copy-fwd-has-candidate?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [saw-a : bool false]
+    [saw-c : bool false]
+    (for [b (iterator.range 0 (array-length view))]
+      (match (& (array-ref view b))
+        [(Block _ ins)
+          (for [i (iterator.range 0 ins.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow ins i)]
+              (match instr
+                [(AddrOf _ _ w) (when (> w 0) (set! saw-a true))]
+                [_ unit])
+              (unless
+                saw-c
+                (match (opt-ctor-fwd-match-copy instr)
+                  [(OptCtorFwdCopy.Copy dst src sz _)
+                    (when
+                      (and (>= dst 0) (>= src 0) (!= dst src) (> sz 0))
+                      (let
+                        [di : i64 (opt-ctor-fwd-find-def ins (- i 1) dst)]
+                        (when
+                          (or
+                            (< di 0)
+                            (match (ir.compiler-ir-instr-seq-borrow ins di)
+                              [(AddrOf _ _ w) (> w 0)]
+                              [_ false]))
+                          (set! saw-c true))))]
+                  [_ unit]))
+              (when (and saw-a saw-c) (return true))))]))
+    false))
+
+;; Provenance tiers: 0 = general (fail-closed), 1 = param-rooted, 2 = confined local Alloc(s).
+(define (opt-copy-fwd-classify-src
+  [src : i64]
+  [hint-b : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]) : i64
+  (set! sc.src-rc 0)
+  (when (or (< src 0) (>= src sc.frame)) (return 0))
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [work (__tl_make-array i64 16)]
+    [wl : i64 1]
+    [wp : i64 0]
+    [al : bool true]
+    [ap : bool true]
+    (set! (array-ref work 0) src)
+    (while (and (< wp wl) (or al ap))
+      (let
+        [v : i64 (array-ref work wp)]
+        (+= wp 1)
+        (cond
+          [(or
+            (< v 0)
+            (>= v sc.frame)
+            (array-ref sc.fwd-dst v)
+            (opt-addr-taken-var? (& opt-function-addr-taken.marks) v))
+            (set! al false)
+            (set! ap false)]
+          [(array-ref sc.is-param v) (set! al false)]
+          [(!= (opt-ctor-fwd-use-count (& sc.defs) v) 1)
+            (set! al false)
+            (set! ap false)]
+          [else
+            (let
+              [db : i64 (array-ref sc.def-b v)]
+              [dp : i64 (array-ref sc.def-p v)]
+              (if (or (< db 0) (< dp 0))
+                (begin
+                  (set! al false)
+                  (set! ap false))
+                (match (& (array-ref view db))
+                  [(Block _ ins)
+                    (match (ir.compiler-ir-instr-seq-borrow ins dp)
+                      [(AddrOf _ slot w)
+                        (set! ap false)
+                        (unless
+                          (and
+                            al
+                            (opt-fwd-exclusive-run?
+                              ins
+                              (& sc.defs)
+                              uses
+                              dp
+                              slot
+                              w)
+                            (opt-copy-fwd-push!
+                              (&mut sc.src-roots)
+                              (&mut sc.src-rc)
+                              v))
+                          (set! al false))]
+                      [(or (Gep _ b _ _) (Mov _ b _) (Bitcast _ b _ _))
+                        (unless
+                          (opt-copy-fwd-push!
+                            (&mut work)
+                            (&mut wl)
+                            (opt-aggregate-split-value-var-or b -1))
+                          (set! al false)
+                          (set! ap false))]
+                      [(Cast _ b ft tt)
+                        (unless
+                          (and
+                            (ir.compiler-ir-storage-address-cast? ft tt)
+                            (opt-copy-fwd-push!
+                              (&mut work)
+                              (&mut wl)
+                              (opt-aggregate-split-value-var-or b -1)))
+                          (set! al false)
+                          (set! ap false))]
+                      [(Call _ _ (Sret vals idx) _)
+                        (let
+                          [sv : i64
+                            (if (and (>= idx 0) (< idx (array-length vals)))
+                              (opt-aggregate-split-value-var-or
+                                (& (array-ref vals idx))
+                                -1)
+                              -1)]
+                          (unless
+                            (opt-copy-fwd-push! (&mut work) (&mut wl) sv)
+                            (set! al false)
+                            (set! ap false)))]
+                      [(Phi _ inputs _)
+                        (if (<= inputs.len 0)
+                          (begin
+                            (set! al false)
+                            (set! ap false))
+                          (for [i (iterator.range 0 inputs.len)]
+                            (let
+                              [inp
+                                (ir.compiler-ir-phi-input-seq-borrow inputs i)]
+                              (unless
+                                (opt-copy-fwd-push!
+                                  (&mut work)
+                                  (&mut wl)
+                                  (opt-aggregate-split-value-var-or
+                                    (& inp.value)
+                                    -1))
+                                (set! al false)
+                                (set! ap false)))))]
+                      [_
+                        (set! al false)
+                        (set! ap false)])])))])))
+    (when
+      (and al (> sc.src-rc 0))
+      (let
+        [rc : i64 sc.src-rc]
+        [sb : i64
+          (if (and
+            (= rc 1)
+            (= (array-ref sc.def-b (array-ref sc.src-roots 0)) hint-b))
+            hint-b
+            -1)]
+        (when
+          (opt-fwd-locals-non-escaping?
+            sc.frame
+            (& sc.src-roots)
+            rc
+            sb
+            uses
+            blocks
+            clean
+            (&mut sc.src-marks)
+            (&mut sc.src-gen))
+          (let
+            [ng : i64 (+ sc.slot-gen 1)]
+            (set! sc.slot-gen ng)
+            (for [r (iterator.range 0 rc)]
+              (let
+                [rv : i64 (array-ref sc.src-roots r)]
+                [db : i64 (array-ref sc.def-b rv)]
+                [dp : i64 (array-ref sc.def-p rv)]
+                (set! (array-ref sc.slot-marks rv) ng)
+                (match (& (array-ref view db))
+                  [(Block _ ins)
+                    (match (ir.compiler-ir-instr-seq-borrow ins dp)
+                      [(AddrOf _ slot w)
+                        (for [k (iterator.range 0 w)]
+                          (set! (array-ref sc.slot-marks (- slot k)) ng))]
+                      [_ unit])]))))
+          (return 2))))
+    (if ap
+      1
+      0)))
+
+(define (opt-copy-fwd-var-confined-local?
+  [var : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]) : bool
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [cur : i64 var]
+    [steps : i64 0]
+    (while (and (>= cur 0) (< cur sc.frame) (< steps 8))
+      (+= steps 1)
+      (when (!= (opt-ctor-fwd-use-count (& sc.defs) cur) 1) (return false))
+      (let
+        [db : i64 (array-ref sc.def-b cur)]
+        [dp : i64 (array-ref sc.def-p cur)]
+        (when (or (< db 0) (< dp 0)) (return false))
+        (match (& (array-ref view db))
+          [(Block _ ins)
+            (match (ir.compiler-ir-instr-seq-borrow ins dp)
+              [(AddrOf _ slot w)
+                (let
+                  [c : i64 (array-ref sc.cache cur)]
+                  (when (!= c 0) (return (> c 0)))
+                  (let
+                    [ok? : bool
+                      (and
+                        (opt-fwd-exclusive-run? ins (& sc.defs) uses dp slot w)
+                        (opt-fwd-local-non-escaping?
+                          sc.frame
+                          cur
+                          db
+                          uses
+                          blocks
+                          clean
+                          (&mut sc.marks)
+                          (&mut sc.gen)))]
+                    (set!
+                      (array-ref sc.cache cur)
+                      (if ok?
+                        1
+                        -1))
+                    (return ok?)))]
+              [(or (Gep _ b _ _) (Mov _ b _) (Bitcast _ b _ _))
+                (set! cur (opt-aggregate-split-value-var-or b -1))]
+              [(Cast _ b ft tt)
+                (if (ir.compiler-ir-storage-address-cast? ft tt)
+                  (set! cur (opt-aggregate-split-value-var-or b -1))
+                  (return false))]
+              [_ (return false)])])))
+    false))
+
+(define (opt-copy-fwd-add-dst!
+  [sc : (&mut OptFwdScratch)]
+  [v : i64]
+  [chg : (&mut bool)]) : bool
+  (when
+    (or
+      (< v 0)
+      (>= v sc.frame)
+      (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1)
+      (opt-addr-taken-var? (& opt-function-addr-taken.marks) v))
+    (return false))
+  (when
+    (!= (array-ref sc.dst-marks v) sc.dst-gen)
+    (when (>= sc.dlen 32) (return false))
+    (set! (array-ref sc.dst-marks v) sc.dst-gen)
+    (set! (array-ref sc.dlist sc.dlen) v)
+    (+= sc.dlen 1)
+    (set! (deref chg) true))
+  true)
+
+(define (opt-copy-fwd-ro-use-ok!
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [instr : (& ir.CompilerIrInstr)]
+  [chg : (&mut bool)]) : bool
+  (let
+    [dv : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+    [g : i64 sc.dst-gen]
+    (match instr
+      [(Load _ p _) (opt-fwd-val-marked? (& sc.dst-marks) g p)]
+      [(Gep _ p off _)
+        (and
+          (not (opt-fwd-val-marked? (& sc.dst-marks) g off))
+          (opt-fwd-val-marked? (& sc.dst-marks) g p)
+          (opt-copy-fwd-add-dst! sc dv chg))]
+      [(or (Mov _ v _) (Bitcast _ v _ _))
+        (and
+          (opt-fwd-val-marked? (& sc.dst-marks) g v)
+          (opt-copy-fwd-add-dst! sc dv chg))]
+      [(Cast _ v ft tt)
+        (and
+          (ir.compiler-ir-storage-address-cast? ft tt)
+          (opt-fwd-val-marked? (& sc.dst-marks) g v)
+          (opt-copy-fwd-add-dst! sc dv chg))]
+      [(Phi _ _ _) (opt-copy-fwd-add-dst! sc dv chg)]
+      [(CopyBytes cd cs _)
+        (and
+          (not (opt-fwd-val-marked? (& sc.dst-marks) g cd))
+          (opt-fwd-val-marked? (& sc.dst-marks) g cs))]
+      [(Call cd name args ty)
+        (set! sc.dst-call true)
+        (cond
+          [(ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-memcpy)
+            (and
+              (not (opt-fwd-marked? (& sc.dst-marks) g (opt-fwd-arg args 0)))
+              (opt-fwd-marked? (& sc.dst-marks) g (opt-fwd-arg args 1))
+              (not (opt-fwd-marked? (& sc.dst-marks) g (opt-fwd-arg args 2))))]
+          [else
+            (match args
+              [(Sret _ _) false]
+              [_
+                (and
+                  (opt-direct-call-clean-has-bit?
+                    clean
+                    name
+                    (opt-direct-call-clean-memory-bit))
+                  (cond
+                    [(or
+                        (< cd 0)
+                        (= (opt-ctor-fwd-use-count uses cd) 0)
+                        (opt-fwd-non-ptr-scalar? ty))
+                      true]
+                    [(opt-fwd-tracked-ptr? ty)
+                      (opt-copy-fwd-add-dst! sc cd chg)]
+                    [else false]))])])]
+      [_ false])))
+
+(define (opt-copy-fwd-ptr-clobbers?
+  [tier : i64]
+  [pvar : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]) : bool
+  (cond
+    [(= tier 2) (opt-fwd-marked? (& sc.src-marks) sc.src-gen pvar)]
+    [(= tier 1)
+      (not (opt-copy-fwd-var-confined-local? pvar blocks sc uses clean))]
+    [else true]))
+
+(define (opt-copy-fwd-instr-clobbers?
+  [src : i64]
+  [tier : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [mem : (& opt_i64_i64_map.Map)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (let
+    [dv : i64 (ir.compiler-ir-instr-dst-or instr -1)]
+    (when
+      (or
+        (= dv src)
+        (and (= tier 2) (opt-fwd-marked? (& sc.slot-marks) sc.slot-gen dv)))
+      (return true))
+    (match instr
+      [(or (Alloc _ _) (AddrOf _ _ _)) false]
+      [(or (StorePtr p _ _) (StoreOwned p _ _) (CopyBytes p _ _))
+        (opt-copy-fwd-ptr-clobbers?
+          tier
+          (opt-aggregate-split-value-var-or p -1)
+          blocks
+          sc
+          uses
+          clean)]
+      [(Store _ _ _) (!= tier 2)]
+      [(Call _ name args _)
+        (cond
+          [(ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-memcpy)
+            (opt-copy-fwd-ptr-clobbers?
+              tier
+              (opt-fwd-arg args 0)
+              blocks
+              sc
+              uses
+              clean)]
+          [(opt-direct-call-clean-has-bit?
+              clean
+              name
+              (opt-direct-call-clean-memory-bit))
+            false]
+          [(= tier 2)
+            (for [i (iterator.range 0 (opt-fwd-argc args))]
+              (when
+                (opt-fwd-marked?
+                  (& sc.src-marks)
+                  sc.src-gen
+                  (opt-fwd-arg args i))
+                (return true)))
+            false]
+          [(= tier 1)
+            (match (opt_i64_i64_map.get mem (ir.compiler-ir-symbol-id name))
+              [(LookupMissing) true]
+              [(LookupFound sum)
+                (if (or
+                  (opt-call-memory-summary-unknown? sum)
+                  (opt-call-memory-summary-global? sum)
+                  (opt-call-memory-summary-element? sum))
+                  true
+                  (let
+                    [argc : i64 (opt-fwd-argc args)]
+                    (for [i (iterator.range 0 (opt-call-memory-param-limit))]
+                      (when
+                        (opt-call-memory-summary-param-write? sum i)
+                        (when
+                          (or
+                            (>= i argc)
+                            (not
+                              (opt-copy-fwd-var-confined-local?
+                                (opt-fwd-arg args i)
+                                blocks
+                                sc
+                                uses
+                                clean)))
+                          (return true))))
+                    false))])]
+          [else true])]
+      [_
+        (match (opt-instr-effect (& opt-function-addr-taken.marks) instr)
+          [(or (Pure) (MemoryRead) (ControlFlow)) false]
+          [_ true])])))
+
+(define (opt-copy-fwd-enqueue-preds!
+  [idx : (& OptCfgIndex)]
+  [nd : i64]
+  [bc : i64]
+  [reaches : (&mut (__tl_dyn-array bool))]
+  [q : (&mut (__tl_dyn-array i64))]
+  [qw : (&mut i64)]) : unit
+  (for [e
+    (iterator.range
+      (array-ref idx.preds.offsets nd)
+      (array-ref idx.preds.offsets (+ nd 1)))]
     (let
-      [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
-      [uses : (__tl_dyn-array i64)
-        (opt-collect-blocks-uses-array frame (& blocks))]
-      [derived : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-      (if (opt-slot-fwd-confined? frame sret (& uses) (& blocks) (&mut derived))
-        (opt-slot-fwd-blocks (& uses) (& derived) sret blocks)
-        blocks))))
+      [p : i64 (array-ref idx.preds.edges e)]
+      (when
+        (and
+          (>= p 0)
+          (< p bc)
+          (array-ref idx.reachable p)
+          (not (array-ref reaches p)))
+        (set! (array-ref reaches p) true)
+        (set! (array-ref q (deref qw)) p)
+        (set! (deref qw) (+ (deref qw) 1))))))
+
+(define (opt-copy-fwd-cross-paths-clean?
+  [cb : i64]
+  [ci : i64]
+  [src : i64]
+  [tier : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [mem : (& opt_i64_i64_map.Map)]) : bool
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [bc : i64 (array-length view)]
+    [reaches (__tl_make-array bool bc)]
+    [q (__tl_make-array i64 bc)]
+    [qr : i64 0]
+    [qw : i64 0]
+    (for [u (iterator.range 0 bc)]
+      (when
+        (and (!= u cb) (>= (array-ref sc.max-use u) 0))
+        (opt-copy-fwd-enqueue-preds!
+          (& sc.doms.index)
+          u
+          bc
+          (&mut reaches)
+          (&mut q)
+          (&mut qw))))
+    (while (< qr qw)
+      (let
+        [nd : i64 (array-ref q qr)]
+        (+= qr 1)
+        (when
+          (!= nd cb)
+          (opt-copy-fwd-enqueue-preds!
+            (& sc.doms.index)
+            nd
+            bc
+            (&mut reaches)
+            (&mut q)
+            (&mut qw)))))
+    (for [b (iterator.range 0 bc)]
+      (let
+        [ru? : bool (array-ref reaches b)]
+        [mu : i64 (array-ref sc.max-use b)]
+        (when
+          (or ru? (>= mu 0))
+          (match (& (array-ref view b))
+            [(Block _ ins)
+              (for [i
+                (iterator.range
+                  (if (= b cb)
+                    (+ ci 1)
+                    0)
+                  (if ru?
+                    ins.len
+                    (+ mu 1)))]
+                (when
+                  (opt-copy-fwd-instr-clobbers?
+                    src
+                    tier
+                    blocks
+                    sc
+                    uses
+                    clean
+                    mem
+                    (ir.compiler-ir-instr-seq-borrow ins i))
+                  (return false)))]))))
+    true))
+
+(define (opt-copy-fwd-scan-cross!
+  [cb : i64]
+  [ci : i64]
+  [local-max : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [sc : (&mut OptFwdScratch)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]) : bool
+  (unless
+    (and
+      sc.doms.index.labels-unique
+      sc.doms.index.targets-known
+      (array-ref sc.doms.index.reachable cb))
+    (return false))
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [bc : i64 (array-length view)]
+    [chg : bool true]
+    [rds : i64 0]
+    (when
+      (= (array-length sc.max-use) 0)
+      (set! sc.max-use (__tl_make-array i64 bc)))
+    (for [ub (iterator.range 0 bc)]
+      (set! (array-ref sc.max-use ub) -1))
+    (set! (array-ref sc.max-use cb) local-max)
+    (while (and chg (< rds 16))
+      (set! chg false)
+      (+= rds 1)
+      (for [ub (iterator.range 0 bc)]
+        (match (& (array-ref view ub))
+          [(Block _ uins)
+            (for [up (iterator.range 0 uins.len)]
+              (unless
+                (and (= ub cb) (= up ci))
+                (let
+                  [ui (ir.compiler-ir-instr-seq-borrow uins up)]
+                  (when
+                    (>
+                      (opt-fwd-instr-mark-hits ui (& sc.dst-marks) sc.dst-gen)
+                      0)
+                    (unless
+                      (and
+                        (array-ref sc.doms.index.reachable ub)
+                        (if (= ub cb)
+                          (> up ci)
+                          (opt-dom-info-dominates-id? (& sc.doms) cb ub))
+                        (opt-copy-fwd-ro-use-ok! sc uses clean ui (&mut chg)))
+                      (return false))
+                    (when
+                      (> up (array-ref sc.max-use ub))
+                      (set! (array-ref sc.max-use ub) up))))))])))
+    (not chg)))
+
+(define (opt-copy-fwd-try-site
+  [b : i64]
+  [ci : i64]
+  [dst : i64]
+  [src : i64]
+  [size : i64]
+  [rv : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [uses : (& (__tl_dyn-array i64))]
+  [clean : (& opt_i64_i64_map.Map)]
+  [mem : (& opt_i64_i64_map.Map)]
+  [sc : (&mut OptFwdScratch)]
+  [out-drop : (&mut (__tl_dyn-array i64))]) : bool
+  (when
+    (or
+      (< dst 0)
+      (>= dst sc.frame)
+      (< src 0)
+      (>= src sc.frame)
+      (= dst src)
+      (<= size 0)
+      (and (>= rv 0) (!= (opt-ctor-fwd-use-count uses rv) 0))
+      (< (opt-ctor-fwd-use-count uses dst) 2)
+      (opt-addr-taken-var? (& opt-function-addr-taken.marks) src)
+      (array-ref sc.fwd-dst dst)
+      (array-ref sc.fwd-dst src)
+      (array-ref sc.locked-src dst))
+    (return false))
+  (let
+    [words : i64 (opt-fwd-local-root-words blocks (& sc) uses dst)]
+    (when
+      (or (<= words 0) (> size (* 8 words)) (>= (- (* 8 words) size) 8))
+      (return false))
+    (let
+      [db : i64 (array-ref sc.def-b dst)]
+      [dp : i64 (array-ref sc.def-p dst)]
+      (if (= db b)
+        (when (>= dp ci) (return false))
+        (begin
+          (opt-fwd-ensure-doms! sc blocks false)
+          (unless
+            (and
+              sc.doms.index.labels-unique
+              sc.doms.index.targets-known
+              (opt-dom-info-dominates-id? (& sc.doms) db b))
+            (return false))))
+      (let
+        [g : i64 (+ sc.dst-gen 1)]
+        [seen : i64 1]
+        [lmax : i64 -1]
+        [chg : bool false]
+        [cross? : bool false]
+        [exp : i64 0]
+        (set! sc.dst-gen g)
+        (set! sc.dlen 1)
+        (set! sc.dst-call false)
+        (set! (array-ref sc.dst-marks dst) g)
+        (set! (array-ref sc.dlist 0) dst)
+        (for [up (iterator.range (+ ci 1) instrs.len)]
+          (let
+            [ui (ir.compiler-ir-instr-seq-borrow instrs up)]
+            [hits : i64 (opt-fwd-instr-mark-hits ui (& sc.dst-marks) g)]
+            (when
+              (> hits 0)
+              (unless
+                (opt-copy-fwd-ro-use-ok! sc uses clean ui (&mut chg))
+                (return false))
+              (+= seen hits)
+              (set! lmax up))))
+        (for [k (iterator.range 0 sc.dlen)]
+          (+= exp (opt-ctor-fwd-use-count uses (array-ref sc.dlist k))))
+        (when
+          (!= seen exp)
+          (set! cross? true)
+          (opt-fwd-ensure-doms! sc blocks false)
+          (unless
+            (opt-copy-fwd-scan-cross! b ci lmax blocks sc uses clean)
+            (return false)))
+        (unless
+          sc.src-ready
+          (set! sc.src-roots (__tl_make-array i64 4))
+          (set! sc.src-marks (__tl_make-array i64 sc.frame))
+          (set! sc.slot-marks (__tl_make-array i64 sc.frame))
+          (set! sc.cache (__tl_make-array i64 sc.frame))
+          (set! sc.src-ready true))
+        (let
+          [tier : i64 (opt-copy-fwd-classify-src src b blocks sc uses clean)]
+          ;; Leave cross-block private <=8-word local-to-local CopyBytes to aggregate_split
+          ;; so disjoint scalar live ranges are preserved across loops.
+          (when
+            (and
+              cross?
+              (= tier 2)
+              (< rv 0)
+              (<= words (opt-aggregate-split-word-limit))
+              (= size (* 8 words))
+              (not sc.dst-call))
+            (return false))
+          (if (not cross?)
+            (begin
+              (when (<= lmax ci) (return false))
+              (for [pi (iterator.range (+ ci 1) (+ lmax 1))]
+                (when
+                  (opt-copy-fwd-instr-clobbers?
+                    src
+                    tier
+                    blocks
+                    sc
+                    uses
+                    clean
+                    mem
+                    (ir.compiler-ir-instr-seq-borrow instrs pi))
+                  (return false))))
+            (unless
+              (opt-copy-fwd-cross-paths-clean?
+                b
+                ci
+                src
+                tier
+                blocks
+                sc
+                uses
+                clean
+                mem)
+              (return false)))
+          (set! (array-ref sc.fwd-dst dst) true)
+          (set! (array-ref sc.locked-src src) true)
+          (when
+            (= tier 2)
+            (for [r (iterator.range 0 sc.src-rc)]
+              (set! (array-ref sc.locked-src (array-ref sc.src-roots r)) true)))
+          (set! (array-ref out-drop 0) db)
+          (set! (array-ref out-drop 1) (- dp words))
+          (set! (array-ref out-drop 2) dp)
+          true)))))
+
+(define (opt-copy-fwd-function-blocks
+  [frame : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (unless (opt-copy-fwd-has-candidate? (& blocks)) (return blocks))
+  (opt-addr-taken-refresh! frame (& blocks))
+  (let
+    [view (ir.compiler-ir-block-list-view (& blocks))]
+    [bc : i64 (array-length view)]
+    [uses : (__tl_dyn-array i64)
+      (opt-collect-blocks-uses-array frame (& blocks))]
+    [sc : OptFwdScratch (opt-fwd-scratch-empty frame)]
+    [drop (__tl_make-array i64 3)]
+    [ed-cb (__tl_make-array i64 64)]
+    [ed-ci (__tl_make-array i64 64)]
+    [ed-dst (__tl_make-array i64 64)]
+    [ed-src (__tl_make-array i64 64)]
+    [ed-db (__tl_make-array i64 64)]
+    [ed-lo (__tl_make-array i64 64)]
+    [ed-hi (__tl_make-array i64 64)]
+    [ed-n : i64 0]
+    [dirty (__tl_make-array bool bc)]
+    (set! sc.fwd-dst (__tl_make-array bool frame))
+    (set! sc.locked-src (__tl_make-array bool frame))
+    (set! sc.dst-marks (__tl_make-array i64 frame))
+    (set! sc.dlist (__tl_make-array i64 32))
+    (opt-fwd-ensure-defs! (&mut sc) params (& blocks))
+    (for [b (iterator.range 0 bc)]
+      (match (& (array-ref view b))
+        [(Block _ instrs)
+          (for [ci (iterator.range 0 instrs.len)]
+            (when
+              (< ed-n 64)
+              (match (opt-ctor-fwd-match-copy
+                (ir.compiler-ir-instr-seq-borrow instrs ci))
+                [(OptCtorFwdCopy.Copy dst src sz rv)
+                  (when
+                    (opt-copy-fwd-try-site
+                      b
+                      ci
+                      dst
+                      src
+                      sz
+                      rv
+                      instrs
+                      (& blocks)
+                      (& uses)
+                      clean
+                      mem
+                      (&mut sc)
+                      (&mut drop))
+                    (set! (array-ref ed-cb ed-n) b)
+                    (set! (array-ref ed-ci ed-n) ci)
+                    (set! (array-ref ed-dst ed-n) dst)
+                    (set! (array-ref ed-src ed-n) src)
+                    (set! (array-ref ed-db ed-n) (array-ref drop 0))
+                    (set! (array-ref ed-lo ed-n) (array-ref drop 1))
+                    (set! (array-ref ed-hi ed-n) (array-ref drop 2))
+                    (+= ed-n 1)
+                    (set! (array-ref dirty b) true)
+                    (set! (array-ref dirty (array-ref drop 0)) true))]
+                [_ unit])))]))
+    (when (= ed-n 0) (return blocks))
+    (let
+      [out-slots (__tl_make-array ir.CompilerIrBlock bc)]
+      (for [b (iterator.range 0 bc)]
+        (if (not (array-ref dirty b))
+          (match (& blocks)
+            [(ir.CompilerIrBlockList.Array seq)
+              (set!
+                (array-ref out-slots b)
+                (ir.compiler-ir-block-seq-ref seq b))])
+          (match (& (array-ref view b))
+            [(Block label instrs)
+              (let
+                [bldr (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+                (for [i (iterator.range 0 instrs.len)]
+                  (let
+                    [drop? : bool false]
+                    [mi : i64 -1]
+                    (for [e (iterator.range 0 ed-n)]
+                      (when
+                        (and
+                          (= (array-ref ed-db e) b)
+                          (>= i (array-ref ed-lo e))
+                          (<= i (array-ref ed-hi e)))
+                        (set! drop? true))
+                      (when
+                        (and
+                          (= (array-ref ed-cb e) b)
+                          (= (array-ref ed-ci e) i))
+                        (set! mi e)))
+                    (cond
+                      [drop? unit]
+                      [(>= mi 0)
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut bldr)
+                          (ir.CompilerIrInstr.Mov
+                            (array-ref ed-dst mi)
+                            (ir.CompilerIrValue.Var (array-ref ed-src mi))
+                            (ast.AstType.U64)))]
+                      [else
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut bldr)
+                          (ir.compiler-ir-instr-seq-ref instrs i))])))
+                (set!
+                  (array-ref out-slots b)
+                  (ir.CompilerIrBlock.Block
+                    label
+                    (ir.compiler-ir-instr-builder-to-seq bldr))))])))
+      (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out-slots bc)))))
 
 ;; A length operand whose value is provably nonnegative: a nonnegative literal,
 ;; or a load out of a container's length slot.
@@ -104198,8 +106338,9 @@
           (opt-store-only-global-function type-segment-bases store-only func))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-;; Constructor then slot forwarding, which both pipelines run below the fold.
-(defmacro (opt-pass-forward [type-segment-bases : Expr] [state : Expr]) : Expr
+;; Constructor, slot, and read-only copy forwarding (`opt-pass-forward` for
+;; `-O2`; `opt-pass-forward-level1` keeps `-O1` zero-doms and `$__sret`-only).
+(defmacro (opt-pass-forward-level1 [type-segment-bases : Expr] [state : Expr]) : Expr
   `(let
     [s
       (opt-stage-effect
@@ -104218,6 +106359,45 @@
           (opt-slot-fwd-function-blocks
             (opt-pass-frame s)
             (opt-exclusive-sret-var (& s.func))
+            (opt-pass-blocks s))
+          s))]
+    s))
+
+(defmacro (opt-pass-forward
+  [type-segment-bases : Expr]
+  [summaries : Expr]
+  [state : Expr]) : Expr
+  `(let
+    [s
+      (opt-stage-effect
+        "ctor_fwd"
+        (opt-pass-with-immutable-blocks
+          (opt-ctor-fwd-function-blocks
+            ,type-segment-bases
+            (opt-pass-frame ,state)
+            (opt-pass-params ,state)
+            (opt-pass-blocks ,state))
+          ,state))]
+    [s
+      (opt-stage-effect
+        "slot_fwd"
+        (opt-pass-with-immutable-blocks
+          (opt-slot-fwd-function-blocks-with-clean
+            (opt-pass-frame s)
+            (opt-exclusive-sret-var (& s.func))
+            (& (opt-pass-params s))
+            (& (__tl-project-field ,summaries direct-call-clean))
+            (opt-pass-blocks s))
+          s))]
+    [s
+      (opt-stage-effect
+        "copy_fwd"
+        (opt-pass-with-immutable-blocks
+          (opt-copy-fwd-function-blocks
+            (opt-pass-frame s)
+            (& (opt-pass-params s))
+            (& (__tl-project-field ,summaries direct-call-clean))
+            (& (__tl-project-field ,summaries call-memory))
             (opt-pass-blocks s))
           s))]
     s))
@@ -104307,7 +106487,7 @@
                 (ir.compiler-ir-clone-block-list pools (& (opt-pass-blocks s)))))
             s)
           s))]
-    [s (opt-pass-forward type-segment-bases s)]
+    [s (opt-pass-forward type-segment-bases summaries s)]
     [s
       (opt-stage-effect
         "group_addrof"
@@ -105169,7 +107349,7 @@
               (& (opt-pass-blocks s)))
             s)
           s))]
-    [s (opt-pass-forward type-segment-bases s)]
+    [s (opt-pass-forward-level1 type-segment-bases s)]
     [used : (__tl_dyn-array i64) (opt-used-array-new (opt-pass-frame s))]
     [s
       (opt-stage

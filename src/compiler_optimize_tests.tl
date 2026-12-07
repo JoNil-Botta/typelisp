@@ -20125,6 +20125,263 @@
       0
       "multi-ref acyclic 1-call tail-only helper is inlined into hot loop")))
 
+(define (opt-inline-large-test-summary
+  [name : i64]
+  [instrs : i64]
+  [blocks : i64]
+  [non-trap-calls : i64]
+  [acyclic? : bool]) : opt.OptInlineCalleeSummary
+  (opt.OptInlineCalleeSummary
+    0
+    name
+    2
+    6
+    instrs
+    blocks
+    1
+    non-trap-calls
+    non-trap-calls
+    false
+    false
+    acyclic?
+    (if acyclic?
+      0
+      12)
+    (if acyclic?
+      0
+      1)
+    (if acyclic?
+      0
+      1)
+    false
+    false
+    false
+    0
+    false
+    4
+    0
+    0
+    0
+    false
+    false
+    false))
+
+(test
+  inline-large-scale-budget-and-hot-d0-tiers
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-tiny5 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 16 5 0 true)]
+    [s-med6 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 20 6 0 true)]
+    [s-guard : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 20 5 1 true)]
+    [s-wrap : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 13 3 1 true)]
+    [s-loop : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 24 6 0 false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-icache-scale)
+      4
+      "262144 instrs sets icache-scale to 4")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-callees)
+      6
+      "large-scale max-callees is 6")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-sites)
+      8
+      "large-scale max-caller-sites is 8")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      256
+      "large-scale non-specializing max-caller-instrs is 256")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-vars)
+      768
+      "large-scale max-caller-vars is 768")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-tiny5))
+      "scale>=4 admits <=5b/<=16i acyclic leaf at depth-0 freq>=1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-tiny5)))
+      "scale>=4 refuses <=5b/<=16i acyclic leaf at depth-0 freq<1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 4096 (& s-med6)))
+      "scale>=4 refuses 6b acyclic leaf at depth 0")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 8192 (& s-guard))
+      "scale>=4 admits cold-tail grow-guard at depth-0 freq>=8192")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-wrap))
+      "scale>=4 admits tiny 3b/<=14i 1-call wrapper at depth-0 freq>=1024")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 200 0 1024 0 16)
+      "scale>=4 budget admits high-ref <=5b/<=16i leaf at hot depth 0")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 0 8192 0 20))
+      "scale>=4 budget refuses 6b leaf at depth 0")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 1 64 0 20)
+      "scale>=4 budget admits <=7b/<=24i leaf at depth>=1 with <=16 refs")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 64 1 128 0 20)
+      "scale>=4 budget admits cold-tail grow-guard at depth>=1 freq>=128")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 64 1 8 0 13)
+      "scale>=4 budget admits tiny 1-call wrapper at depth>=1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-loop) 10 1 64 0 24))
+      "scale>=4 budget refuses multi-ref loop leaf at depth 1")
+    (opt.opt-inline-static-generation-begin!)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16))
+      "scale>=4 budget stays capped at generation 1")
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      960
+      "compact scale<4 budget remains untouched after reset")))
+
+(test
+  inline-single-block-alloc-and-cold-tail-guard-blocks
+  (let
+    [local-alloc-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @sb_local_alloc(a=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1
+           store_ptr %2, %0 : i64
+           %3 = load %2 : i64
+           return %3
+         }")]
+    [param-addrof-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @sb_param_addrof(a=%0:i64) -> i64 vars 3 {
+         entry:
+           %1 = addr_of %0
+           %2 = load %1 : i64
+           return %2
+         }")]
+    [guard-off-entry : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_off_entry(n=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, fast, slow
+         fast:
+           return %0
+         slow:
+           %2 = call ext_grow(%0) : i64
+           return %2
+         }")]
+    [guard-on-entry : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_on_entry(n=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = call ext_grow(%0) : i64
+           %2 = lt %1, 8 : bool
+           branch %2, fast, slow
+         fast:
+           return %1
+         slow:
+           return %0
+         }")]
+    (opt.opt-inline-callee-summaries-reset!)
+    (match (& local-alloc-fn)
+      [(Function _ _ ret _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret))
+          "1-block callee with local Alloc/AddrOf is single-block-alloc eligible")])
+    (match (& param-addrof-fn)
+      [(Function _ _ ret _ blocks _ _)
+        (test.assert-true
+          (not
+            (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret)))
+          "1-block callee taking AddrOf param is refused")])
+    (match (& guard-off-entry)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-cold-tail-guard-blocks? (& blocks))
+          "cold-tail grow-guard with call off entry block is admitted")])
+    (match (& guard-on-entry)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "helper with non-trap call in entry block is refused as cold-tail guard")])))
+
+(test
+  inline-pre-cleanup-candidate-and-const-fold
+  (let
+    [foldable : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_const_helper() -> i64 vars 4 {
+         entry:
+           %0 = mov true : bool
+           branch %0, yes, no
+         yes:
+           %1 = mov 7 : i64
+           return %1
+         no:
+           %2 = mov 9 : i64
+           return %2
+         }")]
+    [uncalled : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_uncalled() -> i64 vars 4 {
+         entry:
+           %0 = mov true : bool
+           branch %0, yes, no
+         yes:
+           %1 = mov 1 : i64
+           return %1
+         no:
+           %2 = mov 2 : i64
+           return %2
+         }")]
+    [caller : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_caller() -> i64 vars 2 {
+         entry:
+           %0 = call pre_clean_const_helper() : i64
+           return %0
+         }")]
+    [fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& foldable)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& uncalled)
+                (& (ir.compiler-ir-function-seq-empty)))))))]
+    [called : opt_i64_i64_map.Map
+      (opt.opt-inline-pre-cleanup-called-map (& fns))]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (test.assert-true
+      (opt.opt-inline-pre-cleanup-candidate? (& called) (& foldable))
+      "called constant-branch helper is a pre-cleanup candidate")
+    (test.assert-true
+      (not (opt.opt-inline-pre-cleanup-candidate? (& called) (& uncalled)))
+      "uncalled helper is skipped by pre-cleanup candidate filter")
+    (match (opt.opt-inline-pre-cleanup-function pools bases (& foldable))
+      [(opt.OptInlinePreCleanupResult.Cleaned cleaned)
+        (match (& cleaned)
+          [(Function _ _ _ _ blocks _ _)
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-count (& blocks))
+              2
+              "pre-cleanup drops unreachable arm of constant-branch helper (3 -> 2 blocks)")])]
+      [(opt.OptInlinePreCleanupResult.Unchanged)
+        (test.assert-true false "expected pre-cleanup to clean const helper")])))
+
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,
 ;; tied-score candidates, and a mutual-recursion SCC under three shuffled

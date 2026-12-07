@@ -1,0 +1,54 @@
+# Safety corpus cases: adversarial thread-safety probes (#7063). Safe code that would share mutable or
+# arena-owned state across tasks without synchronization, rejected today; plus joined/synchronized twins.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_thread_named_fn_task_reject|check-fail|tests/safety/adversarial_thread_named_fn_task_reject.tl|-|ti.spawn requires a direct nullary lambda argument so captures can be checked
+adversarial_thread_channel_closure_payload_reject|check-fail|tests/safety/adversarial_thread_channel_closure_payload_reject.tl|-|stdlib.sync/channel cannot transfer this payload: arena handles and closures
+adversarial_thread_channel_default_box_reject|check-fail|tests/safety/adversarial_thread_channel_default_box_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_struct_string_reject|check-fail|tests/safety/adversarial_thread_channel_struct_string_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_wrapper_param_reject|check-fail|tests/safety/adversarial_thread_channel_wrapper_param_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_default_vec_reject|check-fail|tests/safety/adversarial_thread_channel_default_vec_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_mutex_handle_reject|check-fail|tests/safety/adversarial_thread_channel_mutex_handle_reject.tl|-|stdlib.sync/channel cannot transfer this payload: cleanup-required resources
+adversarial_thread_channel_tuple_string_reject|check-fail|tests/safety/adversarial_thread_channel_tuple_string_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_enum_box_reject|check-fail|tests/safety/adversarial_thread_channel_enum_box_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_channel_fn_symbol_reject|check-fail|tests/safety/adversarial_thread_channel_fn_symbol_reject.tl|-|stdlib.sync/channel cannot transfer this payload: arena handles and closures
+adversarial_thread_global_mutex_overwrite_locked_reject|check-fail|tests/safety/adversarial_thread_global_mutex_overwrite_locked_reject.tl|-|cannot overwrite initialized cleanup-owning place; move or clean up the old
+adversarial_thread_channel_authority_forge_reject|check-fail|tests/safety/adversarial_thread_channel_authority_forge_reject.tl|-|cannot construct stdlib.sync.channel.generated.i64/Channel with an opaque field
+adversarial_thread_guard_use_after_unlock_reject|check-fail|tests/safety/adversarial_thread_guard_use_after_unlock_reject.tl|-|use of moved value `g`
+adversarial_thread_guard_ref_escape_reject|check-fail|tests/safety/adversarial_thread_guard_ref_escape_reject.tl|-|reference value would escape lexical scope
+adversarial_thread_captured_vec_parent_write_reject|check-fail|tests/safety/adversarial_thread_captured_vec_parent_write_reject.tl|-|use of moved value `items`
+adversarial_thread_captured_vec_parent_push_reject|check-fail|tests/safety/adversarial_thread_captured_vec_parent_push_reject.tl|-|use of moved value `items`
+adversarial_thread_vec_task_result_alias_reject|check-fail|tests/safety/adversarial_thread_vec_task_result_alias_reject.tl|-|use of moved value `items`
+adversarial_thread_capture_in_loop_reject|check-fail|tests/safety/adversarial_thread_capture_in_loop_reject.tl|-|cannot move loop-carried owner value `items`
+adversarial_thread_spawn_closure_called_twice_reject|check-fail|tests/safety/adversarial_thread_spawn_closure_called_twice_reject.tl|-|use of moved value `mk`
+adversarial_thread_destroy_unjoined_arm_reject|check-fail|tests/safety/adversarial_thread_destroy_unjoined_arm_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `worker` to be
+adversarial_thread_destroy_before_early_return_reject|check-fail|tests/safety/adversarial_thread_destroy_before_early_return_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `worker` to be
+adversarial_thread_handle_struct_escape_reject|check-fail|tests/safety/adversarial_thread_handle_struct_escape_reject.tl|-|cannot store region-tagged value into constructor result; region value would
+adversarial_thread_handle_global_escape_reject|check-fail|tests/safety/adversarial_thread_handle_global_escape_reject.tl|-|cannot store region-tagged value into assignment; region value would escape
+adversarial_thread_forged_join_destroy_reject|check-fail|tests/safety/adversarial_thread_forged_join_destroy_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread.generated.i64/Handle with an opaque field outside its module family
+adversarial_thread_spawn_result_destroy_reject|check-fail|tests/safety/adversarial_thread_spawn_result_destroy_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `r` to be joined or
+adversarial_thread_token_copy_join_destroy_reject|check-fail|tests/safety/adversarial_thread_token_copy_join_destroy_reject.tl|-|error[E0221]: typecheck: cannot access a private field of stdlib.thread.generated.i64/Handle with an opaque field outside its module family
+adversarial_thread_global_borrow_fnptr_task_reject|check-fail|tests/safety/adversarial_thread_global_borrow_fnptr_task_reject.tl|-|cannot call `spawn` while global `g` is borrowed: it may assign `g` (via spawn
+adversarial_thread_global_borrow_nested_task_reject|check-fail|tests/safety/adversarial_thread_global_borrow_nested_task_reject.tl|-|cannot call `spawn` while global `g` is borrowed: it may assign `g` (via spawn
+adversarial_thread_global_mutref_callee_spawn_reject|check-fail|tests/safety/adversarial_thread_global_mutref_callee_spawn_reject.tl|-|cannot call `hold` while global `counter` is borrowed: it may assign `counter`
+adversarial_thread_global_closure_heap_capture_reject|check-fail|tests/safety/adversarial_thread_global_closure_heap_capture_reject.tl|-|non-Copy closure ownership would be erased by escaping the direct local binding
+adversarial_thread_global_closure_scoped_capture_reject|check-fail|tests/safety/adversarial_thread_global_closure_scoped_capture_reject.tl|-|lambda cannot capture region-tagged value; region value would escape
+adversarial_thread_global_struct_closure_atomic_reject|check-fail|tests/safety/adversarial_thread_global_struct_closure_atomic_reject.tl|-|closure capability would be erased by escaping the direct local binding
+adversarial_thread_global_array_closure_reject|check-fail|tests/safety/adversarial_thread_global_array_closure_reject.tl|-|non-Copy closure ownership would be erased by escaping the direct local binding
+adversarial_thread_bool_task_string_capture_reject|check-fail|tests/safety/adversarial_thread_bool_task_string_capture_reject.tl|-|tb.spawn cannot capture `t` of type String; owned heap storage needs a
+adversarial_thread_unit_task_box_capture_reject|check-fail|tests/safety/adversarial_thread_unit_task_box_capture_reject.tl|-|tu.spawn cannot capture `b` of type (Box i64); owned heap storage needs a
+adversarial_thread_string_task_capture_reject|check-fail|tests/safety/adversarial_thread_string_task_capture_reject.tl|-|thread.spawn-string cannot capture `t` of type String; owned heap storage needs
+adversarial_thread_vec_task_capture_reject|check-fail|tests/safety/adversarial_thread_vec_task_capture_reject.tl|-|thread.spawn-i64-vec cannot capture `items` of type
+adversarial_thread_box_task_capture_reject|check-fail|tests/safety/adversarial_thread_box_task_capture_reject.tl|-|thread.spawn-box-i64 cannot capture `b` of type (Box i64); owned heap storage
+adversarial_thread_task_closure_capture_reject|check-fail|tests/safety/adversarial_thread_task_closure_capture_reject.tl|-|ti.spawn cannot capture `f` of type (->  i64); function value transfer requires
+adversarial_thread_task_mutex_capture_reject|check-fail|tests/safety/adversarial_thread_task_mutex_capture_reject.tl|-|ti.spawn cannot capture `m` of type stdlib.sync.mutex.generated.i64/Mutex
+adversarial_thread_task_channel_capture_reject|check-fail|tests/safety/adversarial_thread_task_channel_capture_reject.tl|-|ti.spawn cannot capture `c` of type stdlib.sync.channel.generated.i64/Channel
+adversarial_thread_task_destroys_captured_arena_reject|check-fail|tests/safety/adversarial_thread_task_destroys_captured_arena_reject.tl|-|arena.destroy-safe! cannot end an arena reached through `owner`, which the
+adversarial_thread_task_atomic_buffer_capture_reject|check-fail|tests/safety/adversarial_thread_task_atomic_buffer_capture_reject.tl|-|ti.spawn cannot capture `b` of type stdlib.atomic/AtomicI64Buffer; owned heap
+adversarial_thread_nested_lambda_capture_reject|check-fail|tests/safety/adversarial_thread_nested_lambda_capture_reject.tl|-|ti.spawn cannot capture `t` of type String; owned heap storage needs a
+adversarial_thread_task_string_array_capture_reject|check-fail|tests/safety/adversarial_thread_task_string_array_capture_reject.tl|-|ti.spawn cannot capture `t` of type (Array String 1); owned heap storage needs
+adversarial_thread_mutex_replace_task_string_reject|check-fail|tests/safety/adversarial_thread_mutex_replace_task_string_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
+adversarial_thread_global_mutex_counter_ok|run-exit|tests/safety/adversarial_thread_global_mutex_counter_ok.tl|42|-
+adversarial_thread_global_atomic_counter_ok|run-exit|tests/safety/adversarial_thread_global_atomic_counter_ok.tl|42|-
+adversarial_thread_copied_token_second_join_ok|check-fail|tests/safety/adversarial_thread_copied_token_second_join_ok.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread/ThreadString with an opaque field outside its module family
+adversarial_thread_shared_atomic_arena_alloc_ok|run-exit|tests/safety/adversarial_thread_shared_atomic_arena_alloc_ok.tl|42|-

@@ -125874,7 +125874,10 @@
         [path : String
           (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
             (& (array-ref source-names.pool-slots provenance-id)))]
-        (match (cload.compiler-load-session-try-read-input-text (& path) true)
+        (match (tli_hydrate.tli-hydrated-macro-source-text
+          (& entry)
+          (& (array-ref source-names.pool-slots provenance-id))
+          (cload.compiler-load-session-try-read-input-text (& path) true))
           [(ErrIoString _) (Unavailable unavailable)]
           [(OkIoString text)
             (if (not

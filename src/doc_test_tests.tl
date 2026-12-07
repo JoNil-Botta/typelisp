@@ -14,8 +14,6 @@
 (import build_run_core_tests as build_run_tests)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.option)
-(import (option.option i64) as option_i64)
 (import compiler_builtin_ids as cbi)
 (import (vector.vector doc_test.DocTestLine core) as doc_line_vec)
 (import (vector.vector doc_test.DocTestExample core) as doc_example_vec)
@@ -24,6 +22,11 @@
 (import doc_test)
 (import compiler_check_core as check_core)
 (import compiler_cfg_core as cfg_core)
+
+(define (doc-test-report-failures [report : (& doc_test.DocTestRunReport)]) : (&
+    doc_run_failure_vec.Vec)
+  (match report
+    [(Report _ failures _) failures]))
 
 (define (doc-test-run-failure-path [failure : (& doc_test.DocTestRunFailure)]) : (&
     str)
@@ -54,10 +57,8 @@
     (and
       (= (doc_test.doc-test-error-list-count errors) 5)
       (= (doc_error_vec.capacity (& errors)) 8)
-      (=
-        (doc_test.doc-test-error-line
-          (& (doc_test.doc-test-error-list-ref errors 4)))
-        5))))
+      (match (doc_test.doc-test-error-list-ref errors 4)
+        [(Error line _) (= line 5)]))))
 
 ;; Grow the generated line collection past its initial capacity while preserving
 ;; physical source-line order. Extraction uses this same helper.
@@ -75,14 +76,10 @@
         [view : (& lines (Slice doc_test.DocTestLine))
           (doc_line_vec.view (& lines))]
         (and
-          (=
-            (doc_test.doc-test-line-number
-              (doc_test.doc-test-line-copy (& (array-ref view 0))))
-            1)
-          (=
-            (doc_test.doc-test-line-number
-              (doc_test.doc-test-line-copy (& (array-ref view 4))))
-            5))))))
+          (match (& (array-ref view 0))
+            [(Line line _) (= line 1)])
+          (match (& (array-ref view 4))
+            [(Line line _) (= line 5)]))))))
 
 ;; Both doc-test collections contain move-only strings. Exercise canonical core
 ;; growth across the initial capacity without requiring clone/pop support, and
@@ -101,10 +98,8 @@
     (and
       (= (doc_test.doc-test-example-list-count examples) 5)
       (= (doc_example_vec.capacity (& examples)) 8)
-      (=
-        (doc_test.doc-test-example-index
-          (& (doc_test.doc-test-example-list-ref examples 0)))
-        1)
+      (match (doc_test.doc-test-example-list-ref examples 0)
+        [(Example idx _ _ _) (= idx 1)])
       (string.eq
         (doc_test.doc-test-example-code
           (doc_test.doc-test-example-list-ref examples 4))
@@ -183,7 +178,11 @@
   (doc_test.doc-test-run-source-with-roots path source (doc_svec.new)))
 
 (define (doc-test-typecheck-source [path : String] [source : String]) : doc_test.DocTestRunReport
-  (doc_test.doc-test-typecheck-source-with-roots path source (doc_svec.new)))
+  (doc_test.doc-test-typecheck-source-with-roots-and-cfg
+    path
+    source
+    (doc_svec.new)
+    (check_core.compiler-check-language-cfgs)))
 
 (define (doc-test-smoke-source) : String
   ";# Module docs
@@ -242,19 +241,13 @@
   [source-line : i64]
   [expect-error : bool]
   [code-fragment : String]) : bool
-  (unless
-    (= (doc_test.doc-test-example-index (& example)) index)
-    (return false))
-  (unless
-    (= (doc_test.doc-test-example-source-line (& example)) source-line)
-    (return false))
-  (unless
-    (=
-      (doc_test.doc-test-expectation-error?
-        (doc_test.doc-test-example-expectation (& example)))
-      expect-error)
-    (return false))
-  (string.contains (doc_test.doc-test-example-code example) code-fragment))
+  (match example
+    [(Example actual-index actual-line expectation code)
+      (and
+        (= actual-index index)
+        (= actual-line source-line)
+        (= (doc_test.doc-test-expectation-error? (& expectation)) expect-error)
+        (string.contains code code-fragment))]))
 
 (define (doc-test-runnable-example-ok?
   [example : doc_test.DocTestExample]
@@ -264,42 +257,32 @@
   [expected-stdout : String]
   [expected-stderr : String]
   [code-fragment : String]) : bool
-  (unless
-    (= (doc_test.doc-test-example-index (& example)) index)
-    (return false))
-  (unless
-    (= (doc_test.doc-test-example-source-line (& example)) source-line)
-    (return false))
-  (match (doc_test.doc-test-example-expectation (& example))
-    [(Run actual-exit actual-stdout actual-stderr)
-      (unless (= actual-exit expected-exit) (return false))
-      (unless (string.eq actual-stdout expected-stdout) (return false))
-      (unless (string.eq actual-stderr expected-stderr) (return false))
-      (string.contains (doc_test.doc-test-example-code example) code-fragment)]
+  (match example
+    [(Example
+        actual-index
+        actual-line
+        (Run actual-exit actual-stdout actual-stderr)
+        code)
+      (and
+        (= actual-index index)
+        (= actual-line source-line)
+        (= actual-exit expected-exit)
+        (string.eq actual-stdout expected-stdout)
+        (string.eq actual-stderr expected-stderr)
+        (string.contains code code-fragment))]
     [_ false]))
-
-(define (doc-test-error-list-has-from?
-  [errors : (& errors doc_error_vec.Vec)]
-  [line : i64]
-  [message-fragment : String]) : bool
-  (for [index (iterator.range 0 (doc_test.doc-test-error-list-count errors))]
-    (let
-      [err : doc_test.DocTestError
-        (doc_test.doc-test-error-list-ref errors index)]
-      (if (= (doc_test.doc-test-error-line (& err)) line)
-        (when
-          (string.contains
-            (doc_test.doc-test-error-message err)
-            message-fragment)
-          (return true))
-        unit)))
-  false)
 
 (define (doc-test-error-list-has?
   [errors : (& errors doc_error_vec.Vec)]
   [line : i64]
   [message-fragment : String]) : bool
-  (doc-test-error-list-has-from? errors line message-fragment))
+  (for [index (iterator.range 0 (doc_test.doc-test-error-list-count errors))]
+    (match (doc_test.doc-test-error-list-ref errors index)
+      [(Error err-line message)
+        (when
+          (and (= err-line line) (string.contains message message-fragment))
+          (return true))]))
+  false)
 
 (define (doc-test-smoke-examples-ok?
   [examples : (& examples doc_example_vec.Vec)]) : bool
@@ -315,31 +298,11 @@
     false))
 
 (define (doc-test-malformed-errors-ok? [errors : (& errors doc_error_vec.Vec)]) : bool
-  (if (= (doc_test.doc-test-error-list-count errors) 3)
-    (let
-      [first : doc_test.DocTestError
-        (doc_test.doc-test-error-list-ref errors 0)]
-      [second : doc_test.DocTestError
-        (doc_test.doc-test-error-list-ref errors 1)]
-      [third : doc_test.DocTestError
-        (doc_test.doc-test-error-list-ref errors 2)]
-      (unless (= (doc_test.doc-test-error-line (& first)) 1) (return false))
-      (unless
-        (string.contains
-          (doc_test.doc-test-error-message first)
-          "unsupported TypeLisp doctest option")
-        (return false))
-      (unless (= (doc_test.doc-test-error-line (& second)) 5) (return false))
-      (unless
-        (string.contains
-          (doc_test.doc-test-error-message second)
-          "empty TypeLisp doctest fence")
-        (return false))
-      (unless (= (doc_test.doc-test-error-line (& third)) 8) (return false))
-      (string.contains
-        (doc_test.doc-test-error-message third)
-        "unterminated TypeLisp doctest fence"))
-    false))
+  (and
+    (= (doc_test.doc-test-error-list-count errors) 3)
+    (doc-test-error-list-has? errors 1 "unsupported TypeLisp doctest option")
+    (doc-test-error-list-has? errors 5 "empty TypeLisp doctest fence")
+    (doc-test-error-list-has? errors 8 "unterminated TypeLisp doctest fence")))
 
 (define (doc-test-ordinary-comments-ok?) : bool
   (match (doc_test.doc-test-extract-source
@@ -551,7 +514,7 @@
     [report : doc_test.DocTestRunReport
       (doc-test-run-source "docs/bad.tl" (doc-test-run-unexpected-error-source))]
     [failures : (& report doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& report))]
+      (doc-test-report-failures (& report))]
     (if (= (doc_test.doc-test-run-failure-list-count failures) 1)
       (let
         [failure : doc_test.DocTestRunFailure
@@ -572,7 +535,7 @@
     [report : doc_test.DocTestRunReport
       (doc-test-run-source "docs/bad.tl" (doc-test-run-unexpected-pass-source))]
     [failures : (& report doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& report))]
+      (doc-test-report-failures (& report))]
     (if (= (doc_test.doc-test-run-failure-list-count failures) 1)
       (string.contains
         (doc-test-run-failure-message
@@ -590,7 +553,7 @@
       (=
         (let
           [failures : (& report doc_run_failure_vec.Vec)
-            (doc_test.doc-test-run-report-failures (& report))]
+            (doc-test-report-failures (& report))]
           (doc_test.doc-test-run-failure-list-count failures))
         3)
       false)))
@@ -612,7 +575,7 @@
         (doc-test-runnable-source)
         (doc-test-run-smoke-stdlib-roots))]
     [failures : (& report doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& report))]
+      (doc-test-report-failures (& report))]
     (if (= (doc_test.doc-test-run-report-count-ref (& report)) 2)
       (if (= (doc_test.doc-test-run-failure-list-count failures) 2)
         (let
@@ -661,7 +624,7 @@
         source
         (doc-test-run-smoke-stdlib-roots))]
     [failures : (& report doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& report))]
+      (doc-test-report-failures (& report))]
     (if (= (doc_test.doc-test-run-report-count-ref (& report)) 1)
       (if (= (doc_test.doc-test-run-failure-list-count failures) 1)
         (string.contains
@@ -716,10 +679,11 @@
 (define (doc-test-typecheck-smoke-runnable-only-ok?) : bool
   (let
     [report : doc_test.DocTestRunReport
-      (doc_test.doc-test-typecheck-source-with-roots
+      (doc_test.doc-test-typecheck-source-with-roots-and-cfg
         "docs/run.tl"
         (doc-test-run-runnable-wrong-exit-source)
-        (doc-test-run-smoke-stdlib-roots))]
+        (doc-test-run-smoke-stdlib-roots)
+        (check_core.compiler-check-language-cfgs))]
     (if (= (doc_test.doc-test-run-report-count-ref (& report)) 1)
       (doc_test.doc-test-run-report-ok? report)
       false)))
@@ -754,7 +718,7 @@
         (doc-test-run-smoke-stdlib-roots)
         (check_core.compiler-check-language-cfgs))]
     [unflagged-failures : (& without-flag doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& without-flag))]
+      (doc-test-report-failures (& without-flag))]
     (and
       (= (doc_test.doc-test-run-report-count-ref (& with-flag)) 2)
       (doc_test.doc-test-run-report-ok? with-flag)
@@ -767,7 +731,7 @@
         "docs/bad.tl"
         (doc-test-run-unexpected-pass-source))]
     [failures : (& report doc_run_failure_vec.Vec)
-      (doc_test.doc-test-run-report-failures (& report))]
+      (doc-test-report-failures (& report))]
     (if (= (doc_test.doc-test-run-failure-list-count failures) 1)
       (string.contains
         (doc-test-run-failure-message
@@ -785,7 +749,7 @@
       (=
         (let
           [failures : (& report doc_run_failure_vec.Vec)
-            (doc_test.doc-test-run-report-failures (& report))]
+            (doc-test-report-failures (& report))]
           (doc_test.doc-test-run-failure-list-count failures))
         3)
       false)))
@@ -824,17 +788,13 @@ typecheck: return type mismatch"))]
       (doc-test-run-source "docs/ok.tl" (doc-test-smoke-source))]
     [fail-report : doc_test.DocTestRunReport
       (doc-test-run-source "docs/bad.tl" (doc-test-run-unexpected-error-source))]
-    (unless
-      (= (doc_test.doc-test-run-report-status (& pass-report)) 0)
-      (return false))
+    (unless (doc_test.doc-test-run-report-ok? (& pass-report)) (return false))
     (unless
       (string.eq
         (doc_test.doc-test-run-report-render pass-report)
         "Doc tests passed: 2 example(s)")
       (return false))
-    (unless
-      (= (doc_test.doc-test-run-report-status (& fail-report)) 1)
-      (return false))
+    (when (doc_test.doc-test-run-report-ok? (& fail-report)) (return false))
     (let
       [rendered : String (doc_test.doc-test-run-report-render fail-report)]
       (and
@@ -862,7 +822,7 @@ typecheck: return type mismatch"))]
     (compiler_load.compiler-load-program-cache-clear!)
     (let
       [report : doc_test.DocTestRunReport
-        (doc_test.doc-test-typecheck-source-with-roots
+        (doc_test.doc-test-typecheck-source-with-roots-and-cfg
           doc-file
           ";# ```typelisp
 ;# (import stdlib.dep)
@@ -873,7 +833,8 @@ typecheck: return type mismatch"))]
 ;# (define (main) : i64 dep.shared-value)
 ;# ```
 "
-          roots)]
+          roots
+          (check_core.compiler-check-language-cfgs))]
       [hits : i64 (load_tests.compiler-load-program-cache-hit-count-value)]
       (compiler_load.compiler-load-session-cache-disable-for-test!)
       (and (doc_test.doc-test-run-report-ok? report) (> hits 0)))))

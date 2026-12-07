@@ -2753,12 +2753,11 @@
   (ctfe-prescan-test-clear! state)
   (tc_core.ctfe-prescan-node! bases state id))
 
-(define (ctfe-prescan-test-expr-type-literal?
+(define (ctfe-prescan-test-node-type-literal?
   [bases : i64]
   [state : tc_core.TcMacroState]
-  [expr : ast.AstExpr]) : bool
-  (ctfe-prescan-test-clear! state)
-  (tc_core.ctfe-prescan-expr! bases state expr)
+  [id : i64]) : bool
+  (ctfe-prescan-test-node! bases state id)
   (tc-macro-walk-field state ctfe-needs-metadata))
 
 ;; Prescan SOURCE with neither fact preset. Bit 1: type literal (metadata);
@@ -2898,6 +2897,8 @@
     [_ (ast.ast-expr-list-push (&mut items) first)]
     [_ (ast.ast-expr-list-push (&mut items) second)]
     [receiver : i64 (ast.ast-node-pool-context-expr-push pools (Tuple items))]
+    [tuple-ref : i64
+      (ast.ast-node-pool-context-expr-push pools (TupleRef receiver 1))]
     [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state (tc_core.tc-job-state-new))]
@@ -2906,18 +2907,11 @@
       1
       "the field index coincides with an occupied node slot")
     (test.assert-true
-      (not
-        (ctfe-prescan-test-expr-type-literal?
-          bases
-          macro-state
-          (TupleRef receiver 1)))
+      (not (ctfe-prescan-test-node-type-literal? bases macro-state tuple-ref))
       "CTFE skips the unrelated type literal at node 1")
     (ast.ast-node-pool-context-expr-set! pools second (& (TypeLiteral 0)))
     (test.assert-true
-      (ctfe-prescan-test-expr-type-literal?
-        bases
-        macro-state
-        (TupleRef receiver 1))
+      (ctfe-prescan-test-node-type-literal? bases macro-state tuple-ref)
       "CTFE visits the tuple receiver")
     (ast.ast-node-pool-context-expr-set!
       pools

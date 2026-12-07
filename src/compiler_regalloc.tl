@@ -13648,6 +13648,12 @@
         (< dst (array-length def-status)))
         (set! (array-ref def-status dst) (bit-or (array-ref def-status dst) 1))
         unit)]
+    ;; Stack-slot address materialisation (`leaq slot(%rsp), %r`) has no
+    ;; register operand and rematerialises cleanly when spilled.
+    [(AddrOf dst _ _)
+      (if (and (>= dst 0) (< dst (array-length def-status)))
+        (set! (array-ref def-status dst) (bit-or (array-ref def-status dst) 1))
+        unit)]
     [_ unit]))
 
 (define (compiler-reg-ref-counts-add-instr-weighted-remat!
@@ -24378,14 +24384,35 @@
 (define compiler-reg-call-facts-arena : i64
   0)
 
+;; Interprocedural nocapture pointer-parameter summary for internal program
+;; functions, stored in `compiler-reg-call-facts-arena`. Bit `k` (0 <= k < 62)
+;; of `compiler-reg-nocapture-masks[fn]` is set iff parameter `k` is proved
+;; non-capturing (never returned, never stored as a value, never passed to an
+;; indirect/extern/unknown/capturing call). Fail-closed: unknown functions,
+;; externs, params >= 62, arg-count mismatches, and suppressed/unbuilt state
+;; return mask 0.
+(define compiler-reg-nocapture-masks : reg_i64_i64_map.Map
+  (reg_i64_i64_map.with-capacity 8))
+(define compiler-reg-nocapture-param-counts : reg_i64_i64_map.Map
+  (reg_i64_i64_map.with-capacity 8))
+(define compiler-reg-nocapture-known? : bool
+  false)
+
 (define (compiler-reg-clear-c-memory-call-names!) : unit
   (let
     [retired : i64 compiler-reg-call-facts-arena]
     [owner : arena.Arena
       (unsafe
         (arena.from-raw-handle (arena.tl_arena_make_small)))]
+    (set! compiler-reg-nocapture-known? false)
     (set!
       compiler-reg-c-memory-call-names
+      (in-arena owner (reg_i64_i64_map.with-capacity 8)))
+    (set!
+      compiler-reg-nocapture-masks
+      (in-arena owner (reg_i64_i64_map.with-capacity 8)))
+    (set!
+      compiler-reg-nocapture-param-counts
       (in-arena owner (reg_i64_i64_map.with-capacity 8)))
     (set! compiler-reg-call-facts-arena (arena.raw-handle owner))
     (when
@@ -24394,6 +24421,518 @@
         ;; Only the replaced map referenced the retired arena.
         ;; lint-allow: raw-arena-op
         (arena.tl_arena_destroy retired)))))
+
+(define (compiler-reg-nocapture-clear!) : unit
+  (when
+    (= compiler-reg-call-facts-arena 0)
+    (compiler-reg-clear-c-memory-call-names!))
+  (set! compiler-reg-nocapture-known? false)
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle compiler-reg-call-facts-arena))
+    (set! compiler-reg-nocapture-masks (reg_i64_i64_map.with-capacity 8))
+    (set! compiler-reg-nocapture-param-counts (reg_i64_i64_map.with-capacity 8))))
+
+(define (compiler-reg-add-nocapture-fact!
+  [name : i64]
+  [mask : i64]
+  [param-count : i64]) : unit
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle compiler-reg-call-facts-arena))
+    (reg_i64_i64_map.insert-ref! (&mut compiler-reg-nocapture-masks) name mask)
+    (reg_i64_i64_map.insert-ref!
+      (&mut compiler-reg-nocapture-param-counts)
+      name
+      param-count)))
+
+(define (compiler-reg-nocapture-mask-for-call [name : i64] [arg-count : i64]) : i64
+  (if (or
+    (not compiler-reg-nocapture-known?)
+    compiler-reg-program-maps-suppressed?)
+    0
+    (let
+      [expected : i64
+        (reg_i64_i64_map.get-value-or
+          (& compiler-reg-nocapture-param-counts)
+          name
+          (- 0 1))]
+      (if (= expected arg-count)
+        (reg_i64_i64_map.get-value-or (& compiler-reg-nocapture-masks) name 0)
+        0))))
+
+;; Runtime memory helpers that only read/write through their pointer operands
+;; and never retain, store as values, or return those pointers.
+(define (compiler-reg-color-nocapture-runtime-helper? [name : i64]) : bool
+  (let
+    [text : String (ir.compiler-ir-symbol-text name)]
+    (or
+      (string.eq (& text) "tl_memcpy")
+      (string.eq (& text) "tl_memcpy_fresh")
+      (string.eq (& text) "tl_array_zero")
+      (string.eq (& text) "tl_memchr")
+      (string.eq (& text) "tl_memcmp")
+      (string.is-string-prefix-at (& text) "tl_mem_fill" 0)
+      (string.is-string-prefix-at (& text) "tl_copy_chunks_" 0))))
+
+(define (compiler-reg-nocapture-param-mask-bits [param-count : i64]) : i64
+  (let
+    [limit : i64
+      (if (> param-count 62)
+        62
+        param-count)]
+    [mask : i64 0]
+    (for [k (iterator.range 0 limit)]
+      (set! mask (bit-or mask (shl 1 k))))
+    mask))
+
+(define (compiler-reg-nocapture-var-origin
+  [origin : (& (__tl_dyn-array i64))]
+  [var : i64]) : i64
+  (if (and (>= var 0) (< var (array-length origin)))
+    (array-ref origin var)
+    0))
+
+(define (compiler-reg-nocapture-value-origin
+  [origin : (& (__tl_dyn-array i64))]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var var) (compiler-reg-nocapture-var-origin origin var)]
+    [_ 0]))
+
+(define (compiler-reg-nocapture-add-origin!
+  [origin : (&mut origin (__tl_dyn-array i64))]
+  [dst : i64]
+  [bits : i64]) : bool
+  (if (or (= bits 0) (< dst 0) (>= dst (array-length origin)))
+    false
+    (let
+      [old : i64 (array-ref origin dst)]
+      [next : i64 (bit-or old bits)]
+      (if (= next old)
+        false
+        (begin
+          (set! (array-ref origin dst) next)
+          true)))))
+
+(define (compiler-reg-nocapture-propagate-instr!
+  [instr : (& ir.CompilerIrInstr)]
+  [origin : (&mut origin (__tl_dyn-array i64))]) : bool
+  (match instr
+    [(Mov dst val _)
+      (compiler-reg-nocapture-add-origin!
+        origin
+        dst
+        (compiler-reg-nocapture-value-origin (& origin) val))]
+    [(Gep dst base _ _)
+      (compiler-reg-nocapture-add-origin!
+        origin
+        dst
+        (compiler-reg-nocapture-value-origin (& origin) base))]
+    [(Cast dst src from-ty to-ty)
+      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
+        (compiler-reg-nocapture-add-origin!
+          origin
+          dst
+          (compiler-reg-nocapture-value-origin (& origin) src))
+        false)]
+    [(Phi dst inputs _)
+      (let
+        [bits : i64 0]
+        (for [i (iterator.range 0 inputs.len)]
+          (let
+            [entry (ir.compiler-ir-phi-input-seq-ref inputs i)]
+            (set!
+              bits
+              (bit-or
+                bits
+                (compiler-reg-nocapture-value-origin (& origin) (& entry.value))))))
+        (compiler-reg-nocapture-add-origin! origin dst bits))]
+    [(Select payload)
+      (let
+        [bits : i64
+          (bit-or
+            (compiler-reg-nocapture-value-origin (& origin) (& payload.on-true))
+            (compiler-reg-nocapture-value-origin
+              (& origin)
+              (& payload.on-false)))]
+        (compiler-reg-nocapture-add-origin! origin payload.dst bits))]
+    [(Call dst _ args _)
+      (match args
+        [(Sret items sret-index)
+          (if (and (>= sret-index 0) (< sret-index (array-length items)))
+            (compiler-reg-nocapture-add-origin!
+              origin
+              dst
+              (compiler-reg-nocapture-value-origin
+                (& origin)
+                (& (array-ref items sret-index))))
+            false)]
+        [_ false])]
+    [_ false]))
+
+(define (compiler-reg-nocapture-binop-compare? [op : (& ir.CompilerIrBinOp)]) : bool
+  (match op
+    [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+    [_ false]))
+
+(define (compiler-reg-nocapture-capture-call-arg!
+  [caller-idx : i64]
+  [callee-idx : i64]
+  [arg-idx : i64]
+  [bits : i64]
+  [edge-caller : (&mut reg_ids.Vec)]
+  [edge-bits : (&mut reg_ids.Vec)]
+  [edge-callee : (&mut reg_ids.Vec)]
+  [edge-arg : (&mut reg_ids.Vec)]) : i64
+  (if (= bits 0)
+    0
+    (if (or (< callee-idx 0) (< arg-idx 0) (>= arg-idx 62))
+      bits
+      (begin
+        (reg_ids.push-ref! edge-caller caller-idx)
+        (reg_ids.push-ref! edge-bits bits)
+        (reg_ids.push-ref! edge-callee callee-idx)
+        (reg_ids.push-ref! edge-arg arg-idx)
+        0))))
+
+(define (compiler-reg-nocapture-scan-call!
+  [caller-idx : i64]
+  [callee : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [origin : (& (__tl_dyn-array i64))]
+  [fn-index-by-name : (& reg_i64_i64_map.Map)]
+  [fn-param-counts : (& (__tl_dyn-array i64))]
+  [edge-caller : (&mut reg_ids.Vec)]
+  [edge-bits : (&mut reg_ids.Vec)]
+  [edge-callee : (&mut reg_ids.Vec)]
+  [edge-arg : (&mut reg_ids.Vec)]) : i64
+  (if (compiler-reg-color-nocapture-runtime-helper? callee)
+    0
+    (let
+      [arg-count : i64 (ir.compiler-ir-call-args-count args)]
+      [raw-idx : i64
+        (reg_i64_i64_map.get-value-or fn-index-by-name callee (- 0 1))]
+      [callee-idx : i64
+        (if (and
+          (>= raw-idx 0)
+          (< raw-idx (array-length fn-param-counts))
+          (= (array-ref fn-param-counts raw-idx) arg-count))
+          raw-idx
+          (- 0 1))]
+      (match args
+        [(Nil) 0]
+        [(One v0)
+          (compiler-reg-nocapture-capture-call-arg!
+            caller-idx
+            callee-idx
+            0
+            (compiler-reg-nocapture-value-origin origin v0)
+            edge-caller
+            edge-bits
+            edge-callee
+            edge-arg)]
+        [(Two pair)
+          (bit-or
+            (compiler-reg-nocapture-capture-call-arg!
+              caller-idx
+              callee-idx
+              0
+              (compiler-reg-nocapture-value-origin origin (& pair.first))
+              edge-caller
+              edge-bits
+              edge-callee
+              edge-arg)
+            (compiler-reg-nocapture-capture-call-arg!
+              caller-idx
+              callee-idx
+              1
+              (compiler-reg-nocapture-value-origin origin (& pair.second))
+              edge-caller
+              edge-bits
+              edge-callee
+              edge-arg))]
+        [(or (Array items) (Sret items _))
+          (let
+            [captured : i64 0]
+            (for [i (iterator.range 0 (array-length items))]
+              (set!
+                captured
+                (bit-or
+                  captured
+                  (compiler-reg-nocapture-capture-call-arg!
+                    caller-idx
+                    callee-idx
+                    i
+                    (compiler-reg-nocapture-value-origin
+                      origin
+                      (& (array-ref items i)))
+                    edge-caller
+                    edge-bits
+                    edge-callee
+                    edge-arg))))
+            captured)]))))
+
+(define (compiler-reg-nocapture-scan-instr!
+  [caller-idx : i64]
+  [instr : (& ir.CompilerIrInstr)]
+  [origin : (& (__tl_dyn-array i64))]
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [fn-index-by-name : (& reg_i64_i64_map.Map)]
+  [fn-param-counts : (& (__tl_dyn-array i64))]
+  [edge-caller : (&mut reg_ids.Vec)]
+  [edge-bits : (&mut reg_ids.Vec)]
+  [edge-callee : (&mut reg_ids.Vec)]
+  [edge-arg : (&mut reg_ids.Vec)]) : i64
+  (match instr
+    [(or (Mov _ _ _) (Phi _ _ _) (Load _ _ _) (CopyBytes _ _ _) (Alloc _ _)
+         (LaneId _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _))
+      0]
+    [(Gep _ _ idx _) (compiler-reg-nocapture-value-origin origin idx)]
+    [(Cast _ src from-ty to-ty)
+      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
+        0
+        (compiler-reg-nocapture-value-origin origin src))]
+    [(Select payload)
+      (compiler-reg-nocapture-value-origin origin (& payload.mask))]
+    [(or (StorePtr _ val _) (StoreOwned _ val _) (Store _ val _))
+      (compiler-reg-nocapture-value-origin origin val)]
+    [(VectorLoad _ _ idx _ _) (compiler-reg-nocapture-value-origin origin idx)]
+    [(PredicatedLoad payload)
+      (bit-or
+        (compiler-reg-nocapture-value-origin origin (& payload.index))
+        (compiler-reg-nocapture-value-origin origin (& payload.mask)))]
+    [(VectorStore payload)
+      (bit-or
+        (compiler-reg-nocapture-value-origin origin (& payload.index))
+        (compiler-reg-nocapture-value-origin origin (& payload.value)))]
+    [(PredicatedStore payload)
+      (bit-or
+        (compiler-reg-nocapture-value-origin origin (& payload.index))
+        (bit-or
+          (compiler-reg-nocapture-value-origin origin (& payload.value))
+          (compiler-reg-nocapture-value-origin origin (& payload.mask))))]
+    [(GatherLoad payload)
+      (bit-or
+        (compiler-reg-nocapture-value-origin origin (& payload.index-base))
+        (compiler-reg-nocapture-value-origin origin (& payload.index)))]
+    [(BinOp _ op lhs rhs _)
+      (if (compiler-reg-nocapture-binop-compare? op)
+        0
+        (bit-or
+          (compiler-reg-nocapture-value-origin origin lhs)
+          (compiler-reg-nocapture-value-origin origin rhs)))]
+    [(or (Call _ callee args _) (TailCall callee args _))
+      (compiler-reg-nocapture-scan-call!
+        caller-idx
+        callee
+        args
+        origin
+        fn-index-by-name
+        fn-param-counts
+        edge-caller
+        edge-bits
+        edge-callee
+        edge-arg)]
+    [(AddrOf _ src _) (compiler-reg-nocapture-var-origin origin src)]
+    [(Return maybe-val)
+      (match maybe-val
+        [(Some v) (compiler-reg-nocapture-value-origin origin v)]
+        [(No) 0])]
+    [_
+      (let
+        [short : ir.CompilerIrShortVarUses
+          (ir.compiler-ir-instr-short-var-uses instr)]
+        (if short.fits?
+          (bit-or
+            (compiler-reg-nocapture-var-origin origin short.first)
+            (compiler-reg-nocapture-var-origin origin short.second))
+          (let
+            [captured : i64 0]
+            (set! uses.len 0)
+            (ir.compiler-ir-instr-uses-into! instr uses)
+            (for [use (& uses)]
+              (when
+                (= use.kind (ir.CompilerIrUseKind.VarUse))
+                (set!
+                  captured
+                  (bit-or
+                    captured
+                    (compiler-reg-nocapture-var-origin origin use.id)))))
+            captured)))]))
+
+;; Compute the conservative, fail-closed interprocedural nocapture summary over
+;; all internal functions in `functions`. Any non-converging function or
+;; fixed-point cap hit fails closed (mask 0).
+(define (compiler-reg-nocapture-build-program!
+  [functions : (& ir.CompilerIrFunctionSeq)]) : unit
+  (compiler-reg-nocapture-clear!)
+  (let
+    [fn-count : i64 (ir.compiler-ir-function-seq-count functions)]
+    (when
+      (<= fn-count 0)
+      (set! compiler-reg-nocapture-known? true)
+      (return unit))
+    (with-arena
+      scratch
+      (let
+        [fn-names : (__tl_dyn-array i64) (__tl_make-array i64 fn-count)]
+        [fn-param-counts : (__tl_dyn-array i64) (__tl_make-array i64 fn-count)]
+        [masks : (__tl_dyn-array i64) (__tl_make-array i64 fn-count)]
+        [fn-index-by-name : reg_i64_i64_map.Map
+          (reg_i64_i64_map.with-capacity
+            (compiler-reg-bits-map-capacity fn-count))]
+        [edge-caller : reg_ids.Vec (reg_ids.new)]
+        [edge-bits : reg_ids.Vec (reg_ids.new)]
+        [edge-callee : reg_ids.Vec (reg_ids.new)]
+        [edge-arg : reg_ids.Vec (reg_ids.new)]
+        [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+        (for [idx (iterator.range 0 fn-count)]
+          (match (ir.compiler-ir-function-seq-borrow functions idx)
+            [(Function name params _ _ _ _ _)
+              (set! (array-ref fn-names idx) name)
+              (set! (array-ref fn-param-counts idx) params.len)
+              (let
+                [existing : i64
+                  (reg_i64_i64_map.get-value-or
+                    (& fn-index-by-name)
+                    name
+                    (- 0 1))]
+                (if (= existing (- 0 1))
+                  (begin
+                    (reg_i64_i64_map.insert-ref!
+                      (&mut fn-index-by-name)
+                      name
+                      idx)
+                    (set!
+                      (array-ref masks idx)
+                      (compiler-reg-nocapture-param-mask-bits params.len)))
+                  (begin
+                    (reg_i64_i64_map.insert-ref!
+                      (&mut fn-index-by-name)
+                      name
+                      (- 0 2))
+                    (set! (array-ref masks idx) 0)
+                    (when (>= existing 0) (set! (array-ref masks existing) 0)))))]))
+        (for [idx (iterator.range 0 fn-count)]
+          (when
+            (!= (array-ref masks idx) 0)
+            (match (ir.compiler-ir-function-seq-borrow functions idx)
+              [(Function _ params _ vars blocks _ _)
+                (if (<= vars 0)
+                  (set! (array-ref masks idx) 0)
+                  (let
+                    [origin : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                    [captured : i64 0]
+                    [limit : i64
+                      (if (> params.len 62)
+                        62
+                        params.len)]
+                    (for [k (iterator.range 0 limit)]
+                      (match (ir.compiler-ir-param-seq-borrow params k)
+                        [(Param _ _ var-id)
+                          (if (and (>= var-id 0) (< var-id vars))
+                            (set!
+                              (array-ref origin var-id)
+                              (bit-or (array-ref origin var-id) (shl 1 k)))
+                            (set! captured (bit-or captured (shl 1 k))))]))
+                    (match blocks
+                      [(Array seq)
+                        (let
+                          [block-count : i64
+                            (ir.compiler-ir-block-seq-count seq)]
+                          [prop-cap : i64
+                            (if (> vars 64)
+                              vars
+                              64)]
+                          [prop-rounds : i64 0]
+                          [prop-changed : bool true]
+                          (while (and prop-changed (< prop-rounds prop-cap))
+                            (set! prop-changed false)
+                            (for [b (iterator.range 0 block-count)]
+                              (match (ir.compiler-ir-block-seq-borrow seq b)
+                                [(Block _ instrs)
+                                  (let
+                                    [len : i64
+                                      (ir.compiler-ir-instr-seq-count instrs)]
+                                    (for [i (iterator.range 0 len)]
+                                      (when
+                                        (compiler-reg-nocapture-propagate-instr!
+                                          (ir.compiler-ir-instr-seq-borrow
+                                            instrs
+                                            i)
+                                          (&mut origin))
+                                        (set! prop-changed true))))]))
+                            (+= prop-rounds 1))
+                          (if prop-changed
+                            (set! (array-ref masks idx) 0)
+                            (begin
+                              (for [b (iterator.range 0 block-count)]
+                                (match (ir.compiler-ir-block-seq-borrow seq b)
+                                  [(Block _ instrs)
+                                    (let
+                                      [len : i64
+                                        (ir.compiler-ir-instr-seq-count instrs)]
+                                      (for [i (iterator.range 0 len)]
+                                        (set!
+                                          captured
+                                          (bit-or
+                                            captured
+                                            (compiler-reg-nocapture-scan-instr!
+                                              idx
+                                              (ir.compiler-ir-instr-seq-borrow
+                                                instrs
+                                                i)
+                                              (& origin)
+                                              (&mut uses)
+                                              (& fn-index-by-name)
+                                              (& fn-param-counts)
+                                              (&mut edge-caller)
+                                              (&mut edge-bits)
+                                              (&mut edge-callee)
+                                              (&mut edge-arg))))))]))
+                              (set!
+                                (array-ref masks idx)
+                                (bit-and
+                                  (array-ref masks idx)
+                                  (bit-not captured))))))])))])))
+        (let
+          [edge-count : i64 (reg_ids.len (& edge-caller))]
+          [rounds : i64 0]
+          [changed : bool (> edge-count 0)]
+          (while (and changed (< rounds 128))
+            (set! changed false)
+            (for [e (iterator.range 0 edge-count)]
+              (let
+                [callee-idx : i64 (array-ref edge-callee.slots e)]
+                [arg-idx : i64 (array-ref edge-arg.slots e)]
+                (when
+                  (= (bit-and (array-ref masks callee-idx) (shl 1 arg-idx)) 0)
+                  (let
+                    [caller-idx : i64 (array-ref edge-caller.slots e)]
+                    [old : i64 (array-ref masks caller-idx)]
+                    [next : i64
+                      (bit-and old (bit-not (array-ref edge-bits.slots e)))]
+                    (when
+                      (!= next old)
+                      (set! (array-ref masks caller-idx) next)
+                      (set! changed true))))))
+            (+= rounds 1))
+          (when
+            changed
+            (for [idx (iterator.range 0 fn-count)]
+              (set! (array-ref masks idx) 0))))
+        (for [idx (iterator.range 0 fn-count)]
+          (let
+            [name : i64 (array-ref fn-names idx)]
+            [mask : i64 (array-ref masks idx)]
+            (when
+              (!= mask 0)
+              (compiler-reg-add-nocapture-fact!
+                name
+                mask
+                (array-ref fn-param-counts idx)))))
+        (set! compiler-reg-nocapture-known? true)))))
 
 ;; W3 step (c). FROZEN GLOBAL CELLS -- the program fact that licenses
 ;; rematerialising `movq g(%rip), %r`.
@@ -32771,7 +33310,7 @@
   used)
 
 (define (compiler-reg-color-fill-interval-bounds
-  [intervals : CompilerRegIntervalSeq]
+  [intervals : (& CompilerRegIntervalSeq)]
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]) : unit
   (for [index (iterator.range 0 (compiler-reg-interval-seq-count intervals))]
@@ -32781,8 +33320,15 @@
       [var : i64 interval.var]
       (when
         (and (>= var 0) (< var (array-length starts)))
-        (set! (array-ref starts var) interval.start)
-        (set! (array-ref ends var) interval.end)))))
+        (let
+          [prev-start : i64 (array-ref starts var)]
+          [prev-end : i64 (array-ref ends var)]
+          (when
+            (or (< prev-start 0) (< interval.start prev-start))
+            (set! (array-ref starts var) interval.start))
+          (when
+            (or (< prev-end 0) (> interval.end prev-end))
+            (set! (array-ref ends var) interval.end)))))))
 
 (define (compiler-reg-color-mark-storage-vars
   [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
@@ -32796,9 +33342,11 @@
 
 (define (compiler-reg-color-detect-storage-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [range-of-var : (__tl_dyn-array i64)]
-  [range-base : (__tl_dyn-array i64)]
-  [range-size : (__tl_dyn-array i64)]
+  [block-start-point : i64]
+  [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
+  [range-base : (&mut range-base (__tl_dyn-array i64))]
+  [range-size : (&mut range-size (__tl_dyn-array i64))]
+  [range-alloc-pos : (&mut range-alloc-pos (__tl_dyn-array i64))]
   [range-count : i64]) : i64
   (let
     [slots (& instrs.slots)]
@@ -32831,8 +33379,11 @@
               (< ranges (array-length range-base)))
             (set! (array-ref range-base ranges) src)
             (set! (array-ref range-size ranges) _storage-words)
+            (set!
+              (array-ref range-alloc-pos ranges)
+              (+ block-start-point (* 2 (- i _storage-words))))
             (compiler-reg-color-mark-storage-vars
-              (&mut range-of-var)
+              range-of-var
               (+ (- src _storage-words) 1)
               _storage-words
               ranges)
@@ -32848,14 +33399,16 @@
 
 (define (compiler-reg-color-detect-storage-blocks
   [blocks : (& ir.CompilerIrBlockList)]
-  [range-of-var : (& (__tl_dyn-array i64))]
-  [range-base : (__tl_dyn-array i64)]
-  [range-size : (__tl_dyn-array i64)]
+  [range-of-var : (&mut range-of-var (__tl_dyn-array i64))]
+  [range-base : (&mut range-base (__tl_dyn-array i64))]
+  [range-size : (&mut range-size (__tl_dyn-array i64))]
+  [range-alloc-pos : (&mut range-alloc-pos (__tl_dyn-array i64))]
   [range-count : i64]) : i64
   (match blocks
     [(Array seq)
       (let
         [count : i64 range-count]
+        [point : i64 0]
         (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
@@ -32863,10 +33416,13 @@
                 count
                 (compiler-reg-color-detect-storage-seq
                   (& instrs)
-                  (owned_view.compiler-owned-reference-shared-view range-of-var)
-                  (compiler-reg-global-shared-view range-base)
-                  (compiler-reg-global-shared-view range-size)
-                  count))]))
+                  point
+                  range-of-var
+                  range-base
+                  range-size
+                  range-alloc-pos
+                  count))
+              (+= point (* 2 (ir.compiler-ir-instr-seq-count (& instrs))))]))
         count)]))
 
 (define (compiler-reg-color-var-root
@@ -33263,31 +33819,76 @@
     invalid
     (compiler-reg-color-value-root roots (& value))))
 
+(define (compiler-reg-color-invalidate-value-ref!
+  [roots : (& (__tl_dyn-array i64))]
+  [invalid : (&mut (__tl_dyn-array bool))]
+  [value : (& ir.CompilerIrValue)]) : unit
+  (compiler-reg-color-invalidate-root!
+    invalid
+    (compiler-reg-color-value-root roots value)))
+
+(define (compiler-reg-color-nocapture-arg? [mask : i64] [index : i64]) : bool
+  (and (>= index 0) (< index 62) (!= (bit-and mask (shl 1 index)) 0)))
+
+(define (compiler-reg-color-invalidate-call-args-with-nocapture!
+  [roots : (& (__tl_dyn-array i64))]
+  [invalid : (&mut (__tl_dyn-array bool))]
+  [args : (& ir.CompilerIrCallArgs)]
+  [candidate? : bool]
+  [nocapture-mask : i64]) : unit
+  ;; Hidden return storage remains colourable at its defining call (verified by
+  ;; `invalidate-unproved-sret!`), and arguments proved nocapture by the
+  ;; interprocedural summary keep their range live through the call instead of
+  ;; invalidating it.
+  (match args
+    [(Nil) unit]
+    [(One v0)
+      (unless
+        (compiler-reg-color-nocapture-arg? nocapture-mask 0)
+        (compiler-reg-color-invalidate-value-ref! roots invalid v0))]
+    [(Two pair)
+      (unless
+        (compiler-reg-color-nocapture-arg? nocapture-mask 0)
+        (compiler-reg-color-invalidate-value-ref! roots invalid (& pair.first)))
+      (unless
+        (compiler-reg-color-nocapture-arg? nocapture-mask 1)
+        (compiler-reg-color-invalidate-value-ref! roots invalid (& pair.second)))]
+    [(Array items)
+      (let
+        [len : i64 (array-length items)]
+        (for [i (iterator.range 0 len)]
+          (unless
+            (compiler-reg-color-nocapture-arg? nocapture-mask i)
+            (compiler-reg-color-invalidate-value-ref!
+              roots
+              invalid
+              (& (array-ref items i))))))]
+    [(Sret items sret-index)
+      (let
+        [len : i64 (array-length items)]
+        (for [i (iterator.range 0 len)]
+          (unless
+            (or
+              (and candidate? (= i sret-index))
+              (and
+                (!= i sret-index)
+                (compiler-reg-color-nocapture-arg? nocapture-mask i)))
+            (compiler-reg-color-invalidate-value-ref!
+              roots
+              invalid
+              (& (array-ref items i))))))]))
+
 (define (compiler-reg-color-invalidate-call-args!
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (&mut (__tl_dyn-array bool))]
   [args : (& ir.CompilerIrCallArgs)]
   [candidate? : bool]) : unit
-  ;; Hidden return storage remains colourable at its defining call. This
-  ;; position-sensitive exception skips only that argument; ordinary shapes
-  ;; use the shared value visitor.
-  (match args
-    [(Sret items sret-index)
-      (let
-        [len : i64 (array-length items)]
-        (for [i (iterator.range 0 len)]
-          (if (or (not candidate?) (not (= i sret-index)))
-            (compiler-reg-color-invalidate-value!
-              roots
-              invalid
-              (owned_view.compiler-owned-element-view items i))
-            unit)))]
-    [_
-      (ir.compiler-ir-call-args-visit
-        (owned_view.compiler-owned-reference-shared-view args)
-        compiler-reg-color-invalidate-value!
-        roots
-        invalid)]))
+  (compiler-reg-color-invalidate-call-args-with-nocapture!
+    roots
+    invalid
+    args
+    candidate?
+    0))
 
 (define (compiler-reg-color-invalidate-phi!
   [roots : (& roots (__tl_dyn-array i64))]
@@ -33358,13 +33959,16 @@
     [(or (Syscall _ args) (TailCall _ args _))
       (compiler-reg-color-invalidate-call-args! roots invalid (& args) false)]
     [(Call _ name args _)
-      (if (string.eq (ir.compiler-ir-symbol-text name) "tl_memcpy")
+      (if (compiler-reg-color-nocapture-runtime-helper? name)
         unit
-        (compiler-reg-color-invalidate-call-args!
+        (compiler-reg-color-invalidate-call-args-with-nocapture!
           roots
           invalid
           (& args)
-          allow-sret?))]
+          allow-sret?
+          (compiler-reg-nocapture-mask-for-call
+            name
+            (ir.compiler-ir-call-args-count (& args)))))]
     [(CallIndirect (box (fields callee args)))
       (compiler-reg-color-invalidate-value! roots invalid callee)
       (compiler-reg-color-invalidate-call-args!
@@ -33459,6 +34063,222 @@
                 (&mut uses)
                 allow-sret?)])))]))
 
+;; Validate each detected inline-storage range independently of return-storage's
+;; single-AddrOf rule so multiple AddrOfs of the same Alloc run can merge into
+;; one live interval instead of dropping reuse.
+;; Invalidates a range when:
+;;  - any Alloc slot in the range does not have exactly one definition;
+;;  - any Alloc slot in the range is read directly as a non-AddrOf scalar value;
+;;  - another AddrOf declares a conflicting/out-of-range extent overlapping the
+;;    Alloc run.
+(define (compiler-reg-color-validate-storage-instr!
+  [instr : (& ir.CompilerIrInstr)]
+  [range-of-var : (& (__tl_dyn-array i64))]
+  [range-base : (& (__tl_dyn-array i64))]
+  [range-size : (& (__tl_dyn-array i64))]
+  [vars : i64]
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [range-addr-of-count : (&mut range-addr-of-count (__tl_dyn-array i64))]
+  [invalid : (&mut invalid (__tl_dyn-array bool))]) : unit
+  (match instr
+    [(AddrOf _ src storage-words)
+      (when
+        (and (>= src 0) (< src vars))
+        (let
+          [r : i64 (array-ref range-of-var src)]
+          (if (>= r 0)
+            (let
+              [base : i64 (array-ref range-base r)]
+              [size : i64 (array-ref range-size r)]
+              [first : i64 (+ (- base size) 1)]
+              (set!
+                (array-ref range-addr-of-count r)
+                (+ (array-ref range-addr-of-count r) 1))
+              (when
+                (and
+                  (> storage-words 0)
+                  (or (< (+ (- src storage-words) 1) first) (> src base)))
+                (set! (array-ref invalid r) true)))
+            (when
+              (> storage-words 0)
+              (let
+                [ext-first : i64 (+ (- src storage-words) 1)]
+                (for [k (iterator.range 0 storage-words)]
+                  (let
+                    [slot : i64 (+ ext-first k)]
+                    (when
+                      (and (>= slot 0) (< slot vars))
+                      (let
+                        [hit : i64 (array-ref range-of-var slot)]
+                        (when (>= hit 0) (set! (array-ref invalid hit) true)))))))))))]
+    [_
+      (let
+        [short : ir.CompilerIrShortVarUses
+          (ir.compiler-ir-instr-short-var-uses instr)]
+        (if short.fits?
+          (begin
+            (when
+              (and (>= short.first 0) (< short.first vars))
+              (let
+                [r : i64 (array-ref range-of-var short.first)]
+                (when (>= r 0) (set! (array-ref invalid r) true))))
+            (when
+              (and (>= short.second 0) (< short.second vars))
+              (let
+                [r : i64 (array-ref range-of-var short.second)]
+                (when (>= r 0) (set! (array-ref invalid r) true)))))
+          (begin
+            (set! uses.len 0)
+            (ir.compiler-ir-instr-uses-into! instr uses)
+            (for [use (& uses)]
+              (when
+                (and
+                  (= use.kind (ir.CompilerIrUseKind.VarUse))
+                  (>= use.id 0)
+                  (< use.id vars))
+                (let
+                  [r : i64 (array-ref range-of-var use.id)]
+                  (when (>= r 0) (set! (array-ref invalid r) true))))))))]))
+
+(define (compiler-reg-color-validate-storage-ranges!
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [range-of-var : (& (__tl_dyn-array i64))]
+  [range-base : (& (__tl_dyn-array i64))]
+  [range-size : (& (__tl_dyn-array i64))]
+  [range-count : i64]
+  [vars : i64]
+  [range-addr-of-count : (&mut range-addr-of-count (__tl_dyn-array i64))]
+  [invalid : (&mut invalid (__tl_dyn-array bool))]) : unit
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    (compiler-reg-param-count-defs! params (&mut defs))
+    (compiler-reg-count-block-defs! blocks (&mut defs))
+    (for [r (iterator.range 0 range-count)]
+      (let
+        [base : i64 (array-ref range-base r)]
+        [size : i64 (array-ref range-size r)]
+        [first : i64 (+ (- base size) 1)]
+        (for [i (iterator.range 0 size)]
+          (let
+            [slot : i64 (+ first i)]
+            (when
+              (or (< slot 0) (>= slot vars) (!= (array-ref defs slot) 1))
+              (set! (array-ref invalid r) true))))))
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (let
+                [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                (for [i (iterator.range 0 len)]
+                  (compiler-reg-color-validate-storage-instr!
+                    (ir.compiler-ir-instr-seq-borrow instrs i)
+                    range-of-var
+                    range-base
+                    range-size
+                    vars
+                    (&mut uses)
+                    range-addr-of-count
+                    invalid)))]))])))
+
+;; When a storage range has multiple AddrOfs, its storage may carry state
+;; between them across a loop backedge even when individual pointer intervals
+;; are disjoint inside the loop body. Extend such ranges from their Alloc point
+;; across every enclosing backward edge to a fixed point (and invalidate if the
+;; Alloc does not precede the range start in block layout order).
+(define (compiler-reg-color-extend-multi-addr-of-ranges!
+  [blocks : (& ir.CompilerIrBlockList)]
+  [range-alloc-pos : (& (__tl_dyn-array i64))]
+  [range-addr-of-count : (& (__tl_dyn-array i64))]
+  [range-starts : (&mut (__tl_dyn-array i64))]
+  [range-ends : (&mut (__tl_dyn-array i64))]
+  [invalid : (&mut (__tl_dyn-array bool))]
+  [range-count : i64]) : unit
+  (let
+    [any-multi? : bool false]
+    [max-start : i64 9223372036854775807]
+    (for [r (iterator.range 0 range-count)]
+      (when
+        (and
+          (not (array-ref invalid r))
+          (> (array-ref range-addr-of-count r) 1)
+          (< (array-ref range-starts r) max-start))
+        (set! any-multi? true)
+        (let
+          [alloc-pos : i64 (array-ref range-alloc-pos r)]
+          (if (or (< alloc-pos 0) (> alloc-pos (array-ref range-starts r)))
+            (set! (array-ref invalid r) true)
+            (set! (array-ref range-starts r) alloc-pos)))))
+    (when
+      any-multi?
+      (match blocks
+        [(Array seq)
+          (let
+            [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
+            (when
+              (> block-count 0)
+              (let
+                [bounds : (__tl_dyn-array i64)
+                  (compiler-reg-block-start-points blocks)]
+                [idmap : reg_label_i64_map.Map
+                  (reg_label_i64_map.with-capacity
+                    (compiler-reg-bits-map-capacity block-count))]
+                [back-u : reg_ids.Vec (reg_ids.new)]
+                [back-v : reg_ids.Vec (reg_ids.new)]
+                (for [b (iterator.range 0 block-count)]
+                  (match (ir.compiler-ir-block-seq-borrow seq b)
+                    [(Block label _)
+                      (reg_label_i64_map.insert-ref! (&mut idmap) label b)]))
+                (for [b (iterator.range 0 block-count)]
+                  (let
+                    [succs : live.CompilerLiveIndexVec
+                      (live.compiler-live-label-set-to-index-vec
+                        (&
+                          (live.compiler-live-block-successors
+                            (ir.compiler-ir-block-seq-borrow seq b)))
+                        (& idmap))]
+                    (for [si (iterator.range 0 (array-length succs.items))]
+                      (let
+                        [target : i64 (array-ref succs.items si)]
+                        (when
+                          (and (>= target 0) (<= target b))
+                          (reg_ids.push-ref! (&mut back-u) b)
+                          (reg_ids.push-ref! (&mut back-v) target))))))
+                (let
+                  [edge-count : i64 (reg_ids.len (& back-u))]
+                  (when
+                    (> edge-count 0)
+                    (for [r (iterator.range 0 range-count)]
+                      (when
+                        (and
+                          (not (array-ref invalid r))
+                          (> (array-ref range-addr-of-count r) 1)
+                          (< (array-ref range-starts r) max-start))
+                        (let
+                          [changed : bool true]
+                          [rounds : i64 0]
+                          (while (and changed (< rounds (+ edge-count 1)))
+                            (set! changed false)
+                            (for [e (iterator.range 0 edge-count)]
+                              (let
+                                [hdr-start : i64
+                                  (array-ref bounds (array-ref back-v.slots e))]
+                                [tail-end : i64
+                                  (array-ref
+                                    bounds
+                                    (+ (array-ref back-u.slots e) 1))]
+                                (when
+                                  (and
+                                    (< (array-ref range-starts r) hdr-start)
+                                    (>= (array-ref range-ends r) hdr-start)
+                                    (> tail-end (array-ref range-ends r)))
+                                  (set! (array-ref range-ends r) tail-end)
+                                  (set! changed true))))
+                            (+= rounds 1))))))))))]))))
+
 ;; The ordinary escape scan above handles every alias, including uses after
 ;; the call. Its Sret exemption is conditional on this separate proof scan:
 ;; absent signatures and failed range proofs invalidate the marked root too.
@@ -33482,18 +34302,6 @@
                 (let
                   [instr : ir.CompilerIrInstr
                     (ir.compiler-ir-instr-seq-ref instrs i)]
-                  (match (& instr)
-                    [(ir.CompilerIrInstr.AddrOf dst _ _)
-                      (when
-                        (and
-                          (>= dst 0)
-                          (< dst (array-length facts.storage-invalid))
-                          (array-ref facts.storage-invalid dst))
-                        (compiler-reg-color-invalidate-value!
-                          (& roots)
-                          invalid
-                          (ir.CompilerIrValue.Var dst)))]
-                    [_ unit])
                   (match (return_storage.marked-pointer instr)
                     [(ir.CompilerIrMaybeValue.No) unit]
                     [(ir.CompilerIrMaybeValue.Some pointer)
@@ -33621,8 +34429,25 @@
   (let
     [used : i64 from]
     [max-start : i64 9223372036854775807]
-    (for [range (iterator.range 0 range-count)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 range-count)]
+    (for [i (iterator.range 0 range-count)]
+      (set! (array-ref order i) i))
+    ;; Insertion sort by ascending start (breaking ties by range index) so
+    ;; linear-scan `slot-ends` never misses reuse for out-of-order range starts.
+    (for [i (iterator.range 1 range-count)]
       (let
+        [key : i64 (array-ref order i)]
+        [key-start : i64 (array-ref range-starts key)]
+        [j : i64 (- i 1)]
+        (while (and
+          (>= j 0)
+          (> (array-ref range-starts (array-ref order j)) key-start))
+          (set! (array-ref order (+ j 1)) (array-ref order j))
+          (-= j 1))
+        (set! (array-ref order (+ j 1)) key)))
+    (for [ord (iterator.range 0 range-count)]
+      (let
+        [range : i64 (array-ref order ord)]
         [start : i64 (array-ref range-starts range)]
         [end : i64 (array-ref range-ends range)]
         [size : i64 (array-ref range-size range)]
@@ -33659,10 +34484,10 @@
   [remap : (&mut remap (__tl_dyn-array i64))]
   [vars : i64]
   [from : i64]) : i64
-  ;; Detection reads and writes only the three arrays it is handed, and most
-  ;; functions have no storage range at all, so only those three are allocated
-  ;; and seeded up front; the six the rest of the pass needs are built inside
-  ;; the non-empty branch. `range-size` is not seeded: `__tl_make-array`
+  ;; Detection reads and writes only the four arrays it is handed, and most
+  ;; functions have no storage range at all, so only those four are allocated
+  ;; and seeded up front; the rest of the pass arrays are built inside the
+  ;; non-empty branch. `range-size` is not seeded: `__tl_make-array`
   ;; zero-fills, detection writes [0, range-count) itself, and
   ;; `compiler-reg-color-storage-ranges` reads no element past that bound.
   ;; `invalid` likewise starts all-false from the zero-fill.
@@ -33670,27 +34495,42 @@
     [range-of-var : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [range-base : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [range-size : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [range-alloc-pos : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [_cleared : unit
       (for [i (iterator.range 0 vars)]
         (set! (array-ref range-of-var i) (- 0 1))
-        (set! (array-ref range-base i) (- 0 1)))]
+        (set! (array-ref range-base i) (- 0 1))
+        (set! (array-ref range-alloc-pos i) (- 0 1)))]
     [range-count : i64
       (compiler-reg-color-detect-storage-blocks
         blocks
-        (& range-of-var)
-        (compiler-reg-global-shared-view range-base)
-        (compiler-reg-global-shared-view range-size)
+        (&mut range-of-var)
+        (&mut range-base)
+        (&mut range-size)
+        (&mut range-alloc-pos)
         0)]
     (if (= range-count 0)
       from
       (let
         [range-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [range-ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [range-addr-of-count : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [invalid : (__tl_dyn-array bool) (__tl_make-array bool vars)]
         [roots : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [max-start : i64 9223372036854775807]
+        [_validated : unit
+          (compiler-reg-color-validate-storage-ranges!
+            (& params)
+            blocks
+            (& range-of-var)
+            (& range-base)
+            (& range-size)
+            range-count
+            vars
+            (&mut range-addr-of-count)
+            (&mut invalid))]
         [storage-facts : return_storage.StorageFacts
           (return_storage.facts
             type-segment-bases
@@ -33706,7 +34546,7 @@
             (set! (array-ref starts i) (- 0 1))
             (set! (array-ref ends i) (- 0 1)))]
         (compiler-reg-color-fill-interval-bounds
-          (owned_view.compiler-owned-reference-shared-view intervals)
+          intervals
           (&mut starts)
           (&mut ends))
         (compiler-reg-color-propagate-roots
@@ -33731,6 +34571,14 @@
           (& ends)
           (&mut range-starts)
           (&mut range-ends))
+        (compiler-reg-color-extend-multi-addr-of-ranges!
+          blocks
+          (& range-alloc-pos)
+          (& range-addr-of-count)
+          (&mut range-starts)
+          (&mut range-ends)
+          (&mut invalid)
+          range-count)
         (compiler-reg-color-storage-ranges
           slot-ends
           remap
@@ -34364,6 +35212,176 @@
 ;; single array probe by both the web-eligibility pass below and the interval
 ;; filter that feeds the walk -- which would otherwise repeat two live-set
 ;; probes and an assignment lookup per variable AND again per interval.
+;; True when `var` is a single-def spilled AddrOf that will be rematerialized
+;; at every use (`leaq slot(%rsp), %r`) rather than spilled to a stack slot.
+(define (compiler-reg-remat-addr-of?
+  [remat-addr-of : (& (__tl_dyn-array bool))]
+  [var : i64]) : bool
+  (and
+    (>= var 0)
+    (< var (array-length remat-addr-of))
+    (array-ref remat-addr-of var)))
+
+(define (compiler-reg-color-remat-addr-of-scan-instr!
+  [instr : (& ir.CompilerIrInstr)]
+  [vars : i64]
+  [empty-assignments? : bool]
+  [addr-taken : (&mut addr-taken (__tl_dyn-array bool))]
+  [var-uses : (&mut var-uses (__tl_dyn-array i64))]
+  [uses : (&mut uses ir.CompilerIrUseList)]) : unit
+  (match instr
+    [(AddrOf _ src storage-words)
+      (let
+        [words : i64
+          (if (> storage-words 0)
+            storage-words
+            1)]
+        [first : i64 (+ (- src words) 1)]
+        (for [k (iterator.range 0 words)]
+          (let
+            [slot : i64 (+ first k)]
+            (when
+              (and (>= slot 0) (< slot vars))
+              (set! (array-ref addr-taken slot) true)))))]
+    [_ unit])
+  (when
+    empty-assignments?
+    (let
+      [short : ir.CompilerIrShortVarUses
+        (ir.compiler-ir-instr-short-var-uses instr)]
+      (if short.fits?
+        (begin
+          (when
+            (and (>= short.first 0) (< short.first vars))
+            (set!
+              (array-ref var-uses short.first)
+              (+ (array-ref var-uses short.first) 1)))
+          (when
+            (and (>= short.second 0) (< short.second vars))
+            (set!
+              (array-ref var-uses short.second)
+              (+ (array-ref var-uses short.second) 1))))
+        (begin
+          (set! uses.len 0)
+          (ir.compiler-ir-instr-uses-into! instr uses)
+          (for [use (& uses)]
+            (when
+              (and
+                (= use.kind (ir.CompilerIrUseKind.VarUse))
+                (>= use.id 0)
+                (< use.id vars))
+              (set!
+                (array-ref var-uses use.id)
+                (+ (array-ref var-uses use.id) 1)))))))))
+
+(define (compiler-reg-color-remat-addr-of-flags
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [vars : i64]
+  [slot-candidate-vars : i64]
+  [share-slots? : bool]
+  [empty-assignments? : bool]
+  [assignment-index : CompilerRegAssignmentTable]
+  [identity-pinned : (& live.CompilerLiveI64Set)]
+  [group-vars : (& live.CompilerLiveI64Set)]
+  [vector-stack-words : (& (__tl_dyn-array i64))]
+  [direct-stack-params : (& (__tl_dyn-array i64))]) : (__tl_dyn-array bool)
+  (when (or (not share-slots?) (<= vars 0)) (return (__tl_make-array bool 0)))
+  (let
+    [has-addr-of? : bool false]
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (when has-addr-of? (break))
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (let
+                [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                (for [i (iterator.range 0 len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                    [(AddrOf _ _ _)
+                      (set! has-addr-of? true)
+                      (break)]
+                    [_ unit])))]))])
+    (when (not has-addr-of?) (return (__tl_make-array bool 0)))
+    (let
+      [out : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      [var-uses : (__tl_dyn-array i64)
+        (if empty-assignments?
+          (__tl_make-array i64 vars)
+          (__tl_make-array i64 0))]
+      [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+      [any-set? : bool false]
+      (compiler-reg-param-count-defs! params (&mut defs))
+      (compiler-reg-count-block-defs! blocks (&mut defs))
+      (match blocks
+        [(Array seq)
+          (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (let
+                  [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                  (for [i (iterator.range 0 len)]
+                    (compiler-reg-color-remat-addr-of-scan-instr!
+                      (ir.compiler-ir-instr-seq-borrow instrs i)
+                      vars
+                      empty-assignments?
+                      (&mut addr-taken)
+                      (&mut var-uses)
+                      (&mut uses))))]))])
+      (match blocks
+        [(Array seq)
+          (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (let
+                  [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                  (for [i (iterator.range 0 len)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                      [(AddrOf dst src _)
+                        (when
+                          (and
+                            (>= dst 0)
+                            (< dst slot-candidate-vars)
+                            (< dst vars)
+                            (>= src 0)
+                            (< src vars)
+                            (= (array-ref defs dst) 1)
+                            (not (array-ref addr-taken dst))
+                            (not
+                              (live.compiler-live-set-contains?
+                                identity-pinned
+                                dst))
+                            (not
+                              (live.compiler-live-set-contains? group-vars dst))
+                            (not
+                              (compiler-reg-direct-stack-param?
+                                direct-stack-params
+                                dst))
+                            (=
+                              (compiler-reg-vector-stack-words-for-var
+                                vector-stack-words
+                                dst)
+                              1)
+                            (if empty-assignments?
+                              (> (array-ref var-uses dst) 1)
+                              (match (compiler-reg-assignment-table-lookup
+                                assignment-index
+                                dst)
+                                [(Some location)
+                                  (match location
+                                    [(Spill _) true]
+                                    [_ false])]
+                                [(No) true])))
+                          (set! (array-ref out dst) true)
+                          (set! any-set? true))]
+                      [_ unit])))]))])
+      (if any-set?
+        out
+        (__tl_make-array bool 0)))))
+
 (define (compiler-reg-color-slot-eligible!
   [slot-eligible : (&mut slot-eligible (__tl_dyn-array bool))]
   [vars : i64]
@@ -34373,6 +35391,7 @@
   [colorable : (& colorable (__tl_dyn-array bool))]
   [vector-stack-words : (& vector-stack-words (__tl_dyn-array i64))]
   [direct-stack-params : (& (__tl_dyn-array i64))]
+  [remat-addr-of : (& (__tl_dyn-array bool))]
   [remap : (& remap (__tl_dyn-array i64))]) : unit
   (for [i (iterator.range 0 vars)]
     (set!
@@ -34385,6 +35404,7 @@
         (not (live.compiler-live-set-contains? group-vars i))
         (not (live.compiler-live-set-contains? ineligible i))
         (not (compiler-reg-direct-stack-param? direct-stack-params i))
+        (not (compiler-reg-remat-addr-of? remat-addr-of i))
         (< (array-ref remap i) 0)
         (match (compiler-reg-assignment-table-lookup assignment-index i)
           [(Some location)
@@ -35862,6 +36882,21 @@
               expanded-params?
               (> (array-length direct-stack-params) 0)
               color-groups?))]
+        ;; Single-def spilled AddrOf results rematerialise at every use instead
+        ;; of consuming a frame slot.
+        [remat-addr-of : (__tl_dyn-array bool)
+          (compiler-reg-color-remat-addr-of-flags
+            params
+            blocks
+            vars
+            slot-candidate-vars
+            share-slots?
+            empty-assignments?
+            assignment-index
+            identity-pinned
+            group-vars
+            (& vector-stack-words)
+            direct-stack-params)]
         ;; The scalar walk's per-variable admission test, decided once here --
         ;; after the parameter pins are in `remap`, which is the last write
         ;; before the walk itself starts filling it -- and read by the web
@@ -35877,6 +36912,7 @@
             colorable
             vector-stack-words
             direct-stack-params
+            (& remat-addr-of)
             remap)]
         [hull-starts : (__tl_dyn-array i64)
           (__tl_make-array
@@ -36122,7 +37158,8 @@
                 (and
                   color-groups?
                   (live.compiler-live-set-contains? const-pack-groups i))
-                (compiler-reg-direct-stack-param? direct-stack-params i))
+                (compiler-reg-direct-stack-param? direct-stack-params i)
+                (compiler-reg-remat-addr-of? (& remat-addr-of) i))
                 unit
                 (if (and
                   color-groups?
@@ -36225,13 +37262,17 @@
                 (set! (array-ref taken (array-ref remap i)) true)
                 unit))
             (when
-              (or (> (array-length direct-stack-params) 0) color-groups?)
+              (or
+                (> (array-length direct-stack-params) 0)
+                (> (array-length remat-addr-of) 0)
+                color-groups?)
               (for [i (iterator.range 0 vars)]
                 (when
                   (and
                     (< (array-ref remap i) 0)
                     (or
                       (compiler-reg-direct-stack-param? direct-stack-params i)
+                      (compiler-reg-remat-addr-of? (& remat-addr-of) i)
                       (and
                         color-groups?
                         (live.compiler-live-set-contains? group-vars i))))
@@ -36262,6 +37303,7 @@
               vector-stack-words
               assignment-index
               direct-stack-params
+              (& remat-addr-of)
               (& addressed)
               (& ref-counts)
               (not empty-assignments?)
@@ -36412,6 +37454,7 @@
   [vector-stack-words : (& vector-stack-words (__tl_dyn-array i64))]
   [assignment-index : CompilerRegAssignmentTable]
   [direct-stack-params : (& (__tl_dyn-array i64))]
+  [remat-addr-of : (& (__tl_dyn-array bool))]
   [addressed : (& addressed (__tl_dyn-array i64))]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [has-assignments : bool]
@@ -36467,7 +37510,8 @@
             (and
               (>= id 0)
               (< id slot-count)
-              (not (compiler-reg-direct-stack-param? direct-stack-params var)))
+              (not (compiler-reg-direct-stack-param? direct-stack-params var))
+              (not (compiler-reg-remat-addr-of? remat-addr-of var)))
             (let
               [span : i64 (array-ref addressed var)]
               [words : i64 (array-ref vector-stack-words var)]

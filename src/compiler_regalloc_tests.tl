@@ -20321,3 +20321,392 @@
   (test.assert-true
     (compiler-reg-pack-word-redefined-dst-ok?)
     "a redefined pack destination never takes its word's register"))
+
+;; ---------------------------------------------------------------------------
+;; Lever 6: nocapture runtime/interprocedural summary, multi-AddrOf interval
+;; merging, and spilled AddrOf rematerialization slot elimination.
+;; ---------------------------------------------------------------------------
+(test
+  regalloc-nocapture-runtime-and-interproc-summary
+  (test.assert-true
+    (and
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_memcpy"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_memcpy_fresh"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_mem_fill8"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_array_zero"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_memchr"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_memcmp"))
+      (reg.compiler-reg-color-nocapture-runtime-helper?
+        (ir.compiler-ir-test-symbol "tl_copy_chunks_9"))
+      (not
+        (reg.compiler-reg-color-nocapture-runtime-helper?
+          (ir.compiler-ir-test-symbol "ext_unknown_helper"))))
+    "runtime nocapture helper allowlist matches exact and prefix helpers only")
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "function @nc_leaf(p=%0:(Ptr i64), q=%1:(MutPtr i64)) -> i64 vars 6 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = eq %0, %1 : u64
+           store_ptr %1, %3 : i64
+           return %3
+         }
+         function @nc_fwd(a=%0:(Ptr i64), b=%1:(MutPtr i64)) -> i64 vars 4 {
+         entry:
+           %2 = gep %0, 0 : i64
+           %3 = call nc_leaf(%2, %1) : i64
+           return %3
+         }
+         function @nc_ret(p=%0:(Ptr i64)) -> (Ptr i64) vars 2 {
+         entry:
+           return %0
+         }
+         function @nc_store(p=%0:(Ptr i64), dst=%1:(MutPtr (Ptr i64))) -> unit vars 3 {
+         entry:
+           store_ptr %1, %0 : (Ptr i64)
+           return
+         }
+         function @nc_trans(p=%0:(Ptr i64)) -> i64 vars 3 {
+         entry:
+           %1 = call nc_ret(%0) : (Ptr i64)
+           %2 = load %1 : i64
+           return %2
+         }
+         function @nc_ext(p=%0:(Ptr i64)) -> i64 vars 2 {
+         entry:
+           %1 = call ext_unknown(%0) : i64
+           return %1
+         }")]
+    (match (& program)
+      [(Program _ functions _ _)
+        (reg.compiler-reg-nocapture-build-program! functions)
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_leaf")
+            2)
+          3
+          "leaf deref/gep/compare/store-dst params are nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_fwd")
+            2)
+          3
+          "forwarding to nocapture callee preserves nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_ret")
+            1)
+          0
+          "returning pointer param captures it")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_store")
+            2)
+          2
+          "storing param as value captures value param while dereferenced dst stays nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_trans")
+            1)
+          0
+          "transitive capture through internal callee clears nocapture bit")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_ext")
+            1)
+          0
+          "unknown/extern call fails closed as capturing")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_leaf")
+            1)
+          0
+          "arg-count mismatch fails closed")
+        (let
+          [disjoint-fn : ir.CompilerIrFunction
+            (irt.func
+              "function @nc_disjoint(cond=%0:bool) -> i64 vars 16 {
+               entry:
+                 branch %0, left, right
+               left:
+                 %1 = alloc BigBuf
+                 %2 = alloc BigBuf
+                 %3 = addr_of %2 storage 2
+                 %4 = call tl_mem_fill8(%3, 2, 0) : unit
+                 %5 = call nc_fwd(%3, %3) : i64
+                 jump join
+               right:
+                 %6 = alloc BigBuf
+                 %7 = alloc BigBuf
+                 %8 = addr_of %7 storage 2
+                 %9 = call tl_array_zero(%8, 16) : unit
+                 %10 = call nc_fwd(%8, %8) : i64
+                 jump join
+               join:
+                 %11 = phi [%5, left], [%10, right] : i64
+                 return %11
+               }")]
+          [escape-fn : ir.CompilerIrFunction
+            (irt.func
+              "function @nc_escape(cond=%0:bool) -> i64 vars 14 {
+               entry:
+                 branch %0, left, right
+               left:
+                 %1 = alloc BigBuf
+                 %2 = alloc BigBuf
+                 %3 = addr_of %2 storage 2
+                 %4 = call nc_trans(%3) : i64
+                 jump join
+               right:
+                 %5 = alloc BigBuf
+                 %6 = alloc BigBuf
+                 %7 = addr_of %6 storage 2
+                 %8 = call nc_fwd(%7, %7) : i64
+                 jump join
+               join:
+                 %9 = phi [%4, left], [%8, right] : i64
+                 return %9
+               }")]
+          [disjoint-intervals : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals (& disjoint-fn))]
+          [escape-intervals : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals (& escape-fn))]
+          [slots-a : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+          [remap-a : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+          [slots-b : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+          [remap-b : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+          (for [i (iterator.range 0 32)]
+            (set! (array-ref slots-a i) -1)
+            (set! (array-ref slots-b i) -1))
+          (for [i (iterator.range 0 16)]
+            (set! (array-ref remap-a i) -1))
+          (for [i (iterator.range 0 14)]
+            (set! (array-ref remap-b i) -1))
+          (match disjoint-fn
+            [(Function _ params _ vars blocks _ _)
+              (reg.compiler-reg-color-inline-storage
+                (ast.ast-node-pool-reader-type-segment-bases)
+                params
+                (ir.compiler-ir-representation-index-empty)
+                (& blocks)
+                (& disjoint-intervals)
+                (&mut slots-a)
+                (&mut remap-a)
+                vars
+                0)])
+          (match escape-fn
+            [(Function _ params _ vars blocks _ _)
+              (reg.compiler-reg-color-inline-storage
+                (ast.ast-node-pool-reader-type-segment-bases)
+                params
+                (ir.compiler-ir-representation-index-empty)
+                (& blocks)
+                (& escape-intervals)
+                (&mut slots-b)
+                (&mut remap-b)
+                vars
+                0)])
+          (test.assert-true
+            (and
+              (>= (array-ref remap-a 1) 0)
+              (= (array-ref remap-a 1) (array-ref remap-a 6))
+              (= (array-ref remap-a 2) (array-ref remap-a 7)))
+            "disjoint arms calling nocapture runtime/internal helpers share storage slots")
+          (test.assert-true
+            (and
+              (< (array-ref remap-b 1) 0)
+              (< (array-ref remap-b 2) 0)
+              (>= (array-ref remap-b 5) 0))
+            "capturing internal call invalidates its storage range while nocapture arm stays colorable"))
+        (reg.compiler-reg-nocapture-clear!)])))
+
+(test
+  regalloc-multi-addr-of-storage-interval-merge
+  (let
+    [disjoint-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_disjoint() -> i64 vars 12 {
+         entry:
+           %0 = alloc MultiBuf
+           %1 = alloc MultiBuf
+           %2 = addr_of %1 storage 2
+           store_ptr %2, 11 : i64
+           %3 = addr_of %1
+           %4 = load %3 : i64
+           %5 = alloc MultiBuf
+           %6 = alloc MultiBuf
+           %7 = addr_of %6 storage 2
+           store_ptr %7, 22 : i64
+           %8 = addr_of %6
+           %9 = load %8 : i64
+           %10 = add %4, %9 : i64
+           return %10
+         }")]
+    [overlap-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_overlap() -> i64 vars 12 {
+         entry:
+           %0 = alloc MultiBuf
+           %1 = alloc MultiBuf
+           %2 = addr_of %1 storage 2
+           store_ptr %2, 11 : i64
+           %5 = alloc MultiBuf
+           %6 = alloc MultiBuf
+           %7 = addr_of %6 storage 2
+           store_ptr %7, 22 : i64
+           %3 = addr_of %1
+           %4 = load %3 : i64
+           %9 = load %7 : i64
+           %10 = add %4, %9 : i64
+           return %10
+         }")]
+    [loop-overlap-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_loop(n=%0:i64) -> i64 vars 14 {
+         entry:
+           %1 = alloc MultiBuf
+           %2 = alloc MultiBuf
+           %3 = addr_of %2 storage 2
+           store_ptr %3, 7 : i64
+           jump loop
+         loop:
+           %4 = phi [0, entry], [%12, loop] : i64
+           %5 = addr_of %2
+           %6 = load %5 : i64
+           store_ptr %5, %6 : i64
+           %7 = alloc MultiBuf
+           %8 = alloc MultiBuf
+           %9 = addr_of %8 storage 2
+           store_ptr %9, 99 : i64
+           %12 = add %4, 1 : i64
+           %13 = lt %12, %0 : i64
+           branch %13, loop, done
+         done:
+           return %6
+         }")]
+    [iv-d : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& disjoint-fn))]
+    [iv-o : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& overlap-fn))]
+    [iv-l : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& loop-overlap-fn))]
+    [slots-d : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-d : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [slots-o : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-o : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [slots-l : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-l : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref slots-d i) -1)
+      (set! (array-ref slots-o i) -1)
+      (set! (array-ref slots-l i) -1))
+    (for [i (iterator.range 0 12)]
+      (set! (array-ref remap-d i) -1)
+      (set! (array-ref remap-o i) -1))
+    (for [i (iterator.range 0 14)]
+      (set! (array-ref remap-l i) -1))
+    (match disjoint-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-d)
+          (&mut slots-d)
+          (&mut remap-d)
+          vars
+          0)])
+    (match overlap-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-o)
+          (&mut slots-o)
+          (&mut remap-o)
+          vars
+          0)])
+    (match loop-overlap-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-l)
+          (&mut slots-l)
+          (&mut remap-l)
+          vars
+          0)])
+    (test.assert-true
+      (and
+        (>= (array-ref remap-d 0) 0)
+        (= (array-ref remap-d 0) (array-ref remap-d 5))
+        (= (array-ref remap-d 1) (array-ref remap-d 6)))
+      "multiple AddrOfs of one Alloc run merge and still reuse disjoint storage")
+    (test.assert-true
+      (!= (array-ref remap-o 0) (array-ref remap-o 5))
+      "interleaved storage between two AddrOfs of the first run does not alias")
+    (test.assert-true
+      (!= (array-ref remap-l 1) (array-ref remap-l 7))
+      "loop-carried multi-AddrOf storage extends across the backedge and does not alias")))
+
+(test
+  regalloc-spilled-addr-of-remat-drops-slot
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @spilled_addr_remat() -> i64 vars 6 {
+         entry:
+           %0 = alloc i64
+           %1 = addr_of %0
+           store_ptr %1, 41 : i64
+           %2 = load %1 : i64
+           %3 = add %2, 1 : i64
+           return %3
+         }")]
+    [assignments : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-insert
+        (reg.compiler-reg-assignment-insert
+          (reg.compiler-reg-assignment-table-empty)
+          1
+          (& (Spill -16)))
+        2
+        (& (Register cabi.compiler-reg-id-rax)))]
+    [intervals : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& func))]
+    (match func
+      [(Function _ params _ vars blocks _ _)
+        (match (compiler-reg-color-stack-slots
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (Plan
+            assignments
+            (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+            intervals
+            (reg.compiler-reg-var-types-empty)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          params
+          blocks
+          vars
+          vars
+          (live.compiler-live-set-empty))
+          [(Remap remap slots _ _)
+            (test.assert-true
+              (and
+                (= (array-ref remap 0) 0)
+                (>= (array-ref remap 1) slots)
+                (< slots 3))
+              "spilled multi-use AddrOf takes no frame slot and keeps a unique remapped id")]
+          [(None) (test.assert-true false "expected stack coloring remap")])])))

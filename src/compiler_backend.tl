@@ -556,8 +556,8 @@
   [storage-words : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   ;; Record the addressed object's extent for the sweep's precise leaq poison.
-  ;; A forwarded AddrOf emits no leaq here but materialises the same slot at
-  ;; its use, so the extent applies to that later leaq too.
+  ;; A forwarded or rematerialised AddrOf emits no leaq/spill here and
+  ;; materialises the same slot at each use, so the extent applies there too.
   (let
     [_extent : unit
       (compiler-backend-note-addr-of-extent!
@@ -3764,15 +3764,151 @@
                 (set! unproven true))]))
         unproven)]))
 
-;; Retain globally unique recipes for nonadjacent and cross-block uses. Most
-;; functions need no such proof, so defer the complete definition walk until
-;; the local pass leaves a candidate unproven.
-(define (compiler-backend-addr-of-forwarding-enable!
+(define (compiler-backend-addr-of-remat-spilled-home?
   [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var : i64]) : bool
+  (match (be_operand.compiler-backend-emit-assignment-lookup
+    backend-state
+    assignments
+    var)
+    [(Some location)
+      (match location
+        [(Spill _) true]
+        [_ false])]
+    [(No) true]))
+
+;; Rematerialize single-def spilled AddrOf results (`leaq slot(%rsp), %r`) at
+;; every use instead of spilling the address to a stack slot. Multi-use
+;; register-homed AddrOfs keep their register home; address-taken or multi-def
+;; results stay spilled.
+(define (compiler-backend-addr-of-remat-record-spilled!
+  [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [use-counts : (& (__tl_dyn-array i64))]) : unit
+  [items : (&mut items (__tl_dyn-array i64))]) : unit
+  (when (<= vars 0) (return unit))
+  (let
+    [has-candidate? : bool false]
+    (match blocks
+      [(Array seq)
+        (for [b
+          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
+          (when has-candidate? (break))
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (let
+                [len : i64
+                  (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+                (for [i (iterator.range 0 len)]
+                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                    instrs
+                    i)
+                    [(AddrOf dst src _)
+                      (when
+                        (and
+                          (>= dst 0)
+                          (< dst vars)
+                          (>= src 0)
+                          (< src vars)
+                          (or
+                            (= (array-length items) 0)
+                            (= (array-ref items dst) -1))
+                          (compiler-backend-addr-of-remat-spilled-home?
+                            backend-state
+                            assignments
+                            dst))
+                        (set! has-candidate? true)
+                        (break))]
+                    [_ unit])))]))])
+    (when (not has-candidate?) (return unit))
+    (let
+      [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      (compiler_regalloc.compiler-reg-param-count-defs! params (&mut defs))
+      (compiler_regalloc.compiler-reg-count-block-defs! blocks (&mut defs))
+      (match blocks
+        [(Array seq)
+          (for [b
+            (iterator.range
+              0
+              (compiler_ir_types.compiler-ir-block-seq-count seq))]
+            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (let
+                  [len : i64
+                    (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+                  (for [i (iterator.range 0 len)]
+                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      i)
+                      [(AddrOf _ src storage-words)
+                        (let
+                          [words : i64
+                            (if (> storage-words 0)
+                              storage-words
+                              1)]
+                          [first : i64 (+ (- src words) 1)]
+                          (for [k (iterator.range 0 words)]
+                            (let
+                              [slot : i64 (+ first k)]
+                              (when
+                                (and (>= slot 0) (< slot vars))
+                                (set! (array-ref addr-taken slot) true)))))]
+                      [_ unit])))]))])
+      (match blocks
+        [(Array seq)
+          (for [b
+            (iterator.range
+              0
+              (compiler_ir_types.compiler-ir-block-seq-count seq))]
+            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (let
+                  [len : i64
+                    (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+                  (for [i (iterator.range 0 len)]
+                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      i)
+                      [(AddrOf dst src _)
+                        (when
+                          (and
+                            (>= dst 0)
+                            (< dst vars)
+                            (>= src 0)
+                            (< src vars)
+                            (= (array-ref defs dst) 1)
+                            (not (array-ref addr-taken dst))
+                            (or
+                              (= (array-length items) 0)
+                              (= (array-ref items dst) -1))
+                            (compiler-backend-addr-of-remat-spilled-home?
+                              backend-state
+                              assignments
+                              dst))
+                          (when
+                            (= (array-length items) 0)
+                            (set! (deref items) (__tl_make-array i64 vars))
+                            (compiler-backend-addr-of-forwarding-fill! items 0))
+                          (set! (array-ref items dst) src))]
+                      [_ unit])))]))])
+      unit)))
+
+;; Retain globally unique recipes for nonadjacent and cross-block uses. Most
+;; functions need no such proof, so defer the complete definition walk until
+;; the local pass leaves a candidate unproven. When `allow-spilled-remat?` is
+;; true, also rematerialize multi-use single-def spilled AddrOfs at every use.
+(define (compiler-backend-addr-of-forwarding-enable-with-assignments!
+  [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [vars : i64]
+  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& (__tl_dyn-array i64))]
+  [allow-spilled-remat? : bool]) : unit
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [probe : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -3784,33 +3920,38 @@
         (&mut probe)
         vars
         true)]
+    (when
+      (and (> (array-length items) 0) unproven)
+      (let
+        [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        (compiler_regalloc.compiler-reg-param-count-defs! params (&mut defs))
+        (compiler_regalloc.compiler-reg-count-block-defs! blocks (&mut defs))
+        (for [v (iterator.range 0 vars)]
+          (when
+            (and (= (array-ref items v) -1) (!= (array-ref defs v) 1))
+            (set! (array-ref items v) -2))))
+      (let
+        [_global : bool
+          (compiler-backend-addr-of-forwarding-record-blocks!
+            (&mut items)
+            use-counts
+            blocks
+            (&mut probe)
+            vars
+            false)]
+        unit))
+    (when
+      allow-spilled-remat?
+      (compiler-backend-addr-of-remat-record-spilled!
+        backend-state
+        assignments
+        vars
+        params
+        blocks
+        (&mut items)))
     (if (= (array-length items) 0)
       (compiler-backend-addr-of-forwarding-disable! backend-state)
       (begin
-        (when
-          unproven
-          (let
-            [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            (compiler_regalloc.compiler-reg-param-count-defs!
-              params
-              (&mut defs))
-            (compiler_regalloc.compiler-reg-count-block-defs!
-              blocks
-              (&mut defs))
-            (for [v (iterator.range 0 vars)]
-              (when
-                (and (= (array-ref items v) -1) (not (= (array-ref defs v) 1)))
-                (set! (array-ref items v) -2))))
-          (let
-            [_global : bool
-              (compiler-backend-addr-of-forwarding-record-blocks!
-                (&mut items)
-                use-counts
-                blocks
-                (&mut probe)
-                vars
-                false)]
-            unit))
         (be_state.compiler-backend-function-state-set-i64-array!
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-function-i64-array-addr-of-forwarding-src
@@ -3819,6 +3960,21 @@
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
           true)))))
+
+(define (compiler-backend-addr-of-forwarding-enable!
+  [backend-state : be_state.CompilerBackendState]
+  [vars : i64]
+  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& (__tl_dyn-array i64))]) : unit
+  (compiler-backend-addr-of-forwarding-enable-with-assignments!
+    backend-state
+    (compiler_regalloc.compiler-reg-assignment-table-empty)
+    vars
+    params
+    blocks
+    use-counts
+    false))
 
 (define (compiler-backend-addr-of-forwarding-disable!
   [backend-state : be_state.CompilerBackendState]) : unit
@@ -15110,66 +15266,6 @@
           (& dst)
           ty)))))
 
-(define (compiler-backend-direct-stack-param-note-use!
-  [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [var : i64]
-  [remaining : i64]) : i64
-  (when
-    (and
-      (>= var 0)
-      (< var (array-length offsets))
-      (> (array-ref offsets var) 0))
-    (let
-      [next : i64 (+ (array-ref refs var) 1)]
-      (set! (array-ref refs var) next)
-      (when (> next 16) (set! (array-ref offsets var) 0) (-= remaining 1))))
-  remaining)
-
-(define (compiler-backend-direct-stack-param-count-uses!
-  [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]
-  [remaining : i64]) : i64
-  (let
-    [ids : (__tl_dyn-array i64) (compiler_liveness.compiler-live-instr-ids)]
-    [id-count : i64 (compiler_liveness.compiler-live-instr-use-ids! instr)]
-    (if (< id-count 0)
-      (let
-        [uses : compiler_liveness.CompilerLiveI64Set
-          (compiler_liveness.compiler-live-instr-uses instr)]
-        [word-count : i64
-          (compiler_liveness.compiler-live-set-word-count (& uses))]
-        [word-bits : i64 (compiler_liveness.compiler-live-set-word-bits)]
-        (for [w (iterator.range 0 word-count)]
-          (let
-            [bits : i64
-              (compiler_liveness.compiler-live-set-word-at-bounded (& uses) w)]
-            [base : i64 (* w word-bits)]
-            (while (!= bits 0)
-              (let
-                [bit : i64
-                  (compiler_regalloc.compiler-reg-low-bit-index32 bits)]
-                (set!
-                  remaining
-                  (compiler-backend-direct-stack-param-note-use!
-                    offsets
-                    refs
-                    (+ base bit)
-                    remaining))
-                (when (<= remaining 0) (return 0))
-                (set! bits (bit-and bits (- bits 1))))))))
-      (for [index (iterator.range 0 id-count)]
-        (set!
-          remaining
-          (compiler-backend-direct-stack-param-note-use!
-            offsets
-            refs
-            (array-ref ids index)
-            remaining))
-        (when (<= remaining 0) (return 0))))
-    remaining))
-
 (define (compiler-backend-direct-stack-param-filter-instr!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -15181,8 +15277,6 @@
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [tail-pass? : bool]
   [remaining : i64]) : i64
   (when
@@ -15215,12 +15309,7 @@
         (set! (array-ref offsets src) 0)
         (-= remaining 1))]
     [_ unit])
-  (compiler-backend-direct-stack-param-filter-dst!
-    instr
-    offsets
-    refs
-    count-hot?
-    remaining))
+  (compiler-backend-direct-stack-param-filter-dst! instr offsets remaining))
 
 ;; The tail pass's view of one direct TailCall. A call that may write its
 ;; incoming stack-argument area and really retires this frame (no frame
@@ -15396,8 +15485,6 @@
 (define (compiler-backend-direct-stack-param-filter-dst!
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [remaining : i64]) : i64
   (let
     [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
@@ -15420,13 +15507,7 @@
             [_ false])))
       (set! (array-ref offsets dst) 0)
       (-= remaining 1)))
-  (if (and count-hot? (> remaining 0))
-    (compiler-backend-direct-stack-param-count-uses!
-      offsets
-      refs
-      instr
-      remaining)
-    remaining))
+  remaining)
 
 (define (compiler-backend-direct-stack-param-filter-instrs!
   [type-segment-bases : i64]
@@ -15439,8 +15520,6 @@
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [tail-pass? : bool]
   [remaining : i64]) : i64
   (let
@@ -15459,8 +15538,6 @@
           fn-group-vars
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
           offsets
-          refs
-          count-hot?
           tail-pass?
           remaining))
       (when (<= remaining 0) (return 0))))
@@ -15468,10 +15545,9 @@
 
 ;; Filter candidate direct-home incoming stack parameters against the function
 ;; body in two passes. The main pass drops a parameter that is `AddrOf`'d or
-;; that an instruction/Phi writes, every candidate when the body has a
-;; TailCallIndirect, and in large frames (`count-hot?`) any candidate with >16
-;; body uses so it keeps a disp8 local slot. The tail pass then drops the
-;; candidates a stack-arg-writing direct TailCall would overwrite
+;; that an instruction/Phi writes, and every candidate when the body has a
+;; TailCallIndirect. The tail pass then drops the candidates a
+;; stack-arg-writing direct TailCall would overwrite
 ;; (compiler-backend-direct-stack-param-tail-clobbers!); it runs second
 ;; because its in-place test relies on the survivors being read-only.
 (define (compiler-backend-direct-stack-param-filter-blocks!
@@ -15482,14 +15558,9 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [remaining : i64]) : i64
   (let
     [frame-may-escape-state : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [refs : (__tl_dyn-array i64)
-      (if count-hot?
-        (__tl_make-array i64 (array-length offsets))
-        (__tl_make-array i64 0))]
     (match blocks
       [(Array seq)
         (for [pass (iterator.range 0 2)]
@@ -15512,8 +15583,6 @@
                     fn-group-vars
                     (& instrs)
                     offsets
-                    (&mut refs)
-                    count-hot?
                     (= pass 1)
                     remaining))
                 (when (<= remaining 0) (return 0))])))]))
@@ -15756,7 +15825,6 @@
               blocks
               fn-group-vars
               (&mut offsets)
-              (> vars 16)
               candidate-count)]
           (when (<= remaining 0) (return (__tl_make-array i64 0)))
           (for [v (iterator.range 0 (array-length parents))]
@@ -25751,12 +25819,14 @@
                     backend-state)]
                 [else "    .tl_dwarf_home\n"])]
             [_addr-forward : unit
-              (compiler-backend-addr-of-forwarding-enable!
+              (compiler-backend-addr-of-forwarding-enable-with-assignments!
                 program-index.backend-state
+                assignments
                 emit-vars
                 (& emit-params)
                 emit-blocks-list
-                use-counts)]
+                use-counts
+                true)]
             [_fuse-need : unit
               (compiler-backend-fuse-need-enable!
                 program-index.backend-state
@@ -27920,6 +27990,8 @@ tl_shared_object_init:
         target
         emit-entry
         (& functions))]
+    [_nocapture-summary : unit
+      (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
     [strings : be_state.BackendStringSeq collections.strings.items]
     [str-descs : be_state.BackendStringSeq collections.str-descs.items]

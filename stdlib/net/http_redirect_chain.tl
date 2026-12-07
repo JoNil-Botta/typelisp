@@ -302,41 +302,56 @@
         (& request.body-plan)))
     (return
       (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
-  (let
-    [head (exchange.exchange-response-head response)]
-    (match owner
-      [(ChainFactory factory capability)
-        (match (redirect.plan-redirect-with-body
-          request
-          (& capability)
-          head
-          settings
-          history)
-          [(HttpRedirectFreshExchange next)
-            (match (& next.body-action)
-              [(HttpRedirectBodyReplay token)
-                (unless
-                  (and
-                    (source.body-factory-matches-capability?
-                      (& factory)
-                      (& capability))
-                    (source.body-attempt-origins-eq?
-                      (exchange.response-source-origin response)
-                      (source.HttpBodyFactoryAttempt token)))
-                  (return
-                    (redirect.HttpRedirectRejected
-                      (redirect.HttpRedirectReplayRequired))))]
-              [_ unit])
-            (redirect.HttpRedirectFreshExchange next)]
-          [(HttpDoNotRedirect reason) (redirect.HttpDoNotRedirect reason)]
-          [(HttpRedirectRejected reason) (redirect.HttpRedirectRejected reason)])]
-      [_
-        (redirect.plan-redirect-with-body
-          request
-          (& (redirect.manual-body-capability (& request.body-plan)))
-          head
-          settings
-          history)])))
+  (plan-owner-follow
+    owner
+    request
+    (exchange.exchange-response-head response)
+    (exchange.response-source-origin response)
+    settings
+    history))
+
+;: Plan a response head already bound to `request` by its caller. A factory
+;: replays only when `attempt` was created by that factory's generation.
+(define (plan-owner-follow
+  [owner : (& owner (ChainBodyInput input))]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [head : (& h http.HttpResponseHead)]
+  [attempt-origin : source.HttpBodyAttemptOrigin]
+  [settings : (& redirect.HttpRedirectPolicy)]
+  [history : (& redirect.HttpRedirectHistory)]) : redirect.HttpRedirectResult
+  (match owner
+    [(ChainFactory factory capability)
+      (match (redirect.plan-redirect-with-body
+        request
+        (& capability)
+        head
+        settings
+        history)
+        [(HttpRedirectFreshExchange next)
+          (match (& next.body-action)
+            [(HttpRedirectBodyReplay token)
+              (unless
+                (and
+                  (source.body-factory-matches-capability?
+                    (& factory)
+                    (& capability))
+                  (source.body-attempt-origins-eq?
+                    attempt-origin
+                    (source.HttpBodyFactoryAttempt token)))
+                (return
+                  (redirect.HttpRedirectRejected
+                    (redirect.HttpRedirectReplayRequired))))]
+            [_ unit])
+          (redirect.HttpRedirectFreshExchange next)]
+        [(HttpDoNotRedirect reason) (redirect.HttpDoNotRedirect reason)]
+        [(HttpRedirectRejected reason) (redirect.HttpRedirectRejected reason)])]
+    [_
+      (redirect.plan-redirect-with-body
+        request
+        (& (redirect.manual-body-capability (& request.body-plan)))
+        head
+        settings
+        history)]))
 
 ;: Close each intermediate response before a fresh open, provider or producer call.
 (define (follow

@@ -59,6 +59,9 @@
           [_ (net.Err (net.error (net.AdapterCorrupt)))])))))
 
 ;: The listener's lease protects rollback until the new owner has its own lease.
+;: A kernel-accepted peer is always set up and handed over: setup runs under
+;: default limits, so the caller's deadline/cancel/work cannot drop it; the
+;: caller's work budget only caps the charged count.
 (cfg
   windows
   (unsafe
@@ -93,22 +96,28 @@
             (net.Failed e)]
           [(Address peer)
             (let
-              [prepared
-                (unsafe
-                  (core.prepare-socket-with host kernel table socket req calls))]
-              (match prepared
-                [(Err e)
+              [setup : net.NetRequest req]
+              (set! setup.limits (net.default-limits))
+              (let
+                [prepared
                   (unsafe
-                    (core.close-socket table socket))
-                  (return (net.Failed e))]
-                [_ unit]))
-            (match (core.setup-limit host req (deref calls))
-              [(Err e)
-                (unsafe
-                  (core.close-socket table socket))
-                (return (net.Failed e))]
-              [_ unit])
+                    (core.prepare-socket-with
+                      host
+                      kernel
+                      table
+                      socket
+                      setup
+                      calls))]
+                (match prepared
+                  [(Err e)
+                    (unsafe
+                      (core.close-socket table socket))
+                    (return (net.Failed e))]
+                  [_ unit])))
             (set! (deref calls) (+ 1 (deref calls)))
+            (when
+              (> (deref calls) req.limits.work)
+              (set! (deref calls) req.limits.work))
             (let
               [home (arena.tl_arena_make_small)]
               (match (unsafe

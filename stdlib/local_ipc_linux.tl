@@ -472,8 +472,11 @@
     (if (unsafe
       (slots.lease-release! (& descriptor-table) slot))
       (begin
-        (unsafe
-          (slot-close! slot))
+        (let
+          [_close-status
+            (unsafe
+              (slot-close! slot))]
+          unit)
         unit)
       unit)))
 
@@ -739,6 +742,7 @@
 
 ;: A data or readiness step and the poison it leaves on the slot.
 (defstruct LinuxIoOutcome
+  (:must-use)
   (step local_ipc.LocalIpcIoStep)
   (poison i64))
 
@@ -862,6 +866,7 @@
 
 ;: A readiness step and the poison it leaves on the slot.
 (defstruct LinuxWaitOutcome
+  (:must-use)
   (step local_ipc.LocalIpcWaitStep)
   (poison i64))
 

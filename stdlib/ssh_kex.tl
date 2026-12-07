@@ -24,6 +24,7 @@
 
 ;: One ordered pair, exact end, or an invalid cursor or field.
 (defenum ExtensionStep
+  (:must-use)
   (Entry Extension)
   (End)
   (Invalid wire.SshWireError))

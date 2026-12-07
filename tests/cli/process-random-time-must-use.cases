@@ -1,4 +1,4 @@
-# Owned process, random and time outcomes through source and embedded stdlib.
+# Owned process, random, crypto-random and time outcomes through source and embedded stdlib.
 
 do none
 target -
@@ -176,6 +176,54 @@ exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work
 exit 1
 stderr empty
 same "{{dir}}/source.txt" "{{stdout}}"
+
+case crypto-random-must-use
+# stdlib.crypto_random is not embedded, so only the source stdlib route applies.
+file crypto-random-must-use.tl
+(import stdlib.byte_buf)
+(import stdlib.crypto_random as entropy)
+
+(define (interrupted [_chunk : (&mut chunk bytes)]) : entropy.CryptoRandomHostStep
+  (entropy.CryptoRandomHostStep.CryptoRandomHostInterrupted))
+
+(define (discard-results [out : (&mut out bytes)]) : unit
+  (entropy.fill-random! out)
+  (entropy.fill-random-with! out 4 interrupted)
+  (interrupted out)
+  (entropy.CryptoRandomHostStep.CryptoRandomHostFilled 1)
+  (entropy.CryptoRandomError.CryptoRandomInvalidLength -1)
+  (entropy.interruption-limit)
+  unit)
+
+(define (acknowledge-step [out : (&mut out bytes)]) : unit
+  (let
+    [_step (interrupted out)]
+    unit))
+
+(define (forward-fill [out : (&mut out bytes)]) : entropy.ResultFillRandom
+  (entropy.fill-random-with! out 4 interrupted))
+
+(define (consume-fill) : i64
+  (let
+    [buf : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 4))]
+    (match (entropy.fill-random! (byte_buf.as-mut-bytes (&mut buf)))
+      [(entropy.OkFillRandom) 0]
+      [(entropy.ErrFillRandom _) 1])))
+end-file
+
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check crypto-random-must-use.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint crypto-random-must-use.tl --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
+exit 1
+stderr empty
+in file {{dir}}/source.txt
+contains crypto-random-must-use.tl:8:3: unused must-use value of type stdlib.crypto_random/ResultFillRandom
+contains crypto-random-must-use.tl:9:3: unused must-use value of type stdlib.crypto_random/ResultFillRandom
+contains crypto-random-must-use.tl:10:3: unused must-use value of type stdlib.crypto_random/CryptoRandomHostStep
+contains crypto-random-must-use.tl:11:3: unused must-use value of type stdlib.crypto_random/CryptoRandomHostStep
+contains lint: 4 finding(s)
 
 case process-start-discard-ownership
 file process-start-discard.tl

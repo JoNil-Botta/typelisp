@@ -96,6 +96,7 @@
 
 ;: Stream consumption for clear framing. Complete carries the consumed count, sequence and payload result. PacketError carries a framing error.
 (defenum Step
+  (:must-use)
   (NeedMore i64)
   (Complete i64 i64 Result)
   (PacketError wire.SshWireError))
@@ -392,6 +393,7 @@
 
 ;: An owned encoded buffer, or the first rejected field.
 (defenum Encoded
+  (:must-use)
   (Payload buf.ByteBuf)
   (EncodeError wire.SshWireError))
 

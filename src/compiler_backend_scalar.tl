@@ -10407,7 +10407,7 @@
           (be_operand.compiler-backend-type-size type-segment-bases ty)
           imm
           (compiler-backend-comparison-setcc type-segment-bases op ty)
-          (& (string.copy dst-reg))
+          dst-reg
           dst-reg
           rhs-zero?))]
     [(or (BitTestEq) (BitTestNe))

@@ -1595,7 +1595,7 @@
               [_
                 (match (compiler-backend-stack-memory-operand
                   assignments
-                  (& (compiler-backend-simd-ir-value-copy (& value)))
+                  (& value)
                   backend-state)
                   [(Some operand)
                     (Ok

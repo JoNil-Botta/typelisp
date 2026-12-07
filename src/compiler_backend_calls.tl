@@ -10654,14 +10654,14 @@
     (if sse2?
       (be_operand.compiler-backend-sse2-shape-diagnostic
         type-segment-bases
-        (& (compiler_diagnostic.clone-compiler-diagnostic instr-diag))
+        instr-diag
         (if mask?
           (Bool)
           elem-ty)
         lanes)
       (be_operand.compiler-backend-avx2-shape-diagnostic
         type-segment-bases
-        (& (compiler_diagnostic.clone-compiler-diagnostic instr-diag))
+        instr-diag
         (if mask?
           (Bool)
           elem-ty)
@@ -10818,7 +10818,7 @@
               (if (not (be_operand.compiler-backend-avx512-shape-ok? ty lanes))
                 (be_operand.compiler-backend-avx512-shape-diagnostic
                   type-segment-bases
-                  (& (compiler_diagnostic.clone-compiler-diagnostic instr-diag))
+                  instr-diag
                   ty
                   lanes)
                 (match (be_operand.compiler-backend-vector-register-use

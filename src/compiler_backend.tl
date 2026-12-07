@@ -10993,7 +10993,7 @@
               (be_simd.compiler-backend-vector-binop-memory-source-supported?
                 (& op1)
                 t2-lanes
-                (& (be_simd.compiler-backend-copy-int-ast-type (& t2-ty))))
+                (& t2-ty))
               (not
                 (and
                   (match (& op2)

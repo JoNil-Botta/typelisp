@@ -49034,7 +49034,7 @@ entry:
           (ast.ast-node-pool-reader-type-segment-bases)
           assignments
           (& (array-ref destinations at))
-          (& (ir.compiler-ir-clone-value (& (array-ref sources at))))
+          (& (array-ref sources at))
           1
           (compiler-backend-register-group-test-type)
           index

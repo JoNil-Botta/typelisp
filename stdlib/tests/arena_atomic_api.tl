@@ -93,8 +93,11 @@
     [home : i64 (arena.tl_arena_current)]
     (unsafe
       (arena.tl_arena_set owner))
+    ;; Yield while gated: on an oversubscribed host a busy spin would steal
+    ;; the processor from the thread that must open the gate.
     (while (= (arena-atomic-raw-load start-gate) 0)
-      unit)
+      (unsafe
+        (thread.task-yield)))
     (arena-atomic-worker-loop worker 0 addresses lengths)
     (let
       ;; Every worker must observe the same stable owner after the aggregate
@@ -300,6 +303,215 @@
         start-gate
         (arena-atomic-thread-or spawn)))))
 
+;; Stress rounds: repeatedly release eight workers through one yielding start
+;; gate onto a fresh atomic arena. Allocations stay under 40 KiB, but the
+;; arena's first 256 KiB chunk and its doubling successors force several chunk
+;; links per round, so the bump CAS, the chunk-linking lock and join each race
+;; many times per run while the whole run stays bounded to well under a second
+;; of CPU time.
+(define stress-round-count : i64
+  16)
+(define stress-worker-count : i64
+  8)
+(define stress-allocations-per-worker : i64
+  40)
+(define stress-publication-count : i64
+  (* stress-worker-count stress-allocations-per-worker))
+
+;; Odd iterations take tiny buffers that hammer the bump CAS; even iterations
+;; take buffers large enough to exhaust chunks and enter the linking lock.
+(define (stress-allocation-length [worker : i64] [iteration : i64]) : i64
+  (if (= (% iteration 2) 1)
+    (+ 2 worker)
+    (+ 2048 (+ (* worker 8) (* iteration 64)))))
+
+(define (stress-first-sentinel [round : i64] [slot : i64]) : i64
+  (+ (* round 100000) (* slot 2)))
+
+(define (stress-last-sentinel [round : i64] [slot : i64]) : i64
+  (+ (stress-first-sentinel round slot) 1))
+
+(define (stress-worker-loop
+  [round : i64]
+  [worker : i64]
+  [iteration : i64]
+  [addresses : i64]
+  [lengths : i64]) : unit
+  (when
+    (< iteration stress-allocations-per-worker)
+    (let
+      [length : i64 (stress-allocation-length worker iteration)]
+      [items : (__tl_dyn-array i64) (__tl_make-array i64 length)]
+      [slot : i64 (+ (* worker stress-allocations-per-worker) iteration)]
+      (set! (array-ref items 0) (stress-first-sentinel round slot))
+      (set! (array-ref items (- length 1)) (stress-last-sentinel round slot))
+      (arena-atomic-raw-write!
+        addresses
+        slot
+        (arena-atomic-array-i64-addr items))
+      (arena-atomic-raw-write! lengths slot length)
+      (stress-worker-loop round worker (+ iteration 1) addresses lengths))))
+
+;; Context words: owner, worker, addresses, lengths, start gate, round.
+(define (stress-worker [context : i64]) : i64
+  (let
+    [owner : i64 (arena-atomic-raw-read context 0)]
+    [worker : i64 (arena-atomic-raw-read context 1)]
+    [addresses : i64 (arena-atomic-raw-read context 2)]
+    [lengths : i64 (arena-atomic-raw-read context 3)]
+    [start-gate : i64 (arena-atomic-raw-read context 4)]
+    [round : i64 (arena-atomic-raw-read context 5)]
+    [home : i64 (arena.tl_arena_current)]
+    (unsafe
+      (arena.tl_arena_set owner))
+    ;; Yield while gated: on an oversubscribed host a busy spin would steal
+    ;; the processor from the thread that must open the gate.
+    (while (= (arena-atomic-raw-load start-gate) 0)
+      (unsafe
+        (thread.task-yield)))
+    (stress-worker-loop round worker 0 addresses lengths)
+    (let
+      [shared-current : i64 (arena.tl_arena_current)]
+      (unsafe
+        (arena.tl_arena_set home))
+      (if (= shared-current owner)
+        42
+        15))))
+
+;; Spawn workers `worker..count`, open the gate once all exist, then join them
+;; in reverse order. A failed spawn still opens the gate so that every worker
+;; already started can finish and be joined.
+(define (stress-spawn-from
+  [owner : i64]
+  [addresses : i64]
+  [lengths : i64]
+  [start-gate : i64]
+  [round : i64]
+  [worker : i64]) : i64
+  (if (>= worker stress-worker-count)
+    (begin
+      (arena-atomic-raw-store! start-gate 1)
+      42)
+    (let
+      [context : (__tl_dyn-array i64)
+        (__tl_make-array owner worker addresses lengths start-gate round)]
+      [spawn : thread.ThreadSpawnResult
+        (unsafe
+          (thread.spawn stress-worker (arena-atomic-array-i64-addr context)))]
+      (if (not (thread.spawn-result-ok? (& spawn)))
+        (begin
+          (arena-atomic-raw-store! start-gate 1)
+          2)
+        (let
+          [handle : thread.Thread (arena-atomic-thread-or spawn)]
+          [rest : i64
+            (stress-spawn-from
+              owner
+              addresses
+              lengths
+              start-gate
+              round
+              (+ worker 1))]
+          [code : i64 (arena-atomic-join handle)]
+          (cond [(not (= rest 42)) rest] [(not (= code 42)) code] [else 42]))))))
+
+(define (stress-validate-slot
+  [round : i64]
+  [addresses : i64]
+  [lengths : i64]
+  [slot : i64]) : i64
+  (let
+    [worker : i64 (/ slot stress-allocations-per-worker)]
+    [iteration : i64 (% slot stress-allocations-per-worker)]
+    [address : i64 (arena-atomic-raw-read addresses slot)]
+    [length : i64 (arena-atomic-raw-read lengths slot)]
+    (cond
+      [(or
+          (= address 0)
+          (not (= length (stress-allocation-length worker iteration))))
+        10]
+      [(not (= (bit-and address 7) 0)) 11]
+      [(!= (arena-atomic-raw-read address 0) (stress-first-sentinel round slot))
+        12]
+      [(!=
+          (arena-atomic-raw-read address (- length 1))
+          (stress-last-sentinel round slot))
+        13]
+      [else 42])))
+
+(define (stress-validate-right
+  [addresses : i64]
+  [lengths : i64]
+  [left : i64]
+  [right : i64]) : i64
+  (if (>= right stress-publication-count)
+    42
+    (let
+      [left-address : i64 (arena-atomic-raw-read addresses left)]
+      [right-address : i64 (arena-atomic-raw-read addresses right)]
+      [left-end : i64
+        (+ left-address (* (arena-atomic-raw-read lengths left) 8))]
+      [right-end : i64
+        (+ right-address (* (arena-atomic-raw-read lengths right) 8))]
+      (if (or (<= left-end right-address) (<= right-end left-address))
+        (stress-validate-right addresses lengths left (+ right 1))
+        14))))
+
+(define (stress-validate-from
+  [round : i64]
+  [addresses : i64]
+  [lengths : i64]
+  [slot : i64]) : i64
+  (if (>= slot stress-publication-count)
+    42
+    (let
+      [result : i64 (stress-validate-slot round addresses lengths slot)]
+      [disjoint : i64
+        (if (= result 42)
+          (stress-validate-right addresses lengths slot (+ slot 1))
+          result)]
+      (if (= disjoint 42)
+        (stress-validate-from round addresses lengths (+ slot 1))
+        disjoint))))
+
+(define (stress-round [round : i64]) : i64
+  (let
+    [owner : arena.Arena (arena.make-atomic)]
+    [addresses : (__tl_dyn-array i64)
+      (__tl_make-array i64 stress-publication-count)]
+    [lengths : (__tl_dyn-array i64)
+      (__tl_make-array i64 stress-publication-count)]
+    [start-gate : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [start-gate-address : i64 (arena-atomic-array-i64-addr start-gate)]
+    [addresses-address : i64 (arena-atomic-array-i64-addr addresses)]
+    [lengths-address : i64 (arena-atomic-array-i64-addr lengths)]
+    [_ : unit (arena-atomic-raw-store! start-gate-address 0)]
+    [spawned : i64
+      (stress-spawn-from
+        (arena.raw-handle owner)
+        addresses-address
+        lengths-address
+        start-gate-address
+        round
+        0)]
+    [result : i64
+      (if (= spawned 42)
+        (stress-validate-from round addresses-address lengths-address 0)
+        spawned)]
+    (unsafe
+      (arena.destroy owner))
+    result))
+
+(define (stress-rounds-from [round : i64]) : i64
+  (if (>= round stress-round-count)
+    42
+    (let
+      [result : i64 (stress-round round)]
+      ;; Stress failures report 100 above the first phase's codes.
+      (if (= result 42)
+        (stress-rounds-from (+ round 1))
+        (+ 100 result)))))
+
 (define (main) : i64
   (let
     [owner : arena.Arena (arena.make-atomic)]
@@ -318,4 +530,6 @@
         start-gate-address)]
     (unsafe
       (arena.destroy owner))
-    result))
+    (if (= result 42)
+      (stress-rounds-from 0)
+      result)))

@@ -308,12 +308,11 @@
               [(or (string.eq (& kind) "fn") (string.eq (& kind) "test")) link]
               [else (fail (string.concat "unknown audit reference: " tag))]))]))))
 
-(define (render [template : (& str)]) : String
+(define (render [template : (& str)] [inventory : (& inventories.Projection)]) : String
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     [pos : i64 0]
     [tables : i64 0]
-    [inventory (inventories.render)]
     [inventory-sections : i64 0]
     (while (< pos (string.string-length template))
       (let
@@ -350,9 +349,15 @@
     (text_buf.render out)))
 
 (define (main) : i64
-  (unless (= (io.arg-count) 3) (fail "usage: report TEMPLATE OUTPUT"))
+  (unless
+    (or (= (io.arg-count) 3) (= (io.arg-count) 4))
+    (fail "usage: report TEMPLATE OUTPUT [COUNTS]"))
   (let
     [template : String (read-input (io.arg 1))]
-    [result : String (render (& template))]
+    [inventory (inventories.render)]
+    [result : String (render (& template) (& inventory))]
     (io.write-file (io.arg 2) (byte_buf.str-as-bytes (& result)))
+    (when
+      (= (io.arg-count) 4)
+      (io.write-file (io.arg 3) (byte_buf.str-as-bytes (& inventory.counts))))
     0))

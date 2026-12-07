@@ -67,13 +67,25 @@ write_shared_rows() (
     done
 )
 
-write_policy_commitments() (
-    for body in "$1"/*.rows; do
-        profile=${body##*/}; profile=${profile%.rows}
-        digest=$(sha256sum < "$body")
-        count=$(wc -l < "$body")
-        printf 'profile\t%s\t%d\t%s\n' "$profile" "$count" "${digest%% *}"
-    done
+# Commit one profile's sorted, unique policy rows by declaring source.
+# Print a row for each shard under profiles.d/ that this profile reaches,
+# with the SHA-256 of that source's exact slice (or of the authority rows).
+# Usage: write_policy_slices GRAPH ROWS PROFILE WORKDIR
+write_policy_slices() {
+    write_coverage_slices "$1" "$2" "$3" "$4" "$tool/roots.tl" > "$4.slices" || return 1
+    awk -F '\t' -v OFS='\t' '
+        $2 == "authority" { print "profiles.d/" $1, "profile", $3, $4; next }
+        $5 != "-" { print "profiles.d/" $1, "profile", $3, $5 }
+    ' "$4.slices"
+}
+
+# Assemble the per-profile slice rows into the profiles.d/ shard tree.
+# Usage: write_policy_snapshot OUTDIR SLICE-ROWS...
+write_policy_snapshot() (
+    out=$1; shift
+    sort "$@" > "$out.sorted"
+    mkdir "$out/profiles.d"
+    write_shard_files "$out.sorted" "$out"
 )
 
 write_policy_authority() (
@@ -103,9 +115,8 @@ compare_snapshot_entries() {
 }
 
 check_policy_snapshot() {
-    compare_snapshot_entries "$1" "$2" 'missing or orphan policy snapshot file'
     compare_snapshot "$1/authority.tsv" "$2/authority.tsv" 'boundary authority drift'
-    compare_snapshot "$1/profiles.tsv" "$2/profiles.tsv" 'boundary projection drift'
+    check_snapshot_shards "$1" "$2" 'missing or orphan policy snapshot file' 'boundary projection drift'
 }
 
 # Collect exactly one runtime sample for every successful production invocation.
@@ -558,6 +569,9 @@ policy_worker() {
         if [ "$_pw_rc" -eq 0 ]; then
             sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows" || return 1
             rm -f "$_pw_work/$_pw_group.join" || return 1
+            write_policy_slices "$w/profiles/$_pw_group.graph" "$_pw_work/$_pw_group.rows" \
+                "$_pw_group" "$_pw_work/$_pw_group.split" > "$_pw_work/$_pw_group.shard-rows" || return 1
+            rm -rf "$_pw_work/$_pw_group.split" "$_pw_work/$_pw_group.split.slices" || return 1
         fi
         printf '%s\n' "$_pw_rc" > "$_pw_work/$_pw_group.rc" || return 1
     done < "$_pw_work/tasks"
@@ -695,7 +709,7 @@ check_profiles() (
 } > "$w/ledger"
 check_profiles "$w/ledger" "$w/matrix" "$w/profiles" "$w/union"
 [ -f "$policy" ] || die "missing public language policy: $policy"
-mkdir "$w/policy-rows" "$w/policy-commitments"
+mkdir "$w/policy-rows" "$w/policy-commitments" "$w/policy-slices"
 _pol_work=$w/policy-work
 mkdir "$_pol_work"
 : > "$_pol_work/tasks"
@@ -711,6 +725,7 @@ while IFS= read -r group; do
     read -r _pol_rc < "$_pol_work/$group.rc"
     record_measure policy "$_pol_work/$group.sample" "$_pol_rc"
     mv "$_pol_work/$group.rows" "$w/policy-rows/$group.rows"
+    mv "$_pol_work/$group.shard-rows" "$w/policy-slices/$group.rows"
 done < "$_pol_work/tasks"
 rm -rf "$_pol_work"
 case "$mode" in
@@ -723,10 +738,11 @@ case "$mode" in
         ;;
     *)
         write_policy_authority "$w/policy-rows" > "$w/policy-commitments/authority.tsv"
-        write_policy_commitments "$w/policy-rows" > "$w/policy-commitments/profiles.tsv"
+        write_policy_snapshot "$w/policy-commitments" "$w/policy-slices/"*.rows ||
+            die 'cannot write policy snapshot'
         if [ "$mode" = --regenerate ]; then
-            mkdir -p "$snapshot"
-            mv "$w/policy-commitments/"*.tsv "$snapshot/"
+            rm -rf "$snapshot"
+            mv "$w/policy-commitments" "$snapshot"
         else
             check_policy_snapshot "$snapshot" "$w/policy-commitments"
         fi

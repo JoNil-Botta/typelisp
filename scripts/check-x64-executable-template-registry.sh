@@ -34,7 +34,7 @@ count_matches 3 'compiler-x64-template-render-assembly' src/compiler_backend.tl 
 # four global aliases (`__tl_argc`, `__tl_argv`, `__tl_envp`, `__tl_null_arena`)
 # so separately compiled library objects (`libstdlib.a`) never reference `.L_*`.
 count_matches 19 '\.globl' src/compiler_backend_runtime_common.tl
-count_matches 26 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
+count_matches 32 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 3 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 8 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 31 '\.globl' src/compiler_backend_runtime_linux.tl

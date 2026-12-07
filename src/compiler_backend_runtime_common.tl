@@ -736,9 +736,10 @@ __tl_null_arena:
 ;; `.L_tl_alloc_zeroed_check` with the buffer in %rax, the current segment in
 ;; %r9 and the unrounded byte count in %rdx. `zero-size-takes-slot` mirrors a
 ;; `tl_alloc` that rounds a zero-byte request up to one slot. The fill uses only
-;; SysV/Win64 volatile registers (%rcx, %r8, %r10, %xmm0) and never clobbers
-;; %rdi; `<64 B` uses 8B stores plus an exact `<8 B` tail to avoid 16B STLF
-;; stalls on 8B-read structs, and `>=64 B` uses unrolled SSE2 `movups`.
+;; SysV/Win64 volatile registers (%rcx, %r8, %xmm0) and never clobbers %rdi;
+;; `<64 B` uses exact overlapping 8B/4B/2B/1B immediate-zero stores to avoid
+;; 16B STLF stalls on 8B-read structs while minimizing Ir, and `>=64 B` uses
+;; 128B-unrolled SSE2 `movups` with an overlapping 64B tail.
 (define (compiler-backend-runtime-alloc-zeroed-function
   [current-arena-load : (& current-arena-load str)]
   [usable-end-offset : (& usable-end-offset str)]
@@ -791,80 +792,94 @@ __tl_null_arena:
     jnz .L_tl_alloc_zeroed_fill
     ret
 .L_tl_alloc_zeroed_fill:
-    movq %rax, %r8
     cmpq $64, %rdx
     jae .L_tl_alloc_zeroed_bulk
-    xorl %r10d, %r10d
-    cmpq $32, %rdx
-    jb .L_tl_alloc_zeroed_lt32
-    movq %r10, (%r8)
-    movq %r10, 8(%r8)
-    movq %r10, 16(%r8)
-    movq %r10, 24(%r8)
-    subq $32, %rdx
-    jz .L_tl_alloc_zeroed_done
-    addq $32, %r8
-.L_tl_alloc_zeroed_lt32:
     cmpq $16, %rdx
-    jb .L_tl_alloc_zeroed_lt16
-    movq %r10, (%r8)
-    movq %r10, 8(%r8)
-    subq $16, %rdx
-    jz .L_tl_alloc_zeroed_done
-    addq $16, %r8
-.L_tl_alloc_zeroed_lt16:
+    ja .L_tl_alloc_zeroed_gt16
     cmpq $8, %rdx
-    jb .L_tl_alloc_zeroed_sub8
-    movq %r10, (%r8)
-    subq $8, %rdx
-    jz .L_tl_alloc_zeroed_done
-    addq $8, %r8
-.L_tl_alloc_zeroed_sub8:
+    jb .L_tl_alloc_zeroed_lt8
+    movq $0, (%rax)
+    movq $0, -8(%rax,%rdx)
+    ret
+.L_tl_alloc_zeroed_gt16:
+    cmpq $32, %rdx
+    ja .L_tl_alloc_zeroed_gt32
+    movq $0, (%rax)
+    movq $0, 8(%rax)
+    movq $0, -16(%rax,%rdx)
+    movq $0, -8(%rax,%rdx)
+    ret
+.L_tl_alloc_zeroed_gt32:
+    movq $0, (%rax)
+    movq $0, 8(%rax)
+    movq $0, 16(%rax)
+    movq $0, 24(%rax)
+    movq $0, -32(%rax,%rdx)
+    movq $0, -24(%rax,%rdx)
+    movq $0, -16(%rax,%rdx)
+    movq $0, -8(%rax,%rdx)
+    ret
+.L_tl_alloc_zeroed_lt8:
+    cmpq $4, %rdx
+    jb .L_tl_alloc_zeroed_lt4
+    movl $0, (%rax)
+    movl $0, -4(%rax,%rdx)
+    ret
+.L_tl_alloc_zeroed_lt4:
+    cmpq $2, %rdx
+    jb .L_tl_alloc_zeroed_lt2
+    movw $0, (%rax)
+    movw $0, -2(%rax,%rdx)
+    ret
+.L_tl_alloc_zeroed_lt2:
     testq %rdx, %rdx
     jz .L_tl_alloc_zeroed_done
-    testb $4, %dl
-    jz .L_tl_alloc_zeroed_sub4
-    movl %r10d, (%r8)
-    addq $4, %r8
-.L_tl_alloc_zeroed_sub4:
-    testb $2, %dl
-    jz .L_tl_alloc_zeroed_sub2
-    movw %r10w, (%r8)
-    addq $2, %r8
-.L_tl_alloc_zeroed_sub2:
-    testb $1, %dl
-    jz .L_tl_alloc_zeroed_done
-    movb %r10b, (%r8)
+    movb $0, (%rax)
 .L_tl_alloc_zeroed_done:
     ret
 .L_tl_alloc_zeroed_bulk:
     pxor %xmm0, %xmm0
+    cmpq $128, %rdx
+    jb .L_tl_alloc_zeroed_64_127
+    movq %rax, %r8
     movq %rdx, %rcx
-    subq $64, %rcx
-.L_tl_alloc_zeroed_64:
+    subq $128, %rcx
+.L_tl_alloc_zeroed_128:
     movups %xmm0, (%r8)
     movups %xmm0, 16(%r8)
     movups %xmm0, 32(%r8)
     movups %xmm0, 48(%r8)
-    addq $64, %r8
-    subq $64, %rcx
-    jae .L_tl_alloc_zeroed_64
-    addq $64, %rcx
+    movups %xmm0, 64(%r8)
+    movups %xmm0, 80(%r8)
+    movups %xmm0, 96(%r8)
+    movups %xmm0, 112(%r8)
+    addq $128, %r8
+    subq $128, %rcx
+    jae .L_tl_alloc_zeroed_128
+    addq $128, %rcx
     jz .L_tl_alloc_zeroed_bulk_done
-    cmpq $32, %rcx
-    jb .L_tl_alloc_zeroed_16
+    cmpq $64, %rcx
+    jbe .L_tl_alloc_zeroed_tail64
     movups %xmm0, (%r8)
     movups %xmm0, 16(%r8)
-    addq $32, %r8
-    subq $32, %rcx
-    jz .L_tl_alloc_zeroed_bulk_done
-.L_tl_alloc_zeroed_16:
-    cmpq $16, %rcx
-    jbe .L_tl_alloc_zeroed_tail
-    movups %xmm0, (%r8)
-.L_tl_alloc_zeroed_tail:
+    movups %xmm0, 32(%r8)
+    movups %xmm0, 48(%r8)
+.L_tl_alloc_zeroed_tail64:
+    movups %xmm0, -64(%rax,%rdx)
+    movups %xmm0, -48(%rax,%rdx)
+    movups %xmm0, -32(%rax,%rdx)
     movups %xmm0, -16(%rax,%rdx)
 .L_tl_alloc_zeroed_bulk_done:
+    ret
+.L_tl_alloc_zeroed_64_127:
+    movups %xmm0, (%rax)
+    movups %xmm0, 16(%rax)
+    movups %xmm0, 32(%rax)
+    movups %xmm0, 48(%rax)
+    movups %xmm0, -64(%rax,%rdx)
+    movups %xmm0, -48(%rax,%rdx)
+    movups %xmm0, -32(%rax,%rdx)
+    movups %xmm0, -16(%rax,%rdx)
     ret
 "]
     (str_cat.str-cat head bump account fill slow-body)))

@@ -307,12 +307,12 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          ".Ltl_memcpy_fwd_bulk:\n    movups -16(%rsi,%rcx), %xmm4\n    leaq -16(%rdi,%rcx), %r10\n    cmpq $128, %rcx\n    jb .Ltl_memcpy_fwd_64\n    subq $128, %rcx\n.Ltl_memcpy_fwd_128:")
-        "Linux tl_memcpy bulk forward path uses SSE2 128B/64B movups with preloaded tail")
+          ".Ltl_memcpy_fwd_bulk:\n    movq -8(%rsi,%rdx), %r8\n    leaq -8(%rdi,%rdx), %r9\n    shrq $3, %rcx\n    rep movsq\n    movq %r8, (%r9)\n    ret")
+        "Linux tl_memcpy bulk forward path uses rep movsq with preloaded 8B overlap-safe tail")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_memcpy_fresh:\n    movq %rdx, %rcx\n.Ltl_memcpy_fwd:\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    movq %rdi, %rax\n    subq %rsi, %rax\n    jmp .Ltl_memcpy_fwd_bulk")
+          "tl_memcpy_fresh:\n    movq %rdx, %rcx\n.Ltl_memcpy_fwd:\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd_bulk")
         "Linux fresh-copy entry shares the >64B bulk forward core")
       (test.assert-true
         (and
@@ -581,10 +581,13 @@
               ".L_tl_alloc_zeroed_check:\n    testq $5, 48(%r9)\n    jnz .L_tl_alloc_zeroed_fill\n    ret\n")
             (compiler-backend-runtime-test-contains?
               (& linux-zeroed)
-              "cmpq $32, %rdx\n    jb .L_tl_alloc_zeroed_lt32\n    movq %r10, (%r8)")
+              "cmpq $16, %rdx\n    ja .L_tl_alloc_zeroed_gt16\n    cmpq $8, %rdx\n    jb .L_tl_alloc_zeroed_lt8\n    movq $0, (%rax)\n    movq $0, -8(%rax,%rdx)")
             (compiler-backend-runtime-test-contains?
               (& linux-zeroed)
-              ".L_tl_alloc_zeroed_bulk:\n    pxor %xmm0, %xmm0\n    movq %rdx, %rcx\n    subq $64, %rcx\n.L_tl_alloc_zeroed_64:\n    movups %xmm0, (%r8)")
+              ".L_tl_alloc_zeroed_bulk:\n    pxor %xmm0, %xmm0\n    cmpq $128, %rdx\n    jb .L_tl_alloc_zeroed_64_127\n    movq %rax, %r8\n    movq %rdx, %rcx\n    subq $128, %rcx\n.L_tl_alloc_zeroed_128:\n    movups %xmm0, (%r8)")
+            (compiler-backend-runtime-test-contains?
+              (& linux-zeroed)
+              ".L_tl_alloc_zeroed_tail64:\n    movups %xmm0, -64(%rax,%rdx)")
             (not
               (compiler-backend-runtime-test-contains?
                 (& linux-zeroed)

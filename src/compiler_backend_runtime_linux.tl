@@ -1042,15 +1042,16 @@ tl_region_reset:
 ;; the architecture does not promise for overlapping regions.
 ;; Arguments are SysV: %rdi = dst, %rsi = src, %rdx = count (8-byte slots).
 ;;
-;; For tl_memcpy/tl_memcpy_fresh, `>64 B` bulk copies fall straight into the
-;; SSE2 128B/64B/32B/16B `movups` path (pre-loading the final 16 bytes into
-;; %xmm4 so overlapping `dst < src` tails never re-read overwritten bytes),
-;; avoiding both the `==1` check and repeated-string startup overhead;
-;; `src < dst < src+n` keeps the exact overlap-safe backward path. Counts
+;; For tl_memcpy/tl_memcpy_fresh, `>64 B` bulk copies are dispatched before the
+;; 1-byte shortcut and use `rep movsq` (`1.00 Ir/8B`, zero loop branches) plus
+;; an overlap-safe 8-byte tail pre-loaded from `-8(%rsi,%rdx)` before `rep movsq`
+;; so `dst <= src` overlap with `src - dst < 8` never re-reads overwritten bytes
+;; and `rep movsb` startup latency is avoided. `src < dst < src+n` keeps the
+;; exact overlap-safe backward path (`dst == src` returns immediately). Counts
 ;; `<=64 B` dispatch into size classes that load their entire source before the
 ;; first store, preserving memmove semantics while keeping the 1-byte shortcut
 ;; first inside the small arm. Zero touches neither pointer. Only SysV
-;; caller-saved GPRs and XMM0..8 are used. The forward-loop helpers retain
+;; caller-saved GPRs and XMM0..3 are used. The forward-loop helpers retain
 ;; their separate propagation semantics.
 (define (compiler-backend-runtime-memcpy-functions) : String
   "    .globl tl_memcpy
@@ -1064,64 +1065,11 @@ tl_memcpy:
     cmpq %rcx, %rax
     jb .Ltl_memcpy_overlap
 .Ltl_memcpy_fwd_bulk:
-    movups -16(%rsi,%rcx), %xmm4
-    leaq -16(%rdi,%rcx), %r10
-    cmpq $128, %rcx
-    jb .Ltl_memcpy_fwd_64
-    subq $128, %rcx
-.Ltl_memcpy_fwd_128:
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups 32(%rsi), %xmm2
-    movups 48(%rsi), %xmm3
-    movups 64(%rsi), %xmm5
-    movups 80(%rsi), %xmm6
-    movups 96(%rsi), %xmm7
-    movups 112(%rsi), %xmm8
-    movups %xmm0, (%rsi,%rax)
-    movups %xmm1, 16(%rsi,%rax)
-    movups %xmm2, 32(%rsi,%rax)
-    movups %xmm3, 48(%rsi,%rax)
-    movups %xmm5, 64(%rsi,%rax)
-    movups %xmm6, 80(%rsi,%rax)
-    movups %xmm7, 96(%rsi,%rax)
-    movups %xmm8, 112(%rsi,%rax)
-    addq $128, %rsi
-    subq $128, %rcx
-    jae .Ltl_memcpy_fwd_128
-    addq $128, %rcx
-    jz .Ltl_memcpy_small_done
-.Ltl_memcpy_fwd_64:
-    cmpq $64, %rcx
-    jb .Ltl_memcpy_fwd_32
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups 32(%rsi), %xmm2
-    movups 48(%rsi), %xmm3
-    movups %xmm0, (%rsi,%rax)
-    movups %xmm1, 16(%rsi,%rax)
-    movups %xmm2, 32(%rsi,%rax)
-    movups %xmm3, 48(%rsi,%rax)
-    addq $64, %rsi
-    subq $64, %rcx
-    jz .Ltl_memcpy_small_done
-.Ltl_memcpy_fwd_32:
-    cmpq $32, %rcx
-    jb .Ltl_memcpy_fwd_16
-    movups (%rsi), %xmm0
-    movups 16(%rsi), %xmm1
-    movups %xmm0, (%rsi,%rax)
-    movups %xmm1, 16(%rsi,%rax)
-    addq $32, %rsi
-    subq $32, %rcx
-    jz .Ltl_memcpy_small_done
-.Ltl_memcpy_fwd_16:
-    cmpq $16, %rcx
-    jbe .Ltl_memcpy_fwd_tail
-    movups (%rsi), %xmm0
-    movups %xmm0, (%rsi,%rax)
-.Ltl_memcpy_fwd_tail:
-    movups %xmm4, (%r10)
+    movq -8(%rsi,%rdx), %r8
+    leaq -8(%rdi,%rdx), %r9
+    shrq $3, %rcx
+    rep movsq
+    movq %r8, (%r9)
     ret
 .Ltl_memcpy_overlap:
     testq %rax, %rax
@@ -1192,8 +1140,6 @@ tl_memcpy_fresh:
 .Ltl_memcpy_fwd:
     cmpq $64, %rcx
     jbe .Ltl_memcpy_small
-    movq %rdi, %rax
-    subq %rsi, %rax
     jmp .Ltl_memcpy_fwd_bulk
     .size tl_memcpy_fresh, . - tl_memcpy_fresh
 ")

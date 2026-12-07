@@ -39,9 +39,7 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8)
-                (unsafe
-                  (alloc-zeroed n))]
+              [p : (MutPtr u8) (alloc-zeroed n)]
               [good : bool (check-alloc-zeroed-range p n)]
               (fill-sentinel! p n (cast 165 : u8))
               good))]
@@ -65,9 +63,7 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8)
-                (unsafe
-                  (alloc-zeroed dirty-len))]
+              [p : (MutPtr u8) (alloc-zeroed dirty-len)]
               (fill-sentinel! p dirty-len (cast 165 : u8))
               0))]
         (arena.rewind-safe! phase)
@@ -77,9 +73,7 @@
             (in-arena
               owner
               (let
-                [p : (MutPtr u8)
-                  (unsafe
-                    (alloc-zeroed n))]
+                [p : (MutPtr u8) (alloc-zeroed n)]
                 [good : bool (check-alloc-zeroed-range p n)]
                 ;; Bytes strictly past the requested count must remain untouched.
                 [j : i64 n]
@@ -107,9 +101,7 @@
           (in-arena
             owner
             (let
-              [p : (MutPtr u8)
-                (unsafe
-                  (alloc-zeroed n))]
+              [p : (MutPtr u8) (alloc-zeroed n)]
               [good : bool (check-alloc-zeroed-range p n)]
               (fill-sentinel! p n (cast 90 : u8))
               good))]
@@ -275,6 +267,18 @@
     [idx : i64 0]
     (while (and ok (<= n 140))
       (unless (test-memcpy-size buf-data src-data buf-len n) (set! ok false))
+      (+= n 1))
+    ;; Exhaustively verify dst = src - 1 (and -2, -3, -7) forward overlap
+    ;; across every unaligned and aligned length n = 65..257.
+    (set! n 65)
+    (while (and ok (<= n 257))
+      (when
+        (or
+          (not (check-memcpy-case buf-data src-data buf-len 95 96 n 0))
+          (not (check-memcpy-case buf-data src-data buf-len 94 96 n 0))
+          (not (check-memcpy-case buf-data src-data buf-len 93 96 n 0))
+          (not (check-memcpy-case buf-data src-data buf-len 89 96 n 0)))
+        (set! ok false))
       (+= n 1))
     (while (and ok (< idx 19))
       (unless

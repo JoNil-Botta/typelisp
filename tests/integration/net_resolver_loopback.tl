@@ -439,8 +439,16 @@
 ; excluded range (WSAEACCES under Windows Hyper-V/WinNAT), and Windows hands
 ; out nearby ports on consecutive binds. Alternating which protocol picks the
 ; port keeps one allocator's excluded run from exhausting every attempt.
-(define (port-taken? [e : net.NetError]) : bool
-  (or (= e.kind (AddressInUse)) (= e.kind (PermissionDenied))))
+; A refused bind yields a retry code naming the bind and the error: 6/7 when
+; the second bind is refused and 8/9 when the first is, PermissionDenied/AddressInUse.
+(define (retry-code [e : net.NetError] [base : i64] [fatal : i64]) : i64
+  (cond
+    [(= e.kind (PermissionDenied)) base]
+    [(= e.kind (AddressInUse)) (+ base 1)]
+    [else fatal]))
+
+(define (retry-code? [code : i64]) : bool
+  (and (>= code 6) (<= code 9)))
 
 (define (publish-and-serve
   [udp : (&mut net.UdpSocket)]
@@ -453,13 +461,10 @@
     42
     5))
 
-; Each attempt returns 0 to retry or the worker's exit code.
+; Each attempt returns a retry code or the worker's exit code.
 (define (tcp-then-udp [api : net.NetAdapter] [limits : net.NetLimits]) : i64
   (match (net.tcp-listener-bind api (loopback 0) limits)
-    [(ListenerError e)
-      (if (port-taken? e)
-        0
-        1)]
+    [(ListenerError e) (retry-code e 8 1)]
     [(ListenerOk listener)
       (with
         ([tcp listener net.cleanup-tcp-listener])
@@ -467,10 +472,7 @@
           [(AddressError _) 2]
           [(Address endpoint)
             (match (net.udp-bind api endpoint limits)
-              [(UdpError e)
-                (if (port-taken? e)
-                  0
-                  4)]
+              [(UdpError e) (retry-code e 6 4)]
               [(UdpOk socket)
                 (with
                   ([udp socket net.cleanup-udp-socket])
@@ -482,10 +484,7 @@
 
 (define (udp-then-tcp [api : net.NetAdapter] [limits : net.NetLimits]) : i64
   (match (net.udp-bind api (loopback 0) limits)
-    [(UdpError e)
-      (if (port-taken? e)
-        0
-        4)]
+    [(UdpError e) (retry-code e 8 4)]
     [(UdpOk socket)
       (with
         ([udp socket net.cleanup-udp-socket])
@@ -493,10 +492,7 @@
           [(AddressError _) 2]
           [(Address endpoint)
             (match (net.tcp-listener-bind api endpoint limits)
-              [(ListenerError e)
-                (if (port-taken? e)
-                  0
-                  1)]
+              [(ListenerError e) (retry-code e 6 1)]
               [(ListenerOk listener)
                 (with
                   ([tcp listener net.cleanup-tcp-listener])
@@ -510,14 +506,16 @@
   (let
     [limits (net.NetLimits (net.Deadline deadline) stop-server? 2048)]
     [api (sockets.adapter)]
+    [last : i64 6]
     (for [i (iterator.range 0 64)]
       (let
         [code
           (if (= (% i 2) 0)
             (tcp-then-udp api limits)
             (udp-then-tcp api limits))]
-        (when (!= code 0) (return code))))
-    6))
+        (unless (retry-code? code) (return code))
+        (set! last code)))
+    last))
 
 (define (worker [deadline : i64]) : i64
   (let

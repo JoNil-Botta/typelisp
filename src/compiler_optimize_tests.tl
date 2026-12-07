@@ -48084,7 +48084,7 @@ exit:
     [rem-label : i64 (ir.compiler-ir-label "rem")]
     (cond
       ;; the second loop got its preheader even though the entry-header loop refused one
-      [(not (= (ir.compiler-ir-block-list-count blocks) 5)) 2]
+      [(!= (ir.compiler-ir-block-list-count blocks) 5) 2]
       [(not (= (opt-gep-offset-test-geps-in blocks pre-label) 1)) 3]
       [(not
           (opt.opt-value-eq
@@ -55103,7 +55103,7 @@ exit:
       [(not (opt-preheader-loop-has-preheader? guard-blocks "loop" "body")) 2]
       ;; The disagreeing header phi is admitted, synthesizes a preheader phi +
       ;; jump, updates frame, and passes SSA verification.
-      [(not (= conflict-reason (opt.opt-preheader-reason-ok))) 3]
+      [(!= conflict-reason (opt.opt-preheader-reason-ok)) 3]
       [(not
           (opt.opt-cfg-block-exists?
             conflict-blocks
@@ -55111,10 +55111,10 @@ exit:
         4]
       [(not (opt-preheader-loop-has-preheader? conflict-blocks "loop" "body"))
         5]
-      [(not (= conflict-pre-count 2)) 12]
+      [(!= conflict-pre-count 2) 12]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& conflict-fn)))))
         13]
-      [(not (= (opt.opt-function-frame (& conflict-fn)) 5)) 14]
+      [(!= (opt.opt-function-frame (& conflict-fn)) 5) 14]
       ;; The agreeing header phi is admitted without emitting a preheader phi.
       [(not (= agree-reason (opt.opt-preheader-reason-ok))) 6]
       [(not
@@ -55123,7 +55123,7 @@ exit:
             (ir.compiler-ir-label "loop__preheader")))
         7]
       [(not (opt-preheader-loop-has-preheader? agree-blocks "loop" "body")) 8]
-      [(not (= agree-pre-count 1)) 15]
+      [(!= agree-pre-count 1) 15]
       ;; The loop that already owns one is left alone: no block added, no
       ;; instruction added, and no synthesized label anywhere.
       [(not (= (ir.compiler-ir-block-list-count safe-blocks) safe-block-count))

@@ -14,6 +14,7 @@ build	--package-doctest-worker	internal: subprocess protocol for one package's d
 build	--graph-cfg	internal: passes graph-wide cfgs to the doctest worker
 build	--graph-stdlib-root	internal: passes graph-wide stdlib roots to the doctest worker
 build	--resolved-dep	internal: passes an already-resolved dependency path to a worker
+build	--dependency-context	internal: passes the dependency activation context (normal or test) a package worker builds under
 build	--graph-debug	internal: preserves the parent graph debug setting to the package worker
 build	--package-metadata	internal: passes the acquired manifest identity and digest to the package worker
 build	--package-link	internal: passes a manifest native link declaration to the package worker

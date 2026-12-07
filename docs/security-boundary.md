@@ -4738,6 +4738,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "affine") (Shared)]
       [(string.eq pass "ctor_fwd") (Effect)]
       [(string.eq pass "slot_fwd") (Effect)]
+      [(string.eq pass "copy_fwd") (Effect)]
       [(string.eq pass "group_addrof") (Effect)]
       [(string.eq pass "aggregate_split") (Effect)]
       [(string.eq pass "loop_promote")

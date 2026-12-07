@@ -1,5 +1,5 @@
 path	required	advisory	reason
-src/git_acquire_core.tl	stage2-native-integration-corpus-opt-levels	@compiler	Drives scripted Git acquisition, capability checks and rooted publication on both native hosts.
+src/git_acquire_core.tl	stage2-native-integration-corpus-opt-levels,stage2-ssh-ipc-git-must-use	@compiler	Drives scripted Git acquisition, capability checks and rooted publication on both native hosts.
 src/git_acquire_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Drives scripted Git acquisition, capability checks and rooted publication on both native hosts.
 tests/integration/git_acquire_smoke.tl	stage2-native-integration-corpus-opt-levels	@corpus	Drives scripted Git acquisition, capability checks and rooted publication on both native hosts.
 tests/integration/manifest.d/git-acquire.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Selects the Git acquisition smoke at each optimization level.

@@ -176,8 +176,8 @@
   (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
 
 ;; Return the end index (exclusive) of the digit run that starts at `start` in
-;; `src`. `n` is the source length. The bounds check is kept outside the
-;; `string-ref` (boolean `and` is not a short-circuit guard in lowered code).
+;; `src`. `n` is the source length. The bounds check is a separate `if`, though
+;; `and` would also guard it: `and`/`or` short-circuit (SPEC §5).
 (define (scan-int-end [src : (& src str)] [start : i64] [n : i64]) : i64
   (let
     [j : i64 start]

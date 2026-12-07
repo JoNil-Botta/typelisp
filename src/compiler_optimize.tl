@@ -116085,7 +116085,10 @@
         [else
           (and
             (<= added-instrs 48)
-            (or (<= refs 1) (and (>= site-depth 2) (<= refs 4))))]))))
+            (or
+              (<= refs 1)
+              (and summary.acyclic? (<= refs 4))
+              (and (>= site-depth 2) (<= refs 4))))]))))
 
 ;; Order-independent site admission budget: bounds program-wide callee
 ;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
@@ -117298,7 +117301,7 @@
                   (> s.block-count (opt-inline-checked-max-blocks))
                   (and
                     (<= s.block-count 1)
-                    (<= s.instr-count 28)
+                    (<= s.instr-count 16)
                     (= s.call-count 0))
                   (and
                     (> s.non-trap-call-count 0)

@@ -2367,7 +2367,7 @@
 ;: the macro unregisters the token before the call returns.
 (unsafe
   ;; lint-allow: function-name-case -- exact nominal suffix is the writer key.
-  (define (format-writer-context-FileHandle [handle : (& handle FileHandle)]) : i64
+  (define (format-writer-register-FileHandle [handle : (& handle FileHandle)]) : i64
     (unsafe
       (format_writer_core.format-writer-register
         handle.token
@@ -3607,7 +3607,8 @@
     [stale : i64]
     [message : (& message str)]) : unit
     (test.assert-false
-      (io_core.io-file-valid-handle? stale)
+      (unsafe
+        (io_core.io-file-acquire! stale))
       (string.copy message))
     (io-handle-test-assert-read-unsupported
       (file-read-chunk (& (io-handle-test-forge stale)) 1)
@@ -3689,7 +3690,12 @@
           handle.token
           "superseded generation fails as closed")
         (test.assert-true
-          (io_core.io-file-valid-handle? last)
+          (unsafe
+            (if (io_core.io-file-acquire! last)
+              (begin
+                (io_core.io-file-set-state! raw io_core.io-file-open)
+                true)
+              false))
           "last generation is live")
         (io-handle-test-assert-ok-unit
           (file-close (io-handle-test-forge last))

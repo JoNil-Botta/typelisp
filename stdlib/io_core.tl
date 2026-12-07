@@ -411,21 +411,3 @@
             (io-file-set-state! raw io-file-open))
           (return false))
         true))))
-
-;: Return a snapshot of whether `token` names an open slot's live generation.
-;: Access to slot data still requires acquire.
-(define (io-file-valid-handle? [token : i64]) : bool
-  (let
-    [raw : i64 (io-file-token-slot token)]
-    (when (<= raw 0) (return false))
-    (unless (io-file-table-ready?) (return false))
-    (let
-      [state : i64
-        (unsafe
-          (atomic-load (ptr-offset (io-file-states-ptr) raw)))]
-      (and
-        (or (= state io-file-open) (= state io-file-busy))
-        (=
-          (unsafe
-            (atomic-load (ptr-offset (io-file-generations-ptr) raw)))
-          (io-file-token-generation token))))))

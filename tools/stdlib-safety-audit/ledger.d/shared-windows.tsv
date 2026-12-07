@@ -2148,8 +2148,8 @@ call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_write
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_writer_core/format-writer-release
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/file-handle-writer-key
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/file-write-status
-call	function:stdlib.io/format-writer-context-FileHandle	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.io/format-writer-context-FileHandle	function:stdlib.io/file-handle-writer-key
+call	function:stdlib.io/format-writer-register-FileHandle	function:stdlib.format_writer_core/format-writer-register
+call	function:stdlib.io/format-writer-register-FileHandle	function:stdlib.io/file-handle-writer-key
 call	function:stdlib.io/invalid-path-error	function:stdlib.io/copy-path
 call	function:stdlib.io/io-windows-access	extern:stdlib.io/io-win-get-file-attributes
 call	function:stdlib.io/io-windows-access	extern:stdlib.io/io-win-get-last-error
@@ -2358,11 +2358,6 @@ call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-generations-ptr
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-table-ready?
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-token-generation
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-token-slot
 call	function:stdlib.json/char-code-at	function:stdlib.json/char-code
 call	function:stdlib.json/char-code-eq-at	function:stdlib.json/char-code-at
 call	function:stdlib.json/clone-json	function:stdlib.json/clone-json-member-seq
@@ -6189,26 +6184,26 @@ decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	175	5	unsafe	-	-	
 decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6487	5	unsafe	-	-	-
 decl	function:stdlib.format/arguments-string-write-capability	function	stdlib/format.tl	413	3	ordinary	-	-	-
 decl	function:stdlib.format/arguments-string-write-raw	function	stdlib/format.tl	360	5	unsafe	-	-	-
-decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8105	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8293	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8072	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8166	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8417	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8377	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8355	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8068	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8054	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8308	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8204	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8217	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8145	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8097	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8330	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8172	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8259	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8230	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8050	3	ordinary	-	-	-
-decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8046	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-add	function	stdlib/format.tl	8106	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-bit-set?	function	stdlib/format.tl	8294	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp	function	stdlib/format.tl	8073	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-cmp-mul-u32	function	stdlib/format.tl	8167	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-decimal-string	function	stdlib/format.tl	8418	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-digit	function	stdlib/format.tl	8378	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-div-u32	function	stdlib/format.tl	8356	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64	function	stdlib/format.tl	8069	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-from-u64-cap	function	stdlib/format.tl	8055	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-low-bits-nonzero?	function	stdlib/format.tl	8309	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow10	function	stdlib/format.tl	8205	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-pow5	function	stdlib/format.tl	8218	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-mul-u32	function	stdlib/format.tl	8146	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-norm-len	function	stdlib/format.tl	8098	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-round-shr-even	function	stdlib/format.tl	8331	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-shl-bits	function	stdlib/format.tl	8173	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-shr-bits	function	stdlib/format.tl	8260	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-sub	function	stdlib/format.tl	8231	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero	function	stdlib/format.tl	8051	3	ordinary	-	-	-
+decl	function:stdlib.format/bn-zero-cap	function	stdlib/format.tl	8047	3	ordinary	-	-	-
 decl	function:stdlib.format/debug-builder	function	stdlib/format.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.format/debug-builder-after!	function	stdlib/format.tl	2556	3	ordinary	-	-	-
 decl	function:stdlib.format/debug-builder-before!	function	stdlib/format.tl	2523	3	ordinary	-	-	-
@@ -6250,7 +6245,7 @@ decl	function:stdlib.format/debug-tuple-finish	function	stdlib/format.tl	2595	3	
 decl	function:stdlib.format/debug-tuple-state	function	stdlib/format.tl	2619	3	ordinary	-	-	-
 decl	function:stdlib.format/debug-variant	function	stdlib/format.tl	2493	3	ordinary	-	-	-
 decl	function:stdlib.format/format-apply-options	function	stdlib/format.tl	777	3	ordinary	-	-	-
-decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8412	3	ordinary	-	-	-
+decl	function:stdlib.format/format-array-const-ptr	function	stdlib/format.tl	8413	3	ordinary	-	-	-
 decl	function:stdlib.format/format-borrowed-display-length	function	stdlib/format.tl	599	3	ordinary	-	-	-
 decl	function:stdlib.format/format-char-string	function	stdlib/format.tl	74	3	ordinary	-	-	-
 decl	function:stdlib.format/format-copy-rendered-range!	function	stdlib/format.tl	581	5	unsafe	-	-	-
@@ -6265,29 +6260,29 @@ decl	function:stdlib.format/format-debug-source-byte	function	stdlib/format.tl	1
 decl	function:stdlib.format/format-debug-string-core	function	stdlib/format.tl	272	3	ordinary	-	-	-
 decl	function:stdlib.format/format-debug-write-byte!	function	stdlib/format.tl	0	0	unsafe	-	-	-
 decl	function:stdlib.format/format-debug-write-code!	function	stdlib/format.tl	174	5	unsafe	-	-	-
-decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	7755	3	ordinary	-	-	-
-decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8491	3	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	8889	3	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	8929	3	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9029	3	ordinary	-	-	-
-decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	8971	3	ordinary	-	-	-
-decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	8880	3	ordinary	-	-	-
-decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	8904	3	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	8985	3	ordinary	-	-	-
-decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	8852	3	ordinary	-	-	-
-decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	8955	3	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-layout	function	stdlib/format.tl	7756	3	ordinary	-	-	-
+decl	function:stdlib.format/format-exponent-normalize	function	stdlib/format.tl	8492	3	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-core	function	stdlib/format.tl	8890	3	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-debug-core	function	stdlib/format.tl	8930	3	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-exponent-core	function	stdlib/format.tl	9030	3	ordinary	-	-	-
+decl	function:stdlib.format/format-f32-fixed-core	function	stdlib/format.tl	8972	3	ordinary	-	-	-
+decl	function:stdlib.format/format-float-core	function	stdlib/format.tl	8881	3	ordinary	-	-	-
+decl	function:stdlib.format/format-float-debug-core	function	stdlib/format.tl	8905	3	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-core	function	stdlib/format.tl	8986	3	ordinary	-	-	-
+decl	function:stdlib.format/format-float-exponent-exact	function	stdlib/format.tl	8853	3	ordinary	-	-	-
+decl	function:stdlib.format/format-float-fixed-core	function	stdlib/format.tl	8956	3	ordinary	-	-	-
 decl	function:stdlib.format/format-float-fixed-parts	function	stdlib/format.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.format/format-float-parts	function	stdlib/format.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	7977	3	ordinary	-	-	-
+decl	function:stdlib.format/format-i64-exponent-core	function	stdlib/format.tl	7978	3	ordinary	-	-	-
 decl	function:stdlib.format/format-layout	function	stdlib/format.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8017	3	ordinary	-	-	-
+decl	function:stdlib.format/format-pointer-core	function	stdlib/format.tl	8018	3	ordinary	-	-	-
 decl	function:stdlib.format/format-precision-count-runtime	function	stdlib/format.tl	548	3	ordinary	-	-	-
 decl	function:stdlib.format/format-rendered-display-length	function	stdlib/format.tl	612	3	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7654	3	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7644	3	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	7999	3	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	7697	3	ordinary	-	-	-
-decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	7677	3	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-core	function	stdlib/format.tl	7655	3	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-digit-count	function	stdlib/format.tl	7645	3	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-exponent-core	function	stdlib/format.tl	8000	3	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-core	function	stdlib/format.tl	7698	3	ordinary	-	-	-
+decl	function:stdlib.format/format-u64-radix-digit-count	function	stdlib/format.tl	7678	3	ordinary	-	-	-
 decl	function:stdlib.format/format-width-count-runtime	function	stdlib/format.tl	541	3	ordinary	-	-	-
 decl	function:stdlib.format/format-write-fill!	function	stdlib/format.tl	562	5	unsafe	-	-	-
 decl	function:stdlib.format/format-write-layout!	function	stdlib/format.tl	788	3	ordinary	-	-	-
@@ -6303,15 +6298,15 @@ decl	function:stdlib.format/formatter-write-raw-at!	function	stdlib/format.tl	49
 decl	function:stdlib.format/formatter-write-string!	function	stdlib/format.tl	459	3	ordinary	-	-	-
 decl	function:stdlib.format/formatter-write-string-at!	function	stdlib/format.tl	482	5	unsafe	-	-	-
 decl	function:stdlib.format/formatter-writer	function	stdlib/format.tl	431	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8565	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8388	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8394	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8659	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8463	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-fixed-output-length	function	stdlib/format.tl	8566	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-floor-div	function	stdlib/format.tl	8389	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-msb-index	function	stdlib/format.tl	8395	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-pow10-u64	function	stdlib/format.tl	8660	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-render	function	stdlib/format.tl	8464	3	ordinary	-	-	-
 decl	function:stdlib.format/ftoa-render-fixed	function	stdlib/format.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8674	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8404	3	ordinary	-	-	-
-decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8451	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-shortest	function	stdlib/format.tl	8675	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-strip-zeros	function	stdlib/format.tl	8405	3	ordinary	-	-	-
+decl	function:stdlib.format/ftoa-zeros	function	stdlib/format.tl	8452	3	ordinary	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-acquire-address	function	stdlib/format_writer_core.tl	221	5	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-register	function	stdlib/format_writer_core.tl	0	0	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function	stdlib/format_writer_core.tl	136	5	unsafe	-	-	-
@@ -6683,7 +6678,7 @@ decl	function:stdlib.io/format-stdio-write-piece!	function	stdlib/io.tl	800	3	or
 decl	function:stdlib.io/format-stdout-write-piece!	function	stdlib/io.tl	817	3	ordinary	-	-	-
 decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	785	3	ordinary	-	-	-
 decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2380	3	ordinary	-	-	-
-decl	function:stdlib.io/format-writer-context-FileHandle	function	stdlib/io.tl	2371	5	unsafe	-	-	-
+decl	function:stdlib.io/format-writer-register-FileHandle	function	stdlib/io.tl	2371	5	unsafe	-	-	-
 decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1465	3	ordinary	-	-	-
 decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2521	3	ordinary	-	-	-
 decl	function:stdlib.io/io-windows-access	function	stdlib/io.tl	289	7	unsafe	-	-	-
@@ -6811,7 +6806,6 @@ decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	281	
 decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	269	3	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	201	3	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	195	3	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-valid-handle?	function	stdlib/io_core.tl	418	3	ordinary	-	-	-
 decl	function:stdlib.iterator/into-iterator	function	stdlib/iterator.tl	68	3	ordinary	-	-	-
 decl	function:stdlib.iterator/into-next	function	stdlib/iterator.tl	81	3	ordinary	-	-	-
 decl	function:stdlib.iterator/range	function	stdlib/iterator.tl	58	3	ordinary	-	-	-
@@ -8379,8 +8373,8 @@ decl	macro:stdlib.format/format-write-literal-callback	macro	stdlib/format.tl	73
 decl	macro:stdlib.format/format-write-literal-pieces	macro	stdlib/format.tl	7412	3	ordinary	-	-	-
 decl	macro:stdlib.format/format-writer-hook-probe	macro	stdlib/format.tl	3917	3	ordinary	-	-	-
 decl	macro:stdlib.format/named	macro	stdlib/format.tl	4138	3	ordinary	-	-	-
-decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7610	3	ordinary	-	-	-
-decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7622	3	ordinary	-	-	-
+decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7611	3	ordinary	-	-	-
+decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7623	3	ordinary	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	28	3	ordinary	-	-	-
 decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2543	3	ordinary	-	-	-
 decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2528	3	ordinary	-	-	-
@@ -8537,9 +8531,9 @@ decl	struct:stdlib.concurrency_registry/ConcurrencyLease	struct	stdlib/concurren
 decl	struct:stdlib.concurrency_registry/ConcurrencyStats	struct	stdlib/concurrency_registry.tl	64	1	ordinary	-	-	-
 decl	struct:stdlib.env/EnvStringList	struct	stdlib/env.tl	691	1	ordinary	-	-	-
 decl	struct:stdlib.format/ArgumentsStringSink	struct	stdlib/format.tl	352	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8371	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8349	1	ordinary	-	-	-
-decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8020	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDigitStep	struct	stdlib/format.tl	8372	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigDivU32Step	struct	stdlib/format.tl	8350	1	ordinary	-	-	-
+decl	struct:stdlib.format/BigNum	struct	stdlib/format.tl	8021	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugBuilderState	struct	stdlib/format.tl	2435	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugContext	struct	stdlib/format.tl	1708	1	ordinary	-	-	-
 decl	struct:stdlib.format/DebugList	struct	stdlib/format.tl	2443	1	ordinary	-	-	-
@@ -8722,10 +8716,10 @@ decl	value:stdlib.env/env-linux-control-environ-slot	value	stdlib/env.tl	68	3	or
 decl	value:stdlib.env/env-linux-control-gate-slot	value	stdlib/env.tl	73	3	ordinary	-	-	-
 decl	value:stdlib.env/env-linux-control-lock-slot	value	stdlib/env.tl	63	3	ordinary	-	-	-
 decl	value:stdlib.env/env-linux-persistent-arena	value	stdlib/env.tl	58	3	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8026	3	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8034	3	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8038	3	ordinary	-	-	-
-decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8042	3	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-cap	value	stdlib/format.tl	8027	3	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-cap	value	stdlib/format.tl	8035	3	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-fixed-decimal-cap	value	stdlib/format.tl	8039	3	ordinary	-	-	-
+decl	value:stdlib.format/ftoa-mask32	value	stdlib/format.tl	8043	3	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-addresses	value	stdlib/format_writer_core.tl	67	3	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-capacity	value	stdlib/format_writer_core.tl	20	3	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-generations	value	stdlib/format_writer_core.tl	62	3	ordinary	-	-	-
@@ -11804,7 +11798,7 @@ operation	function:stdlib.io/format-write-raw-FileHandle	surface:=
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:begin
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:if
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:unsafe
-operation	function:stdlib.io/format-writer-context-FileHandle	surface:unsafe
+operation	function:stdlib.io/format-writer-register-FileHandle	surface:unsafe
 operation	function:stdlib.io/ftoa-msb-index	surface:+
 operation	function:stdlib.io/ftoa-msb-index	surface:>
 operation	function:stdlib.io/ftoa-msb-index	surface:begin
@@ -12132,14 +12126,6 @@ operation	function:stdlib.io_core/io-file-token-generation	surface:if
 operation	function:stdlib.io_core/io-file-token-slot	surface:%
 operation	function:stdlib.io_core/io-file-token-slot	surface:>
 operation	function:stdlib.io_core/io-file-token-slot	surface:if
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
 operation	function:stdlib.iterator/into-iterator	surface:>
 operation	function:stdlib.iterator/into-iterator	surface:>=
 operation	function:stdlib.iterator/into-iterator	surface:if
@@ -26411,24 +26397,24 @@ reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:string-
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:string-length
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:unsafe
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:while
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:!=
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:%
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:*
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:+
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:<
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:=
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:>
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:atomic-cas!
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:atomic-store!
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:begin
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:if
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:ptr-addr-of
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:ptr-read
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:ptr-write!
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:unsafe
-reaches-operation	function:stdlib.io/format-writer-context-FileHandle	surface:while
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:!=
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:%
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:*
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:+
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:<
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:=
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:>
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-cas!
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-store!
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:begin
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:if
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-cast
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-offset
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-read
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-write!
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:unsafe
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:while
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:+
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:>
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:begin
@@ -27839,19 +27825,6 @@ reaches-operation	function:stdlib.io_core/io-file-token-generation	surface:if
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:%
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:>
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:if
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:%
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:/
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:int->ptr
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-addr-of
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
 reaches-operation	function:stdlib.iterator/into-iterator	surface:>
 reaches-operation	function:stdlib.iterator/into-iterator	surface:>=
 reaches-operation	function:stdlib.iterator/into-iterator	surface:if
@@ -49334,7 +49307,7 @@ scc	function:stdlib.io/format-stdio-write-piece!	function:stdlib.io/format-stdio
 scc	function:stdlib.io/format-stdout-write-piece!	function:stdlib.io/format-stdout-write-piece!
 scc	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/format-stdout-write-raw
 scc	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/format-write-raw-FileHandle
-scc	function:stdlib.io/format-writer-context-FileHandle	function:stdlib.io/format-writer-context-FileHandle
+scc	function:stdlib.io/format-writer-register-FileHandle	function:stdlib.io/format-writer-register-FileHandle
 scc	function:stdlib.io/ftoa-msb-index	function:stdlib.io/ftoa-msb-index
 scc	function:stdlib.io/invalid-path-error	function:stdlib.io/invalid-path-error
 scc	function:stdlib.io/io-windows-access	function:stdlib.io/io-windows-access
@@ -49462,7 +49435,6 @@ scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-
 scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
 scc	function:stdlib.io_core/io-file-token-generation	function:stdlib.io_core/io-file-token-generation
 scc	function:stdlib.io_core/io-file-token-slot	function:stdlib.io_core/io-file-token-slot
-scc	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-valid-handle?
 scc	function:stdlib.iterator/into-iterator	function:stdlib.iterator/into-iterator
 scc	function:stdlib.iterator/into-next	function:stdlib.iterator/into-next
 scc	function:stdlib.iterator/range	function:stdlib.iterator/range
@@ -52496,7 +52468,7 @@ unsafe-declaration-path	function:stdlib.io/format-stdio-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stdout-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stdout-write-raw	present
 unsafe-declaration-path	function:stdlib.io/format-write-raw-FileHandle	present
-unsafe-declaration-path	function:stdlib.io/format-writer-context-FileHandle	present
+unsafe-declaration-path	function:stdlib.io/format-writer-register-FileHandle	present
 unsafe-declaration-path	function:stdlib.io/invalid-path-error	present
 unsafe-declaration-path	function:stdlib.io/io-windows-access	present
 unsafe-declaration-path	function:stdlib.io/io-windows-close	present
@@ -52579,7 +52551,6 @@ unsafe-declaration-path	function:stdlib.io_core/io-file-release!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
-unsafe-declaration-path	function:stdlib.io_core/io-file-valid-handle?	present
 unsafe-declaration-path	function:stdlib.json/clone-json	present
 unsafe-declaration-path	function:stdlib.json/clone-json-member	present
 unsafe-declaration-path	function:stdlib.json/clone-json-member-seq	present

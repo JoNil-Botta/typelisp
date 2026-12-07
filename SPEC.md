@@ -9379,9 +9379,13 @@ can leave scope; registry acquisition and state transitions are serialized
 across threads. Registration and callback validation allocate no storage.
 
 A writer whose existing scalar capability is sufficient may instead define
-`format-writer-context` or `format-writer-context-<NominalName>` returning an
-`i64`; its callback must independently validate that value before performing a
-resource operation, and no cell capability adapter is required. The callback's
+an `unsafe` `format-writer-register` or `format-writer-register-<NominalName>`
+hook with signature `(& T) -> i64`. The formatter borrows the writer, calls the
+hook inside `unsafe`, passes the returned value to the callback as its context,
+and passes it to `format-writer-unregister` before the call returns, so the hook
+must return the token that its own `format-writer-register` call produced under
+the writer's canonical key. Its callback must acquire that token by key before
+performing a resource operation, and no cell capability adapter is required. The callback's
 `String` is a bounded byte value, so an ordinary first-class adapter never
 carries an unbounded pointer/count contract. Status zero means success and a
 nonzero value is a destination failure.

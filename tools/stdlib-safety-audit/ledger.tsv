@@ -640,7 +640,7 @@ coverage	function:stdlib.io/float-round-div-u64	unreviewed
 coverage	function:stdlib.io/float-round-f32-as-f64	unreviewed
 coverage	function:stdlib.io/float-round-scaled-u64	unreviewed
 coverage	function:stdlib.io/flush-stdout	unreviewed
-coverage	function:stdlib.io/format-writer-context-FileHandle	unreviewed
+coverage	function:stdlib.io/format-writer-register-FileHandle	unreviewed
 coverage	function:stdlib.io/ftoa-msb-index	unreviewed
 coverage	function:stdlib.io/io-windows-error-status	unreviewed
 coverage	function:stdlib.io/neg-status	unreviewed
@@ -4677,9 +4677,6 @@ evidence	function:stdlib.io_core/io-file-states-ptr	memory-validity	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 evidence	function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
-evidence	function:stdlib.io_core/io-file-valid-handle?	resource-state	-	-
 evidence	function:stdlib.json/char-code	untrusted-input	fixture|tests/integration/format_json_scalar_contract.tl|        (unless (= (json.char-code c) code) (return 1))	fixture|tests/integration/format_json_scalar_contract.tl|    (unless (= (json.char-code (cast 255 : char)) 255) (return 9))
 evidence	function:stdlib.json/char-code-at	memory-validity	-	-
 evidence	function:stdlib.json/char-code-at	untrusted-input	-	-
@@ -8803,7 +8800,6 @@ proof	function:stdlib.io_core/io-file-modes-ptr	unsafe-public-api	blocked	Initia
 proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byte pointer identifies the table allocation that will be retained.	Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.	Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io_core/io-file-valid-handle?	safe-wrapper	blocked	Supply a signed slot number.	Return false outside the usable range or before table publication. An atomic state read reports true for open or busy. This snapshot supplies no claim on the slot.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.json/char-code-eq-at	safe-wrapper	blocked	Nonnegative cursor in a readable string or at end.	Test the indexed byte when present, returning false at end.	-	JoNil-Botta/typelisp#7467

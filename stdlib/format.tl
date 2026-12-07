@@ -7485,11 +7485,11 @@
           (if (= dispatch 2)
             (comptime.string-append "format-writer-cell-" nominal-name)
             "format-writer-cell")]
-        [context-name : String
+        [register-name : String
           (if (= dispatch 2)
-            (comptime.string-append "format-writer-context-" nominal-name)
-            "format-writer-context")]
-        [context-present? : bool (comptime.module-value? owner context-name)]
+            (comptime.string-append "format-writer-register-" nominal-name)
+            "format-writer-register")]
+        [register-present? : bool (comptime.module-value? owner register-name)]
         [capability-name : String
           (if (= dispatch 2)
             (comptime.string-append "format-write-capability-" nominal-name)
@@ -7526,29 +7526,30 @@
                   (comptime.string-append
                     "format: unsupported writer type from canonical module "
                     owner)))])]
-        (if context-present?
+        (if register-present?
           (let
-            [context-hook : comptime.Expr
-              (comptime.module-value-expr owner context-name)]
-            ;; A context hook borrows the writer and registers it for this
-            ;; call; the registry token is invalidated before returning. The
-            ;; writer is borrowed in safe code so only the hook runs unsafe.
+            [register-hook : comptime.Expr
+              (comptime.module-value-expr owner register-name)]
+            ;; An unsafe register hook borrows the writer and returns the
+            ;; formatter registry token it registered for this call; the
+            ;; token is unregistered before returning. The writer is borrowed
+            ;; in safe code so only the hook runs unsafe.
             `(let
               [__tl_format_writer_borrow (& ,writer)]
-              [__tl_format_writer_context : i64
+              [__tl_format_writer_registered : i64
                 (unsafe
-                  (,context-hook __tl_format_writer_borrow))]
+                  (,register-hook __tl_format_writer_borrow))]
               [__tl_format_writer_result
                 (stdlib.format.format-write-callback-dispatch
                   ,template
                   ,argument-carrier
-                  __tl_format_writer_context
+                  __tl_format_writer_registered
                   ,hook
                   ,newline)]
               [__tl_format_writer_unregistered : unit
                 (unsafe
                   (stdlib.format_writer_core.format-writer-unregister
-                    __tl_format_writer_context))]
+                    __tl_format_writer_registered))]
               __tl_format_writer_result))
           (let
             [cell-present? : bool (comptime.module-value? owner cell-name)]

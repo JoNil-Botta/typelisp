@@ -3,10 +3,10 @@
 (import stdlib.io)
 
 (define (main) : i64
-  (match (io.file-open "c187-context" (OpenRead))
+  (match (io.file-open "c187-register" (OpenRead))
     [(ErrIoFile _) 2]
     [(OkIoFile handle)
       (let
-        [context (io.format-writer-context-FileHandle (& handle))]
+        [registered (io.format-writer-register-FileHandle (& handle))]
         (io.file-close handle)
-        context)]))
+        registered)]))

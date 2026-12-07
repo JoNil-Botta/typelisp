@@ -1,0 +1,31 @@
+path	required	advisory	reason
+tests/cli/ssh-ipc-git-must-use.cases	stage2-ssh-ipc-git-must-use	@corpus	Source and embedded SSH, local IPC and Git result cases.
+src/git_acquire_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_checkout_collision_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_checkout_inventory_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_checkout_plan_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_delta_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_http_transport_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_object_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_pack_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_pkt_line_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_protocol_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_ssh_remote_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+stdlib/local_ipc_linux.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/local_ipc.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_agent.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_auth_policy.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_codec.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_credentials.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_exec.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_extensions.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_kex_exchange.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_kex.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_key_blob.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_known_hosts_hash.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_known_hosts_parse.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_private_key_format.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_session.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_transport_policy.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_transport.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_wire_core.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.

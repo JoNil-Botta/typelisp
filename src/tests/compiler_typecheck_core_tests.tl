@@ -2737,6 +2737,96 @@
       unit
       (io.panic "typecheck: macro expression read pool isolation failed"))))
 
+;; --- #9505: the CTFE prescan settles both facts and stops only then -------
+;;
+;; Clear both prescan facts so a probe starts with neither decided.
+(define (ctfe-prescan-test-clear! [state : tc_core.TcMacroState]) : unit
+  (tc-macro-walk-set! state ctfe-needs-metadata false)
+  (ctfe_support.ctfe-module-value-reflection-enable-for-state!
+    (tc_core.tc-macro-ctfe-state state)
+    false))
+
+(define (ctfe-prescan-test-node!
+  [bases : i64]
+  [state : tc_core.TcMacroState]
+  [id : i64]) : bool
+  (ctfe-prescan-test-clear! state)
+  (tc_core.ctfe-prescan-node! bases state id))
+
+(define (ctfe-prescan-test-node-type-literal?
+  [bases : i64]
+  [state : tc_core.TcMacroState]
+  [id : i64]) : bool
+  (ctfe-prescan-test-node! bases state id)
+  (tc-macro-walk-field state ctfe-needs-metadata))
+
+;; Prescan SOURCE with neither fact preset. Bit 1: type literal (metadata);
+;; bit 2: module-value query; bit 4: the walk reported both facts decided.
+(define (ctfe-prescan-test-program-facts [source : (& str)]) : i64
+  (let
+    [installed : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 64 64)]
+    [decls : ast.AstDeclList (tc-module-carry-test-decls pools source)]
+    [state : tc_core.TcMacroState
+      (tc_core.tc-job-state-macro-state (tc_core.tc-job-state-new))]
+    [_ (ctfe-prescan-test-clear! state)]
+    [decided? : bool
+      (tc_core.ctfe-prescan-program!
+        (ast.ast-node-pool-context-expr-segment-bases (& pools))
+        state
+        (& decls))]
+    [facts : i64
+      (+
+        (if (tc-macro-walk-field state ctfe-needs-metadata)
+          1
+          0)
+        (if (ctfe_support.ctfe-module-value-reflection-enabled-for-state?
+          (tc_core.tc-macro-ctfe-state state))
+          2
+          0)
+        (if decided?
+          4
+          0))]
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
+    facts))
+
+(test
+  ctfe-prescan-finds-a-deeply-nested-type-literal
+  (test.assert-i64-eq
+    (ctfe-prescan-test-program-facts
+      "(define (f [x : i64]) : i64\n  (let [a : i64 (if (> x 0) (begin (+ x (match x [_ (comptime (size-of (type i64)))]))) 1)]\n    a))\n")
+    1
+    "a type literal deep inside let/if/begin/match/comptime enables metadata only")
+  (test.assert-i64-eq
+    (ctfe-prescan-test-program-facts
+      "(define (f [x : i64]) : i64\n  (let [a : i64 (if (> x 0) (begin (+ x (match x [_ 7]))) 1)]\n    a))\n")
+    0
+    "the same program without the type literal decides nothing"))
+
+(test
+  ctfe-prescan-finds-a-module-value-query-alone
+  (test.assert-i64-eq
+    (ctfe-prescan-test-program-facts
+      "(define (g) : bool\n  (comptime (module-value? \"m\" \"x\")))\n")
+    2
+    "a module-value query enables the signature index but not metadata"))
+
+(test
+  ctfe-prescan-type-literal-does-not-hide-a-later-module-value-query
+  (test.assert-i64-eq
+    (ctfe-prescan-test-program-facts
+      "(define a : i64 (comptime (size-of (type i64))))\n(define (g) : bool\n  (comptime (module-value? \"m\" \"x\")))\n")
+    7
+    "a type literal in an earlier declaration still lets the walk reach a later query")
+  (test.assert-i64-eq
+    (ctfe-prescan-test-program-facts
+      "(define (g) : bool\n  (begin (size-of (type i64)) (module-value? \"m\" \"x\")))\n")
+    7
+    "a type literal earlier in the same expression still lets the walk reach the query"))
+
 ;; --- #8200: typecheck and CTFE-predicate reads use the owning pool ----------
 ;;
 ;; Two fresh pools take the same push sequence, so each probed node has the same
@@ -2778,7 +2868,9 @@
         (ast.ast-node-pool-context-install! pools-b))]
     [call? : bool (tc_core.tc-call-expr? bases-a (Spanned call-a span))]
     [typed? : bool
-      (tc_core.ctfe-node-has-type-literal? bases-a macro-state type-a)]
+      (begin
+        (ctfe-prescan-test-node! bases-a macro-state type-a)
+        (tc-macro-walk-field macro-state ctfe-needs-metadata))]
     (unsafe
       (ast.ast-node-pool-context-install! installed))
     (test.assert-true
@@ -2815,11 +2907,11 @@
       1
       "the field index coincides with an occupied node slot")
     (test.assert-true
-      (not (tc_core.ctfe-node-has-type-literal? bases macro-state tuple-ref))
+      (not (ctfe-prescan-test-node-type-literal? bases macro-state tuple-ref))
       "CTFE skips the unrelated type literal at node 1")
     (ast.ast-node-pool-context-expr-set! pools second (& (TypeLiteral 0)))
     (test.assert-true
-      (tc_core.ctfe-node-has-type-literal? bases macro-state tuple-ref)
+      (ctfe-prescan-test-node-type-literal? bases macro-state tuple-ref)
       "CTFE visits the tuple receiver")
     (ast.ast-node-pool-context-expr-set!
       pools

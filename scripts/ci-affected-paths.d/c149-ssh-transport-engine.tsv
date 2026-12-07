@@ -1,3 +1,3 @@
 path	required	advisory	reason
 stdlib/tests/ssh_transport_api.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Scripted SSH transport engine transcripts run in both stdlib verifiers and the native optimization matrix.
-stdlib/ssh_transport.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The SSH transport engine integration fixture exercises this module on both native targets.
+stdlib/ssh_transport.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-ssh-ipc-git-must-use	@stdlib	The SSH transport engine integration fixture exercises this module on both native targets.

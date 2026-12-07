@@ -29,6 +29,7 @@
   (next i64))
 
 (defenum ResultGitDeltaVarint
+  (:must-use)
   (Err String)
   (Ok GitDeltaVarint))
 
@@ -38,10 +39,12 @@
   (next i64))
 
 (defenum ResultGitDeltaOfsBase
+  (:must-use)
   (Err String)
   (Ok GitDeltaOfsBase))
 
 (defenum ResultGitDeltaBytes
+  (:must-use)
   (Err String)
   (Ok String))
 
@@ -502,12 +505,14 @@
   (reconstructed i64))
 
 (defenum ResultGitDeltaResolvedSet
+  (:must-use)
   (Err String)
   (Ok GitDeltaResolvedSet))
 
 ;; Nonnegative dependency slots address `entries`; negative slots encode
 ;; caller-provided thin bases as `-thin-index - 1`.
 (defenum ResultGitDeltaDependency
+  (:must-use)
   (Err String)
   (Ok i64))
 

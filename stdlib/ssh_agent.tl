@@ -51,6 +51,7 @@
 ;: Explicit address or the value of SSH_AUTH_SOCK supplied under caller policy.
 ;: None represents an authorized lookup that found no variable.
 (defenum EndpointResult
+  (:must-use)
   (Endpoint ipc.LocalIpcEndpoint)
   (EndpointUnset)
   (EndpointInvalid))
@@ -87,6 +88,7 @@
 
 ;: Checked public key or a redacted credential failure.
 (defenum KeyCheck
+  (:must-use)
   (Checked VerificationKey)
   (Rejected credentials.Failure))
 

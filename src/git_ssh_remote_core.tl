@@ -57,26 +57,32 @@
   (InvalidStructuredRemote))
 
 (defenum ResultGitSshEndpoint
+  (:must-use)
   (Ok GitSshEndpoint)
   (Err GitSshRemoteError))
 
 (defenum ResultGitSshPath
+  (:must-use)
   (Ok String GitSshPathKind)
   (Err GitSshRemoteError))
 
 (defenum ResultGitSshPort
+  (:must-use)
   (Ok i64)
   (Err GitSshRemoteError))
 
 (defenum ResultGitSshRemote
+  (:must-use)
   (Ok GitSshRemote)
   (Err GitSshRemoteError))
 
 (defenum ResultGitSshCommand
+  (:must-use)
   (Ok String)
   (Err GitSshRemoteError))
 
 (defenum ResultGitSshUploadPackRequest
+  (:must-use)
   (Ok GitSshUploadPackRequest)
   (Err GitSshRemoteError))
 

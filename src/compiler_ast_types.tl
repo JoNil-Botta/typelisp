@@ -7792,15 +7792,14 @@
   [on-expr : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,items]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-expr-list-len (& list)))
+    (while (< index (ast-expr-list-len (& ,items)))
       (set!
         acc
         (,combine
           acc
-          (,on-expr ,@contexts (ast-expr-list-get (& list) index 0))))
+          (,on-expr ,@contexts (ast-expr-list-get (& ,items) index 0))))
       (set! index (+ index 1)))
     acc))
 
@@ -7812,12 +7811,11 @@
   [on-expr : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,items]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-expr-list-len (& list)))
+    (while (< index (ast-expr-list-len (& ,items)))
       (let
-        [child : i64 (ast-expr-list-get (& list) index 0)]
+        [child : i64 (ast-expr-list-get (& ,items) index 0)]
         (if (< child 0)
           unit
           (set! acc (,combine acc (,on-expr ,@contexts child))))
@@ -7832,12 +7830,11 @@
   [on-type : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,bindings]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-let-binding-list-len (& list)))
+    (while (< index (ast-let-binding-list-len (& ,bindings)))
       (match (ast-let-binding-list-get
-        (& list)
+        (& ,bindings)
         index
         (ast-let-binding-fallback))
         [(AstLetBinding.Binding _ maybe-ty init)
@@ -7856,11 +7853,10 @@
   [on-type : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,params]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-param-list-len (& list)))
-      (match (ast-param-list-get (& list) index (ast-param-fallback))
+    (while (< index (ast-param-list-len (& ,params)))
+      (match (ast-param-list-get (& ,params) index (ast-param-fallback))
         [(AstParam.Param _ ty _)
           (set! acc (,combine acc (,on-type ,@contexts ty)))])
       (set! index (+ index 1)))
@@ -7874,11 +7870,10 @@
   [on-pattern : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,arms]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-match-arm-list-len (& list)))
-      (match (ast-match-arm-list-get (& list) index (ast-match-arm-fallback))
+    (while (< index (ast-match-arm-list-len (& ,arms)))
+      (match (ast-match-arm-list-get (& ,arms) index (ast-match-arm-fallback))
         [(AstMatchArm.Arm pattern body)
           (set!
             acc
@@ -7895,12 +7890,11 @@
   [on-expr : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [list ,bindings]
     [acc ,seed]
     [index : i64 0]
-    (while (< index (ast-resource-binding-list-len (& list)))
+    (while (< index (ast-resource-binding-list-len (& ,bindings)))
       (match (ast-resource-binding-list-get
-        (& list)
+        (& ,bindings)
         index
         (ast-resource-binding-fallback))
         [(AstResourceBinding.Binding _ init cleanup _)
@@ -7910,6 +7904,29 @@
 
 (defmacro (ast-expr-fold-children
   [expr : Expr]
+  [combine : Expr]
+  [seed : Expr]
+  [on-expr : Expr]
+  [on-type-id : Expr]
+  [on-type : Expr]
+  [on-pattern : Expr]
+  [contexts : Expr ...]) : Expr
+  `(ast-expr-fold-children-via
+    ,expr
+    __tl-box-place
+    ,combine
+    ,seed
+    ,on-expr
+    ,on-type-id
+    ,on-type
+    ,on-pattern
+    ,@contexts))
+
+;; `box-place` reaches a boxed payload: `__tl-box-place` for an owned `expr`,
+;; `ast-child-box-ref` for an `(& AstExpr)`, which binds it as a reference.
+(defmacro (ast-expr-fold-children-via
+  [expr : Expr]
+  [box-place : Expr]
   [combine : Expr]
   [seed : Expr]
   [on-expr : Expr]
@@ -7934,7 +7951,7 @@
         (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
       [(AstExpr.If a b d) (ast-fold-3 ,c ,s ,e a b d ,@x)]
       [(AstExpr.Let payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstLet.Let bindings body)
             (ast-fold-1
               ,c
@@ -7943,7 +7960,7 @@
               body
               ,@x)])]
       [(AstExpr.Lambda payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstLambda.Lambda params maybe-ret body)
             (ast-fold-1
               ,c
@@ -7977,7 +7994,7 @@
         (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x)]
       [(AstExpr.Borrow _ _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
       [(AstExpr.Match payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstMatch.Match a arms)
             (ast-match-arm-list-fold
               arms
@@ -7987,7 +8004,7 @@
               ,p
               ,@x)])]
       [(AstExpr.Foreach payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstForeach.Foreach _ t a b d)
             (ast-fold-3 ,c (ast-fold-1 ,c ,s ,ty t ,@x) ,e a b d ,@x)]
           [(AstForeach.Foreach2 _ t0 a0 b0 _ t1 a1 b1 d)
@@ -8009,7 +8026,7 @@
               d
               ,@x)])]
       [(AstExpr.SpmdReduce payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdReduce.Reduce _ _ t a b d f)
             (ast-fold-2
               ,c
@@ -8019,7 +8036,7 @@
               f
               ,@x)])]
       [(AstExpr.SpmdScan payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdScan.Scan _ _ t a b _ u d f g)
             (ast-fold-3
               ,c
@@ -8035,7 +8052,7 @@
               g
               ,@x)])]
       [(AstExpr.SpmdCompact payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstSpmdCompact.Compact _ t a b _ u d f g)
             (ast-fold-3
               ,c
@@ -8062,7 +8079,7 @@
       [(AstExpr.InArena a items)
         (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
       [(AstExpr.WithResource payload)
-        (match (__tl-box-place payload)
+        (match (,box-place payload)
           [(AstWithResource.WithResource bindings items)
             (ast-expr-list-fold
               items
@@ -8488,16 +8505,28 @@
   (when (= (array-length ids.slots) 0) (set! ids.slots (__tl_make-array i64 4)))
   (ast-expr-list-push ids child))
 
-(define (ast-expr-child-ids-into!
-  [expr : AstExpr]
+;; Through a shared reference a `(Box T)` payload already binds as `(& T)`.
+(defmacro (ast-child-box-ref [payload : Expr]) : Expr
+  payload)
+
+(define (ast-expr-ref-child-ids-into!
+  [expr : (& AstExpr)]
   [out : (&mut out AstExprList)]) : unit
-  (ast-expr-for-each-child
+  (ast-expr-fold-children-via
     expr
+    ast-child-box-ref
+    ast-fold-seq
+    unit
     ast-expr-child-id-push!
     ast-child-unit
     ast-child-unit
     ast-child-unit
     out))
+
+(define (ast-expr-child-ids-into!
+  [expr : AstExpr]
+  [out : (&mut out AstExprList)]) : unit
+  (ast-expr-ref-child-ids-into! (& expr) out))
 
 (define (ast-expr-list-empty-shared) : AstExprList
   (AstExprList
@@ -8505,11 +8534,14 @@
       (ptr-read (ptr-addr-of ast-expr-child-ids-empty-storage)))
     0))
 
-(define (ast-expr-child-ids [expr : AstExpr]) : AstExprList
+(define (ast-expr-ref-child-ids [expr : (& AstExpr)]) : AstExprList
   (let
     [ids : AstExprList (ast-expr-list-empty-shared)]
-    (ast-expr-child-ids-into! expr (&mut ids))
+    (ast-expr-ref-child-ids-into! expr (&mut ids))
     ids))
+
+(define (ast-expr-child-ids [expr : AstExpr]) : AstExprList
+  (ast-expr-ref-child-ids (& expr)))
 
 (defmacro (ast-child-keep [args : Expr ...]) : Expr
   (expr-list-nth args (- (expr-list-length args) 1)))

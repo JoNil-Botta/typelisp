@@ -1331,6 +1331,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateDirectoryW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreateFiberEx"
       },
       {
@@ -1371,6 +1375,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "DeleteFileW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "DeleteProcThreadAttributeList"
       },
       {
@@ -1391,7 +1399,15 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "FindFirstFileW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "FindNextFileA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "FindNextFileW"
       },
       {
         "dll": "kernel32.dll",
@@ -1448,6 +1464,14 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "GetFileAttributesExA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetFileAttributesExW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetFileAttributesW"
       },
       {
         "dll": "kernel32.dll",
@@ -1559,6 +1583,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "MoveFileExW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "MultiByteToWideChar"
       },
       {
@@ -1620,6 +1648,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "RemoveDirectoryA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "RemoveDirectoryW"
       },
       {
         "dll": "kernel32.dll",

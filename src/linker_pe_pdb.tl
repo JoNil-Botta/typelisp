@@ -2,6 +2,7 @@
 ;; verified image, and each compiland comes from one selected physical object.
 (import linker_archive_core as ar)
 (import linker_pe_codeview as cv)
+(import linker_pe_codeview_types as cvt)
 (import linker_pe_layout as layout)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
@@ -50,25 +51,8 @@
 (define (stream [out : (& bytes.ByteBufBuilder)]) : msf.Stream
   (msf.Stream.Present (bytes.byte-buf-builder-finish-array out)))
 
-;; PDB hashStringV1 over little-endian 4-, 2- and 1-byte words.
 (define (hash-name [name : (& str)]) : i64
-  (let
-    [length (string.string-length name)]
-    [hash : i64 0]
-    [word : i64 0]
-    (for [i (iterator.range 0 length)]
-      (let
-        [shift (* (% i 4) 8)]
-        (set!
-          word
-          (bit-or word (shl (cast (string.string-ref name i) : i64) shift)))
-        (when (= shift 24) (set! hash (bit-xor hash word)) (set! word 0))))
-    (when
-      (= (% length 4) 3)
-      (set! word (bit-xor (bit-and word 0xffff) (shr word 16))))
-    (set! hash (bit-or (bit-xor hash word) 0x20202020))
-    (set! hash (bit-xor hash (shr hash 11)))
-    (bit-xor hash (shr hash 16))))
+  (cvt.hash-v1 (buf.str-as-bytes name)))
 
 (defstruct Names
   (strings bytes.ByteBufBuilder)
@@ -150,21 +134,6 @@
             0
             (array-ref names.offsets (- key 1))))))
     (le.push-u32! (&mut out) names.count)
-    (stream (& out))))
-
-(define (empty-types) : msf.Stream
-  (let
-    [out (bytes.byte-buf-builder-with-capacity 56)]
-    (le.push-u32! (&mut out) 20040203)
-    (le.push-u32! (&mut out) 56)
-    (le.push-u32! (&mut out) 0x1000)
-    (le.push-u32! (&mut out) 0x1000)
-    (le.push-u32! (&mut out) 0)
-    (le.push-u32! (&mut out) 0xffffffff)
-    ;; Both hash stream indices absent.
-    (le.push-u32! (&mut out) 4)
-    (le.push-u32! (&mut out) 0x3ffff)
-    (zeroes! (&mut out) 24)
     (stream (& out))))
 
 (define (info-stream [digest : (& sha.Sha256Digest)]) : msf.Stream
@@ -724,6 +693,7 @@
 
 (define (build
   [debug : (& debug cv.Projection)]
+  [types : (& types cvt.Types)]
   [image : (& (__tl_dyn-array u8))]
   [g : (& graph.Graph)]
   [plan : (& layout.Plan)]) : msf.Packed
@@ -734,7 +704,7 @@
       (+= modules 1)
       (set! at (module-end debug at)))
     (when
-      (> (+ modules first-module-stream) msf.max-streams)
+      (> (+ modules first-module-stream 2) msf.max-streams)
       (return (Err (msf.capacity "PDB modules exceed u16 stream indices"))))
     (let
       [path-bytes : i64 0]
@@ -759,7 +729,32 @@
       [sections (le.read-u16 image (+ layout.pe 6))]
       [headers (__tl_make-array u8 (* 40 sections))]
       [names (try (build-names debug))]
-      [streams (__tl_make-array msf.Stream (+ first-module-stream modules))]
+      ;; Each non-empty type stream is followed by its hash stream.
+      [tpi-hash
+        (if (> (cvt.count (& types.tpi)) 0)
+          (+ first-module-stream modules)
+          -1)]
+      [ipi-hash
+        (if (> (cvt.count (& types.ipi)) 0)
+          (+
+            first-module-stream
+            modules
+            (if (< tpi-hash 0)
+              0
+              1))
+          -1)]
+      [streams
+        (__tl_make-array
+          msf.Stream
+          (+
+            first-module-stream
+            modules
+            (if (< tpi-hash 0)
+              0
+              1)
+            (if (< ipi-hash 0)
+              0
+              1)))]
       [dbi
         (Dbi
           (bytes.byte-buf-builder-new)
@@ -789,9 +784,23 @@
       (try (build-publics! (&mut streams) g plan))
       (set! (array-ref streams globals-index) (msf.Stream.Absent))
       (set! (array-ref streams 0) (msf.Stream.Present (__tl_make-array u8 0)))
-      (set! (array-ref streams 2) (empty-types))
+      (set!
+        (array-ref streams 2)
+        (msf.Stream.Present (cvt.stream-bytes (& types.tpi) tpi-hash)))
+      (when
+        (>= tpi-hash 0)
+        (set!
+          (array-ref streams tpi-hash)
+          (msf.Stream.Present (cvt.hash-bytes (& types.tpi)))))
+      (when
+        (>= ipi-hash 0)
+        (set!
+          (array-ref streams ipi-hash)
+          (msf.Stream.Present (cvt.hash-bytes (& types.ipi)))))
       (set! (array-ref streams 3) (dbi-stream (& dbi) (& names) image sections))
-      (set! (array-ref streams 4) (empty-types))
+      (set!
+        (array-ref streams 4)
+        (msf.Stream.Present (cvt.stream-bytes (& types.ipi) ipi-hash)))
       (set! (array-ref streams names-index) (names-stream (& names)))
       (set! (array-ref streams sections-index) (msf.Stream.Present headers))
       (let

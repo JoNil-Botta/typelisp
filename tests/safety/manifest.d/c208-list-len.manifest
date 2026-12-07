@@ -1,0 +1,8 @@
+# Safety corpus cases: #10957 public `len` fields of args/env/dense_list lists trusted by raw element moves. The env and args list fields are opaque; generated dense_list operations bound raw reads by the backing capacity.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c208_env_string_list_len_forge_reject|check-fail|tests/safety/c208_env_string_list_len_forge_reject.tl|-|cannot access a private field of stdlib.env/EnvStringList with an opaque field outside its module family
+c208_args_option_list_len_forge_reject|check-fail|tests/safety/c208_args_option_list_len_forge_reject.tl|-|cannot access a private field of stdlib.args/ArgsOptionList with an opaque field outside its module family
+c208_args_option_list_construct_reject|check-fail|tests/safety/c208_args_option_list_construct_reject.tl|-|cannot construct stdlib.args/ArgsOptionList with an opaque field outside its module family
+c208_args_option_spec_list_len_forge_reject|check-fail|tests/safety/c208_args_option_spec_list_len_forge_reject.tl|-|cannot access a private field of stdlib.args/ArgsOptionSpecList with an opaque field outside its module family
+c208_dense_list_len_forge_ok|run-exit|tests/safety/c208_dense_list_len_forge_ok.tl|42|-

@@ -192,20 +192,39 @@ require a schema version increment.
   `timeout`, `spawn_error`, `not_run`), `total`, summed `duration_ms`, and the
   nullable `--shuffle` replay `seed` as a decimal string. A final summary
   with a null `suite` covers the whole command.
-- **`macro-expansion`** is the answer of `expand`. It carries
+- **`macro-expansion`** is the answer of `expand --at`. It carries
   `position_encoding`, the `query` (`path`, `line`, `column`), the selected
   invocation's `macro`, nullable `defined_in` (the path of the defining
   source) and `call_site` span, and `frames` from the outermost enclosing
   invocation to the selected one, each with a one-based `depth`, `macro`,
   `defined_in` and `call_site`. `expansion` is the checked expansion rendered
-  as source text. `truncated` is true when the rendering stopped at
-  `max_bytes`. Diagnostics of a source that does not fully check follow the
-  record, and the command then exits nonzero. A position without an
-  invocation reports a `command-error`. Paths in this record are
-  `/`-separated and relative to the invocation directory, or else to the
-  import root that holds them, or else to the invocation directory through
-  `..` steps, so the record is the same for any checkout location and host.
-  Only a path on another drive keeps its spelling.
+  as source text. `segments` cut that text into consecutive byte ranges
+  (`start`, exclusive `end`, as UTF-8 byte offsets into `expansion`), each
+  with `origin` `call-site` (argument syntax, with its `source` span in the
+  inspected file) or `generated` (macro output, `source` null).
+  `generated_names` lists the names in the rendered text that the macro
+  introduced, each with a `kind`: `template`, `hygienic-local` or
+  `macro-module-global`. `truncated` is true when the rendering stopped at
+  `max_bytes`; `depth_truncated` is true when forms nested deeper than
+  `max_depth` are shown as `...`. Diagnostics of a source that does not
+  fully check follow the record, and the command then exits nonzero. A
+  position without an invocation reports a `command-error`. Paths in this
+  record are `/`-separated and relative to the invocation directory, or else
+  to the import root that holds them, or else to the invocation directory
+  through `..` steps, so the record is the same for any checkout location
+  and host. Only a path on another drive keeps its spelling.
+- **`macro-invocations`** is the answer of `expand` without `--at`: the same
+  `query` with null `line` and `column`, and `invocations`, every invocation
+  of the file outer before inner, each with `depth`, `macro`, `defined_in` and
+  `call_site`. `truncated` is true when invocations nested deeper than
+  `max_depth` or beyond `limit` entries were left out.
+- **`macro-declarations`** is the answer of `expand --generated-declarations`:
+  `declarations`, each with its `kind` (`define`, `function`, `macro`, `test`
+  or `declarations` for a declaration-generating import), nullable `name`,
+  and the generating invocation's `macro`, `defined_in` and `call_site`. With
+  `--at`, only the declarations of invocations covering the position are
+  listed. `note` states that `defstruct` and `defenum` output carries no
+  expansion provenance yet and is not listed.
 - **`tlci-image`** is the answer of `inspect` for a comptime image. It carries
   the image `path` (relative as for `macro-expansion`, or
   `embedded:stdlib.tlci`), `format_version`, `host_platform` and

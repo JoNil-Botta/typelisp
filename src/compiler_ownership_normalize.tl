@@ -6,9 +6,6 @@
 (import compiler_intern as ci)
 (import compiler_typed_occurrence as typed)
 (import compiler_ownership_core as own)
-(cfg ownership-mir-dump (import compiler_ownership_dump as ownership_dump))
-(cfg ownership-mir-dump (import stdlib.io))
-(cfg arena-lender-dump (import stdlib.io))
 (import stdlib.string)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as normalize_transfer_map)
@@ -35,17 +32,6 @@
     ;; (`tc-selected-prepare-named-in-scratch`).
     67108864
     (own.ownership-default-limits)))
-
-(defenum NormalizeCoreLimit
-  (Resource)
-  (Unsupported)
-  (No))
-
-(define (normalize-core-limit [failure : (& failure own.OwnershipFailure)]) : NormalizeCoreLimit
-  (match (& failure.kind)
-    [(own.OwnershipFailureKind.Resource) NormalizeCoreLimit.Resource]
-    [(own.OwnershipFailureKind.Unsupported) NormalizeCoreLimit.Unsupported]
-    [_ NormalizeCoreLimit.No]))
 
 ;; A core rejection explained in source terms: the binder whose value was
 ;; read after a move, and the move that left it empty. The explanation never
@@ -157,90 +143,129 @@
   (Ok OwnershipNormalizedBody)
   (Err OwnershipNormalizeFailure))
 
-(defenum NormalizeBodyResult
-  (Ok OwnershipNormalizedBody)
-  (Err (Box OwnershipNormalizeFailure)))
+;; Result enums sharing `(Err (Box OwnershipNormalizeFailure))`, declared from
+;; one table so every helper propagates via `(try ...)` without repeating types.
+(defmacro (def-normalize-results [entries : Expr ...]) : Decls
+  (let
+    [i : i64 (- (expr-list-length entries) 1)]
+    [out : ExprList (expr-list-empty)]
+    (while (>= i 0)
+      (match (expr-list-nth entries i)
+        [(Expr.Call name args)
+          (set!
+            out
+            (expr-list-cons
+              `(defenum ,name
+                (Ok ,(expr-list-nth args 0))
+                (Err (Box OwnershipNormalizeFailure)))
+              out))]
+        [_ (comptime-error "def-normalize-results: expected (Name Payload)")])
+      (set! i (- i 1)))
+    `(begin
+      ,@out)))
 
-;; Failures built in one place, one helper per result type and failure kind:
-;; a result enum built at a return site is built in a temporary and then
-;; copied out whole (some 150 bytes of code a site), while a call to one of
-;; these builds it in the caller's result.
-(define (normalize-body-unsupported [message : String]) : NormalizeBodyResult
-  (NormalizeBodyResult.Err
-    (box (OwnershipNormalizeFailure.Unsupported message))))
+(def-normalize-results
+  (NormalizeBodyResult OwnershipNormalizedBody)
+  (NormalizeUnit unit)
+  (NormalizeInt i64)
+  (NormalizeWords (__tl_dyn-array i64))
+  (NormalizeSource own.OwnershipSource)
+  (NormalizeOperationResult NormalizeOperation)
+  (NormalizeHeaderResult NormalizeHeader)
+  (NormalizeNodeResult NormalizeNode)
+  (NormalizeValueResult NormalizeValue)
+  (NormalizeBinderHeaderResult NormalizeBinderHeader)
+  (NormalizeFailureResult OwnershipNormalizeFailure)
+  (NormalizePlaceStepResult NormalizePlaceStep)
+  (NormalizeProjectionStepResult NormalizeProjectionStep)
+  (NormalizeRouteResult NormalizePlaceRoute)
+  (NormalizeDeferredResult NormalizeDeferredReceiver)
+  (NormalizeBool bool)
+  (NormalizeDeferredEffectsResult OwnershipNormalizeDeferred)
+  (NormalizeArmEntryResult NormalizeArmEntry)
+  (NormalizeShapesResult NormalizeShapes)
+  (NormalizeReferent ast.AstType)
+  (NormalizeLenderLane OwnershipNormalizedLenders)
+  (NormalizeLendersResult OwnershipNormalizedArena))
 
-(define (normalize-body-typed [error : typed.TypedError]) : NormalizeBodyResult
-  (NormalizeBodyResult.Err (box (OwnershipNormalizeFailure.Typed error))))
+;; Shared cold failure boxers: every result enum wraps these with `(Err ...)`,
+;; keeping `OwnershipNormalizeFailure` construction out of hot paths.
+(define (normalize-err-structural [message : String])
+  (:cold) : (Box OwnershipNormalizeFailure)
+  (box (OwnershipNormalizeFailure.Structural message)))
 
-(define (normalize-body-resource) : NormalizeBodyResult
-  (NormalizeBodyResult.Err (box OwnershipNormalizeFailure.Resource)))
+(define (normalize-err-unsupported [message : String])
+  (:cold) : (Box OwnershipNormalizeFailure)
+  (box (OwnershipNormalizeFailure.Unsupported message)))
 
-(defenum NormalizeUnit
-  (Ok unit)
-  (Err (Box OwnershipNormalizeFailure)))
+(define (normalize-err-typed [error : typed.TypedError])
+  (:cold) : (Box OwnershipNormalizeFailure)
+  (box (OwnershipNormalizeFailure.Typed error)))
 
-;; `NormalizeUnit` failures (see `normalize-body-unsupported`).
-(define (normalize-unit-structural [message : String]) : NormalizeUnit
-  (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Structural message))))
+(define (normalize-err-resource)
+  (:cold) : (Box OwnershipNormalizeFailure)
+  (box OwnershipNormalizeFailure.Resource))
 
-(define (normalize-unit-unsupported [message : String]) : NormalizeUnit
-  (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Unsupported message))))
+(define (normalize-unit-resource)
+  (:cold) : NormalizeUnit
+  (Err (normalize-err-resource)))
 
-(define (normalize-unit-typed [error : typed.TypedError]) : NormalizeUnit
-  (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Typed error))))
+(define (normalize-int-typed [error : typed.TypedError])
+  (:cold) : NormalizeInt
+  (Err (normalize-err-typed error)))
 
-(define (normalize-unit-resource) : NormalizeUnit
-  (NormalizeUnit.Err (box OwnershipNormalizeFailure.Resource)))
+(define (normalize-int-unsupported [message : String])
+  (:cold) : NormalizeInt
+  (Err (normalize-err-unsupported message)))
 
-(defenum NormalizeInt
-  (Ok i64)
-  (Err (Box OwnershipNormalizeFailure)))
+;; The first `count` cells of `cells` in a fresh backing of at least `room`
+;; cells (and twice `count`, plus 8); the new cells are 0.
+(defmacro (def-normalize-grown [fn-name : Expr] [elem-ty : Expr]) : Decls
+  `(define (,fn-name
+    [cells : (& cells (__tl_dyn-array ,elem-ty))]
+    [count : i64]
+    [room : i64]) : (__tl_dyn-array ,elem-ty)
+    (let
+      [grown : (__tl_dyn-array ,elem-ty)
+        (__tl_make-array
+          ,elem-ty
+          (if (> room (+ 8 (* 2 count)))
+            room
+            (+ 8 (* 2 count))))]
+      [at : i64 0]
+      (while (< at count)
+        (set! (array-ref grown at) (array-ref cells at))
+        (set! at (+ at 1)))
+      grown)))
 
-;; `NormalizeInt` failures (see `normalize-body-unsupported`).
-(define (normalize-int-structural [message : String]) : NormalizeInt
-  (NormalizeInt.Err (box (OwnershipNormalizeFailure.Structural message))))
+(def-normalize-grown normalize-grown-i64s i64)
 
-(define (normalize-int-unsupported [message : String]) : NormalizeInt
-  (NormalizeInt.Err (box (OwnershipNormalizeFailure.Unsupported message))))
-
-(define (normalize-int-typed [error : typed.TypedError]) : NormalizeInt
-  (NormalizeInt.Err (box (OwnershipNormalizeFailure.Typed error))))
-
-(define (normalize-int-resource) : NormalizeInt
-  (NormalizeInt.Err (box OwnershipNormalizeFailure.Resource)))
-
-(defenum NormalizeWords
-  (Ok (__tl_dyn-array i64))
-  (Err (Box OwnershipNormalizeFailure)))
-
-(defenum NormalizeSource
-  (Ok own.OwnershipSource)
-  (Err (Box OwnershipNormalizeFailure)))
+(def-normalize-grown normalize-grown-bools bool)
 
 ;; Unit, Bool, I8/I16/I32/I64, U8/U16/U32/U64, F32/F64, Char, Never.
 ;; Never (13) denotes an exit and never receives a storage place.
 (define (normalize-type-code [ty : (& ty ast.AstType)]) : NormalizeInt
   (match ty
-    [(ast.AstType.Unit) (NormalizeInt.Ok 0)]
-    [(ast.AstType.Bool) (NormalizeInt.Ok 1)]
-    [(ast.AstType.I8) (NormalizeInt.Ok 2)]
-    [(ast.AstType.I16) (NormalizeInt.Ok 3)]
-    [(ast.AstType.I32) (NormalizeInt.Ok 4)]
-    [(ast.AstType.I64) (NormalizeInt.Ok 5)]
-    [(ast.AstType.U8) (NormalizeInt.Ok 6)]
-    [(ast.AstType.U16) (NormalizeInt.Ok 7)]
-    [(ast.AstType.U32) (NormalizeInt.Ok 8)]
-    [(ast.AstType.U64) (NormalizeInt.Ok 9)]
-    [(ast.AstType.F32) (NormalizeInt.Ok 10)]
-    [(ast.AstType.F64) (NormalizeInt.Ok 11)]
-    [(ast.AstType.Char) (NormalizeInt.Ok 12)]
-    [(ast.AstType.Never) (NormalizeInt.Ok 13)]
+    [(ast.AstType.Unit) (Ok 0)]
+    [(ast.AstType.Bool) (Ok 1)]
+    [(ast.AstType.I8) (Ok 2)]
+    [(ast.AstType.I16) (Ok 3)]
+    [(ast.AstType.I32) (Ok 4)]
+    [(ast.AstType.I64) (Ok 5)]
+    [(ast.AstType.U8) (Ok 6)]
+    [(ast.AstType.U16) (Ok 7)]
+    [(ast.AstType.U32) (Ok 8)]
+    [(ast.AstType.U64) (Ok 9)]
+    [(ast.AstType.F32) (Ok 10)]
+    [(ast.AstType.F64) (Ok 11)]
+    [(ast.AstType.Char) (Ok 12)]
+    [(ast.AstType.Never) (Ok 13)]
     ;; A region tag on a primitive (read through a reference) is dropped, as
     ;; the graph drops one on any Copy value (`tc-selected-canonical-type`).
     [(ast.AstType.Region _ inner)
       (normalize-type-code (& (ast.ty-node-get inner)))]
     [_
-      (NormalizeInt.Err
+      (Err
         (box
           (OwnershipNormalizeFailure.Unsupported
             "ownership normalization: nonprimitive canonical type")))]))
@@ -420,143 +445,136 @@
 ;; tuple class this body projects is a product of its field types, so a field
 ;; can move out on its own (a partial move) and its places are checked apart.
 (define (normalize-value-type!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [index : i64]) : NormalizeInt
   ;; A class already given its body type answers at once.
   (let
     [known : i64
       (cond
         [(< index 0) -1]
-        [(>= index (array-length state.classes)) -1]
-        [(< (array-ref state.classes index).key 0) -1]
+        [(>= index (array-length w.state.classes)) -1]
+        [(< (array-ref w.state.classes index).key 0) -1]
         [(>=
-            (array-ref state.classes index).key
-            (array-length state.class-types))
+            (array-ref w.state.classes index).key
+            (array-length w.state.class-types))
           -1]
-        [else (array-ref state.class-types (array-ref state.classes index).key)])]
-    (when (>= known 0) (return (NormalizeInt.Ok known))))
+        [else
+          (array-ref w.state.class-types (array-ref w.state.classes index).key)])]
+    (when (>= known 0) (return (Ok known))))
   (unless
     (and
       (>= index 0)
-      (< index (array-length state.classes))
-      (>= (array-ref state.classes index).key 0))
+      (< index (array-length w.state.classes))
+      (>= (array-ref w.state.classes index).key 0))
     (return
       (normalize-int-unsupported
         "ownership normalization: nonprimitive canonical type")))
   (let
-    [key : i64 (array-ref state.classes index).key]
-    [copy? : bool (array-ref state.classes index).copy?]
-    [missing : i64 (- (+ key 1) (array-length state.class-types))]
+    [key : i64 (array-ref w.state.classes index).key]
+    [copy? : bool (array-ref w.state.classes index).copy?]
+    [missing : i64 (- (+ key 1) (array-length w.state.class-types))]
     ;; One unit per class slot added (charged at once: work only grows, so
     ;; the sum runs out exactly when one unit of it would).
     (when
       (> missing 0)
-      (try (normalize-charge! state missing missing 0))
-      (normalize-extend! state.class-types (+ key 1) -1 i64))
+      (try (normalize-charge! w.state missing missing 0))
+      (normalize-extend! w.state.class-types (+ key 1) -1 i64))
     (when
-      (< (array-ref state.class-types key) 0)
+      (< (array-ref w.state.class-types key) 0)
       (let
         [contents : i64
           (if (and
-            (< key (array-length state.box-contents))
-            (>= (array-ref state.box-contents key) 0)
+            (< key (array-length w.state.box-contents))
+            (>= (array-ref w.state.box-contents key) 0)
             (not
               (normalize-box-recursive?
-                (& state)
+                (& w.state)
                 key
-                (array-ref state.box-contents key))))
-            (array-ref state.box-contents key)
+                (array-ref w.state.box-contents key))))
+            (array-ref w.state.box-contents key)
             -1)]
         [product? : bool
           (or
             (>= contents 0)
             (and
-              (< key (array-length state.projected))
-              (array-ref state.projected key)
-              (< key (array-length state.products))
-              (> (array-length (array-ref state.products key).fields) 0)))]
+              (< key (array-length w.state.projected))
+              (array-ref w.state.projected key)
+              (< key (array-length w.state.products))
+              (> (array-length (array-ref w.state.products key).fields) 0)))]
         [fields : (__tl_dyn-array own.OwnershipTypeId)
           (__tl_make-array
             own.OwnershipTypeId
             (cond
               [(>= contents 0) 1]
-              [product? (array-length (array-ref state.products key).fields)]
+              [product? (array-length (array-ref w.state.products key).fields)]
               [else 0]))]
         [ordinal : i64 0]
         (while (< ordinal (array-length fields))
           (let
             [field : typed.TypedTypeId
               (match (typed.typed-type-at!
-                store
-                lease
+                w.store
+                w.lease
                 (if (>= contents 0)
                   contents
-                  (array-ref (array-ref state.products key).fields ordinal)))
+                  (array-ref (array-ref w.state.products key).fields ordinal)))
                 [(typed.TypedTypeIdResult.Ok id) id]
                 [(typed.TypedTypeIdResult.Err error)
-                  (return (normalize-int-typed error))])]
-            [type : i64 (try (normalize-type! state store lease field))]
-            (try (normalize-charge! state 1 1 0))
+                  (return (Err (normalize-err-typed error)))])]
+            [type : i64 (try (normalize-type! w field))]
+            (try (normalize-charge! w.state 1 1 0))
             (set!
               (array-ref fields ordinal)
-              (own.OwnershipTypeId (normalize-body-copy state.body.id) type))
+              (own.OwnershipTypeId (normalize-body-copy w.state.body.id) type))
             (set! ordinal (+ ordinal 1))))
-        (try (normalize-charge! state 1 1 0))
+        (try (normalize-charge! w.state 1 1 0))
         ;; The type columns grow together (`normalize-trim!` cuts them); a
         ;; field's type may have been added just above.
         (let
-          [type-count : i64 state.type-count]
-          (normalize-reserve! state.body.types type-count own.OwnershipType)
-          (normalize-reserve-i64! state.type-keys type-count)
-          (normalize-reserve-i64! state.type-references type-count)
-          (normalize-reserve-bool! state.type-cleanups type-count)
-          (set! (array-ref state.class-types key) type-count)
+          [type-count : i64 w.state.type-count]
+          (normalize-reserve! w.state.body.types type-count own.OwnershipType)
+          (normalize-reserve-i64! w.state.type-keys type-count)
+          (normalize-reserve-i64! w.state.type-references type-count)
+          (normalize-reserve-bool! w.state.type-cleanups type-count)
+          (set! (array-ref w.state.class-types key) type-count)
           (set!
-            (array-ref state.body.types type-count)
+            (array-ref w.state.body.types type-count)
             (own.OwnershipType
               (if product?
                 (own.OwnershipTypeKind.Product (own.OwnershipTypeIds fields))
                 own.OwnershipTypeKind.Scalar)
               copy?))
-          (set! (array-ref state.type-keys type-count) key)
+          (set! (array-ref w.state.type-keys type-count) key)
           (set!
-            (array-ref state.type-references type-count)
-            (array-ref state.classes index).reference)
+            (array-ref w.state.type-references type-count)
+            (array-ref w.state.classes index).reference)
           (set!
-            (array-ref state.type-cleanups type-count)
-            (array-ref state.classes index).cleanup?)
-          (set! state.type-count (+ type-count 1)))))
-    (NormalizeInt.Ok (array-ref state.class-types key))))
+            (array-ref w.state.type-cleanups type-count)
+            (array-ref w.state.classes index).cleanup?)
+          (set! w.state.type-count (+ type-count 1)))))
+    (Ok (array-ref w.state.class-types key))))
 
 (define (normalize-type!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedTypeId]) : NormalizeInt
   ;; The store does not change while a body normalizes, so a record of this
   ;; body fetched before gives the same body type (a class keeps the body type
   ;; it is first given); reading the store charges it nothing.
-  (if (normalize-type-known? (& state) (& id))
-    (NormalizeInt.Ok
-      (- (array-ref state.type-results.cells (* 2 id.handle.index)) 1))
-    (match (normalize-type-fetch! state store lease id)
-      [(NormalizeInt.Ok code) (normalize-type-remember! state (& id) code)]
-      [(NormalizeInt.Err failure) (NormalizeInt.Err failure)])))
+  (if (normalize-type-known? (& w.state) (& id))
+    (Ok (- (array-ref w.state.type-results.cells (* 2 id.handle.index)) 1))
+    (match (normalize-type-fetch! w id)
+      [(Ok code) (normalize-type-remember! w.state (& id) code)]
+      [(Err failure) (Err failure)])))
 
 (define (normalize-type-fetch!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedTypeId]) : NormalizeInt
-  (match (typed.typed-type-get! store lease id)
+  (match (typed.typed-type-get! w.store w.lease id)
     [(typed.TypedTypeResult.Ok ty)
       (match (normalize-type-code ty)
-        [(NormalizeInt.Ok code) (NormalizeInt.Ok code)]
-        [(NormalizeInt.Err _)
-          (normalize-value-type! state store lease id.handle.index)])]
-    [(typed.TypedTypeResult.Err error) (normalize-int-typed error)]))
+        [(Ok code) (Ok code)]
+        [(Err _) (normalize-value-type! w id.handle.index)])]
+    [(typed.TypedTypeResult.Err error) (Err (normalize-err-typed error))]))
 
 ;; Whether record `id` of this body was given a body type before.
 (define (normalize-type-known?
@@ -589,7 +607,7 @@
       (+ (* 2 id.handle.index) 1)
       (cast id.handle.serial : i64))
     (set! (array-ref state.type-results.cells (* 2 id.handle.index)) (+ code 1)))
-  (NormalizeInt.Ok code))
+  (Ok code))
 
 ;; A growable table of i64 cells. It grows by storing a new array into its
 ;; field, never through a `&mut` of the array itself: the published stage0
@@ -598,6 +616,46 @@
 ;; so growing by pushes is quadratic.
 (defstruct NormalizeTable
   (cells (__tl_dyn-array i64)))
+
+;; Constructor helper expanding `(rep n expr)` runs in place with zero type
+;; reflection.
+(defmacro (normalize-ctor-rep [ctor : Expr] [items : Expr ...]) : Expr
+  (let
+    [i : i64 (- (expr-list-length items) 1)]
+    [args : ExprList (expr-list-empty)]
+    (while (>= i 0)
+      (let
+        [item : Expr (expr-list-nth items i)]
+        (match item
+          [(Expr.Call callee call-args)
+            (let
+              [tag : String
+                (match callee
+                  [(Expr.Var name) name]
+                  [_ ""])]
+              (cond
+                [(string-eq tag "rep")
+                  (let
+                    [count : i64
+                      (match (expr-list-nth call-args 0)
+                        [(Expr.Int n) n]
+                        [_ (comptime-error "normalize-ctor-rep: rep needs int")])]
+                    [val : Expr (expr-list-nth call-args 1)]
+                    (while (> count 0)
+                      (set! args (expr-list-cons val args))
+                      (set! count (- count 1))))]
+                [(string-eq tag "seq")
+                  (let
+                    [j : i64 (- (expr-list-length call-args) 1)]
+                    (while (>= j 0)
+                      (set!
+                        args
+                        (expr-list-cons (expr-list-nth call-args j) args))
+                      (set! j (- j 1))))]
+                [else (set! args (expr-list-cons item args))]))]
+          [_ (set! args (expr-list-cons item args))]))
+      (set! i (- i 1)))
+    `(,ctor ,@args)))
 
 ;; Cell `index` of a growable table, 0 past its end.
 (define (normalize-table-ref [table : (& table NormalizeTable)] [index : i64]) : i64
@@ -654,18 +712,7 @@
   ;; Spliced into the backing's element type.
   ;; lint-allow: unused-variable
   [item-ty : Expr]) : Expr
-  `(when
-    (>= ,count (array-length ,cells))
-    (let
-      [grown : (__tl_dyn-array ,item-ty)
-        (__tl_make-array ,item-ty (+ 8 (* 2 ,count)))]
-      (when
-        (> ,count 0)
-        (ci.intern-structural-copy-array!
-          ,cells
-          grown
-          (* ,count (comptime (size-of (type ,item-ty))))))
-      (set! ,cells grown))))
+  `(normalize-reserve-room! ,cells ,count 0 ,item-ty))
 
 ;; `normalize-reserve!` of an i64 or bool backing: the room test stays at the
 ;; call, while the relocation, run once per doubling, is out of line. (The
@@ -679,37 +726,7 @@
 (defmacro (normalize-reserve-bool! [cells : Expr] [count : Expr]) : Expr
   `(when
     (>= ,count (array-length ,cells))
-    (set! ,cells (normalize-grown-bools (& ,cells) ,count))))
-
-;; The first `count` cells of `cells` in a fresh backing of at least `room`
-;; cells (and twice `count`, plus 8); the new cells are 0.
-(define (normalize-grown-i64s
-  [cells : (& cells (__tl_dyn-array i64))]
-  [count : i64]
-  [room : i64]) : (__tl_dyn-array i64)
-  (let
-    [grown : (__tl_dyn-array i64)
-      (__tl_make-array
-        i64
-        (if (> room (+ 8 (* 2 count)))
-          room
-          (+ 8 (* 2 count))))]
-    [at : i64 0]
-    (while (< at count)
-      (set! (array-ref grown at) (array-ref cells at))
-      (set! at (+ at 1)))
-    grown))
-
-(define (normalize-grown-bools
-  [cells : (& cells (__tl_dyn-array bool))]
-  [count : i64]) : (__tl_dyn-array bool)
-  (let
-    [grown : (__tl_dyn-array bool) (__tl_make-array bool (+ 8 (* 2 count)))]
-    [at : i64 0]
-    (while (< at count)
-      (set! (array-ref grown at) (array-ref cells at))
-      (set! at (+ at 1)))
-    grown))
+    (set! ,cells (normalize-grown-bools (& ,cells) ,count 0))))
 
 ;; `normalize-reserve!` growing to at least `room` cells.
 (defmacro (normalize-reserve-room!
@@ -768,15 +785,15 @@
 ;; line: those copies are calls (two for a handle) on the hottest paths.
 (defmacro (normalize-body-copy [body : Expr]) : Expr
   `(own.OwnershipBodyId
-    ,(comptime.expr-struct-get body "owner")
-    ,(comptime.expr-struct-get body "generation")
-    ,(comptime.expr-struct-get body "revision")))
+    ,(expr-struct-get body "owner")
+    ,(expr-struct-get body "generation")
+    ,(expr-struct-get body "revision")))
 
 (defmacro (normalize-handle-copy [handle : Expr]) : Expr
   `(typed.TypedHandle
-    (normalize-body-copy ,(comptime.expr-struct-get handle "body"))
-    ,(comptime.expr-struct-get handle "index")
-    ,(comptime.expr-struct-get handle "serial")))
+    (normalize-body-copy ,(expr-struct-get handle "body"))
+    ,(expr-struct-get handle "index")
+    ,(expr-struct-get handle "serial")))
 
 ;; A growable column: `items` holds `len` cells and grows geometrically
 ;; (`__tl_array-push!` copies the whole array on every push).
@@ -813,13 +830,6 @@
 (define (normalize-no-instructions) : (__tl_dyn-array own.OwnershipInstruction)
   (__tl_make-array own.OwnershipInstruction 0))
 
-(define (normalize-no-place-ids) : (__tl_dyn-array own.OwnershipPlaceId)
-  (__tl_make-array own.OwnershipPlaceId 0))
-
-(define (normalize-no-deferred-receivers) : (__tl_dyn-array
-    NormalizeDeferredReceiver)
-  (__tl_make-array NormalizeDeferredReceiver 0))
-
 ;; Pushes too rare to keep spare capacity for, one copy loop per element
 ;; type (`__tl_array-push!` expands to an allocation and a copy loop).
 (define (normalize-push-i64!
@@ -827,19 +837,9 @@
   [item : i64]) : unit
   (__tl_array-push! items item))
 
-(define (normalize-push-bool!
-  [items : (&mut items (__tl_dyn-array bool))]
-  [item : bool]) : unit
-  (__tl_array-push! items item))
-
 (define (normalize-push-source!
   [items : (&mut items (__tl_dyn-array own.OwnershipSource))]
   [item : own.OwnershipSource]) : unit
-  (__tl_array-push! items item))
-
-(define (normalize-push-place-id!
-  [items : (&mut items (__tl_dyn-array own.OwnershipPlaceId))]
-  [item : own.OwnershipPlaceId]) : unit
   (__tl_array-push! items item))
 
 (define (normalize-i64s) : NormalizeI64s
@@ -848,53 +848,45 @@
 (define (normalize-bools) : NormalizeBools
   (NormalizeBools (__tl_make-array bool 0) 0))
 
-(define (normalize-i64s-grow!
-  [cells : (&mut cells NormalizeI64s)]
-  [value : i64])
-  (:cold) : unit
-  (normalize-reserve-i64! cells.items cells.len)
-  (set! (array-ref cells.items cells.len) value)
-  (set! cells.len (+ cells.len 1)))
+(defmacro (def-normalize-seq-push
+  [seq-ty : Expr]
+  [elem-ty : Expr]
+  [reserve-fn : Expr]
+  [grow-fn : Expr]
+  [push-fn : Expr]) : Decls
+  `(begin
+    (define (,grow-fn [cells : (&mut cells ,seq-ty)] [value : ,elem-ty])
+      (:cold) : unit
+      (,reserve-fn cells.items cells.len)
+      (set! (array-ref cells.items cells.len) value)
+      (set! cells.len (+ cells.len 1)))
+    (define (,push-fn [cells : (&mut cells ,seq-ty)] [value : ,elem-ty]) : unit
+      (let
+        [n : i64 cells.len]
+        (if (< n (array-length cells.items))
+          (begin
+            (unsafe
+              (ptr-write!
+                (ptr-offset
+                  (ptr-cast (__tl_array-data cells.items) : (MutPtr ,elem-ty))
+                  n)
+                value))
+            (set! cells.len (+ n 1)))
+          (,grow-fn cells value))))))
 
-(define (normalize-i64s-push!
-  [cells : (&mut cells NormalizeI64s)]
-  [value : i64]) : unit
-  (let
-    [n : i64 cells.len]
-    (if (< n (array-length cells.items))
-      (begin
-        (unsafe
-          (ptr-write!
-            (ptr-offset
-              (ptr-cast (__tl_array-data cells.items) : (MutPtr i64))
-              n)
-            value))
-        (set! cells.len (+ n 1)))
-      (normalize-i64s-grow! cells value))))
+(def-normalize-seq-push
+  NormalizeI64s
+  i64
+  normalize-reserve-i64!
+  normalize-i64s-grow!
+  normalize-i64s-push!)
 
-(define (normalize-bools-grow!
-  [cells : (&mut cells NormalizeBools)]
-  [value : bool])
-  (:cold) : unit
-  (normalize-reserve-bool! cells.items cells.len)
-  (set! (array-ref cells.items cells.len) value)
-  (set! cells.len (+ cells.len 1)))
-
-(define (normalize-bools-push!
-  [cells : (&mut cells NormalizeBools)]
-  [value : bool]) : unit
-  (let
-    [n : i64 cells.len]
-    (if (< n (array-length cells.items))
-      (begin
-        (unsafe
-          (ptr-write!
-            (ptr-offset
-              (ptr-cast (__tl_array-data cells.items) : (MutPtr bool))
-              n)
-            value))
-        (set! cells.len (+ n 1)))
-      (normalize-bools-grow! cells value))))
+(def-normalize-seq-push
+  NormalizeBools
+  bool
+  normalize-reserve-bool!
+  normalize-bools-grow!
+  normalize-bools-push!)
 
 ;; Room for cell `index` in an occurrence-indexed table (new cells are 0).
 (defmacro (normalize-handle-reserve! [cells : Expr] [index : Expr]) : Expr
@@ -1104,10 +1096,6 @@
     i64)
   (normalize-trimmed cells count i64))
 
-(define (normalize-trimmed-bools [cells : (__tl_dyn-array bool)] [count : i64]) : (__tl_dyn-array
-    bool)
-  (normalize-trimmed cells count bool))
-
 ;; Cuts every growing array but the blocks' instructions to its live length.
 (define (normalize-trim! [state : (&mut state NormalizeState)]) : unit
   (normalize-cut! state.body.types state.type-count own.OwnershipType)
@@ -1163,16 +1151,18 @@
     (< state.flow-count (array-length state.flow-outlives))
     (set!
       state.flow-outlives
-      (normalize-trimmed-bools
+      (normalize-trimmed
         (replace! state.flow-outlives (normalize-no-bools))
-        state.flow-count)))
+        state.flow-count
+        bool)))
   (when
     (< state.flow-count (array-length state.flow-contents))
     (set!
       state.flow-contents
-      (normalize-trimmed-bools
+      (normalize-trimmed
         (replace! state.flow-contents (normalize-no-bools))
-        state.flow-count)))
+        state.flow-count
+        bool)))
   (when
     (< state.origin-count (array-length state.origin-places))
     (set!
@@ -1243,7 +1233,7 @@
             place-source)
           name)
         (set! ordinal (+ ordinal 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The place of field `ordinal` of `parent`, expanding `parent` one level on its
 ;; first projection.
@@ -1254,12 +1244,12 @@
   (let
     [found : i64 (normalize-field-place (& state) parent ordinal)]
     (if (or (>= found 0) (< parent 0) (normalize-expanded? (& state) parent))
-      (NormalizeInt.Ok found)
+      (Ok found)
       (let
         [parent-source : own.OwnershipSource
-          (try (normalize-place-source-copy! state parent))]
+          (try (normalize-source-copy-at! state 0 parent))]
         (try (normalize-field-places! state parent (& parent-source)))
-        (NormalizeInt.Ok (normalize-field-place (& state) parent ordinal))))))
+        (Ok (normalize-field-place (& state) parent ordinal))))))
 
 ;; Whether some field place of `parent` exists (expansion is all-or-nothing).
 (define (normalize-expanded? [state : (& state NormalizeState)] [parent : i64]) : bool
@@ -1313,7 +1303,7 @@
   [index : i64]
   [place : i64]) : NormalizeUnit
   (if (= (normalize-reference-kind (& state) place) 0)
-    (NormalizeUnit.Ok unit)
+    (Ok unit)
     ;; An aggregate's parts share its loans (field-insensitive origins).
     (normalize-record-use!
       state
@@ -1323,20 +1313,48 @@
 
 ;; A use of root `used` before instruction `index` of `block`; `-2 - place`
 ;; records the retirement of binder `place`'s storage (`normalize-retire!`).
+(defmacro (normalize-use-append!
+  [state : Expr]
+  [block : Expr]
+  [index : Expr]
+  [used : Expr]) : Expr
+  `(begin
+    (normalize-reserve-i64!
+      ,(expr-struct-get state "use-blocks")
+      ,(expr-struct-get state "use-count"))
+    (normalize-reserve-i64!
+      ,(expr-struct-get state "use-indices")
+      ,(expr-struct-get state "use-count"))
+    (normalize-reserve-i64!
+      ,(expr-struct-get state "use-places")
+      ,(expr-struct-get state "use-count"))
+    (set!
+      (array-ref
+        ,(expr-struct-get state "use-blocks")
+        ,(expr-struct-get state "use-count"))
+      ,block)
+    (set!
+      (array-ref
+        ,(expr-struct-get state "use-indices")
+        ,(expr-struct-get state "use-count"))
+      ,index)
+    (set!
+      (array-ref
+        ,(expr-struct-get state "use-places")
+        ,(expr-struct-get state "use-count"))
+      ,used)
+    (set!
+      ,(expr-struct-get state "use-count")
+      (+ ,(expr-struct-get state "use-count") 1))))
+
 (define (normalize-record-use!
   [state : (&mut state NormalizeState)]
   [block : i64]
   [index : i64]
   [used : i64]) : NormalizeUnit
   (try (normalize-charge! state 1 1 0))
-  (normalize-reserve-i64! state.use-blocks state.use-count)
-  (normalize-reserve-i64! state.use-indices state.use-count)
-  (normalize-reserve-i64! state.use-places state.use-count)
-  (set! (array-ref state.use-blocks state.use-count) block)
-  (set! (array-ref state.use-indices state.use-count) index)
-  (set! (array-ref state.use-places state.use-count) used)
-  (set! state.use-count (+ state.use-count 1))
-  (NormalizeUnit.Ok unit))
+  (normalize-use-append! state block index used)
+  (Ok unit))
 
 (define (normalize-note-flow!
   [state : (&mut state NormalizeState)]
@@ -1371,7 +1389,7 @@
         (set!
           (array-ref state.flow-from count)
           (normalize-place-root (& state) root))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; `to` (a reborrow made through the reference `from`) must not outlive the
 ;; loans `from` holds: they stay live while `to` is.
@@ -1388,7 +1406,7 @@
   [outlives? : bool]
   [contents? : bool]) : NormalizeUnit
   (if (= (normalize-reference-kind (& state) from) 0)
-    (NormalizeUnit.Ok unit)
+    (Ok unit)
     (begin
       (try (normalize-charge! state 1 1 0))
       (normalize-reserve-i64! state.flow-from state.flow-count)
@@ -1408,7 +1426,7 @@
         (array-ref state.flow-to state.flow-count)
         (normalize-place-root (& state) to))
       (set! state.flow-count (+ state.flow-count 1))
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 (define (normalize-note-origin!
   [state : (&mut state NormalizeState)]
@@ -1422,7 +1440,7 @@
     (normalize-place-root (& state) place))
   (set! (array-ref state.origin-loans state.origin-count) loan)
   (set! state.origin-count (+ state.origin-count 1))
-  (NormalizeUnit.Ok unit))
+  (Ok unit))
 
 ;; A pattern node as the normalizer sees it: variant and literal tests are
 ;; opaque reads of their position.
@@ -1509,21 +1527,6 @@
   ;; binder names before its end (0 destroy, 1 rewind, 2 `:invalidate` call).
   (RequireUnheld (Box NormalizeBinderPairKind)))
 
-(defenum NormalizeOperationResult
-  (Ok NormalizeOperation)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeOperationResult` failures (see `normalize-body-unsupported`).
-(define (normalize-operation-unsupported [message : String]) : NormalizeOperationResult
-  (NormalizeOperationResult.Err
-    (box (OwnershipNormalizeFailure.Unsupported message))))
-
-(define (normalize-unary-copy [op : (& op ast.AstUnOp)]) : ast.AstUnOp
-  (match op
-    [(ast.AstUnOp.Neg) ast.AstUnOp.Neg]
-    [(ast.AstUnOp.Not) ast.AstUnOp.Not]
-    [(ast.AstUnOp.BitNot) ast.AstUnOp.BitNot]))
-
 (define (normalize-primitive-copy
   [primitive : (& primitive typed.TypedPrimitive)]) : typed.TypedPrimitive
   (match primitive
@@ -1577,7 +1580,7 @@
               0
               (string.string-length text)
               (string.string-length text)))
-          (NormalizeOperationResult.Ok
+          (Ok
             (NormalizeOperation.Literal
               (ast.AstLiteral.Int value (string.copy text))))]
         [(ast.AstLiteral.Float text)
@@ -1587,57 +1590,53 @@
               0
               (string.string-length text)
               (string.string-length text)))
-          (NormalizeOperationResult.Ok
+          (Ok
             (NormalizeOperation.Literal
               (ast.AstLiteral.Float (string.copy text))))]
         [(ast.AstLiteral.Bool value)
-          (NormalizeOperationResult.Ok
-            (NormalizeOperation.Literal (ast.AstLiteral.Bool value)))]
+          (Ok (NormalizeOperation.Literal (ast.AstLiteral.Bool value)))]
         [(ast.AstLiteral.Char value)
-          (NormalizeOperationResult.Ok
-            (NormalizeOperation.Literal (ast.AstLiteral.Char value)))]
+          (Ok (NormalizeOperation.Literal (ast.AstLiteral.Char value)))]
         [(ast.AstLiteral.Unit)
-          (NormalizeOperationResult.Ok
-            (NormalizeOperation.Literal ast.AstLiteral.Unit))]
+          (Ok (NormalizeOperation.Literal ast.AstLiteral.Unit))]
         ;; A string literal produces a fresh owned String; the interned text is
         ;; static data, not a place any binding can alias.
         [(ast.AstLiteral.String id)
-          (NormalizeOperationResult.Ok
-            (NormalizeOperation.Literal (ast.AstLiteral.String id)))])]
+          (Ok (NormalizeOperation.Literal (ast.AstLiteral.String id)))])]
     [(typed.TypedOperation.Read id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.Read
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.Initialize id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.Initialize
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.Invalidate id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.Invalidate
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.EndBrand id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.EndBrand
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.ArenaEnd id cleanup?)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.ArenaEnd
           (typed.TypedBinderId (normalize-handle-copy id.handle))
           cleanup?))]
     [(typed.TypedOperation.ThreadUsers id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.ThreadUsers
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.RequireReleased checked owner)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.RequireReleased
           (box
             (NormalizeBinderPair
               (typed.TypedBinderId (normalize-handle-copy checked.handle))
               (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
     [(typed.TypedOperation.RequireUnheld checked arena kind)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.RequireUnheld
           (box
             (NormalizeBinderPairKind
@@ -1645,48 +1644,41 @@
               (typed.TypedBinderId (normalize-handle-copy arena.handle))
               kind))))]
     [(typed.TypedOperation.Assign id)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.Assign
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.Unary unary)
-      (NormalizeOperationResult.Ok
-        (NormalizeOperation.Unary (normalize-unary-copy unary)))]
+      (Ok
+        (NormalizeOperation.Unary
+          (match unary
+            [(ast.AstUnOp.Neg) ast.AstUnOp.Neg]
+            [(ast.AstUnOp.Not) ast.AstUnOp.Not]
+            [(ast.AstUnOp.BitNot) ast.AstUnOp.BitNot])))]
     [(typed.TypedOperation.Binary binary)
-      (NormalizeOperationResult.Ok
-        (NormalizeOperation.Binary (normalize-binary-copy binary)))]
-    [(typed.TypedOperation.Sequence)
-      (NormalizeOperationResult.Ok NormalizeOperation.Sequence)]
-    [(typed.TypedOperation.If)
-      (NormalizeOperationResult.Ok NormalizeOperation.If)]
-    [(typed.TypedOperation.While)
-      (NormalizeOperationResult.Ok NormalizeOperation.While)]
-    [(typed.TypedOperation.Break)
-      (NormalizeOperationResult.Ok NormalizeOperation.Break)]
-    [(typed.TypedOperation.Continue)
-      (NormalizeOperationResult.Ok NormalizeOperation.Continue)]
-    [(typed.TypedOperation.Return)
-      (NormalizeOperationResult.Ok (NormalizeOperation.Return false))]
+      (Ok (NormalizeOperation.Binary (normalize-binary-copy binary)))]
+    [(typed.TypedOperation.Sequence) (Ok NormalizeOperation.Sequence)]
+    [(typed.TypedOperation.If) (Ok NormalizeOperation.If)]
+    [(typed.TypedOperation.While) (Ok NormalizeOperation.While)]
+    [(typed.TypedOperation.Break) (Ok NormalizeOperation.Break)]
+    [(typed.TypedOperation.Continue) (Ok NormalizeOperation.Continue)]
+    [(typed.TypedOperation.Return) (Ok (NormalizeOperation.Return false))]
     ;; The record is read after the occurrence view ends (`normalize-header!`).
     [(typed.TypedOperation.Call _)
-      (NormalizeOperationResult.Ok
-        (NormalizeOperation.Call -1 -1 false false -1 -1))]
+      (Ok (NormalizeOperation.Call -1 -1 false false -1 -1))]
     [(typed.TypedOperation.Primitive primitive)
-      (NormalizeOperationResult.Ok
-        (NormalizeOperation.Primitive (normalize-primitive-copy primitive)))]
+      (Ok (NormalizeOperation.Primitive (normalize-primitive-copy primitive)))]
     [(typed.TypedOperation.FormPlace place)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.FormPlace
           (typed.TypedPlaceId (normalize-handle-copy place.handle))))]
     [(typed.TypedOperation.Borrow mutable?)
-      (NormalizeOperationResult.Ok (NormalizeOperation.Borrow mutable?))]
-    [(typed.TypedOperation.CopyPlace _)
-      (NormalizeOperationResult.Ok NormalizeOperation.TakePlace)]
+      (Ok (NormalizeOperation.Borrow mutable?))]
+    [(typed.TypedOperation.CopyPlace _) (Ok NormalizeOperation.TakePlace)]
     [(typed.TypedOperation.Match borrowed?)
-      (NormalizeOperationResult.Ok (NormalizeOperation.Match borrowed?))]
-    [(typed.TypedOperation.Arm)
-      (NormalizeOperationResult.Ok NormalizeOperation.Arm)]
+      (Ok (NormalizeOperation.Match borrowed?))]
+    [(typed.TypedOperation.Arm) (Ok NormalizeOperation.Arm)]
     [(typed.TypedOperation.Pattern pattern)
-      (NormalizeOperationResult.Ok
+      (Ok
         (NormalizeOperation.Pattern
           (match pattern
             [(typed.TypedPattern.Bind id)
@@ -1700,19 +1692,16 @@
             [(typed.TypedPattern.Variant _ shell?)
               (NormalizePattern.Test shell?)]
             [_ (NormalizePattern.Test false)])))]
-    [(typed.TypedOperation.MovePlace _)
-      (NormalizeOperationResult.Ok NormalizeOperation.TakePlace)]
-    [(typed.TypedOperation.AssignPlace _)
-      (NormalizeOperationResult.Ok NormalizeOperation.AssignPlace)]
-    [(typed.TypedOperation.ReplacePlace _)
-      (NormalizeOperationResult.Ok NormalizeOperation.ReplacePlace)]
+    [(typed.TypedOperation.MovePlace _) (Ok NormalizeOperation.TakePlace)]
+    [(typed.TypedOperation.AssignPlace _) (Ok NormalizeOperation.AssignPlace)]
+    [(typed.TypedOperation.ReplacePlace _) (Ok NormalizeOperation.ReplacePlace)]
     ;; A scoped arena's body: the lender pass finds the wrapper again by its
     ;; retained node (`normalize-lender-scopes!`).
-    [(typed.TypedOperation.ArenaScope _)
-      (NormalizeOperationResult.Ok NormalizeOperation.ArenaScope)]
+    [(typed.TypedOperation.ArenaScope _) (Ok NormalizeOperation.ArenaScope)]
     [_
-      (normalize-operation-unsupported
-        "ownership normalization: projection requires representation semantics")]))
+      (Err
+        (normalize-err-unsupported
+          "ownership normalization: projection requires representation semantics"))]))
 
 (defstruct NormalizeHeader
   (type typed.TypedTypeId)
@@ -1721,18 +1710,6 @@
   (children i64)
   ;; The occurrence's source expression, -1 for a generated one.
   (expression i64))
-
-(defenum NormalizeHeaderResult
-  (Ok NormalizeHeader)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeHeaderResult` failures (see `normalize-body-unsupported`).
-(define (normalize-header-unsupported [message : String]) : NormalizeHeaderResult
-  (NormalizeHeaderResult.Err
-    (box (OwnershipNormalizeFailure.Unsupported message))))
-
-(define (normalize-header-typed [error : typed.TypedError]) : NormalizeHeaderResult
-  (NormalizeHeaderResult.Err (box (OwnershipNormalizeFailure.Typed error))))
 
 (defstruct NormalizeNode
   (handle typed.TypedHandle)
@@ -1746,20 +1723,6 @@
   (typed i64)
   ;; Its source expression, -1 for a generated one.
   (expression i64))
-
-(defenum NormalizeNodeResult
-  (Ok NormalizeNode)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeNodeResult` failures (see `normalize-body-unsupported`).
-(define (normalize-node-structural [message : String]) : NormalizeNodeResult
-  (NormalizeNodeResult.Err (box (OwnershipNormalizeFailure.Structural message))))
-
-(define (normalize-node-typed [error : typed.TypedError]) : NormalizeNodeResult
-  (NormalizeNodeResult.Err (box (OwnershipNormalizeFailure.Typed error))))
-
-(define (normalize-node-resource) : NormalizeNodeResult
-  (NormalizeNodeResult.Err (box OwnershipNormalizeFailure.Resource)))
 
 (defstruct NormalizeBinder
   (handle typed.TypedHandle)
@@ -2156,6 +2119,13 @@
   ;; `with` owner place whose cleanup is an `ArenaEnd`, -1.
   (arena-ends NormalizeTable))
 
+;; Borrowed walker context threading state, typed store, and body lease.
+(defstruct NormalizeWalk
+  (:lifetimes state store lease intern)
+  (state (&mut state NormalizeState))
+  (store (&mut store typed.TypedStore))
+  (lease (& lease (typed.TypedBodyLease intern))))
+
 (define (normalize-charge!
   [state : (&mut state NormalizeState)]
   [records : i64]
@@ -2172,7 +2142,7 @@
       (set! state.records (+ state.records records))
       (set! state.work (+ state.work work))
       (set! state.bytes (+ state.bytes bytes))
-      (NormalizeUnit.Ok unit))
+      (Ok unit))
     (normalize-unit-resource)))
 
 (define (normalize-source-copy!
@@ -2205,8 +2175,9 @@
         (* copies bytes))
       (begin
         (try (normalize-charge! state 1 bytes bytes))
-        (normalize-unit-structural
-          "ownership normalization: invalid provenance")))))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: invalid provenance"))))))
 
 ;; One record and the path's and expansion's bytes, as one charge: work only
 ;; grows, so the sum runs out exactly when either part would.
@@ -2220,53 +2191,37 @@
 
 (define (normalize-source-clone [source : (& source own.OwnershipSource)]) : NormalizeSource
   (if (own.ownership-source-valid? source)
-    (NormalizeSource.Ok (own.ownership-source-copy source))
-    (NormalizeSource.Err
+    (Ok (own.ownership-source-copy source))
+    (Err
       (box
         (OwnershipNormalizeFailure.Structural
           "ownership normalization: invalid provenance")))))
 
 ;; Copies of provenance the state itself holds: the charge mutates the state,
 ;; so the source is measured and copied through separate borrows.
-(define (normalize-place-source-copy!
+(define (normalize-source-copy-at!
   [state : (&mut state NormalizeState)]
-  [place : i64]) : NormalizeSource
+  [kind : i64]
+  [index : i64]) : NormalizeSource
   (let
     [measured : own.OwnershipSource
       (try
-        (normalize-source-clone (& (array-ref state.body.places place).source)))]
+        (normalize-source-clone
+          (cond
+            [(= kind 0) (& (array-ref state.body.places index).source)]
+            [(= kind 1) (& (array-ref state.body.loans index).source)]
+            [else (& (array-ref state.nodes index).source)])))]
     (try (normalize-source-charge! state (& measured)))
-    (NormalizeSource.Ok measured)))
-
-(define (normalize-loan-source-copy!
-  [state : (&mut state NormalizeState)]
-  [loan : i64]) : NormalizeSource
-  (let
-    [measured : own.OwnershipSource
-      (try
-        (normalize-source-clone (& (array-ref state.body.loans loan).source)))]
-    (try (normalize-source-charge! state (& measured)))
-    (NormalizeSource.Ok measured)))
-
-(define (normalize-node-source-copy!
-  [state : (&mut state NormalizeState)]
-  [node : i64]) : NormalizeSource
-  (let
-    [measured : own.OwnershipSource
-      (try (normalize-source-clone (& (array-ref state.nodes node).source)))]
-    (try (normalize-source-charge! state (& measured)))
-    (NormalizeSource.Ok measured)))
+    (Ok measured)))
 
 (define (normalize-header!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]) : NormalizeHeaderResult
   (let
     [record-index : i64 -1]
     [record-serial : u64 (cast 0 : u64)]
     [header : NormalizeHeader
-      (match (typed.typed-occurrence-get! store lease id)
+      (match (typed.typed-occurrence-get! w.store w.lease id)
         [(typed.TypedNodeResult.Ok node)
           (let
             [_category : unit
@@ -2278,12 +2233,13 @@
                     ;; ArenaScope (as Sequence) takes this arm.
                     [_
                       (return
-                        (normalize-header-unsupported
-                          "ownership normalization: place formation requires representation semantics"))])])]
+                        (Err
+                          (normalize-err-unsupported
+                            "ownership normalization: place formation requires representation semantics")))])])]
             [operation : NormalizeOperation
               (let
                 [operation : NormalizeOperation
-                  (try (normalize-operation state (& node.operation)))]
+                  (try (normalize-operation w.state (& node.operation)))]
                 (match (& operation)
                   ;; A generated return is a `try` propagating its failure.
                   [(NormalizeOperation.Return _)
@@ -2306,7 +2262,7 @@
             (when
               (< record-index 0)
               (return
-                (NormalizeHeaderResult.Ok
+                (Ok
                   (NormalizeHeader
                     (typed.TypedTypeId (normalize-handle-copy node.type.handle))
                     (typed.TypedOriginId
@@ -2321,18 +2277,18 @@
               node.child-count
               expression))]
         [(typed.TypedNodeResult.Err error)
-          (return (normalize-header-typed error))])]
-    (NormalizeHeaderResult.Ok
+          (return (Err (normalize-err-typed error)))])]
+    (Ok
       (NormalizeHeader
         header.type
         header.origin
         (try
           (normalize-call-operation!
-            store
-            lease
+            w.store
+            w.lease
             (typed.TypedCallId
               (typed.TypedHandle
-                (normalize-body-copy lease.body)
+                (normalize-body-copy w.lease.body)
                 record-index
                 record-serial))))
         header.children
@@ -2378,7 +2334,7 @@
             (+ call.argument-count 1)
             call.argument-count)]
         [signature-index : i64 call.signature.handle.index]
-        (NormalizeOperationResult.Ok
+        (Ok
           (NormalizeOperation.Call
             key
             count
@@ -2386,58 +2342,57 @@
             indirect?
             signature-index
             record.handle.index)))]
-    [(typed.TypedCallView.Err error)
-      (NormalizeOperationResult.Err
-        (box (OwnershipNormalizeFailure.Typed error)))]))
+    [(typed.TypedCallView.Err error) (Err (normalize-err-typed error))]))
 
 (define (normalize-node!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]) : NormalizeNodeResult
   (let
-    [header : NormalizeHeader (try (normalize-header! state store lease id))]
+    [header : NormalizeHeader (try (normalize-header! w id))]
     (unless
       (and
         (>= header.children 0)
-        (<= header.children (- state.limits.records 2)))
-      (return (normalize-node-resource)))
+        (<= header.children (- w.state.limits.records 2)))
+      (return (Err (normalize-err-resource))))
     (when
       (< id.handle.index 0)
       (return
-        (normalize-node-structural
-          "ownership normalization: invalid occurrence handle")))
-    (normalize-handle-reserve! state.seen id.handle.index)
+        (Err
+          (normalize-err-structural
+            "ownership normalization: invalid occurrence handle"))))
+    (normalize-handle-reserve! w.state.seen id.handle.index)
     (when
-      (!= (array-ref state.seen id.handle.index) 0)
+      (!= (array-ref w.state.seen id.handle.index) 0)
       (return
-        (normalize-node-structural
-          "ownership normalization: executable occurrence has multiple parents")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: executable occurrence has multiple parents"))))
     (try
-      (normalize-charge! state (+ 2 header.children) (+ 1 header.children) 0))
-    (set! (array-ref state.seen id.handle.index) 1)
-    (set! state.seen-count (+ state.seen-count 1))
+      (normalize-charge! w.state (+ 2 header.children) (+ 1 header.children) 0))
+    (set! (array-ref w.state.seen id.handle.index) 1)
+    (set! w.state.seen-count (+ w.state.seen-count 1))
     (let
-      [type : i64 (try (normalize-type! state store lease header.type))]
+      [type : i64 (try (normalize-type! w header.type))]
       [source : own.OwnershipSource
-        (match (typed.typed-origin-get! store lease header.origin)
+        (match (typed.typed-origin-get! w.store w.lease header.origin)
           [(typed.TypedOriginView.Ok source)
-            (try (normalize-source-copy! state source))]
+            (try (normalize-source-copy! w.state source))]
           [(typed.TypedOriginView.Err error)
-            (return (normalize-node-typed error))])]
+            (return (Err (normalize-err-typed error)))])]
       [children : (__tl_dyn-array typed.TypedOccurrenceId)
         (__tl_make-array typed.TypedOccurrenceId header.children)]
       (when
         (> header.children 0)
         (match (typed.typed-children-copy-into!
-          store
-          lease
+          w.store
+          w.lease
           (& id)
           (&mut children)
           header.children)
           [(typed.TypedResult.Ok _) unit]
-          [(typed.TypedResult.Err error) (return (normalize-node-typed error))]))
-      (NormalizeNodeResult.Ok
+          [(typed.TypedResult.Err error)
+            (return (Err (normalize-err-typed error)))]))
+      (Ok
         (NormalizeNode
           (normalize-handle-copy id.handle)
           type
@@ -2472,8 +2427,9 @@
     (unless
       (normalize-storage-type? (& state) type)
       (return
-        (normalize-int-structural
-          "ownership normalization: exit cannot have storage")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: exit cannot have storage"))))
     (normalize-reserve-room!
       state.body.locals
       local
@@ -2523,7 +2479,7 @@
     (set! (array-ref state.place-deref index) -1)
     (set! (array-ref state.region-roots index) -1)
     (set! state.place-count (+ index 1))
-    (NormalizeInt.Ok index)))
+    (Ok index)))
 
 (define (normalize-block!
   [state : (&mut state NormalizeState)]
@@ -2549,7 +2505,7 @@
         copy))
     (set! (array-ref state.instruction-counts index) 0)
     (set! state.block-count (+ index 1))
-    (NormalizeInt.Ok index)))
+    (Ok index)))
 
 ;; An exclusive access of an opaque referent (a borrow or reborrow of an
 ;; exclusive loan of it, or a write through one) needs unique access to the
@@ -2599,7 +2555,7 @@
               (own.ownership-loan-parent
                 (& (array-ref state.body.loans parent)))
               0))))
-      (return (NormalizeUnit.Ok unit)))
+      (return (Ok unit)))
     ;; The referent itself or a part of it.
     (while (and (< found 0) (< index (array-length state.opaque-places)))
       (when
@@ -2610,7 +2566,7 @@
             (array-ref state.body.loans loan).place.index))
         (set! found index))
       (set! index (+ index 1)))
-    (when (< found 0) (return (NormalizeUnit.Ok unit)))
+    (when (< found 0) (return (Ok unit)))
     (let
       [prefix : i64 (array-ref state.opaque-prefix-loans found)]
       [holder : i64 (array-ref state.opaque-binders found)]
@@ -2640,7 +2596,7 @@
               (>= prefix 0)
               (own.ownership-loan-exclusive?
                 (& (array-ref state.body.loans prefix))))))
-        (return (NormalizeUnit.Ok unit)))
+        (return (Ok unit)))
       (try (normalize-charge! state 1 1 0))
       (normalize-loan-append!
         state
@@ -2667,7 +2623,7 @@
               (normalize-loan-id (& state) instant)))
           source))
       (normalize-push! state.referent-access-loans instant)
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 (define (normalize-emit!
   [state : (&mut state NormalizeState)]
@@ -2739,56 +2695,32 @@
     (set! (array-ref state.instruction-counts block) (+ index 1))
     (if (>= moved 0)
       (normalize-whole-parts! state block moved source)
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 ;; `normalize-emit!` of a one-place operation, failing out of the caller.
-(defmacro (normalize-emit-read!
+(defmacro (normalize-emit-op!
+  [ctor : Expr]
   [state : Expr]
   [block : Expr]
   [place : Expr]
   [source : Expr]) : Expr
-  `(try
-    (normalize-emit!
-      ,state
-      ,block
-      (own.OwnershipOperation.Read (normalize-place-id (& ,state) ,place))
-      ,source)))
-
-(defmacro (normalize-emit-assign!
-  [state : Expr]
-  [block : Expr]
-  [place : Expr]
-  [source : Expr]) : Expr
-  `(try
-    (normalize-emit!
-      ,state
-      ,block
-      (own.OwnershipOperation.Assign (normalize-place-id (& ,state) ,place))
-      ,source)))
-
-(defmacro (normalize-emit-consume!
-  [state : Expr]
-  [block : Expr]
-  [place : Expr]
-  [source : Expr]) : Expr
-  `(try
-    (normalize-emit!
-      ,state
-      ,block
-      (own.OwnershipOperation.Consume (normalize-place-id (& ,state) ,place))
-      ,source)))
-
-(defmacro (normalize-emit-invalidate!
-  [state : Expr]
-  [block : Expr]
-  [place : Expr]
-  [source : Expr]) : Expr
-  `(try
-    (normalize-emit!
-      ,state
-      ,block
-      (own.OwnershipOperation.Invalidate (normalize-place-id (& ,state) ,place))
-      ,source)))
+  (let
+    [op : Expr
+      (match ctor
+        [(Expr.Var name)
+          (cond
+            [(string-eq name "Read") `own.OwnershipOperation.Read]
+            [(string-eq name "Assign") `own.OwnershipOperation.Assign]
+            [(string-eq name "Consume") `own.OwnershipOperation.Consume]
+            [(string-eq name "Invalidate") `own.OwnershipOperation.Invalidate]
+            [else (comptime-error "normalize-emit-op!: unknown op")])]
+        [_ (comptime-error "normalize-emit-op!: op must be bare")])]
+    `(try
+      (normalize-emit!
+        ,state
+        ,block
+        (,op (normalize-place-id (& ,state) ,place))
+        ,source))))
 
 ;; The initialization check of a Copy destination about to be overwritten. The
 ;; overwrite reads nothing, so it demands none of the loans the old value
@@ -2808,7 +2740,7 @@
       (own.OwnershipInstruction
         (own.OwnershipOperation.Read (normalize-place-id (& state) place))
         copy))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-terminate!
   [state : (&mut state NormalizeState)]
@@ -2832,7 +2764,7 @@
           (set! index (+ index 1)))]
       [_ unit])
     (set! (array-ref state.body.blocks block).terminator term)
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; A negative block is an exit. Later syntactic children still normalize into
 ;; disconnected blocks so malformed or unsupported dead forms cannot certify.
@@ -2841,36 +2773,16 @@
   (place i64)
   (block i64))
 
-(defenum NormalizeValueResult
-  (Ok NormalizeValue)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeValueResult` failures (see `normalize-body-unsupported`).
-(define (normalize-value-structural [message : String]) : NormalizeValueResult
-  (NormalizeValueResult.Err
-    (box (OwnershipNormalizeFailure.Structural message))))
-
-(define (normalize-value-unsupported [message : String]) : NormalizeValueResult
-  (NormalizeValueResult.Err
-    (box (OwnershipNormalizeFailure.Unsupported message))))
-
-(define (normalize-value-typed [error : typed.TypedError]) : NormalizeValueResult
-  (NormalizeValueResult.Err (box (OwnershipNormalizeFailure.Typed error))))
-
-(define (normalize-value-resource) : NormalizeValueResult
-  (NormalizeValueResult.Err (box OwnershipNormalizeFailure.Resource)))
-
 (define (normalize-value-move-out [diagnostic : OwnershipMoveOutDiagnostic]) : NormalizeValueResult
-  (NormalizeValueResult.Err
-    (box (OwnershipNormalizeFailure.MoveOut diagnostic))))
+  (Err (box (OwnershipNormalizeFailure.MoveOut diagnostic))))
 
 ;; A value returned before a walk's end, built in place.
 (define (normalize-value-ok [value : (& value NormalizeValue)]) : NormalizeValueResult
-  (NormalizeValueResult.Ok (NormalizeValue value.type value.place value.block)))
+  (Ok (NormalizeValue value.type value.place value.block)))
 
 ;; An exit: the walk's value never exists.
 (define (normalize-value-exit) : NormalizeValueResult
-  (NormalizeValueResult.Ok (NormalizeValue 13 -1 -1)))
+  (Ok (NormalizeValue 13 -1 -1)))
 
 (defstruct NormalizeBinderHeader
   (type typed.TypedTypeId)
@@ -2884,10 +2796,6 @@
   (owner i64)
   ;; An `:invalidate` parameter's lifetime, or -1.
   (lifetime i64))
-
-(defenum NormalizeBinderHeaderResult
-  (Ok NormalizeBinderHeader)
-  (Err (Box OwnershipNormalizeFailure)))
 
 (define (normalize-binder-header!
   [store : (&mut store typed.TypedStore)]
@@ -2917,7 +2825,7 @@
           (match (& binder.kind)
             [(typed.TypedBinderKind.Global _) true]
             [_ false])]
-        (NormalizeBinderHeaderResult.Ok
+        (Ok
           (NormalizeBinderHeader
             (typed.TypedTypeId (normalize-handle-copy binder.type.handle))
             (typed.TypedOriginId (normalize-handle-copy binder.origin.handle))
@@ -2942,76 +2850,70 @@
             (match (& binder.kind)
               [(typed.TypedBinderKind.InvalidateParameter lifetime) lifetime]
               [_ -1]))))]
-    [(typed.TypedBinderView.Err error)
-      (NormalizeBinderHeaderResult.Err
-        (box (OwnershipNormalizeFailure.Typed error)))]))
+    [(typed.TypedBinderView.Err error) (Err (normalize-err-typed error))]))
 
 (define (normalize-binder!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedBinderId]) : NormalizeInt
   ;; A binder met before has the same type, already given a body type (the
   ;; store does not change while a body normalizes).
   (let
-    [known : i64 (normalize-table-ref (& state.binder-slots) id.handle.index)]
+    [known : i64 (normalize-table-ref (& w.state.binder-slots) id.handle.index)]
     (when
       (and
         (> known 0)
         (typed.typed-handle-equal?
-          (& (array-ref state.binders (- known 1)).handle)
+          (& (array-ref w.state.binders (- known 1)).handle)
           (& id.handle)))
-      (try (normalize-charge! state 0 known 0))
-      (return (NormalizeInt.Ok (array-ref state.binders (- known 1)).place))))
+      (try (normalize-charge! w.state 0 known 0))
+      (return (Ok (array-ref w.state.binders (- known 1)).place))))
   (let
     [header : NormalizeBinderHeader
-      (try (normalize-binder-header! store lease id))]
-    [type : i64 (try (normalize-type! state store lease header.type))]
+      (try (normalize-binder-header! w.store w.lease id))]
+    [type : i64 (try (normalize-type! w header.type))]
     ;; The binders are searched in order, one work unit per binder compared:
     ;; the first match costs its position, a miss every binder. The units are
     ;; charged at once (work only grows, so the sum runs out exactly when one
     ;; unit of it would).
-    [slot : i64 (normalize-table-ref (& state.binder-slots) id.handle.index)]
+    [slot : i64 (normalize-table-ref (& w.state.binder-slots) id.handle.index)]
     (when
-      (> state.binder-count 0)
+      (> w.state.binder-count 0)
       (try
         (normalize-charge!
-          state
+          w.state
           0
           (if (> slot 0)
             slot
-            state.binder-count)
+            w.state.binder-count)
           0)))
-    (when
-      (> slot 0)
-      (return (NormalizeInt.Ok (array-ref state.binders (- slot 1)).place)))
+    (when (> slot 0) (return (Ok (array-ref w.state.binders (- slot 1)).place)))
     (let
       [source : own.OwnershipSource
-        (match (typed.typed-origin-get! store lease header.origin)
+        (match (typed.typed-origin-get! w.store w.lease header.origin)
           [(typed.TypedOriginView.Ok source)
-            (try (normalize-source-copy! state source))]
+            (try (normalize-source-copy! w.state source))]
           [(typed.TypedOriginView.Err error)
-            (return (normalize-int-typed error))])]
+            (return (Err (normalize-err-typed error)))])]
       ;; Parameters and module values are initialized at entry.
       [place : i64
         (try
           (normalize-local!
-            state
+            w.state
             type
             (if header.parameter?
               true
               header.global?)
             (& source)))]
-      (try (normalize-charge! state 1 1 0))
-      (normalize-note-typed! state place header.type.handle.index)
+      (try (normalize-charge! w.state 1 1 0))
+      (normalize-note-typed! w.state place header.type.handle.index)
       (when
         header.global?
         (normalize-push!
-          state.global-locals
-          (array-ref state.body.places place).local.index))
-      (normalize-reserve! state.binders state.binder-count NormalizeBinder)
+          w.state.global-locals
+          (array-ref w.state.body.places place).local.index))
+      (normalize-reserve! w.state.binders w.state.binder-count NormalizeBinder)
       (set!
-        (array-ref state.binders state.binder-count)
+        (array-ref w.state.binders w.state.binder-count)
         (NormalizeBinder
           (typed.typed-handle-copy (& id.handle))
           type
@@ -3021,22 +2923,22 @@
           header.name
           header.owner
           header.lifetime))
-      (set! state.binder-count (+ state.binder-count 1))
+      (set! w.state.binder-count (+ w.state.binder-count 1))
       (when
         (and
           (>= id.handle.index 0)
-          (= (normalize-table-ref (& state.binder-slots) id.handle.index) 0))
+          (= (normalize-table-ref (& w.state.binder-slots) id.handle.index) 0))
         (normalize-table-set!
-          (&mut state.binder-slots)
+          (&mut w.state.binder-slots)
           id.handle.index
-          state.binder-count))
+          w.state.binder-count))
       (when
-        (and (>= place 0) (= (normalize-binder-of (& state) place) 0))
+        (and (>= place 0) (= (normalize-binder-of (& w.state) place) 0))
         (normalize-table-set!
-          (&mut state.binder-places)
+          (&mut w.state.binder-places)
           place
-          state.binder-count))
-      (NormalizeInt.Ok place))))
+          w.state.binder-count))
+      (Ok place))))
 
 ;; Initialize is the single static declaration event, not a generic write.
 ;; A future loop may execute that occurrence repeatedly. Distinct source
@@ -3060,8 +2962,9 @@
     (when
       (= slot 0)
       (return
-        (normalize-unit-structural
-          "ownership normalization: missing initializer binder")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: missing initializer binder"))))
     (let
       [index : i64 (- slot 1)]
       (when
@@ -3069,10 +2972,11 @@
           (array-ref state.binders index).parameter?
           (array-ref state.binders index).initialized-definition?)
         (return
-          (normalize-unit-structural
-            "ownership normalization: binder has multiple declaration initializers")))
+          (Err
+            (normalize-err-structural
+              "ownership normalization: binder has multiple declaration initializers"))))
       (set! (array-ref state.binders index).initialized-definition? true)
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 ;; 1 + the index of the first binder of `place`, or 0.
 (define (normalize-binder-of [state : (& state NormalizeState)] [place : i64]) : i64
@@ -3085,28 +2989,25 @@
 ;; the closure into storage of its own, which ends at every return, as a
 ;; by-value parameter's does. It gets no entry loan: a captured reference is a
 ;; copy, whose referent stays the enclosing storage it borrows (#9297).
-(define (normalize-parameters!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]) : NormalizeUnit
+(define (normalize-parameters! [w : (&mut w (NormalizeWalk s st l i))]) : NormalizeUnit
   (let
     [count : i64
-      (match (typed.typed-binder-count! store lease)
+      (match (typed.typed-binder-count! w.store w.lease)
         [(typed.TypedCountResult.Ok value) value]
         [(typed.TypedCountResult.Err error)
-          (return (normalize-unit-typed error))])]
+          (return (Err (normalize-err-typed error)))])]
     [index : i64 0]
-    (try (normalize-charge! state 0 count 0))
+    (try (normalize-charge! w.state 0 count 0))
     (while (< index count)
       (let
         [id : typed.TypedBinderId
-          (match (typed.typed-binder-at! store lease index)
+          (match (typed.typed-binder-at! w.store w.lease index)
             [(typed.TypedBinderResult.Ok value) value]
             [(typed.TypedBinderResult.Err error)
-              (return (normalize-unit-typed error))])]
+              (return (Err (normalize-err-typed error)))])]
         ;; 1 a parameter, 2 a lambda's capture, 0 neither.
         [class : i64
-          (match (typed.typed-binder-get! store lease id)
+          (match (typed.typed-binder-get! w.store w.lease id)
             [(typed.TypedBinderView.Ok binder)
               (match (& binder.kind)
                 [(or (typed.TypedBinderKind.Parameter)
@@ -3116,107 +3017,92 @@
                 [(typed.TypedBinderKind.Capture) 2]
                 [_ 0])]
             [(typed.TypedBinderView.Err error)
-              (return (normalize-unit-typed error))])]
+              (return (Err (normalize-err-typed error)))])]
         (when
           (= class 2)
           (normalize-push!
-            state.function-places
-            (try (normalize-binder! state store lease id))))
+            w.state.function-places
+            (try (normalize-binder! w id))))
         (when
           (= class 1)
           (let
-            [place : i64 (try (normalize-binder! state store lease id))]
-            [kind : i64 (normalize-reference-kind (& state) place)]
-            [place-typed : i64 (array-ref state.place-typed place)]
+            [place : i64 (try (normalize-binder! w id))]
+            [kind : i64 (normalize-reference-kind (& w.state) place)]
+            [place-typed : i64 (array-ref w.state.place-typed place)]
             [frame-view-param? : bool
               (and
-                (try (normalize-view-binder! (& state) store lease place))
-                (=
-                  (try (normalize-box-view! (& state) store lease place-typed))
-                  0))]
+                (try (normalize-view-binder! w place))
+                (= (try (normalize-box-view! w place-typed)) 0))]
             ;; Its storage belongs to the call: it ends at every return.
-            [_storage : unit (normalize-push! state.function-places place)]
+            [_storage : unit (normalize-push! w.state.function-places place)]
             [_frame-view : unit
               (when
                 frame-view-param?
-                (normalize-push! state.frame-view-places place))]
+                (normalize-push! w.state.frame-view-places place))]
             [_owner : unit
               (cond
-                [(>= (normalize-binder-lifetime (& state) place) 0)
-                  (try (normalize-parameter-owner! state place 5))]
-                [(normalize-let-owner? (normalize-binder-owner (& state) place))
+                [(>= (normalize-binder-lifetime (& w.state) place) 0)
+                  (try (normalize-parameter-owner! w.state place 5))]
+                [(normalize-let-owner?
+                    (normalize-binder-owner (& w.state) place))
                   (try
                     (normalize-parameter-owner!
-                      state
+                      w.state
                       place
-                      (normalize-binder-owner (& state) place)))]
+                      (normalize-binder-owner (& w.state) place)))]
                 [else unit])]
             (when
               (> kind 0)
               (let
                 [source : own.OwnershipSource
-                  (try (normalize-place-source-copy! state place))]
+                  (try (normalize-source-copy-at! w.state 0 place))]
+                [referent-ty : i64
+                  (if frame-view-param?
+                    0
+                    (try
+                      (normalize-referent-type!
+                        w
+                        (typed.TypedBinderId
+                          (typed.typed-handle-copy (& id.handle))))))]
                 [referent : i64
-                  (try
-                    (normalize-local!
-                      state
-                      (if frame-view-param?
-                        0
-                        (try
-                          (normalize-referent-type!
-                            state
-                            store
-                            lease
-                            (typed.TypedBinderId
-                              (typed.typed-handle-copy (& id.handle))))))
-                      true
-                      (& source)))]
-                [loan : i64 state.loan-count]
-                (try (normalize-charge! state 1 1 0))
+                  (try (normalize-local! w.state referent-ty true (& source)))]
+                [loan : i64 w.state.loan-count]
+                (try (normalize-charge! w.state 1 1 0))
                 (normalize-loan-append!
-                  state
+                  w.state
                   (own.OwnershipLoan
-                    (normalize-place-id (& state) referent)
+                    (normalize-place-id (& w.state) referent)
                     (if (= kind 2)
                       own.OwnershipLoanKind.Exclusive
                       own.OwnershipLoanKind.Shared)
                     own.OwnershipLoanOrigin.Direct
                     source))
-                (normalize-push! state.parameter-loans loan)
-                (normalize-push! state.referent-places referent)
-                (normalize-push! state.referent-binders place)
-                (normalize-note-deref! state referent place)
+                (normalize-push! w.state.parameter-loans loan)
+                (normalize-push! w.state.referent-places referent)
+                (normalize-push! w.state.referent-binders place)
+                (normalize-note-deref! w.state referent place)
                 (normalize-push!
-                  state.referent-names
-                  (normalize-binder-name (& state) place))
-                (try (normalize-note-origin! state place loan))))))
+                  w.state.referent-names
+                  (normalize-binder-name (& w.state) place))
+                (try (normalize-note-origin! w.state place loan))))))
         (set! index (+ index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The body type of a reference parameter's referent when its class names a
 ;; representable one; otherwise an opaque unit placeholder that no projection
 ;; can reach (the referent then only anchors the entry loan).
 (define (normalize-referent-type!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedBinderId]) : NormalizeInt
   (let
     [header : NormalizeBinderHeader
-      (try (normalize-binder-header! store lease id))]
-    [index : i64 header.type.handle.index]
-    [referent : i64
-      (if (< index (array-length state.classes))
-        (array-ref state.classes index).referent
-        -1)]
-    (if (< referent 0)
-      (NormalizeInt.Ok 0)
-      (match (typed.typed-type-at! store lease referent)
-        [(typed.TypedTypeIdResult.Ok target)
-          (match (normalize-type! state store lease target)
-            [(NormalizeInt.Ok type) (NormalizeInt.Ok type)]
-            [(NormalizeInt.Err _) (NormalizeInt.Ok 0)])]
-        [(typed.TypedTypeIdResult.Err error) (normalize-int-typed error)]))))
+      (try (normalize-binder-header! w.store w.lease id))]
+    [type : i64
+      (try (normalize-class-referent-type! w header.type.handle.index))]
+    (Ok
+      (if (< type 0)
+        0
+        type))))
 
 ;; A route at a view binder's own place: a shared reference kind whose type
 ;; (the typed `container`) names a referent.
@@ -3246,29 +3132,27 @@
     (if (and
       (>= found.place 0)
       (= (array-ref state.body.places found.place).type.index referent-type))
-      (NormalizeRouteResult.Ok found)
+      (Ok found)
       (normalize-opaque-referent! state route referent-type false))))
 
 ;; The normalized referent type of the typed type `container` (a reference or
 ;; a view), or -1.
 (define (normalize-class-referent-type!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [container : i64]) : NormalizeInt
   (let
     [referent : i64
-      (if (and (>= container 0) (< container (array-length state.classes)))
-        (array-ref state.classes container).referent
+      (if (and (>= container 0) (< container (array-length w.state.classes)))
+        (array-ref w.state.classes container).referent
         -1)]
     (if (< referent 0)
-      (NormalizeInt.Ok -1)
-      (match (typed.typed-type-at! store lease referent)
+      (Ok -1)
+      (match (typed.typed-type-at! w.store w.lease referent)
         [(typed.TypedTypeIdResult.Ok target)
-          (match (normalize-type! state store lease target)
-            [(NormalizeInt.Ok type) (NormalizeInt.Ok type)]
-            [(NormalizeInt.Err _) (NormalizeInt.Ok -1)])]
-        [(typed.TypedTypeIdResult.Err error) (normalize-int-typed error)]))))
+          (match (normalize-type! w target)
+            [(Ok type) (Ok type)]
+            [(Err _) (Ok -1)])]
+        [(typed.TypedTypeIdResult.Err error) (Err (normalize-err-typed error))]))))
 
 (define (normalize-integer? [type : i64]) : bool
   (and (>= type 2) (<= type 9)))
@@ -3324,9 +3208,6 @@
 ;; Builtin forms whose operands move in instead of taking two-phase mutable
 ;; borrows: a tuple literal (form 129), a closure's captures (form 135) and a
 ;; spawned thread's task (form 136).
-(define (normalize-builtin-moves-operands? [code : i64]) : bool
-  (or (= code 129) (= code 135) (= code 136)))
-
 (define (normalize-value!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -3334,8 +3215,8 @@
   [source : (& source own.OwnershipSource)]) : NormalizeValueResult
   (let
     [place : i64 (try (normalize-local! state type false source))]
-    (normalize-emit-assign! state block place source)
-    (NormalizeValueResult.Ok (NormalizeValue type place block))))
+    (normalize-emit-op! Assign state block place source)
+    (Ok (NormalizeValue type place block))))
 
 (define (normalize-type-error) : OwnershipNormalizeFailure
   (OwnershipNormalizeFailure.Structural
@@ -3343,7 +3224,7 @@
 
 ;; `normalize-type-error` as a walk's result (see `normalize-body-unsupported`).
 (define (normalize-value-type-error) : NormalizeValueResult
-  (NormalizeValueResult.Err (box (normalize-type-error))))
+  (Err (box (normalize-type-error))))
 
 (define (normalize-copy!
   [state : (&mut state NormalizeState)]
@@ -3394,9 +3275,7 @@
   (let
     [moved : (__tl_dyn-array i64) (normalize-no-i64s)]
     [cursor : i64 0]
-    (when
-      (= (normalize-reference-kind (& state) place) 0)
-      (return (NormalizeUnit.Ok unit)))
+    (when (= (normalize-reference-kind (& state) place) 0) (return (Ok unit)))
     (normalize-push-i64! (&mut moved) place)
     (while (< cursor (array-length moved))
       (let
@@ -3460,7 +3339,7 @@
               (normalize-push-i64! (&mut moved) opaque)))
           (set! index (+ index 1))))
       (set! cursor (+ cursor 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Moving part `place` of owned box contents kept whole (reached as the whole
 ;; box, #9292) out consumes box `box`. The move
@@ -3491,7 +3370,8 @@
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   ;; A value carrying an owner's obligation carries it on.
   (let
-    [tagged : i64 (normalize-obligation-index (& state) source-place)]
+    [tagged : i64
+      (normalize-i64-index (& state.obligation-values) source-place)]
     (when (>= tagged 0) (set! (array-ref state.obligation-values tagged) dest)))
   (if (normalize-copy-type?
     (& state)
@@ -3500,11 +3380,11 @@
     (begin
       ;; A module value is never moved out of (SPEC global places).
       (when
-        (normalize-global-local?
-          (& state)
+        (normalize-i64-member?
+          (& state.global-locals)
           (array-ref state.body.places source-place).local.index)
         (return
-          (NormalizeUnit.Err
+          (Err
             (box (try (normalize-global-move-out state source-place source))))))
       (try (normalize-access-referents! state block source-place true source))
       (normalize-carry-route! state source-place dest)
@@ -3518,15 +3398,11 @@
 
 ;; Moving `place`'s value out of a module value (SPEC global places): the
 ;; diagnostic names the global (kind 3).
-(defenum NormalizeFailureResult
-  (Ok OwnershipNormalizeFailure)
-  (Err (Box OwnershipNormalizeFailure)))
-
 (define (normalize-global-move-out
   [state : (&mut state NormalizeState)]
   [place : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeFailureResult
-  (NormalizeFailureResult.Ok
+  (Ok
     (OwnershipNormalizeFailure.MoveOut
       (OwnershipMoveOutDiagnostic
         (normalize-binder-name (& state) (normalize-place-root (& state) place))
@@ -3542,19 +3418,7 @@
   [state : (&mut state NormalizeState)]
   [place : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeValueResult
-  (NormalizeValueResult.Err
-    (box (try (normalize-global-move-out state place source)))))
-
-(define (normalize-global-local?
-  [state : (& state NormalizeState)]
-  [local : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index (array-length state.global-locals)))
-      (when (= (array-ref state.global-locals index) local) (set! found true))
-      (set! index (+ index 1)))
-    found))
+  (Err (box (try (normalize-global-move-out state place source)))))
 
 (define (normalize-child-id [node : (& node NormalizeNode)] [index : i64]) : typed.TypedOccurrenceId
   (let
@@ -3565,20 +3429,12 @@
 
 ;; `normalize-walk!` of child `index` of `node`.
 (defmacro (normalize-walk-child!
-  [state : Expr]
-  [store : Expr]
-  [lease : Expr]
+  [w : Expr]
   [node : Expr]
   [index : Expr]
   [block : Expr]
   [depth : Expr]) : Expr
-  `(normalize-walk!
-    ,state
-    ,store
-    ,lease
-    (normalize-child-id ,node ,index)
-    ,block
-    ,depth))
+  `(normalize-walk! ,w (normalize-child-id ,node ,index) ,block ,depth))
 
 (define (normalize-retain-node!
   [state : (&mut state NormalizeState)]
@@ -3618,8 +3474,9 @@
                 (& (array-ref state.nodes index).handle)
                 (& (array-ref node.children child).handle)))
             (return
-              (normalize-unit-structural
-                "ownership normalization: missing selected operand")))
+              (Err
+                (normalize-err-structural
+                  "ownership normalization: missing selected operand"))))
           (set!
             (array-ref operands (+ held child))
             (array-ref state.nodes index).result-place)
@@ -3642,115 +3499,117 @@
     NormalizeNode)
   (set! (array-ref state.nodes state.node-count) node)
   (set! state.node-count (+ state.node-count 1))
-  (NormalizeUnit.Ok unit))
+  (Ok unit))
 
 (define (normalize-walk!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (unless
-    (and (>= depth 0) (< depth state.limits.depth))
-    (return (normalize-value-resource)))
-  (try (normalize-charge! state 1 1 0))
+    (and (>= depth 0) (< depth w.state.limits.depth))
+    (return (Err (normalize-err-resource))))
+  (try (normalize-charge! w.state 1 1 0))
   (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
+    [node : NormalizeNode (try (normalize-node! w id))]
     [active : i64
       (if (< block 0)
-        (try (normalize-block! state (& node.source)))
+        (try (normalize-block! w.state (& node.source)))
         block)]
     [value : NormalizeValue
-      (try (normalize-execute! state store lease (& node) active (+ depth 1)))]
-    (normalize-note-typed! state value.place node.typed)
-    (try (normalize-retain-node! state node value.place))
-    (NormalizeValueResult.Ok value)))
+      (try (normalize-execute! w (& node) active (+ depth 1)))]
+    (normalize-note-typed! w.state value.place node.typed)
+    (try (normalize-retain-node! w.state node value.place))
+    (Ok value)))
 
 (define (normalize-unary!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [op : (& op ast.AstUnOp)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [input : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
+    [input : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
     ;; A diverging operand is an exit.
     (when (= input.type 13) (return (normalize-value-ok (& input))))
     (if (or
       (not (normalize-primitive-type? input.type))
       (not (normalize-primitive-type? node.type)))
-      (normalize-value-unsupported
-        "ownership normalization: unary operand outside primitive values")
+      (Err
+        (normalize-err-unsupported
+          "ownership normalization: unary operand outside primitive values"))
       (if (normalize-unary-type? op input.type node.type)
         (begin
-          (normalize-emit-read! state input.block input.place (& node.source))
-          (normalize-value! state input.block node.type (& node.source)))
+          (normalize-emit-op!
+            Read
+            w.state
+            input.block
+            input.place
+            (& node.source))
+          (normalize-value! w.state input.block node.type (& node.source)))
         (normalize-value-type-error)))))
 
 (define (normalize-short-circuit!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [left : NormalizeValue]
   [and? : bool]
   [depth : i64]) : NormalizeValueResult
   (let
-    [right-block : i64 (try (normalize-block! state (& node.source)))]
-    [merge : i64 (try (normalize-block! state (& node.source)))]
-    [result : i64 (try (normalize-local! state 1 false (& node.source)))]
+    [right-block : i64 (try (normalize-block! w.state (& node.source)))]
+    [merge : i64 (try (normalize-block! w.state (& node.source)))]
+    [result : i64 (try (normalize-local! w.state 1 false (& node.source)))]
     (unless
       (and (= left.type 1) (= node.type 1))
       (return (normalize-value-type-error)))
-    (try (normalize-copy! state left.block left.place result (& node.source)))
+    (try (normalize-copy! w.state left.block left.place result (& node.source)))
     (try
       (normalize-terminate!
-        state
+        w.state
         left.block
         (own.OwnershipTerminator.Branch
-          (normalize-place-id (& state) left.place)
+          (normalize-place-id (& w.state) left.place)
           (normalize-block-id
-            (& state)
+            (& w.state)
             (if and?
               right-block
               merge))
           (normalize-block-id
-            (& state)
+            (& w.state)
             (if and?
               merge
               right-block)))))
     (let
       [right : NormalizeValue
-        (try (normalize-walk-child! state store lease node 1 right-block depth))]
+        (try (normalize-walk-child! w node 1 right-block depth))]
       (unless
         (or (= right.type 1) (= right.type 13))
         (return (normalize-value-type-error)))
       (when
         (>= right.block 0)
         (try
-          (normalize-copy! state right.block right.place result (& node.source)))
+          (normalize-copy!
+            w.state
+            right.block
+            right.place
+            result
+            (& node.source)))
         (try
           (normalize-terminate!
-            state
+            w.state
             right.block
-            (own.OwnershipTerminator.Goto (normalize-block-id (& state) merge)))))
-      (NormalizeValueResult.Ok (NormalizeValue 1 result merge)))))
+            (own.OwnershipTerminator.Goto
+              (normalize-block-id (& w.state) merge)))))
+      (Ok (NormalizeValue 1 result merge)))))
 
 (define (normalize-binary!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [op : (& op ast.AstBinOp)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [left : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
+    [left : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
     (cond
       [(and
           (= left.type 1)
@@ -3758,9 +3617,7 @@
             [(or (ast.AstBinOp.And) (ast.AstBinOp.Or)) true]
             [_ false]))
         (normalize-short-circuit!
-          state
-          store
-          lease
+          w
           node
           left
           (match op
@@ -3771,22 +3628,22 @@
       ;; after a diverging left one is walked in a block nothing reaches.
       [(= left.type 13)
         (let
-          [dead : i64 (try (normalize-block! state (& node.source)))]
-          (try (normalize-walk-child! state store lease node 1 dead depth))
+          [dead : i64 (try (normalize-block! w.state (& node.source)))]
+          (try (normalize-walk-child! w node 1 dead depth))
           (normalize-value-exit))]
       [else
         (let
           [right : NormalizeValue
-            (try
-              (normalize-walk-child! state store lease node 1 left.block depth))]
+            (try (normalize-walk-child! w node 1 left.block depth))]
           (cond
             [(= right.type 13) (normalize-value-exit)]
             [(or
-                (not (normalize-binary-operand? (& state) left.type))
-                (not (normalize-binary-operand? (& state) right.type))
-                (not (normalize-binary-operand? (& state) node.type)))
-              (normalize-value-unsupported
-                "ownership normalization: binary operand outside primitive values")]
+                (not (normalize-binary-operand? (& w.state) left.type))
+                (not (normalize-binary-operand? (& w.state) right.type))
+                (not (normalize-binary-operand? (& w.state) node.type)))
+              (Err
+                (normalize-err-unsupported
+                  "ownership normalization: binary operand outside primitive values"))]
             [(or
               ;; Copy operands that are not primitive (raw pointers, Copy
               ;; aggregates) are read like scalars.
@@ -3796,17 +3653,19 @@
                   (normalize-primitive-type? right.type)
                   (normalize-primitive-type? node.type)))
               (normalize-binary-type? op left.type right.type node.type))
-              (normalize-emit-read!
-                state
+              (normalize-emit-op!
+                Read
+                w.state
                 right.block
                 left.place
                 (& node.source))
-              (normalize-emit-read!
-                state
+              (normalize-emit-op!
+                Read
+                w.state
                 right.block
                 right.place
                 (& node.source))
-              (normalize-value! state right.block node.type (& node.source))]
+              (normalize-value! w.state right.block node.type (& node.source))]
             [else (normalize-value-type-error)]))])))
 
 ;; A binary operand or result: a primitive, or a Copy value holding no loans.
@@ -3823,18 +3682,16 @@
         (= (array-ref state.type-references type) 0)))))
 
 (define (normalize-if!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
     [condition : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
-    [left-block : i64 (try (normalize-block! state (& node.source)))]
-    [right-block : i64 (try (normalize-block! state (& node.source)))]
-    [merge : i64 (try (normalize-block! state (& node.source)))]
+      (try (normalize-walk-child! w node 0 block depth))]
+    [left-block : i64 (try (normalize-block! w.state (& node.source)))]
+    [right-block : i64 (try (normalize-block! w.state (& node.source)))]
+    [merge : i64 (try (normalize-block! w.state (& node.source)))]
     (unless
       (or (= condition.type 1) (= condition.type 13))
       (return (normalize-value-type-error)))
@@ -3842,32 +3699,30 @@
       (>= condition.block 0)
       (try
         (normalize-terminate!
-          state
+          w.state
           condition.block
           (own.OwnershipTerminator.Branch
-            (normalize-place-id (& state) condition.place)
-            (normalize-block-id (& state) left-block)
-            (normalize-block-id (& state) right-block)))))
+            (normalize-place-id (& w.state) condition.place)
+            (normalize-block-id (& w.state) left-block)
+            (normalize-block-id (& w.state) right-block)))))
     (let
       [left : NormalizeValue
         (try
-          (normalize-walk-in-context!
-            state
-            store
-            lease
+          (normalize-in-context!
+            w
             (normalize-child-id node 1)
             left-block
             depth
+            false
             0))]
       [right : NormalizeValue
         (try
-          (normalize-walk-in-context!
-            state
-            store
-            lease
+          (normalize-in-context!
+            w
             (normalize-child-id node 2)
             right-block
             depth
+            false
             0))]
       [joined : i64
         (if (= left.type 13)
@@ -3886,38 +3741,38 @@
         (normalize-value-exit)
         (let
           [result : i64
-            (try (normalize-local! state node.type false (& node.source)))]
+            (try (normalize-local! w.state node.type false (& node.source)))]
           (when
             (>= left.block 0)
             (try
               (normalize-transfer!
-                state
+                w.state
                 left.block
                 left.place
                 result
                 (& node.source)))
             (try
               (normalize-terminate!
-                state
+                w.state
                 left.block
                 (own.OwnershipTerminator.Goto
-                  (normalize-block-id (& state) merge)))))
+                  (normalize-block-id (& w.state) merge)))))
           (when
             (>= right.block 0)
             (try
               (normalize-transfer!
-                state
+                w.state
                 right.block
                 right.place
                 result
                 (& node.source)))
             (try
               (normalize-terminate!
-                state
+                w.state
                 right.block
                 (own.OwnershipTerminator.Goto
-                  (normalize-block-id (& state) merge)))))
-          (NormalizeValueResult.Ok (NormalizeValue node.type result merge)))))))
+                  (normalize-block-id (& w.state) merge)))))
+          (Ok (NormalizeValue node.type result merge)))))))
 
 ;; --- Cleanup obligations (SPEC 4.7.1, 5.19) --------------------------------
 ;;
@@ -3969,7 +3824,7 @@
       (if (normalize-let-owner? kind)
         (try (normalize-local! state 1 false source))
         -1)]
-    (when (>= marker 0) (normalize-emit-assign! state block marker source))
+    (when (>= marker 0) (normalize-emit-op! Assign state block marker source))
     (try (normalize-charge! state 0 4 0))
     (if (< state.owner-count (array-length state.owner-places))
       (begin
@@ -3983,7 +3838,7 @@
         (normalize-push! state.owner-depths state.loop-depth)
         (normalize-push! state.owner-markers marker)))
     (set! state.owner-count (+ state.owner-count 1))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-authority!
   [state : (&mut state NormalizeState)]
@@ -4002,7 +3857,7 @@
         own.OwnershipLoanOrigin.Direct
         origin))
     (normalize-table-set! (&mut state.arena-loans) key (+ loan 1))
-    (NormalizeInt.Ok loan)))
+    (Ok loan)))
 
 ;; Whether this body's lender lane runs (`normalize-lenders!`).
 (define (normalize-lenders-gated? [state : (& state NormalizeState)]) : bool
@@ -4017,55 +3872,50 @@
 ;; makes the owner again on each iteration, when no value of the earlier
 ;; owner is demanded any more.
 (define (normalize-owner-authority!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]) : NormalizeUnit
   (unless
-    (and (>= block 0) (normalize-lenders-gated? (& state)))
-    (return (NormalizeUnit.Ok unit)))
+    (and (>= block 0) (normalize-lenders-gated? (& w.state)))
+    (return (Ok unit)))
   (let
     [owner? : bool
       (match (typed.typed-occurrence-get!
-        store
-        lease
+        w.store
+        w.lease
         (typed.TypedOccurrenceId (typed.typed-handle-copy (& node.handle))))
         [(typed.TypedNodeResult.Ok view)
           (match (& view.operation)
             [(typed.TypedOperation.Call record)
               (match (typed.typed-call-get!
-                store
-                lease
+                w.store
+                w.lease
                 (typed.TypedCallId (normalize-handle-copy record.handle)))
                 [(typed.TypedCallView.Ok call)
                   (match (& call.kind)
                     [(typed.TypedCallKind.ArenaOwner _) true]
                     [_ false])]
                 [(typed.TypedCallView.Err error)
-                  (return
-                    (NormalizeUnit.Err
-                      (box (OwnershipNormalizeFailure.Typed error))))])]
+                  (return (Err (normalize-err-typed error)))])]
             [_ false])]
         [(typed.TypedNodeResult.Err error)
-          (return
-            (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Typed error))))])]
+          (return (Err (normalize-err-typed error)))])]
     (if (not owner?)
-      (NormalizeUnit.Ok unit)
+      (Ok unit)
       (let
-        [marker : i64 (try (normalize-local! state 1 false (& node.source)))]
+        [marker : i64 (try (normalize-local! w.state 1 false (& node.source)))]
         [loan : i64
           (try
             (normalize-authority!
-              state
+              w.state
               (* 2 node.handle.index)
               marker
               (& node.source)))]
-        (normalize-emit-assign! state block marker (& node.source))
+        (normalize-emit-op! Assign w.state block marker (& node.source))
         (normalize-emit!
-          state
+          w.state
           block
-          (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
+          (own.OwnershipOperation.Borrow (normalize-loan-id (& w.state) loan))
           (& node.source))))))
 
 ;; Each `:invalidate` parameter's authority (#9256), borrowed at the entry
@@ -4087,8 +3937,9 @@
         (let
           [source : own.OwnershipSource
             (try
-              (normalize-place-source-copy!
+              (normalize-source-copy-at!
                 state
+                0
                 (array-ref state.binders index).place))]
           [marker : i64 (try (normalize-local! state 1 true (& source)))]
           [loan : i64
@@ -4108,7 +3959,7 @@
               (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
               (& source)))))
       (set! index (+ index 1)))
-    (NormalizeInt.Ok block)))
+    (Ok block)))
 
 ;; `ArenaEnd` of the arenas the binder at `place` holds: a sentinel marks the
 ;; point, and `normalize-authority-uses!` ends there the loan of every lender
@@ -4124,10 +3975,10 @@
   [cleanup? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (cond
-    [(not (normalize-lenders-gated? (& state))) (NormalizeUnit.Ok unit)]
+    [(not (normalize-lenders-gated? (& state))) (Ok unit)]
     [cleanup?
       (normalize-table-set! (&mut state.arena-ends) place -1)
-      (NormalizeUnit.Ok unit)]
+      (Ok unit)]
     [else
       (let
         [sentinel : i64 (try (normalize-local! state 1 false source))]
@@ -4150,7 +4001,7 @@
   [kind : i64]) : NormalizeUnit
   (let
     [source : own.OwnershipSource
-      (try (normalize-place-source-copy! state place))]
+      (try (normalize-source-copy-at! state 0 place))]
     [marker : i64 (try (normalize-local! state 1 true (& source)))]
     (try (normalize-charge! state 0 4 0))
     (normalize-push! state.owner-places place)
@@ -4158,7 +4009,7 @@
     (normalize-push! state.owner-depths 0)
     (normalize-push! state.owner-markers marker)
     (set! state.owner-count (+ state.owner-count 1))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; `EndBrand` of the `:invalidate` parameter at `place`: its marker empties.
 (define (normalize-end-brand!
@@ -4177,8 +4028,9 @@
         (set! marker (array-ref state.owner-markers index)))
       (set! index (+ index 1)))
     (if (< marker 0)
-      (normalize-unit-structural
-        "ownership normalization: brand end without an :invalidate parameter")
+      (Err
+        (normalize-err-structural
+          "ownership normalization: brand end without an :invalidate parameter"))
       (normalize-emit!
         state
         block
@@ -4197,9 +4049,9 @@
   (let
     [marker : i64 (normalize-owner-marker (& state) place)]
     (if (< marker 0)
-      (NormalizeUnit.Ok unit)
+      (Ok unit)
       (begin
-        (normalize-emit-invalidate! state block marker source)
+        (normalize-emit-op! Invalidate state block marker source)
         (normalize-obligation-carried! state place dest source)))))
 
 ;; The marker of the innermost live owner entry for `place`, or -1.
@@ -4231,7 +4083,7 @@
       (= (normalize-binder-owner (& state) root) 10)
       (normalize-cleanup-type? (& state) type))
       (normalize-obligation-carried! state root dest source)
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 ;; The value moved out of owner `place` into `dest` carries the owner's
 ;; obligation on to its consumer (`normalize-obligation-consume!`).
@@ -4247,20 +4099,7 @@
     (normalize-push! state.obligation-values dest)
     (normalize-push! state.obligation-names name)
     (normalize-push-source! (&mut state.obligation-sources) moved))
-  (NormalizeUnit.Ok unit))
-
-(define (normalize-obligation-index
-  [state : (& state NormalizeState)]
-  [place : i64]) : i64
-  (let
-    [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index (array-length state.obligation-values)))
-      (when
-        (= (array-ref state.obligation-values index) place)
-        (set! found index))
-      (set! index (+ index 1)))
-    found))
+  (Ok unit))
 
 ;; `place` is consumed here: a value carrying a `let` owner's obligation is
 ;; discharged by a discharging consumer and lost by any other.
@@ -4270,12 +4109,12 @@
   [discharge? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [index : i64 (normalize-obligation-index (& state) place)]
+    [index : i64 (normalize-i64-index (& state.obligation-values) place)]
     (cond
-      [(< index 0) (NormalizeUnit.Ok unit)]
+      [(< index 0) (Ok unit)]
       [discharge?
         (set! (array-ref state.obligation-values index) -1)
-        (NormalizeUnit.Ok unit)]
+        (Ok unit)]
       [else
         (NormalizeUnit.Err
           (box
@@ -4326,7 +4165,7 @@
             8
             source)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-exit-check!
   [state : (&mut state NormalizeState)]
@@ -4345,7 +4184,7 @@
   (normalize-push! state.exit-checks check)
   (normalize-push! state.exit-kinds exit)
   (normalize-push! state.exit-arenas -1)
-  (NormalizeUnit.Ok unit))
+  (Ok unit))
 
 ;; The thread-users marker of atomic arena owner `owner`, made on first use (a
 ;; local is empty at entry, so a later-made marker is no weaker).
@@ -4361,15 +4200,15 @@
         (set! found (array-ref state.thread-markers index)))
       (set! index (+ index 1)))
     (if (>= found 0)
-      (NormalizeInt.Ok found)
+      (Ok found)
       (let
         [source : own.OwnershipSource
-          (try (normalize-place-source-copy! state owner))]
+          (try (normalize-source-copy-at! state 0 owner))]
         [marker : i64 (try (normalize-local! state 1 false (& source)))]
         (try (normalize-charge! state 0 2 0))
         (normalize-push! state.thread-owners owner)
         (normalize-push! state.thread-markers marker)
-        (NormalizeInt.Ok marker)))))
+        (Ok marker)))))
 
 ;; Before atomic arena owner `owner` is destroyed or rewound: `user` is the
 ;; owner itself (its thread-users marker must be clear, exit 6) or a thread
@@ -4402,7 +4241,7 @@
     (set!
       (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
       owner)
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The `ArenaEnd` that the cleanup of `with` owner `place` is, after that
 ;; cleanup at `block` (`normalize-arena-end!`).
@@ -4413,7 +4252,7 @@
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (if (< (normalize-table-ref (& state.arena-ends) place) 0)
     (normalize-arena-end! state block place false source)
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Check the owners from `first` up, innermost first, at an exit of kind `exit`
 ;; that leaves their scopes. A `with` owner's cleanup consumes it here. A
@@ -4436,7 +4275,7 @@
           [(= (array-ref state.owner-kinds index) 9)
             ;; Exclusive access to the scope's authority conflicts with a
             ;; live lender loan. The marker remains initialized on re-entry.
-            (normalize-emit-assign! state block place source)]
+            (normalize-emit-op! Assign state block place source)]
           [(= (array-ref state.owner-kinds index) 8)
             (try (normalize-retire! state block place))]
           ;; The cleanup runs with the owner still held, so its effects come
@@ -4512,7 +4351,7 @@
                   (normalize-place-id (& state) marker))
                 source))])
         (set! index (- index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Whether `place` is `outer` or a part of it.
 (define (normalize-place-within?
@@ -4526,20 +4365,6 @@
         current
         (own.ownership-parent (& (array-ref state.body.places current)))))
     (= current outer)))
-
-;; The partly-moved marker of struct place `place` (`whole-places`), or -1.
-(define (normalize-whole-marker
-  [state : (& state NormalizeState)]
-  [place : i64]) : i64
-  (let
-    [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index (array-length state.whole-places)))
-      (when
-        (= (array-ref state.whole-places index) place)
-        (set! found (array-ref state.whole-markers index)))
-      (set! index (+ index 1)))
-    found))
 
 ;; `place` moved out at `block`. Each struct discharged only whole that holds
 ;; it as a part is left partly moved: its marker is set, made on first use (a
@@ -4559,7 +4384,8 @@
           (& state)
           (array-ref state.whole-places index)
           place)
-        (normalize-emit-invalidate!
+        (normalize-emit-op!
+          Invalidate
           state
           block
           (array-ref state.whole-markers index)
@@ -4571,18 +4397,22 @@
           (& state)
           (array-ref state.body.places outer).type.index)
         (let
-          [marker : i64 (normalize-whole-marker (& state) outer)]
+          [marker : i64
+            (normalize-i64-assoc
+              (& state.whole-places)
+              (& state.whole-markers)
+              outer)]
           (when
             (< marker 0)
             (set! marker (try (normalize-local! state 1 false source)))
             (try (normalize-charge! state 0 2 0))
             (normalize-push! state.whole-places outer)
             (normalize-push! state.whole-markers marker))
-          (normalize-emit-assign! state block marker source)))
+          (normalize-emit-op! Assign state block marker source)))
       (set!
         outer
         (own.ownership-parent (& (array-ref state.body.places outer)))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; At an exit of kind `exit` leaving box, array or tuple owner `owner`, the
 ;; parts of `place` (within it) that carry a cleanup obligation must have
@@ -4623,7 +4453,7 @@
             (try
               (normalize-exit-owning-parts! state block owner field exit source))))
         (set! ordinal (+ ordinal 1)))
-      (NormalizeUnit.Ok unit))
+      (Ok unit))
     (begin
       (try
         (normalize-exit-check!
@@ -4649,9 +4479,10 @@
   [exit : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [marker : i64 (normalize-whole-marker (& state) place)]
+    [marker : i64
+      (normalize-i64-assoc (& state.whole-places) (& state.whole-markers) place)]
     (if (< marker 0)
-      (NormalizeUnit.Ok unit)
+      (Ok unit)
       (normalize-exit-check!
         state
         block
@@ -4688,7 +4519,7 @@
       (try
         (normalize-retire! state block (array-ref state.function-places index)))
       (set! index (- index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The storage of the binder at `place` comes into scope here (Rust's
 ;; `StorageLive`); a temporary's lasts until the function returns. Region-tagged
@@ -4701,36 +4532,33 @@
 ;; `Box` slots, call-returned views, `in-arena` aggregates, and copyable
 ;; values) owns frame storage and retires when its scope ends (#9288).
 (define (normalize-scope-bind!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [block : i64]
   [place : i64]
   [view-alias? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [typed : i64 (array-ref state.place-typed place)]
-    [view-type? : bool
-      (try (normalize-view-binder! (& state) store lease place))]
+    [typed : i64 (array-ref w.state.place-typed place)]
+    [view-type? : bool (try (normalize-view-binder! w place))]
     (cond
-      [(and view-alias? view-type? (normalize-view-class? (& state) typed))
-        (normalize-push! state.view-alias-places place)
-        (normalize-push! state.view-alias-blocks block)
+      [(and view-alias? view-type? (normalize-view-class? (& w.state) typed))
+        (normalize-push! w.state.view-alias-places place)
+        (normalize-push! w.state.view-alias-blocks block)
         (normalize-push!
-          state.view-alias-indices
-          (array-ref state.instruction-counts block))
-        (if (= (normalize-binder-owner (& state) place) 7)
+          w.state.view-alias-indices
+          (array-ref w.state.instruction-counts block))
+        (if (= (normalize-binder-owner (& w.state) place) 7)
           (begin
-            (normalize-push! state.function-places place)
-            (NormalizeUnit.Ok unit))
-          (normalize-owner-bind! state block place 8 source))]
-      [(= (normalize-binder-owner (& state) place) 7)
-        (when view-type? (normalize-push! state.frame-view-places place))
-        (normalize-push! state.function-places place)
-        (NormalizeUnit.Ok unit)]
+            (normalize-push! w.state.function-places place)
+            (Ok unit))
+          (normalize-owner-bind! w.state block place 8 source))]
+      [(= (normalize-binder-owner (& w.state) place) 7)
+        (when view-type? (normalize-push! w.state.frame-view-places place))
+        (normalize-push! w.state.function-places place)
+        (Ok unit)]
       [else
-        (when view-type? (normalize-push! state.frame-view-places place))
-        (normalize-owner-bind! state block place 8 source)])))
+        (when view-type? (normalize-push! w.state.frame-view-places place))
+        (normalize-owner-bind! w.state block place 8 source)])))
 
 ;; The first owner a loop exit leaves: those bound in the innermost loop body.
 (define (normalize-loop-owners [state : (& state NormalizeState)]) : i64
@@ -5114,14 +4942,7 @@
   (:cold) : NormalizeObligationDiagnosticResult
   (let
     [checked : i64
-      (if (and
-        (>= failure.block 0)
-        (< failure.block (array-length state.body.blocks))
-        (>= failure.instruction 0)
-        (<
-          failure.instruction
-          (array-length
-            (array-ref state.body.blocks failure.block).instructions)))
+      (if (normalize-failure-at-instruction? (& state.body) failure false)
         (match (&
           (array-ref
             (array-ref state.body.blocks failure.block).instructions
@@ -5217,9 +5038,7 @@
   (No))
 
 (define (normalize-sequence!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
@@ -5231,25 +5050,26 @@
     [exited? : bool false]
     ;; Owners and stored binders this sequence's `let` initializers bind end
     ;; with it.
-    [owners : i64 state.owner-count]
+    [owners : i64 w.state.owner-count]
     (match (& node.operation)
       [(NormalizeOperation.ArenaScope)
         (let
-          [marker : i64 (try (normalize-local! state 1 true (& node.source)))]
+          [marker : i64 (try (normalize-local! w.state 1 true (& node.source)))]
           [loan : i64
             (try
               (normalize-authority!
-                state
+                w.state
                 (* 2 node.handle.index)
                 marker
                 (& node.source)))]
           (try
             (normalize-emit!
-              state
+              w.state
               block
-              (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
+              (own.OwnershipOperation.Borrow
+                (normalize-loan-id (& w.state) loan))
               (& node.source)))
-          (try (normalize-owner-bind! state block marker 9 (& node.source))))]
+          (try (normalize-owner-bind! w.state block marker 9 (& node.source))))]
       [_ unit])
     (while (< index (array-length node.children))
       (let
@@ -5257,15 +5077,14 @@
         [value : NormalizeValue
           (try
             (if (< (+ index 1) (array-length node.children))
-              (normalize-walk-in-context!
-                state
-                store
-                lease
+              (normalize-in-context!
+                w
                 (normalize-child-id node index)
                 active
                 depth
+                false
                 0)
-              (normalize-walk-child! state store lease node index active depth)))]
+              (normalize-walk-child! w node index active depth)))]
         (set! exited? (or exited? (= value.type 13)))
         (set!
           active
@@ -5283,22 +5102,21 @@
           last-type))
       (return (normalize-value-type-error)))
     (when
-      (and (not exited?) (> state.owner-count owners))
+      (and (not exited?) (> w.state.owner-count owners))
       (try
         (normalize-exit-owners!
-          state
+          w.state
           (if (< last-place 0)
             block
             active)
           owners
           0
           (& node.source))))
-    (set! state.owner-count owners)
+    (set! w.state.owner-count owners)
     (cond
       [exited? (normalize-value-exit)]
-      [(< last-place 0) (normalize-value! state block 0 (& node.source))]
-      [else
-        (NormalizeValueResult.Ok (NormalizeValue last-type last-place active))])))
+      [(< last-place 0) (normalize-value! w.state block 0 (& node.source))]
+      [else (Ok (NormalizeValue last-type last-place active))])))
 
 ;; Whether the view-alias binder at `place` (`view-alias-places`) views a
 ;; value, which a reassignment replaces with one of its own frame (#9288),
@@ -5307,25 +5125,23 @@
 ;; holds a reference again once reassigned: a dereference of it still goes
 ;; through that reference, not to the binder (#10506).
 (define (normalize-reassigned-view!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
-  (if (normalize-i64-member? (& state.view-alias-places) place)
+  (if (normalize-i64-member? (& w.state.view-alias-places) place)
     (match (typed.typed-type-value-at!
-      store
-      lease
-      (array-ref state.place-typed place))
+      w.store
+      w.lease
+      (array-ref w.state.place-typed place))
       [(typed.TypedTypeValueResult.Ok value)
-        (NormalizeBool.Ok
+        (Ok
           (match value
             [(ast.AstType.Region _ inner)
               (match (ast.ty-node-get inner)
                 [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
                 [_ true])]
             [_ false]))]
-      [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])
-    (NormalizeBool.Ok false)))
+      [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])
+    (Ok false)))
 
 ;; Record, at instruction 0 of loop condition block `block`, each view-alias
 ;; binder (`view-alias-places`, bound before the loop) whose whole value an
@@ -5333,22 +5149,20 @@
 ;; not formed yet, may bring that binder's own frame value to the condition
 ;; (`normalize-view-paths!`).
 (define (normalize-loop-reassigned-views!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [block : i64]
   [depth : i64]) : NormalizeUnit
   (unless
-    (and (>= depth 0) (< depth state.limits.depth))
-    (return (normalize-unit-resource)))
-  (try (normalize-charge! state 0 1 0))
+    (and (>= depth 0) (< depth w.state.limits.depth))
+    (return (Err (normalize-err-resource))))
+  (try (normalize-charge! w.state 0 1 0))
   (let
     [count : i64 0]
     [assigned : i64 -1]
     (match (typed.typed-occurrence-get!
-      store
-      lease
+      w.store
+      w.lease
       (typed.TypedOccurrenceId (normalize-handle-copy id.handle)))
       [(typed.TypedNodeResult.Ok node)
         (set! count node.child-count)
@@ -5356,24 +5170,25 @@
           [(typed.TypedOperation.Assign binder)
             (let
               [known : i64
-                (normalize-table-ref (& state.binder-slots) binder.handle.index)]
+                (normalize-table-ref
+                  (& w.state.binder-slots)
+                  binder.handle.index)]
               (when
                 (and
                   (> known 0)
                   (typed.typed-handle-equal?
-                    (& (array-ref state.binders (- known 1)).handle)
+                    (& (array-ref w.state.binders (- known 1)).handle)
                     (& binder.handle)))
-                (set! assigned (array-ref state.binders (- known 1)).place)))]
+                (set! assigned (array-ref w.state.binders (- known 1)).place)))]
           [_ unit])]
-      [(typed.TypedNodeResult.Err error) (return (normalize-unit-typed error))])
+      [(typed.TypedNodeResult.Err error)
+        (return (Err (normalize-err-typed error)))])
     (when
-      (and
-        (>= assigned 0)
-        (try (normalize-reassigned-view! (& state) store lease assigned)))
-      (normalize-push! state.view-reassign-places assigned)
-      (normalize-push! state.view-reassign-blocks block)
-      (normalize-push! state.view-reassign-indices 0)
-      (normalize-push! state.view-reassign-kills 0))
+      (and (>= assigned 0) (try (normalize-reassigned-view! w assigned)))
+      (normalize-push! w.state.view-reassign-places assigned)
+      (normalize-push! w.state.view-reassign-blocks block)
+      (normalize-push! w.state.view-reassign-indices 0)
+      (normalize-push! w.state.view-reassign-kills 0))
     (when
       (> count 0)
       (let
@@ -5381,25 +5196,24 @@
           (__tl_make-array typed.TypedOccurrenceId count)]
         [child : i64 0]
         (match (typed.typed-children-copy-into!
-          store
-          lease
+          w.store
+          w.lease
           (& id)
           (&mut children)
           count)
           [(typed.TypedResult.Ok _) unit]
-          [(typed.TypedResult.Err error) (return (normalize-unit-typed error))])
+          [(typed.TypedResult.Err error)
+            (return (Err (normalize-err-typed error)))])
         (while (< child count)
           (try
             (normalize-loop-reassigned-views!
-              state
-              store
-              lease
+              w
               (typed.TypedOccurrenceId
                 (normalize-handle-copy (array-ref children child).handle))
               block
               (+ depth 1)))
           (set! child (+ child 1)))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; How view-alias binder `place` may hold its value at instruction `index` of
 ;; block `block`, over the paths of the blocks formed so far (#10400): bit 1
@@ -5429,7 +5243,7 @@
         (< block 0)
         (>= block blocks)
         (not (normalize-i64-member? (& state.view-reassign-places) place)))
-      (return (NormalizeInt.Ok 1)))
+      (return (Ok 1)))
     (try (normalize-charge! state 0 (+ (* 3 blocks) records) 0))
     (let
       [preds : NormalizePredecessors (normalize-block-predecessors (& state))]
@@ -5525,54 +5339,47 @@
                     (set! (array-ref pending top) from)
                     (set! top (+ top 1))))
                 (set! p (+ p 1)))))))
-      (NormalizeInt.Ok found))))
+      (Ok found))))
 
 ;; A selected condition and body each expand once. Repetition exists only in
 ;; the canonical CFG, so condition effects run again after continue/backedges.
 ;; The scalar source language has no labelled exits: the bounded recursive
 ;; traversal saves/restores the nearest lexical body's two exact targets.
 (define (normalize-while!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [condition-block : i64 (try (normalize-block! state (& node.source)))]
-    [body-block : i64 (try (normalize-block! state (& node.source)))]
-    [exit-block : i64 (try (normalize-block! state (& node.source)))]
+    [condition-block : i64 (try (normalize-block! w.state (& node.source)))]
+    [body-block : i64 (try (normalize-block! w.state (& node.source)))]
+    [exit-block : i64 (try (normalize-block! w.state (& node.source)))]
     ;; A diverging condition is an exit: the loop is entered once and never
     ;; completes, and its body is walked in a block nothing reaches.
     [diverged? : bool false]
     (when
-      (> (array-length state.view-alias-places) 0)
+      (> (array-length w.state.view-alias-places) 0)
       (try
         (normalize-loop-reassigned-views!
-          state
-          store
-          lease
+          w
           (normalize-child-id node 0)
           condition-block
           depth))
       (try
         (normalize-loop-reassigned-views!
-          state
-          store
-          lease
+          w
           (normalize-child-id node 1)
           condition-block
           depth)))
     (try
       (normalize-terminate!
-        state
+        w.state
         block
         (own.OwnershipTerminator.Goto
-          (normalize-block-id (& state) condition-block))))
+          (normalize-block-id (& w.state) condition-block))))
     (let
       [condition : NormalizeValue
-        (try
-          (normalize-walk-child! state store lease node 0 condition-block depth))]
+        (try (normalize-walk-child! w node 0 condition-block depth))]
       (set! diverged? (= condition.type 13))
       (unless
         (and
@@ -5587,26 +5394,26 @@
         diverged?
         (try
           (normalize-terminate!
-            state
+            w.state
             condition.block
             (own.OwnershipTerminator.Branch
-              (normalize-place-id (& state) condition.place)
-              (normalize-block-id (& state) body-block)
-              (normalize-block-id (& state) exit-block))))))
+              (normalize-place-id (& w.state) condition.place)
+              (normalize-block-id (& w.state) body-block)
+              (normalize-block-id (& w.state) exit-block))))))
     (let
-      [saved-break : i64 state.break-target]
-      [saved-continue : i64 state.continue-target]
-      (set! state.break-target exit-block)
-      (set! state.continue-target condition-block)
-      (set! state.loop-depth (+ state.loop-depth 1))
+      [saved-break : i64 w.state.break-target]
+      [saved-continue : i64 w.state.continue-target]
+      (set! w.state.break-target exit-block)
+      (set! w.state.continue-target condition-block)
+      (set! w.state.loop-depth (+ w.state.loop-depth 1))
       (let
         [result : NormalizeValueResult
-          (normalize-walk-child! state store lease node 1 body-block depth)]
+          (normalize-walk-child! w node 1 body-block depth)]
         ;; Restore even when a child fails; no surrounding scope receives
         ;; the abandoned loop's targets during diagnostic unwinding.
-        (set! state.break-target saved-break)
-        (set! state.continue-target saved-continue)
-        (set! state.loop-depth (- state.loop-depth 1))
+        (set! w.state.break-target saved-break)
+        (set! w.state.continue-target saved-continue)
+        (set! w.state.loop-depth (- w.state.loop-depth 1))
         (let
           [body : NormalizeValue (try result)]
           (unless
@@ -5616,13 +5423,13 @@
             (>= body.block 0)
             (try
               (normalize-terminate!
-                state
+                w.state
                 body.block
                 (own.OwnershipTerminator.Goto
-                  (normalize-block-id (& state) condition-block))))))))
+                  (normalize-block-id (& w.state) condition-block))))))))
     (if diverged?
       (normalize-value-exit)
-      (normalize-value! state exit-block 0 (& node.source)))))
+      (normalize-value! w.state exit-block 0 (& node.source)))))
 
 (define (normalize-loop-control!
   [state : (&mut state NormalizeState)]
@@ -5635,8 +5442,9 @@
   (when
     (< target 0)
     (return
-      (normalize-value-structural
-        "ownership normalization: loop control outside scalar while body")))
+      (Err
+        (normalize-err-structural
+          "ownership normalization: loop control outside scalar while body"))))
   (try
     (normalize-exit-owners!
       state
@@ -5653,52 +5461,51 @@
 
 ;; Walks a child whose value `context` consumes (`move-context`), restoring the
 ;; enclosing context after it.
-(define (normalize-walk-in-context!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+(define (normalize-in-context!
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [block : i64]
   [depth : i64]
+  [call? : bool]
   [context : i64]) : NormalizeValueResult
   (let
-    [saved : i64 state.move-context]
-    (set! state.move-context context)
-    (match (normalize-walk! state store lease id block depth)
-      [(NormalizeValueResult.Ok value)
-        (set! state.move-context saved)
-        (NormalizeValueResult.Ok value)]
-      [(NormalizeValueResult.Err failure) (NormalizeValueResult.Err failure)])))
+    [saved : i64 w.state.move-context]
+    (set! w.state.move-context context)
+    (match (if call?
+      (normalize-argument! w id block depth true)
+      (normalize-walk! w id block depth))
+      [(Ok value)
+        (set! w.state.move-context saved)
+        (Ok value)]
+      [(Err failure) (Err failure)])))
 
 (define (normalize-return!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]
   ;; A generated return propagating a `try` failure.
   [propagates? : bool]) : NormalizeValueResult
   (let
-    [operands : (__tl_dyn-array own.OwnershipPlaceId) (normalize-no-place-ids)]
+    [operands : (__tl_dyn-array own.OwnershipPlaceId)
+      (__tl_make-array own.OwnershipPlaceId 0)]
     [active : i64 block]
     (unless (= node.type 13) (return (normalize-value-type-error)))
-    (try (normalize-charge! state 2 2 0))
+    (try (normalize-charge! w.state 2 2 0))
     (if (= (array-length node.children) 0)
-      (unless (= state.return-type 0) (return (normalize-value-type-error)))
+      (unless (= w.state.return-type 0) (return (normalize-value-type-error)))
       (let
         [value : NormalizeValue
           (try
-            (normalize-walk-in-context!
-              state
-              store
-              lease
+            (normalize-in-context!
+              w
               (normalize-child-id node 0)
               block
               depth
+              false
               4))]
         (unless
-          (or (= value.type 13) (= value.type state.return-type))
+          (or (= value.type 13) (= value.type w.state.return-type))
           (return (normalize-value-type-error)))
         (set! active value.block)
         (when
@@ -5706,60 +5513,57 @@
           ;; Returning a value moved out of an owner discharges it.
           (try
             (normalize-obligation-consume!
-              state
+              w.state
               value.place
               true
               (& node.source)))
-          (normalize-i64s-push! (&mut state.return-places) value.place)
-          (normalize-push-place-id!
-            (&mut operands)
-            (normalize-place-id (& state) value.place)))))
+          (normalize-i64s-push! (&mut w.state.return-places) value.place)
+          (__tl_array-push!
+            operands
+            (normalize-place-id (& w.state) value.place)))))
     (when
       (>= active 0)
       (try
         (normalize-exit-owners!
-          state
+          w.state
           active
           0
           (if propagates?
             4
             1)
           (& node.source)))
-      (try (normalize-retire-function! state active)))
+      (try (normalize-retire-function! w.state active)))
     (when
       (>= active 0)
       (try
         (normalize-terminate!
-          state
+          w.state
           active
           (own.OwnershipTerminator.Return (own.OwnershipPlaceIds operands)))))
     (normalize-value-exit)))
 
 (define (normalize-bind-write!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [binder : typed.TypedBinderId]
   [assign? : bool]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [dest : i64 (try (normalize-binder! state store lease binder))]
-    [type : i64 (array-ref state.body.places dest).type.index]
+    [dest : i64 (try (normalize-binder! w binder))]
+    [type : i64 (array-ref w.state.body.places dest).type.index]
     [_definition : unit
       (if assign?
         unit
-        (try (normalize-initializer! state dest)))]
+        (try (normalize-initializer! w.state dest)))]
     [value : NormalizeValue
       (try
-        (normalize-walk-in-context!
-          state
-          store
-          lease
+        (normalize-in-context!
+          w
           (normalize-child-id node 0)
           block
           depth
+          false
           (if assign?
             0
             1)))]
@@ -5777,29 +5581,33 @@
       (begin
         (unless
           assign?
-          (normalize-emit-assign! state value.block dest (& node.source)))
+          (normalize-emit-op! Assign w.state value.block dest (& node.source)))
         ;; A Copy destination is always initialized. A move-only one may be
         ;; empty after a move; assignment reinitializes it.
         (when
-          (and assign? (normalize-copy-type? (& state) type))
+          (and assign? (normalize-copy-type? (& w.state) type))
           (try
-            (normalize-emit-init-check! state value.block dest (& node.source))))
+            (normalize-emit-init-check!
+              w.state
+              value.block
+              dest
+              (& node.source))))
         (let
           [view-alias? : bool
             (if (and
               (not assign?)
-              (!= (normalize-reference-kind (& state) dest) 0))
+              (!= (normalize-reference-kind (& w.state) dest) 0))
               (let
-                [direct : i64 (normalize-direct-origin (& state) value.place)]
+                [direct : i64 (normalize-direct-origin (& w.state) value.place)]
                 [loan : i64
                   (if (>= direct 0)
                     direct
-                    (normalize-local-referent-loan (& state) value.place))]
+                    (normalize-local-referent-loan (& w.state) value.place))]
                 (if (>= loan 0)
                   (begin
-                    (normalize-push! state.local-referents dest)
-                    (normalize-push! state.local-referent-loans loan)
-                    (normalize-view-loan? (& state) loan))
+                    (normalize-push! w.state.local-referents dest)
+                    (normalize-push! w.state.local-referent-loans loan)
+                    (normalize-i64-member? (& w.state.view-loans) loan))
                   false))
               false)]
           ;; A reassigned binder may be dereferenced through the loan it
@@ -5808,12 +5616,13 @@
           (when
             assign?
             (let
-              [view : i64 (normalize-route-parent (& state) (- -2 value.place))]
+              [view : i64
+                (normalize-route-parent (& w.state) (- -2 value.place))]
               (when
                 (>= view 0)
                 (try
                   (normalize-exclusive-ok
-                    state
+                    w.state
                     view
                     value.place
                     (& node.source))))))
@@ -5822,13 +5631,13 @@
           ;; whatever it holds (`normalize-opaque-referent!`), as any other
           ;; reference's; earlier ones keep their checked route.
           (when
-            (and assign? (!= (normalize-reference-kind (& state) dest) 0))
+            (and assign? (!= (normalize-reference-kind (& w.state) dest) 0))
             (let
               [index : i64 0]
-              (while (< index (array-length state.local-referents))
+              (while (< index (array-length w.state.local-referents))
                 (when
-                  (= (array-ref state.local-referents index) dest)
-                  (set! (array-ref state.local-referents index) -1))
+                  (= (array-ref w.state.local-referents index) dest)
+                  (set! (array-ref w.state.local-referents index) -1))
                 (set! index (+ index 1)))))
           ;; Reassigning a view-typed binder may replace a view-alias with a
           ;; call-returned frame copy, so promote it to `frame-view-places` and
@@ -5838,9 +5647,7 @@
           ;; its entry loan).
           (let
             [view-binder? : bool
-              (and
-                assign?
-                (try (normalize-view-binder! (& state) store lease dest)))]
+              (and assign? (try (normalize-view-binder! w dest)))]
             [index : i64 0]
             ;; Reassigned, a view binder overwrites the parts of it that
             ;; opaque places stand for (a field of an unshaped view,
@@ -5849,38 +5656,37 @@
             ;; referent alone.
             (when
               view-binder?
-              (while (< index (array-length state.opaque-binders))
+              (while (< index (array-length w.state.opaque-binders))
                 (when
-                  (= (array-ref state.opaque-binders index) dest)
-                  (normalize-emit-assign!
-                    state
+                  (= (array-ref w.state.opaque-binders index) dest)
+                  (normalize-emit-op!
+                    Assign
+                    w.state
                     value.block
-                    (array-ref state.opaque-places index)
+                    (array-ref w.state.opaque-places index)
                     (& node.source)))
                 (set! index (+ index 1))))
             ;; From here on the binder holds its own frame's value on this
             ;; path (`normalize-view-paths`).
             (when
-              (and
-                view-binder?
-                (try (normalize-reassigned-view! (& state) store lease dest)))
-              (normalize-push! state.view-reassign-places dest)
-              (normalize-push! state.view-reassign-blocks value.block)
+              (and view-binder? (try (normalize-reassigned-view! w dest)))
+              (normalize-push! w.state.view-reassign-places dest)
+              (normalize-push! w.state.view-reassign-blocks value.block)
               (normalize-push!
-                state.view-reassign-indices
-                (array-ref state.instruction-counts value.block))
-              (normalize-push! state.view-reassign-kills 1))
+                w.state.view-reassign-indices
+                (array-ref w.state.instruction-counts value.block))
+              (normalize-push! w.state.view-reassign-kills 1))
             (when
               (and
                 view-binder?
-                (not (normalize-i64-member? (& state.frame-view-places) dest)))
-              (normalize-push! state.frame-view-places dest)))
+                (not (normalize-i64-member? (& w.state.frame-view-places) dest)))
+              (normalize-push! w.state.frame-view-places dest)))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
-            (and assign? (normalize-cleanup-type? (& state) type))
+            (and assign? (normalize-cleanup-type? (& w.state) type))
             (try
               (normalize-overwrite-check!
-                state
+                w.state
                 value.block
                 dest
                 (& node.source))))
@@ -5889,29 +5695,27 @@
           ;; obligation; into any other binder loses it.
           (try
             (normalize-obligation-consume!
-              state
+              w.state
               value.place
               (or
                 (normalize-cleanup-owner?
-                  (normalize-binder-owner (& state) dest))
-                (= (normalize-binder-owner (& state) dest) 6))
+                  (normalize-binder-owner (& w.state) dest))
+                (= (normalize-binder-owner (& w.state) dest) 6))
               (& node.source)))
           (try
             (normalize-transfer!
-              state
+              w.state
               value.block
               value.place
               dest
               (& node.source)))
           (try
-            (normalize-kill-referents! state value.block dest (& node.source)))
+            (normalize-kill-referents! w.state value.block dest (& node.source)))
           (unless
             assign?
             (try
               (normalize-scope-bind!
-                state
-                store
-                lease
+                w
                 value.block
                 dest
                 view-alias?
@@ -5921,44 +5725,23 @@
               (not assign?)
               (or
                 (normalize-cleanup-owner?
-                  (normalize-binder-owner (& state) dest))
-                (= (normalize-binder-owner (& state) dest) 6)))
+                  (normalize-binder-owner (& w.state) dest))
+                (= (normalize-binder-owner (& w.state) dest) 6)))
             (try
               (normalize-owner-bind!
-                state
+                w.state
                 value.block
                 dest
-                (normalize-binder-owner (& state) dest)
+                (normalize-binder-owner (& w.state) dest)
                 (& node.source))))
-          (normalize-value! state value.block 0 (& node.source)))))))
-
-;; `normalize-argument!` for an argument `context` consumes (`move-context`).
-(define (normalize-argument-in-context!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : typed.TypedOccurrenceId]
-  [block : i64]
-  [depth : i64]
-  [call? : bool]
-  [context : i64]) : NormalizeValueResult
-  (let
-    [saved : i64 state.move-context]
-    (set! state.move-context context)
-    (match (normalize-argument! state store lease id block depth call?)
-      [(NormalizeValueResult.Ok value)
-        (set! state.move-context saved)
-        (NormalizeValueResult.Ok value)]
-      [(NormalizeValueResult.Err failure) (NormalizeValueResult.Err failure)])))
+          (normalize-value! w.state value.block 0 (& node.source)))))))
 
 ;; A call argument that reads a mutable-reference binder reborrows it: the call
 ;; receives a fresh exclusive child loan of the binder's loan, and the binder
 ;; stays usable afterwards (implicit mutable reborrow, #8179). Any other
 ;; argument is an ordinary value operand.
 (define (normalize-argument!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [block : i64]
   [depth : i64]
@@ -5967,7 +5750,7 @@
     [reserve? : bool false]
     [binder : NormalizeBinderLookup
       (if call?
-        (match (typed.typed-occurrence-get! store lease id)
+        (match (typed.typed-occurrence-get! w.store w.lease id)
           [(typed.TypedNodeResult.Ok view)
             (match (& view.operation)
               [(typed.TypedOperation.Read read)
@@ -5980,49 +5763,30 @@
               ;; ArenaScope (as Sequence) takes this arm.
               [_ NormalizeBinderLookup.No])]
           [(typed.TypedNodeResult.Err error)
-            (return (normalize-value-typed error))])
+            (return (Err (normalize-err-typed error)))])
         NormalizeBinderLookup.No)]
     (if reserve?
-      (normalize-reserve-borrow! state store lease id block depth)
+      (normalize-borrow-node! w id -1 block depth)
       (match binder
-        [(NormalizeBinderLookup.No)
-          (normalize-walk! state store lease id block depth)]
+        [(NormalizeBinderLookup.No) (normalize-walk! w id block depth)]
         [(NormalizeBinderLookup.Some found)
           (let
-            [place : i64 (try (normalize-binder! state store lease found))]
+            [place : i64 (try (normalize-binder! w found))]
             (cond
-              [(!= (normalize-reference-kind (& state) place) 2)
-                (normalize-walk! state store lease id block depth)]
-              [(normalize-direct-referent? (& state) place)
-                (normalize-reborrow! state store lease id place block)]
-              [else
-                (normalize-referent-reborrow!
-                  state
-                  store
-                  lease
-                  id
-                  found
-                  place
-                  block)]))]))))
+              [(!= (normalize-reference-kind (& w.state) place) 2)
+                (normalize-walk! w id block depth)]
+              [(normalize-direct-referent? (& w.state) place)
+                (normalize-borrow-node! w id place block 0)]
+              [else (normalize-referent-reborrow! w id found place block)]))]))))
 
 ;; A reference parameter or a local reference initialized from one borrow:
 ;; its reborrows are children of that known loan.
 (define (normalize-direct-referent?
   [state : (& state NormalizeState)]
   [place : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (< index (array-length state.referent-binders))
-      (when
-        (= (array-ref state.referent-binders index) place)
-        (set! found true))
-      (set! index (+ index 1)))
-    (set! index 0)
-    (while (< index (array-length state.local-referents))
-      (when (= (array-ref state.local-referents index) place) (set! found true))
-      (set! index (+ index 1)))
-    found))
+  (or
+    (normalize-i64-member? (& state.referent-binders) place)
+    (normalize-i64-member? (& state.local-referents) place)))
 
 ;; The referent of reference binder `place`, implicitly reborrowed
 ;; (`normalize-reborrow-emit!`): a reference parameter's or a local reference's
@@ -6031,106 +5795,106 @@
   [state : (& state NormalizeState)]
   [place : i64]) : i64
   (let
-    [index : i64 0]
-    [loan : i64 (normalize-local-referent-loan state place)]
-    (while (< index (array-length state.referent-binders))
-      (when
-        (= (array-ref state.referent-binders index) place)
-        (return (array-ref state.referent-places index)))
-      (set! index (+ index 1)))
-    (if (>= loan 0)
-      (array-ref state.body.loans loan).place.index
-      place)))
+    [param : i64
+      (normalize-i64-assoc
+        (& state.referent-binders)
+        (& state.referent-places)
+        place)]
+    (if (>= param 0)
+      param
+      (let
+        [loan : i64 (normalize-local-referent-loan state place)]
+        (if (>= loan 0)
+          (array-ref state.body.loans loan).place.index
+          place)))))
 
 ;; An implicit reborrow of any other mutable-reference binder (one bound by a
 ;; pattern, returned by a call or read from a field): a two-phase mutable
 ;; borrow of its referent, an opaque place reached through the reference, so
 ;; the reborrow keeps the reference's loans live without a known parent.
 (define (normalize-referent-reborrow!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [binder : typed.TypedBinderId]
   [place : i64]
   [block : i64]) : NormalizeValueResult
-  (try (normalize-charge! state 1 1 0))
+  (try (normalize-charge! w.state 1 1 0))
   (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
+    [node : NormalizeNode (try (normalize-node! w id))]
     [active : i64
       (if (< block 0)
-        (try (normalize-block! state (& node.source)))
+        (try (normalize-block! w.state (& node.source)))
         block)]
-    [referent-type : i64
-      (try (normalize-referent-type! state store lease binder))]
+    [referent-type : i64 (try (normalize-referent-type! w binder))]
     [route : NormalizePlaceRoute (NormalizePlaceRoute place -1 -1 false false)]
-    [_form : unit (set! state.form-block active)]
+    [_form : unit (set! w.state.form-block active)]
     [referent : NormalizePlaceRoute
       (if (> referent-type 0)
-        (try (normalize-opaque-referent! state (& route) referent-type false))
+        (try (normalize-opaque-referent! w.state (& route) referent-type false))
         (NormalizePlaceRoute -1 -1 -1 false false))]
-    [_formed : unit (set! state.form-block -1)]
+    [_formed : unit (set! w.state.form-block -1)]
     (unless
       (and (= (array-length node.children) 0) (>= referent.place 0))
       (return
-        (normalize-value-unsupported
-          "ownership normalization: reborrow of an opaque reference")))
+        (Err
+          (normalize-err-unsupported
+            "ownership normalization: reborrow of an opaque reference"))))
     (let
       [value : NormalizeValue
         (try
           (normalize-reserve-place!
-            state
+            w.state
             (& node)
             (NormalizeValue referent-type referent.place active)
             referent.loan
             referent.binder))]
-      (try (normalize-retain-node! state node value.place))
-      (NormalizeValueResult.Ok value))))
+      (try (normalize-retain-node! w.state node value.place))
+      (Ok value))))
 
 ;; A two-phase `(&mut place)` call argument: a shared reservation loan holds
 ;; the place from the argument's position, so later arguments may read it or
 ;; borrow it shared for their own evaluation, but cannot move, write or
 ;; mutably borrow it. The call activates the exclusive loan
 ;; (`normalize-activate-reservations!`).
-(define (normalize-reserve-borrow!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+(define (normalize-borrow-node!
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
+  [place : i64]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
-  (try (normalize-charge! state 1 1 0))
+  (try (normalize-charge! w.state 1 1 0))
   (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
+    [node : NormalizeNode (try (normalize-node! w id))]
     [active : i64
       (if (< block 0)
-        (try (normalize-block! state (& node.source)))
+        (try (normalize-block! w.state (& node.source)))
         block)]
     [value : NormalizeValue
-      (try (normalize-reserve-emit! state store lease (& node) active depth))]
-    (try (normalize-retain-node! state node value.place))
-    (NormalizeValueResult.Ok value)))
+      (try
+        (if (< place 0)
+          (normalize-reserve-emit! w (& node) active depth)
+          (normalize-reborrow-emit! w.state (& node) place active)))]
+    (try (normalize-retain-node! w.state node value.place))
+    (Ok value)))
 
 (define (normalize-reserve-emit!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
     [borrowed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
+      (try (normalize-walk-child! w node 0 block depth))]
     (unless
       (= (array-length node.children) 1)
       (return (normalize-value-type-error)))
-    (normalize-note-view-write! state borrowed.place)
+    (normalize-note-view-write! w.state borrowed.place)
     (normalize-reserve-place!
-      state
+      w.state
       node
       borrowed
-      state.formed-loan
-      state.formed-binder)))
+      w.state.formed-loan
+      w.state.formed-binder)))
 
 ;; Reserve a two-phase mutable borrow of the formed place `borrowed`, reached
 ;; through `parent` (an entry, local or opaque referent loan, or -1) and the
@@ -6164,7 +5928,7 @@
         (if opaque?
           (begin
             (try (normalize-issue-deferred! state borrowed.block parent false))
-            (normalize-emit-read! state borrowed.block via (& node.source))
+            (normalize-emit-op! Read state borrowed.block via (& node.source))
             -1)
           parent)]
       [loan : i64 state.loan-count]
@@ -6195,7 +5959,7 @@
         kept-source
         -1
         reserve-parent))
-    (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block))))
+    (Ok (NormalizeValue node.type result borrowed.block))))
 
 ;; Record a pending activation for the enclosing call.
 (define (normalize-reserve-push!
@@ -6285,7 +6049,7 @@
                 (own.OwnershipOperation.UseLoan
                   (normalize-loan-id (& state) reservation))
                 (& source)))
-            (normalize-emit-read! state block place (& source))
+            (normalize-emit-op! Read state block place (& source))
             (try
               (normalize-emit!
                 state
@@ -6302,7 +6066,7 @@
                   (normalize-direct-referent-place (& state) place)
                   true
                   (& source))))
-            (normalize-emit-assign! state block result (& source))
+            (normalize-emit-op! Assign state block result (& source))
             (try (normalize-note-origin! state result child))
             (set! index (+ index 1)))
           (begin
@@ -6344,7 +6108,7 @@
               (and receiver? (not (normalize-view-reference? (& state) place)))
               (try
                 (normalize-access-referents! state block place true (& source))))
-            (normalize-emit-assign! state block result (& source))
+            (normalize-emit-op! Assign state block result (& source))
             (try (normalize-note-origin! state result loan))
             (try (normalize-note-contents! state place result))
             ;; The borrowed place keeps holding the loans of its contents,
@@ -6359,30 +6123,11 @@
                 place))
             (set! index (+ index 1))))))
     (set! state.reserved-count mark)
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (defenum NormalizeBinderLookup
   (Some typed.TypedBinderId)
   (No))
-
-(define (normalize-reborrow!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : typed.TypedOccurrenceId]
-  [place : i64]
-  [block : i64]) : NormalizeValueResult
-  (try (normalize-charge! state 1 1 0))
-  (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
-    [active : i64
-      (if (< block 0)
-        (try (normalize-block! state (& node.source)))
-        block)]
-    [value : NormalizeValue
-      (try (normalize-reborrow-emit! state (& node) place active))]
-    (try (normalize-retain-node! state node value.place))
-    (NormalizeValueResult.Ok value)))
 
 (define (normalize-reborrow-emit!
   [state : (&mut state NormalizeState)]
@@ -6444,7 +6189,7 @@
         kept-source
         loan
         -1))
-    (NormalizeValueResult.Ok (NormalizeValue node.type result active))))
+    (Ok (NormalizeValue node.type result active))))
 
 ;; A whole binder place evaluates nothing; its value is the binder's own place.
 ;; Index or projection paths are not represented yet.
@@ -6454,10 +6199,6 @@
   (Root typed.TypedBinderId)
   (Projection typed.TypedPlaceId typed.TypedProjectionId))
 
-(defenum NormalizePlaceStepResult
-  (Ok NormalizePlaceStep)
-  (Err (Box OwnershipNormalizeFailure)))
-
 ;; A projection as the normalizer models it: a field ordinal, -1 for the
 ;; referent of a reference, -3 for an array element, or -2 for a kind outside
 ;; the subset.
@@ -6465,10 +6206,6 @@
   (ordinal i64)
   (result typed.TypedTypeId)
   (container i64))
-
-(defenum NormalizeProjectionStepResult
-  (Ok NormalizeProjectionStep)
-  (Err (Box OwnershipNormalizeFailure)))
 
 ;; A formed place and how it is reached: through the entry loan of the
 ;; reference parameter `binder` (its referent's places), or owned (-1). An
@@ -6483,21 +6220,13 @@
   (indexed bool)
   (boxed bool))
 
-(defenum NormalizeRouteResult
-  (Ok NormalizePlaceRoute)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeRouteResult` failures (see `normalize-body-unsupported`).
-(define (normalize-route-resource) : NormalizeRouteResult
-  (NormalizeRouteResult.Err (box OwnershipNormalizeFailure.Resource)))
-
 (define (normalize-place-step!
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : typed.TypedPlaceId]) : NormalizePlaceStepResult
   (match (typed.typed-place-get! store lease id)
     [(typed.TypedPlaceView.Ok row)
-      (NormalizePlaceStepResult.Ok
+      (Ok
         (match (& row.kind)
           [(typed.TypedPlaceKind.Root binder)
             (NormalizePlaceStep.Root
@@ -6506,9 +6235,7 @@
             (NormalizePlaceStep.Projection
               (typed.TypedPlaceId (normalize-handle-copy parent.handle))
               (typed.TypedProjectionId (normalize-handle-copy step.handle)))]))]
-    [(typed.TypedPlaceView.Err error)
-      (NormalizePlaceStepResult.Err
-        (box (OwnershipNormalizeFailure.Typed error)))]))
+    [(typed.TypedPlaceView.Err error) (Err (normalize-err-typed error))]))
 
 (define (normalize-projection-step!
   [store : (&mut store typed.TypedStore)]
@@ -6516,7 +6243,7 @@
   [id : typed.TypedProjectionId]) : NormalizeProjectionStepResult
   (match (typed.typed-projection-get! store lease id)
     [(typed.TypedProjectionView.Ok row)
-      (NormalizeProjectionStepResult.Ok
+      (Ok
         (NormalizeProjectionStep
           (match (& row.kind)
             [(or (typed.TypedProjectionKind.StructField _ ordinal)
@@ -6530,97 +6257,83 @@
             [_ -2])
           (typed.TypedTypeId (normalize-handle-copy row.result-type.handle))
           row.container-type.handle.index))]
-    [(typed.TypedProjectionView.Err error)
-      (NormalizeProjectionStepResult.Err
-        (box (OwnershipNormalizeFailure.Typed error)))]))
+    [(typed.TypedProjectionView.Err error) (Err (normalize-err-typed error))]))
 
 ;; Marks the classes this body takes fields of: only they get a product shape.
-(define (normalize-projected!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]) : NormalizeUnit
+(define (normalize-projected! [w : (&mut w (NormalizeWalk s st l i))]) : NormalizeUnit
   (let
     [count : i64
-      (match (typed.typed-place-count! store lease)
+      (match (typed.typed-place-count! w.store w.lease)
         [(typed.TypedCountResult.Ok value) value]
         [(typed.TypedCountResult.Err error)
-          (return (normalize-unit-typed error))])]
+          (return (Err (normalize-err-typed error)))])]
     [index : i64 0]
-    (set! state.place-memo-ids (__tl_make-array typed.TypedHandle count))
-    (set! state.place-memo-steps (__tl_make-array NormalizePlaceStep count))
+    (set! w.state.place-memo-ids (__tl_make-array typed.TypedHandle count))
+    (set! w.state.place-memo-steps (__tl_make-array NormalizePlaceStep count))
     (while (< index count)
       (let
         [id : typed.TypedPlaceId
-          (match (typed.typed-place-at! store lease index)
+          (match (typed.typed-place-at! w.store w.lease index)
             [(typed.TypedPlaceResult.Ok value) value]
             [(typed.TypedPlaceResult.Err error)
-              (return (normalize-unit-typed error))])]
-        (try (normalize-charge! state 0 1 0))
+              (return (Err (normalize-err-typed error)))])]
+        (try (normalize-charge! w.state 0 1 0))
         (let
           [place-step : NormalizePlaceStep
-            (try (normalize-place-step! store lease id))]
+            (try (normalize-place-step! w.store w.lease id))]
           (set!
-            (array-ref state.place-memo-ids index)
+            (array-ref w.state.place-memo-ids index)
             (typed.typed-handle-copy (& id.handle)))
           (set!
-            (array-ref state.place-memo-steps index)
+            (array-ref w.state.place-memo-steps index)
             (normalize-place-step-copy (& place-step)))
           (match place-step
             [(NormalizePlaceStep.Projection _ projection)
               (let
                 [step : NormalizeProjectionStep
-                  (try (normalize-projection-step! store lease projection))]
+                  (try (normalize-projection-step! w.store w.lease projection))]
                 (when
                   (and
                     (= step.ordinal -1)
-                    (not
-                      (try
-                        (normalize-arena-box-type!
-                          (& state)
-                          store
-                          lease
-                          step.container)))
-                    (try
-                      (normalize-owned-box!
-                        (& state)
-                        store
-                        lease
-                        step.container)))
+                    (not (try (normalize-arena-box-type! w step.container)))
+                    (try (normalize-owned-box! w step.container)))
                   (normalize-box-contents!
-                    state
+                    w.state
                     step.container
                     step.result.handle.index))
                 (when
                   (and
                     (>= step.ordinal 0)
-                    (< step.container (array-length state.classes))
-                    (>= (array-ref state.classes step.container).key 0))
+                    (< step.container (array-length w.state.classes))
+                    (>= (array-ref w.state.classes step.container).key 0))
                   (let
-                    [key : i64 (array-ref state.classes step.container).key]
+                    [key : i64 (array-ref w.state.classes step.container).key]
                     ;; A view's fields are its referent's (reached through
                     ;; its loan): that struct is projected too.
                     [referent : i64
-                      (array-ref state.classes step.container).referent]
+                      (array-ref w.state.classes step.container).referent]
                     [referent-key : i64
                       (if (and
-                        (> (array-ref state.classes step.container).reference 0)
+                        (>
+                          (array-ref w.state.classes step.container).reference
+                          0)
                         (>= referent 0)
-                        (< referent (array-length state.classes)))
-                        (array-ref state.classes referent).key
+                        (< referent (array-length w.state.classes)))
+                        (array-ref w.state.classes referent).key
                         -1)]
-                    (normalize-extend! state.projected (+ key 1) false bool)
-                    (set! (array-ref state.projected key) true)
+                    (normalize-extend! w.state.projected (+ key 1) false bool)
+                    (set! (array-ref w.state.projected key) true)
                     (when
                       (>= referent-key 0)
                       (normalize-extend!
-                        state.projected
+                        w.state.projected
                         (+ referent-key 1)
                         false
                         bool)
-                      (set! (array-ref state.projected referent-key) true)))))]
+                      (set! (array-ref w.state.projected referent-key) true)))))]
             [_ unit]))
         (set! index (+ index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-place-step-copy [step : (& step NormalizePlaceStep)]) : NormalizePlaceStep
   (match step
@@ -6635,20 +6348,18 @@
 ;; `normalize-place-step!` for a place `normalize-projected!` fetched: it has
 ;; the same step (the store does not change while a body normalizes).
 (define (normalize-place-step-of!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedPlaceId]) : NormalizePlaceStepResult
   (if (and
     (>= id.handle.index 0)
-    (< id.handle.index (array-length state.place-memo-ids))
+    (< id.handle.index (array-length w.state.place-memo-ids))
     (typed.typed-handle-equal?
-      (& (array-ref state.place-memo-ids id.handle.index))
+      (& (array-ref w.state.place-memo-ids id.handle.index))
       (& id.handle)))
-    (NormalizePlaceStepResult.Ok
+    (Ok
       (normalize-place-step-copy
-        (& (array-ref state.place-memo-steps id.handle.index))))
-    (normalize-place-step! store lease id)))
+        (& (array-ref w.state.place-memo-steps id.handle.index))))
+    (normalize-place-step! w.store w.lease id)))
 
 ;; The place of field `ordinal` of a product place, or -1.
 (define (normalize-field-place
@@ -6761,17 +6472,21 @@
 
 ;; Whether a dereference of typed type `container` reaches owned box contents:
 ;; an owned box, not a view of one (a box read through a reference, #8927).
-(define (normalize-owned-box!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+(define (normalize-plain-box!
+  [w : (&mut w (NormalizeWalk s st l i))]
   [container : i64]) : NormalizeBool
-  (NormalizeBool.Ok
+  (Ok
+    (and
+      (= (try (normalize-box-type! w.store w.lease container)) 1)
+      (= (try (normalize-box-view! w container)) 0))))
+
+(define (normalize-owned-box!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [container : i64]) : NormalizeBool
+  (Ok
     (or
-      (normalize-box-class? state container)
-      (and
-        (= (try (normalize-box-type! store lease container)) 1)
-        (= (try (normalize-box-view! state store lease container)) 0)))))
+      (normalize-box-class? (& w.state) container)
+      (try (normalize-plain-box! w container)))))
 
 ;; Whether typed type `container` is an owned box (its class has contents).
 (define (normalize-box-class?
@@ -6902,7 +6617,7 @@
         1
         reference-kind)]
     (if (or (< state.form-block 0) (= kind 0) (< type 0))
-      (NormalizeRouteResult.Ok none)
+      (Ok none)
       (let
         [index : i64 0]
         [place : i64 -1]
@@ -6945,7 +6660,7 @@
           (set! (array-ref state.opaque-prefix-loans slot) prefix))
         (let
           [source : own.OwnershipSource
-            (try (normalize-place-source-copy! state route.place))]
+            (try (normalize-source-copy-at! state 0 route.place))]
           [referent : i64
             (if (>= place 0)
               place
@@ -6961,7 +6676,7 @@
           [loan : i64 state.loan-count]
           (unless
             (= (array-ref state.body.places referent).type.index type)
-            (return (NormalizeRouteResult.Ok none)))
+            (return (Ok none)))
           (try (normalize-charge! state 1 1 0))
           (normalize-loan-append!
             state
@@ -6992,11 +6707,10 @@
           ;; reference's loan here (its own loans are used at this read);
           ;; accesses then use the outer reference binder.
           (if (< route.loan 0)
-            (NormalizeRouteResult.Ok
-              (NormalizePlaceRoute referent loan route.place false false))
+            (Ok (NormalizePlaceRoute referent loan route.place false false))
             (let
               [read-source : own.OwnershipSource
-                (try (normalize-loan-source-copy! state loan))]
+                (try (normalize-source-copy-at! state 1 loan))]
               (try
                 (normalize-emit!
                   state
@@ -7012,8 +6726,7 @@
                   state.form-block
                   (- (array-ref state.instruction-counts state.form-block) 1)
                   route.place))
-              (NormalizeRouteResult.Ok
-                (NormalizePlaceRoute referent loan route.binder false false)))))))))
+              (Ok (NormalizePlaceRoute referent loan route.binder false false)))))))))
 
 ;; A whole overwrite of `place` (a binder, a field, or a struct holding
 ;; references) stores new references in it and in the places under it: each
@@ -7053,21 +6766,16 @@
                 (normalize-place-id (& state) referent))
               source))))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The loan a local reference binder was initialized from, or -1.
 (define (normalize-local-referent-loan
   [state : (& state NormalizeState)]
   [place : i64]) : i64
-  (let
-    [index : i64 (- (array-length state.local-referents) 1)]
-    [found : i64 -1]
-    (while (and (< found 0) (>= index 0))
-      (when
-        (= (array-ref state.local-referents index) place)
-        (set! found (array-ref state.local-referent-loans index)))
-      (set! index (- index 1)))
-    found))
+  (normalize-i64-assoc-last
+    (& state.local-referents)
+    (& state.local-referent-loans)
+    place))
 
 ;; A copy `dest` of the reference or view `source` (copied by `expression`)
 ;; refers to its referent through the same loan (`local-referents`), so a
@@ -7085,7 +6793,7 @@
       (normalize-push! state.local-referents dest)
       (normalize-push! state.local-referent-loans referent)
       (when
-        (normalize-view-loan? (& state) referent)
+        (normalize-i64-member? (& state.view-loans) referent)
         (normalize-view-site! state referent expression)))))
 
 (define (normalize-view-site!
@@ -7138,38 +6846,36 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [container : i64]) : NormalizeInt
   (if (< container 0)
-    (NormalizeInt.Ok 0)
+    (Ok 0)
     (match (typed.typed-type-value-at! store lease container)
       [(typed.TypedTypeValueResult.Ok value)
-        (NormalizeInt.Ok
+        (Ok
           (if (normalize-box-ast-type? (& value))
             1
             0))]
-      [(typed.TypedTypeValueResult.Err error) (normalize-int-typed error)])))
+      [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])))
 
 ;; 1 when typed type `container`, a box, is a view of one (a region-tagged
 ;; box read through a reference): its class names the box it views as its
 ;; referent.
 (define (normalize-box-view!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [container : i64]) : NormalizeInt
   (if (and
-    (< container (array-length state.classes))
-    (> (array-ref state.classes container).reference 0)
-    (>= (array-ref state.classes container).referent 0))
+    (< container (array-length w.state.classes))
+    (> (array-ref w.state.classes container).reference 0)
+    (>= (array-ref w.state.classes container).referent 0))
     (match (typed.typed-type-value-at!
-      store
-      lease
-      (array-ref state.classes container).referent)
+      w.store
+      w.lease
+      (array-ref w.state.classes container).referent)
       [(typed.TypedTypeValueResult.Ok value)
-        (NormalizeInt.Ok
+        (Ok
           (if (normalize-box-ast-type? (& value))
             1
             0))]
-      [(typed.TypedTypeValueResult.Err error) (normalize-int-typed error)])
-    (NormalizeInt.Ok 0)))
+      [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])
+    (Ok 0)))
 
 (define (normalize-box-ast-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -7184,15 +6890,12 @@
 ;; whose arena region was erased in `state.classes`, not a reference view of a
 ;; box).
 (define (normalize-arena-box-type!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [container : i64]) : NormalizeBool
-  (NormalizeBool.Ok
+  (Ok
     (and
-      (try (normalize-view-type! store lease container))
-      (= (try (normalize-box-type! store lease container)) 1)
-      (= (try (normalize-box-view! state store lease container)) 0))))
+      (try (normalize-view-type! w.store w.lease container))
+      (try (normalize-plain-box! w container)))))
 
 ;; The arena-allocated referent place of an arena-tagged `Box` binder: separate
 ;; from the binder's own stack slot so the slot retires when its scope ends
@@ -7204,7 +6907,7 @@
   [type : i64]
   [use-source : (& use-source own.OwnershipSource)]) : NormalizeRouteResult
   (if (< type 0)
-    (NormalizeRouteResult.Ok (NormalizePlaceRoute -1 -1 -1 false false))
+    (Ok (NormalizePlaceRoute -1 -1 -1 false false))
     (let
       [index : i64 0]
       [found : i64 -1]
@@ -7219,7 +6922,7 @@
             found
             (let
               [place-source : own.OwnershipSource
-                (try (normalize-place-source-copy! state route.place))]
+                (try (normalize-source-copy-at! state 0 route.place))]
               [fresh : i64
                 (try (normalize-local! state type true (& place-source)))]
               (normalize-push! state.arena-box-binders route.place)
@@ -7228,19 +6931,22 @@
               fresh))]
         (unless
           (= (array-ref state.body.places referent).type.index type)
-          (return
-            (NormalizeRouteResult.Ok (NormalizePlaceRoute -1 -1 -1 false false))))
+          (return (Ok (NormalizePlaceRoute -1 -1 -1 false false))))
         (when
           (>= state.form-block 0)
-          (normalize-emit-read! state state.form-block route.place use-source)
+          (normalize-emit-op!
+            Read
+            state
+            state.form-block
+            route.place
+            use-source)
           (try
             (normalize-note-use!
               state
               state.form-block
               (- (array-ref state.instruction-counts state.form-block) 1)
               route.place)))
-        (NormalizeRouteResult.Ok
-          (NormalizePlaceRoute referent -1 -1 false false))))))
+        (Ok (NormalizePlaceRoute referent -1 -1 false false))))))
 
 (define (normalize-arena-box-binder
   [state : (& state NormalizeState)]
@@ -7281,19 +6987,17 @@
     source))
 
 (define (normalize-place!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedPlaceId]
   [use-source : (& use-source own.OwnershipSource)]
   [depth : i64]) : NormalizeRouteResult
-  (when (> depth state.limits.depth) (return (normalize-route-resource)))
-  (try (normalize-charge! state 0 1 0))
-  (match (try (normalize-place-step-of! (& state) store lease id))
+  (when (> depth w.state.limits.depth) (return (Err (normalize-err-resource))))
+  (try (normalize-charge! w.state 0 1 0))
+  (match (try (normalize-place-step-of! w id))
     [(NormalizePlaceStep.Root binder)
-      (NormalizeRouteResult.Ok
+      (Ok
         (NormalizePlaceRoute
-          (try (normalize-binder! state store lease binder))
+          (try (normalize-binder! w binder))
           -1
           -1
           false
@@ -7301,20 +7005,19 @@
     [(NormalizePlaceStep.Projection parent projection)
       (let
         [route : NormalizePlaceRoute
-          (try
-            (normalize-place! state store lease parent use-source (+ depth 1)))]
+          (try (normalize-place! w parent use-source (+ depth 1)))]
         [step : NormalizeProjectionStep
-          (try (normalize-projection-step! store lease projection))]
+          (try (normalize-projection-step! w.store w.lease projection))]
         [_fixed : unit
           (when
             (= step.ordinal -3)
-            (match (typed.typed-type-value-at! store lease step.container)
+            (match (typed.typed-type-value-at! w.store w.lease step.container)
               [(typed.TypedTypeValueResult.Ok container)
                 (when
                   (normalize-fixed-array-type? (& container))
-                  (set! state.walk-fixed true))]
+                  (set! w.state.walk-fixed true))]
               [(typed.TypedTypeValueResult.Err _) unit]))]
-        [type : i64 (try (normalize-type! state store lease step.result))]
+        [type : i64 (try (normalize-type! w step.result))]
         ;; A box holding references is classed as a holder of their loans,
         ;; yet its contents are still the box's own: they are reached through
         ;; the whole box and hold its loans, as a reference's referent does
@@ -7323,12 +7026,11 @@
         [arena-box-step? : bool
           (and
             (= step.ordinal -1)
-            (try
-              (normalize-arena-box-type! (& state) store lease step.container)))]
+            (try (normalize-arena-box-type! w step.container)))]
         [box-step? : bool
           (and
             (= step.ordinal -1)
-            (try (normalize-owned-box! (& state) store lease step.container)))]
+            (try (normalize-owned-box! w step.container)))]
         [target : NormalizePlaceRoute
           (cond
             ;; Below an unnamed part only referents are out of reach; an
@@ -7340,12 +7042,12 @@
                 [kind : i64
                   (if (and
                     (>= step.container 0)
-                    (< step.container (array-length state.classes)))
-                    (array-ref state.classes step.container).reference
+                    (< step.container (array-length w.state.classes)))
+                    (array-ref w.state.classes step.container).reference
                     0)]
                 (try
                   (normalize-opaque-referent-of!
-                    state
+                    w.state
                     (& route)
                     type
                     kind
@@ -7361,7 +7063,11 @@
                   (and route.boxed (!= step.ordinal -3))))]
             [(and arena-box-step? (< route.loan 0))
               (try
-                (normalize-arena-box-referent! state (& route) type use-source))]
+                (normalize-arena-box-referent!
+                  w.state
+                  (& route)
+                  type
+                  use-source))]
             ;; Owned box contents are the box's one field when the body
             ;; dereferences it (`normalize-box-contents!`), else a part
             ;; reached as the whole box. Moving a part reached so out
@@ -7372,12 +7078,12 @@
                   (if (=
                     (array-length
                       (normalize-product-fields
-                        (& state)
-                        (array-ref state.body.places route.place).type.index))
+                        (& w.state)
+                        (array-ref w.state.body.places route.place).type.index))
                     1)
-                    (try (normalize-field-place! state route.place 0))
+                    (try (normalize-field-place! w.state route.place 0))
                     -1)]
-                (unless route.boxed (set! state.walk-box route.place))
+                (unless route.boxed (set! w.state.walk-box route.place))
                 (if (>= contents 0)
                   (NormalizePlaceRoute
                     contents
@@ -7394,7 +7100,8 @@
             [(>= step.ordinal 0)
               (let
                 [own : i64
-                  (try (normalize-field-place! state route.place step.ordinal))]
+                  (try
+                    (normalize-field-place! w.state route.place step.ordinal))]
                 ;; A reassigned view binder that may hold its own frame's
                 ;; value here: its field is its own (`normalize-view-own!`).
                 [own-frame : i64
@@ -7402,9 +7109,9 @@
                     -2
                     (try
                       (normalize-view-own!
-                        state
+                        w.state
                         (& route)
-                        (array-ref state.body.places route.place).type.index)))]
+                        (array-ref w.state.body.places route.place).type.index)))]
                 (cond
                   [(>= own-frame 0)
                     (NormalizePlaceRoute own -1 route.binder false false)]
@@ -7413,7 +7120,7 @@
                   ;; contents had places.
                   [(and route.boxed (< own 0))
                     (NormalizePlaceRoute
-                      state.walk-box
+                      w.state.walk-box
                       route.loan
                       route.binder
                       true
@@ -7437,52 +7144,38 @@
                       (< own 0)
                       (and
                         (normalize-view-route?
-                          (& state)
+                          (& w.state)
                           (& route)
                           step.container)
-                        (try
-                          (normalize-view-binder-route?
-                            (& state)
-                            store
-                            lease
-                            (& route)))))
+                        (try (normalize-view-binder-route? w (& route)))))
                     (if (normalize-view-route?
-                      (& state)
+                      (& w.state)
                       (& route)
                       step.container)
                       (let
                         [named : i64
                           (try
-                            (normalize-class-referent-type!
-                              state
-                              store
-                              lease
-                              step.container))]
+                            (normalize-class-referent-type! w step.container))]
                         [derefed : NormalizePlaceRoute
                           (try
                             (normalize-view-referent!
-                              state
+                              w.state
                               (& route)
                               (if (> named 0)
                                 named
-                                (array-ref state.body.places route.place).type.index)))]
+                                (array-ref w.state.body.places route.place).type.index)))]
                         [field : i64
                           (if (< derefed.place 0)
                             -1
                             (try
                               (normalize-field-place!
-                                state
+                                w.state
                                 derefed.place
                                 step.ordinal)))]
                         (cond
                           [(>= field 0)
                             (try
-                              (normalize-narrow-view-loan!
-                                state
-                                store
-                                lease
-                                (& derefed)
-                                field))
+                              (normalize-narrow-view-loan! w (& derefed) field))
                             (NormalizePlaceRoute
                               field
                               derefed.loan
@@ -7492,47 +7185,44 @@
                           [(< derefed.loan 0)
                             (try
                               (normalize-opaque-referent!
-                                state
+                                w.state
                                 (& route)
                                 type
                                 true))]
                           [else
                             (try
                               (normalize-read-through!
-                                state
+                                w.state
                                 (& derefed)
                                 use-source))
                             (try
                               (normalize-opaque-referent!
-                                state
+                                w.state
                                 (& route)
                                 type
                                 true))]))
                       (NormalizePlaceRoute -1 -1 -1 false false))]
                   [(and
-                      (!= (array-ref state.body.places own).type.index type)
-                      (normalize-view-route? (& state) (& route) step.container))
+                      (!= (array-ref w.state.body.places own).type.index type)
+                      (normalize-view-route?
+                        (& w.state)
+                        (& route)
+                        step.container))
                     ;; The field of a view (a struct read through a reference)
                     ;; whose own part is a view of it: the referent's field,
                     ;; reached through the view's loan as a dereference is.
                     (let
+                      [ref-ty : i64
+                        (try (normalize-class-referent-type! w step.container))]
                       [derefed : NormalizePlaceRoute
                         (try
-                          (normalize-view-referent!
-                            state
-                            (& route)
-                            (try
-                              (normalize-class-referent-type!
-                                state
-                                store
-                                lease
-                                step.container))))]
+                          (normalize-view-referent! w.state (& route) ref-ty))]
                       (if (< derefed.place 0)
                         (NormalizePlaceRoute -1 -1 -1 false false)
                         (NormalizePlaceRoute
                           (try
                             (normalize-field-place!
-                              state
+                              w.state
                               derefed.place
                               step.ordinal))
                           derefed.loan
@@ -7540,13 +7230,7 @@
                           false
                           false)))]
                   [else
-                    (try
-                      (normalize-narrow-view-loan!
-                        state
-                        store
-                        lease
-                        (& route)
-                        own))
+                    (try (normalize-narrow-view-loan! w (& route) own))
                     (NormalizePlaceRoute
                       own
                       route.loan
@@ -7559,25 +7243,29 @@
             [(and
                 (= step.ordinal -1)
                 (not arena-box-step?)
-                (normalize-owned-deref? (& state) (& route) step.container type))
+                (normalize-owned-deref?
+                  (& w.state)
+                  (& route)
+                  step.container
+                  type))
               route]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)
               (let
                 [found : NormalizePlaceRoute
-                  (normalize-deref-route state (& route))]
+                  (normalize-deref-route w.state (& route))]
                 ;; A dereference of anything but a view binder's own place
                 ;; leaves the memory that binder views or holds.
                 [_left : unit
                   (unless
-                    (= route.place state.formed-view)
-                    (set! state.formed-view -1))]
+                    (= route.place w.state.formed-view)
+                    (set! w.state.formed-view -1))]
                 ;; A reassigned view binder that may hold its own frame's
                 ;; value here is its own referent (`normalize-view-own!`).
                 [own : i64
                   (if (< found.place 0)
-                    (try (normalize-view-own! state (& route) type))
+                    (try (normalize-view-own! w.state (& route) type))
                     -1)]
                 [derefed : NormalizePlaceRoute
                   (cond
@@ -7585,13 +7273,17 @@
                       (NormalizePlaceRoute own -1 route.binder false false)]
                     [(< found.place 0)
                       (try
-                        (normalize-opaque-referent! state (& route) type false))]
+                        (normalize-opaque-referent!
+                          w.state
+                          (& route)
+                          type
+                          false))]
                     [else found])]
                 (if (and
                   (>= derefed.place 0)
                   (>= derefed.loan 0)
                   (!=
-                    (array-ref state.body.places derefed.place).type.index
+                    (array-ref w.state.body.places derefed.place).type.index
                     type))
                   (NormalizePlaceRoute
                     derefed.place
@@ -7612,8 +7304,8 @@
           (< target.place 0)
           (and
             (not target.indexed)
-            (!= (array-ref state.body.places target.place).type.index type)))
-          (NormalizeRouteResult.Err
+            (!= (array-ref w.state.body.places target.place).type.index type)))
+          (Err
             (box
               (OwnershipNormalizeFailure.Unsupported
                 "ownership normalization: projection outside the place subset")))
@@ -7621,18 +7313,16 @@
             (unless
               target.indexed
               (normalize-note-typed!
-                state
+                w.state
                 target.place
                 step.result.handle.index))
-            (NormalizeRouteResult.Ok target))))]))
+            (Ok target))))]))
 
 ;; Forming a place evaluates its index children in root-to-leaf order (each a
 ;; value); the route is left for the consumer, which accesses the place after
 ;; them.
 (define (normalize-form-place!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [place : typed.TypedPlaceId]
   [block : i64]
@@ -7643,40 +7333,40 @@
     (while (< index (array-length node.children))
       (let
         [value : NormalizeValue
-          (try
-            (normalize-walk-child! state store lease node index active depth))]
+          (try (normalize-walk-child! w node index active depth))]
         (when
           (< value.block 0)
           (return
-            (normalize-value-structural
-              "ownership normalization: diverging place index")))
+            (Err
+              (normalize-err-structural
+                "ownership normalization: diverging place index"))))
         (set! active value.block)
         (set! index (+ index 1))))
     (let
-      [_form : unit (set! state.form-block active)]
+      [_form : unit (set! w.state.form-block active)]
       [_fixed : unit
         (begin
-          (set! state.walk-fixed false)
-          (set! state.walk-box -1))]
-      [_view : unit (set! state.formed-view -1)]
+          (set! w.state.walk-fixed false)
+          (set! w.state.walk-box -1))]
+      [_view : unit (set! w.state.formed-view -1)]
       [route : NormalizePlaceRoute
-        (try (normalize-place! state store lease place (& node.source) 0))]
-      (set! state.form-block -1)
+        (try (normalize-place! w place (& node.source) 0))]
+      (set! w.state.form-block -1)
       (unless
         (or
           route.indexed
-          (= (array-ref state.body.places route.place).type.index node.type))
+          (= (array-ref w.state.body.places route.place).type.index node.type))
         (return (normalize-value-type-error)))
-      (set! state.formed-loan route.loan)
-      (set! state.formed-binder route.binder)
-      (set! state.formed-indexed route.indexed)
+      (set! w.state.formed-loan route.loan)
+      (set! w.state.formed-binder route.binder)
+      (set! w.state.formed-indexed route.indexed)
       (set!
-        state.formed-box
+        w.state.formed-box
         (if route.boxed
-          state.walk-box
+          w.state.walk-box
           -1))
-      (set! state.formed-fixed state.walk-fixed)
-      (NormalizeValueResult.Ok (NormalizeValue node.type route.place active)))))
+      (set! w.state.formed-fixed w.state.walk-fixed)
+      (Ok (NormalizeValue node.type route.place active)))))
 
 ;; Taking a place's value: an owned place copies or moves (a field moves out
 ;; alone); a place behind a reference parameter is only copied, as a read
@@ -7731,31 +7421,28 @@
   (No))
 
 (define (normalize-take-place!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [formed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
+    [formed : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
     ;; A move-only field of a view binder that typing gave field places of
     ;; its own (a match on a place in it does) is still part of the viewed
     ;; place: it is taken through the view's loan, as a field of an unshaped
     ;; view is (#10373).
     [loan : i64
       (if (and
-        (< state.formed-loan 0)
-        (not state.formed-indexed)
-        (not (normalize-copy-type? (& state) node.type))
-        (!= (normalize-place-root (& state) formed.place) formed.place))
-        (normalize-place-route (& state) formed.place)
-        state.formed-loan)]
-    [binder : i64 state.formed-binder]
-    [indexed : bool state.formed-indexed]
-    [box : i64 state.formed-box]
-    [fixed : bool state.formed-fixed]
+        (< w.state.formed-loan 0)
+        (not w.state.formed-indexed)
+        (not (normalize-copy-type? (& w.state) node.type))
+        (!= (normalize-place-root (& w.state) formed.place) formed.place))
+        (normalize-place-route (& w.state) formed.place)
+        w.state.formed-loan)]
+    [binder : i64 w.state.formed-binder]
+    [indexed : bool w.state.formed-indexed]
+    [box : i64 w.state.formed-box]
+    [fixed : bool w.state.formed-fixed]
     (unless (= formed.type node.type) (return (normalize-value-type-error)))
     ;; A part of owned box contents with a place of its own moves out as a
     ;; tuple's part does, leaving the box partly moved: its siblings stay
@@ -7767,29 +7454,32 @@
         (>= box 0)
         (< loan 0)
         indexed
-        (not (normalize-copy-type? (& state) node.type)))
+        (not (normalize-copy-type? (& w.state) node.type)))
       ;; An owner-consuming part (one carrying a cleanup obligation) moves
       ;; out of the contents only by destructuring the whole box (a
       ;; pattern); projected out alone it would leave the box partly moved.
       (when
         (and
-          (normalize-cleanup-type? (& state) node.type)
-          (normalize-box-part-place? store lease (normalize-child-id node 0)))
+          (normalize-cleanup-type? (& w.state) node.type)
+          (normalize-box-part-place?
+            w.store
+            w.lease
+            (normalize-child-id node 0)))
         (return
           (normalize-value-move-out
             (OwnershipMoveOutDiagnostic
               (normalize-binder-name
-                (& state)
-                (normalize-place-root (& state) formed.place))
-              (normalize-place-fields (& state) box)
+                (& w.state)
+                (normalize-place-root (& w.state) formed.place))
+              (normalize-place-fields (& w.state) box)
               4
-              (try (normalize-source-copy! state (& node.source)))
+              (try (normalize-source-copy! w.state (& node.source)))
               NormalizeMaybeType.No
-              state.move-context
+              w.state.move-context
               false))))
       (try
         (normalize-consume-box!
-          state
+          w.state
           formed.block
           formed.place
           box
@@ -7798,11 +7488,12 @@
       ;; reference holder taken out of a box holding references).
       (let
         [moved : NormalizeValue
-          (try (normalize-value! state formed.block node.type (& node.source)))]
-        (try (normalize-note-flow! state formed.place moved.place))
+          (try
+            (normalize-value! w.state formed.block node.type (& node.source)))]
+        (try (normalize-note-flow! w.state formed.place moved.place))
         (try
           (normalize-part-moved!
-            state
+            w.state
             formed.place
             node.type
             moved.place
@@ -7811,47 +7502,48 @@
     (if (and (< loan 0) (not indexed))
       (let
         [arena-box-binder : i64
-          (if (normalize-copy-type? (& state) node.type)
+          (if (normalize-copy-type? (& w.state) node.type)
             -1
-            (normalize-arena-box-binder (& state) formed.place))]
+            (normalize-arena-box-binder (& w.state) formed.place))]
         [_arena-box-move : unit
           (when
             (>= arena-box-binder 0)
             (when
               (and
-                (normalize-cleanup-type? (& state) node.type)
+                (normalize-cleanup-type? (& w.state) node.type)
                 (normalize-box-part-place?
-                  store
-                  lease
+                  w.store
+                  w.lease
                   (normalize-child-id node 0)))
               (return
                 (normalize-value-move-out
                   (OwnershipMoveOutDiagnostic
                     (normalize-binder-name
-                      (& state)
-                      (normalize-place-root (& state) arena-box-binder))
-                    (normalize-place-fields (& state) formed.place)
+                      (& w.state)
+                      (normalize-place-root (& w.state) arena-box-binder))
+                    (normalize-place-fields (& w.state) formed.place)
                     4
-                    (try (normalize-source-copy! state (& node.source)))
+                    (try (normalize-source-copy! w.state (& node.source)))
                     NormalizeMaybeType.No
-                    state.move-context
+                    w.state.move-context
                     false))))
-            (normalize-emit-consume!
-              state
+            (normalize-emit-op!
+              Consume
+              w.state
               formed.block
               arena-box-binder
               (& node.source)))]
         [dest : i64
-          (try (normalize-local! state node.type false (& node.source)))]
+          (try (normalize-local! w.state node.type false (& node.source)))]
         (try
           (normalize-transfer!
-            state
+            w.state
             formed.block
             formed.place
             dest
             (& node.source)))
         (normalize-note-copied-referent!
-          state
+          w.state
           formed.place
           dest
           node.type
@@ -7859,11 +7551,11 @@
         (cond
           [(and
               (normalize-let-owner?
-                (normalize-binder-owner (& state) formed.place))
-              (not (normalize-copy-type? (& state) node.type)))
+                (normalize-binder-owner (& w.state) formed.place))
+              (not (normalize-copy-type? (& w.state) node.type)))
             (try
               (normalize-owner-moved!
-                state
+                w.state
                 formed.block
                 formed.place
                 dest
@@ -7871,32 +7563,31 @@
           [else
             (try
               (normalize-part-moved!
-                state
+                w.state
                 formed.place
                 node.type
                 dest
                 (& node.source)))])
-        (NormalizeValueResult.Ok (NormalizeValue node.type dest formed.block)))
+        (Ok (NormalizeValue node.type dest formed.block)))
       ;; Behind a reference or at an unnamed element, a Copy value is read
       ;; from the place that holds it; nothing moves out. A move-only value
       ;; cannot leave such a place (SPEC: array element ownership).
       (begin
         (unless
-          (normalize-copy-type? (& state) node.type)
+          (normalize-copy-type? (& w.state) node.type)
           (return
             (normalize-value-move-out
               (OwnershipMoveOutDiagnostic
                 (normalize-binder-name
-                  (& state)
-                  (normalize-place-root (& state) formed.place))
-                (normalize-place-fields (& state) formed.place)
+                  (& w.state)
+                  (normalize-place-root (& w.state) formed.place))
+                (normalize-place-fields (& w.state) formed.place)
                 ;; A place reached through a reference is borrowed content
                 ;; whatever holds it (E0208, Rust E0507); only an owned
                 ;; container's element is an element move.
                 (cond
                   [(>= loan 0)
-                    (if (try
-                      (normalize-move-out-mutable? (& state) store lease loan))
+                    (if (try (normalize-move-out-mutable? w loan))
                       2
                       1)]
                   ;; A fixed array's element at a runtime index (a literal
@@ -7904,10 +7595,10 @@
                   [(and indexed fixed) 4]
                   [indexed 0]
                   [else 1])
-                (try (normalize-source-copy! state (& node.source)))
+                (try (normalize-source-copy! w.state (& node.source)))
                 (match (typed.typed-occurrence-get!
-                  store
-                  lease
+                  w.store
+                  w.lease
                   (typed.TypedOccurrenceId
                     (typed.typed-handle-copy (& node.handle))))
                   [(typed.TypedNodeResult.Ok occurrence)
@@ -7915,28 +7606,40 @@
                       (typed.TypedTypeId
                         (typed.typed-handle-copy (& occurrence.type.handle))))]
                   [(typed.TypedNodeResult.Err _) NormalizeMaybeType.No])
-                state.move-context
-                (and (>= loan 0) (normalize-view-loan? (& state) loan))))))
+                w.state.move-context
+                (and
+                  (>= loan 0)
+                  (normalize-i64-member? (& w.state.view-loans) loan))))))
         (if (< loan 0)
-          (normalize-emit-read! state formed.block formed.place (& node.source))
+          (normalize-emit-op!
+            Read
+            w.state
+            formed.block
+            formed.place
+            (& node.source))
           (begin
-            (normalize-emit-read! state formed.block binder (& node.source))
+            (normalize-emit-op!
+              Read
+              w.state
+              formed.block
+              binder
+              (& node.source))
             (try
               (normalize-emit!
-                state
+                w.state
                 formed.block
                 (own.OwnershipOperation.AccessThrough
-                  (normalize-loan-id (& state) loan)
-                  (normalize-place-id (& state) formed.place)
+                  (normalize-loan-id (& w.state) loan)
+                  (normalize-place-id (& w.state) formed.place)
                   own.OwnershipAccess.Read)
                 (& node.source)))))
         (let
           [value : NormalizeValue
             (try
-              (normalize-value! state formed.block node.type (& node.source)))]
+              (normalize-value! w.state formed.block node.type (& node.source)))]
           ;; A reference read out of a view keeps the view's loans.
-          (try (normalize-note-flow! state formed.place value.place))
-          (NormalizeValueResult.Ok value))))))
+          (try (normalize-note-flow! w.state formed.place value.place))
+          (Ok value))))))
 
 ;; Storing into a formed place after evaluating the value: an owned place is
 ;; overwritten (a move-only one may have been moved out; the store
@@ -7944,28 +7647,26 @@
 ;; its loan and the value moves into the referent. An unnamed part (an
 ;; element, box contents) is stored through its own forms.
 (define (normalize-assign-place!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [formed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
-    [loan : i64 state.formed-loan]
-    [binder : i64 state.formed-binder]
+    [formed : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
+    [loan : i64 w.state.formed-loan]
+    [binder : i64 w.state.formed-binder]
     ;; A part of owned box contents is stored as an unnamed part is: the
     ;; box must still hold it (a move out consumes the whole box).
-    [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
-    [_written : unit (normalize-note-view-write! state formed.place)]
+    [indexed : bool (or w.state.formed-indexed (>= w.state.formed-box 0))]
+    [_written : unit (normalize-note-view-write! w.state formed.place)]
     [value : NormalizeValue
-      (try (normalize-walk-child! state store lease node 1 formed.block depth))]
+      (try (normalize-walk-child! w node 1 formed.block depth))]
     (when
       (< formed.block 0)
       (return
-        (normalize-value-structural
-          "ownership normalization: diverging place formation")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: diverging place formation"))))
     (when (= value.type 13) (return (normalize-value-ok (& value))))
     (unless
       (and (= value.type formed.type) (= node.type 0))
@@ -7980,21 +7681,31 @@
     ;; initialized, so an element store or a store through a reference of a
     ;; cleanup owner is always rejected.
     (when
-      (normalize-cleanup-type? (& state) value.type)
+      (normalize-cleanup-type? (& w.state) value.type)
       (try
         (normalize-overwrite-check!
-          state
+          w.state
           value.block
           formed.place
           (& node.source))))
     (when
       (and indexed (< loan 0))
-      (normalize-emit-read! state value.block formed.place (& node.source))
-      (normalize-emit-assign! state value.block formed.place (& node.source))
+      (normalize-emit-op! Read w.state value.block formed.place (& node.source))
+      (normalize-emit-op!
+        Assign
+        w.state
+        value.block
+        formed.place
+        (& node.source))
       ;; The stored value's loans are now held by the whole place.
-      (try (normalize-note-flow! state value.place formed.place))
-      (normalize-emit-consume! state value.block value.place (& node.source))
-      (return (normalize-value! state value.block 0 (& node.source))))
+      (try (normalize-note-flow! w.state value.place formed.place))
+      (normalize-emit-op!
+        Consume
+        w.state
+        value.block
+        value.place
+        (& node.source))
+      (return (normalize-value! w.state value.block 0 (& node.source))))
     (if (< loan 0)
       (begin
         ;; A Copy destination is always initialized; a move-only one is
@@ -8002,55 +7713,61 @@
         ;; root, whose other parts stay (Rust's liveness counts it as a use of
         ;; the local); overwriting a whole root reads nothing.
         (when
-          (normalize-copy-type? (& state) formed.type)
+          (normalize-copy-type? (& w.state) formed.type)
           (if (<
             (own.ownership-parent
-              (& (array-ref state.body.places formed.place)))
+              (& (array-ref w.state.body.places formed.place)))
             0)
             (try
               (normalize-emit-init-check!
-                state
+                w.state
                 value.block
                 formed.place
                 (& node.source)))
-            (normalize-emit-read!
-              state
+            (normalize-emit-op!
+              Read
+              w.state
               value.block
               formed.place
               (& node.source))))
         (try
           (normalize-transfer!
-            state
+            w.state
             value.block
             value.place
             formed.place
             (& node.source)))
         (try
           (normalize-kill-referents!
-            state
+            w.state
             value.block
             formed.place
             (& node.source))))
       (begin
         ;; Typing checks only the innermost reference: a `&mut` reached
         ;; through a `&` writes through a shared loan.
-        (try (normalize-exclusive-ok state loan formed.place (& node.source)))
-        (normalize-emit-read! state value.block binder (& node.source))
+        (try (normalize-exclusive-ok w.state loan formed.place (& node.source)))
+        (normalize-emit-op! Read w.state value.block binder (& node.source))
         (try
           (normalize-emit!
-            state
+            w.state
             value.block
             (own.OwnershipOperation.AccessThrough
-              (normalize-loan-id (& state) loan)
-              (normalize-place-id (& state) formed.place)
+              (normalize-loan-id (& w.state) loan)
+              (normalize-place-id (& w.state) formed.place)
               own.OwnershipAccess.Write)
             (& node.source)))
-        (normalize-emit-consume! state value.block value.place (& node.source))
+        (normalize-emit-op!
+          Consume
+          w.state
+          value.block
+          value.place
+          (& node.source))
         ;; The referent now holds the value's loans: they stay live while it
         ;; is used, and a parameter's referent is used at every return
         ;; (`normalize-note-exit-referent-uses!`).
-        (try (normalize-note-flow! state value.place formed.place))))
-    (normalize-value! state value.block 0 (& node.source))))
+        (try (normalize-note-flow! w.state value.place formed.place))))
+    (normalize-value! w.state value.block 0 (& node.source))))
 
 ;; `(replace! place replacement)` (SPEC 5.10.1): the formed place is reserved
 ;; by a shared loan while the replacement runs, so the replacement may read it
@@ -8065,66 +7782,64 @@
 ;; exclusive only when every reference on the path is mutable
 ;; (`normalize-opaque-referent-of!`): a `&mut` behind a `&` is not writable.
 (define (normalize-replace-place!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [formed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
-    [loan : i64 state.formed-loan]
-    [binder : i64 state.formed-binder]
+    [formed : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
+    [loan : i64 w.state.formed-loan]
+    [binder : i64 w.state.formed-binder]
     ;; A part of owned box contents is stored as an unnamed part is: the
     ;; box must still hold it (a move out consumes the whole box).
-    [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
-    [_written : unit (normalize-note-view-write! state formed.place)]
+    [indexed : bool (or w.state.formed-indexed (>= w.state.formed-box 0))]
+    [_written : unit (normalize-note-view-write! w.state formed.place)]
     [_diverging : unit
       (when
         (< formed.block 0)
         (return
-          (normalize-value-structural
-            "ownership normalization: diverging place formation")))]
+          (Err
+            (normalize-err-structural
+              "ownership normalization: diverging place formation"))))]
     [reserve-parent : i64
-      (if (normalize-deferred-loan? (& state) loan)
+      (if (normalize-deferred-loan? (& w.state) loan)
         -1
         loan)]
     [_global : unit
       (when
         (and
-          (normalize-global-local?
-            (& state)
-            (array-ref state.body.places formed.place).local.index)
-          (not (normalize-copy-type? (& state) formed.type)))
+          (normalize-i64-member?
+            (& w.state.global-locals)
+            (array-ref w.state.body.places formed.place).local.index)
+          (not (normalize-copy-type? (& w.state) formed.type)))
         (return
-          (normalize-value-global-move-out state formed.place (& node.source))))]
-    [reservation : i64 state.loan-count]
+          (normalize-value-global-move-out w.state formed.place (& node.source))))]
+    [reservation : i64 w.state.loan-count]
     [reservation-source : own.OwnershipSource
-      (try (normalize-source-copy! state (& node.source)))]
+      (try (normalize-source-copy! w.state (& node.source)))]
     [activation-source : own.OwnershipSource
-      (try (normalize-source-copy! state (& node.source)))]
+      (try (normalize-source-copy! w.state (& node.source)))]
     [_reserved : unit
       (begin
-        (try (normalize-charge! state 1 1 0))
-        (normalize-push! state.reservation-loans reservation)
+        (try (normalize-charge! w.state 1 1 0))
+        (normalize-push! w.state.reservation-loans reservation)
         (normalize-loan-append!
-          state
+          w.state
           (own.OwnershipLoan
-            (normalize-place-id (& state) formed.place)
+            (normalize-place-id (& w.state) formed.place)
             own.OwnershipLoanKind.Shared
-            (normalize-loan-origin (& state) reserve-parent)
+            (normalize-loan-origin (& w.state) reserve-parent)
             reservation-source))
         (try
           (normalize-borrow-emit!
-            state
+            w.state
             formed.block
             reservation
             reserve-parent
             binder
             (& node.source))))]
     [value : NormalizeValue
-      (try (normalize-walk-child! state store lease node 1 formed.block depth))]
+      (try (normalize-walk-child! w node 1 formed.block depth))]
     (when (= value.type 13) (return (normalize-value-ok (& value))))
     (unless
       (and (= value.type formed.type) (= node.type formed.type))
@@ -8134,32 +7849,32 @@
     ;; which any other live loan conflicts with.
     (try
       (normalize-emit!
-        state
+        w.state
         value.block
         (own.OwnershipOperation.UseLoan
-          (normalize-loan-id (& state) reservation))
+          (normalize-loan-id (& w.state) reservation))
         (& node.source)))
     ;; The old value moves out with every mutable reference it holds.
     (try
       (normalize-access-referents!
-        state
+        w.state
         value.block
         formed.place
         true
         (& node.source)))
     (let
-      [activation : i64 state.loan-count]
-      (try (normalize-charge! state 1 1 0))
+      [activation : i64 w.state.loan-count]
+      (try (normalize-charge! w.state 1 1 0))
       (normalize-loan-append!
-        state
+        w.state
         (own.OwnershipLoan
-          (normalize-place-id (& state) formed.place)
+          (normalize-place-id (& w.state) formed.place)
           own.OwnershipLoanKind.Exclusive
-          (normalize-loan-origin (& state) reserve-parent)
+          (normalize-loan-origin (& w.state) reserve-parent)
           activation-source))
       (try
         (normalize-borrow-emit!
-          state
+          w.state
           value.block
           activation
           reserve-parent
@@ -8167,60 +7882,81 @@
           (& node.source))))
     (cond
       [(and indexed (< loan 0))
-        (normalize-emit-read! state value.block formed.place (& node.source))
-        (normalize-emit-assign! state value.block formed.place (& node.source))
+        (normalize-emit-op!
+          Read
+          w.state
+          value.block
+          formed.place
+          (& node.source))
+        (normalize-emit-op!
+          Assign
+          w.state
+          value.block
+          formed.place
+          (& node.source))
         ;; The new value's loans are held by the whole place, and the old
         ;; value taken out may carry any loan the place held.
-        (try (normalize-note-flow! state value.place formed.place))
-        (normalize-emit-consume! state value.block value.place (& node.source))
+        (try (normalize-note-flow! w.state value.place formed.place))
+        (normalize-emit-op!
+          Consume
+          w.state
+          value.block
+          value.place
+          (& node.source))
         (let
           [old : NormalizeValue
-            (try (normalize-value! state value.block node.type (& node.source)))]
-          (try (normalize-note-flow! state formed.place old.place))
-          (NormalizeValueResult.Ok old))]
+            (try
+              (normalize-value! w.state value.block node.type (& node.source)))]
+          (try (normalize-note-flow! w.state formed.place old.place))
+          (Ok old))]
       [(< loan 0)
         (let
           [result : i64
-            (try (normalize-local! state node.type false (& node.source)))]
+            (try (normalize-local! w.state node.type false (& node.source)))]
           (try
             (normalize-transfer!
-              state
+              w.state
               value.block
               formed.place
               result
               (& node.source)))
           (try
             (normalize-transfer!
-              state
+              w.state
               value.block
               value.place
               formed.place
               (& node.source)))
-          (NormalizeValueResult.Ok
-            (NormalizeValue node.type result value.block)))]
+          (Ok (NormalizeValue node.type result value.block)))]
       [else
-        (try (normalize-exclusive-ok state loan formed.place (& node.source)))
+        (try (normalize-exclusive-ok w.state loan formed.place (& node.source)))
         (when
           (>= binder 0)
-          (normalize-emit-read! state value.block binder (& node.source)))
+          (normalize-emit-op! Read w.state value.block binder (& node.source)))
         (try
           (normalize-emit!
-            state
+            w.state
             value.block
             (own.OwnershipOperation.AccessThrough
-              (normalize-loan-id (& state) loan)
-              (normalize-place-id (& state) formed.place)
+              (normalize-loan-id (& w.state) loan)
+              (normalize-place-id (& w.state) formed.place)
               own.OwnershipAccess.Write)
             (& node.source)))
-        (normalize-emit-consume! state value.block value.place (& node.source))
+        (normalize-emit-op!
+          Consume
+          w.state
+          value.block
+          value.place
+          (& node.source))
         ;; The old value leaves with the referent's loans; the replacement's
         ;; flow into the referent (see `normalize-assign-place!`).
         (let
           [old : NormalizeValue
-            (try (normalize-value! state value.block node.type (& node.source)))]
-          (try (normalize-note-flow! state formed.place old.place))
-          (try (normalize-note-flow! state value.place formed.place))
-          (NormalizeValueResult.Ok old))])))
+            (try
+              (normalize-value! w.state value.block node.type (& node.source)))]
+          (try (normalize-note-flow! w.state formed.place old.place))
+          (try (normalize-note-flow! w.state value.place formed.place))
+          (Ok old))])))
 
 ;; `(& place)` or `(&mut place)` issues a loan on the formed place. The
 ;; reference is a fresh value whose origin holds exactly that loan; every later
@@ -8239,13 +7975,7 @@
 (define (normalize-deferred-loan?
   [state : (& state NormalizeState)]
   [loan : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (>= loan 0) (< index (array-length state.deferred-loans)))
-      (when (= (array-ref state.deferred-loans index) loan) (set! found true))
-      (set! index (+ index 1)))
-    found))
+  (and (>= loan 0) (normalize-i64-member? (& state.deferred-loans) loan)))
 
 ;; Whether an opaque-referent loan was formed but never accessed.
 (define (normalize-deferred-pending? [state : (& state NormalizeState)]) : bool
@@ -8280,10 +8010,10 @@
       (when (= (array-ref state.deferred-loans index) loan) (set! found index))
       (set! index (+ index 1)))
     (if (or (< loan 0) (< found 0))
-      (NormalizeUnit.Ok unit)
+      (Ok unit)
       (let
         [source : own.OwnershipSource
-          (try (normalize-loan-source-copy! state loan))]
+          (try (normalize-source-copy-at! state 1 loan))]
         (set!
           (array-ref state.body.loans loan)
           (own.OwnershipLoan
@@ -8304,7 +8034,7 @@
             (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
             (& source)))
         (set! (array-ref state.deferred-loans found) -1)
-        (NormalizeUnit.Ok unit)))))
+        (Ok unit)))))
 
 (define (normalize-borrow-emit!
   [state : (&mut state NormalizeState)]
@@ -8327,7 +8057,7 @@
       (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
       source)
     (begin
-      (normalize-emit-read! state block via source)
+      (normalize-emit-op! Read state block via source)
       (normalize-emit!
         state
         block
@@ -8341,14 +8071,14 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [type : i64]) : NormalizeBool
   (if (< type 0)
-    (NormalizeBool.Ok false)
+    (Ok false)
     (match (typed.typed-type-value-at! store lease type)
       [(typed.TypedTypeValueResult.Ok value)
-        (NormalizeBool.Ok
+        (Ok
           (match value
             [(ast.AstType.Region _ _) true]
             [_ false]))]
-      [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))
+      [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])))
 
 ;; Whether `place` is a binder that owns an arena-branded handle: it owns its
 ;; value (`typed.typed-binder-owns?`: a parameter, or a local typing noted) and
@@ -8359,33 +8089,31 @@
 ;; arena's tag, so a region-tagged record of exclusive-reference class has an
 ;; arena region.
 (define (normalize-owned-handle-binder!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
   (let
-    [slot : i64 (normalize-binder-of state place)]
-    [type : i64 (array-ref state.place-typed place)]
+    [slot : i64 (normalize-binder-of (& w.state) place)]
+    [type : i64 (array-ref w.state.place-typed place)]
     (if (or
       (<= slot 0)
       (< type 0)
-      (!= (normalize-reference-kind state place) 2))
-      (NormalizeBool.Ok false)
+      (!= (normalize-reference-kind (& w.state) place) 2))
+      (Ok false)
       (let
         [owns? : bool
           (match (typed.typed-binder-get!
-            store
-            lease
+            w.store
+            w.lease
             (typed.TypedBinderId
               (typed.typed-handle-copy
-                (& (array-ref state.binders (- slot 1)).handle))))
+                (& (array-ref w.state.binders (- slot 1)).handle))))
             [(typed.TypedBinderView.Ok binder)
               (typed.typed-binder-owns? binder)]
             [(typed.TypedBinderView.Err error)
-              (return (normalize-bool-typed error))])]
-        (match (typed.typed-type-value-at! store lease type)
+              (return (Err (normalize-err-typed error)))])]
+        (match (typed.typed-type-value-at! w.store w.lease type)
           [(typed.TypedTypeValueResult.Ok value)
-            (NormalizeBool.Ok
+            (Ok
               (and
                 owns?
                 (match value
@@ -8394,20 +8122,22 @@
                       [(ast.AstType.MutRef lifetime _) (= lifetime region)]
                       [_ false])]
                   [_ false])))]
-          [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))))
+          [(typed.TypedTypeValueResult.Err error)
+            (Err (normalize-err-typed error))])))))
 
 ;; Whether the binder at `place` has a view's type (`normalize-view-type!`)
 ;; and is not an owned handle, which only shares that type.
 (define (normalize-view-binder!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [place : i64]) : NormalizeBool
-  (NormalizeBool.Ok
+  (Ok
     (and
       (try
-        (normalize-view-type! store lease (array-ref state.place-typed place)))
-      (not (try (normalize-owned-handle-binder! state store lease place))))))
+        (normalize-view-type!
+          w.store
+          w.lease
+          (array-ref w.state.place-typed place)))
+      (not (try (normalize-owned-handle-binder! w place))))))
 
 ;; Whether the region-tagged typed type record `type` keeps no storage of its
 ;; binder's own: a move-only value (an arena allocation), or a view, whose
@@ -8428,10 +8158,6 @@
         (< referent (array-length state.classes))
         (not (array-ref state.classes referent).copy?)))))
 
-;; Whether `loan` is a view's loan (`normalize-borrow!`).
-(define (normalize-view-loan? [state : (& state NormalizeState)] [loan : i64]) : bool
-  (normalize-i64-member? (& state.view-loans) loan))
-
 ;; The place `loan` borrows, or the opaque referent a direct loan of one of
 ;; its fields borrows (`normalize-narrow-view-loan!`).
 (define (normalize-opaque-loan-place
@@ -8450,22 +8176,20 @@
 ;; reference bound by value (its class is the same; only the typed type tells
 ;; them apart).
 (define (normalize-opaque-view-binder?
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [loan : i64]) : NormalizeBool
   (let
-    [place : i64 (normalize-opaque-loan-place state loan)]
+    [place : i64 (normalize-opaque-loan-place (& w.state) loan)]
     [index : i64 0]
     [binder : i64 -1]
-    (while (< index (array-length state.opaque-places))
+    (while (< index (array-length w.state.opaque-places))
       (when
-        (= (array-ref state.opaque-places index) place)
-        (set! binder (array-ref state.opaque-binders index)))
+        (= (array-ref w.state.opaque-places index) place)
+        (set! binder (array-ref w.state.opaque-binders index)))
       (set! index (+ index 1)))
     (if (< binder 0)
-      (NormalizeBool.Ok false)
-      (normalize-view-binder! state store lease binder))))
+      (Ok false)
+      (normalize-view-binder! w binder))))
 
 ;; Whether a move out through `loan` leaves a mutable reference: `loan` is
 ;; exclusive, or is reached through one as a view (issued shared until
@@ -8473,56 +8197,41 @@
 ;; path may be a `&mut`'s opaque referent, which a view's read issued shared
 ;; (`normalize-borrow!` marks only an exclusive one a view loan).
 (define (normalize-move-out-mutable?
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [loan : i64]) : NormalizeBool
-  (if (own.ownership-loan-exclusive? (& (array-ref state.body.loans loan)))
-    (NormalizeBool.Ok true)
+  (if (own.ownership-loan-exclusive? (& (array-ref w.state.body.loans loan)))
+    (Ok true)
     (let
-      [view? : bool (normalize-view-loan? state loan)]
-      [parent : i64 (normalize-write-parent state loan)]
+      [view? : bool (normalize-i64-member? (& w.state.view-loans) loan)]
+      [parent : i64 (normalize-write-parent (& w.state) loan)]
       (cond
         [(< parent 0)
-          (NormalizeBool.Ok
+          (Ok
             (and
               view?
               (normalize-i64-member?
-                (& state.opaque-places)
-                (normalize-opaque-loan-place state loan))))]
-        [(or view? (try (normalize-opaque-view-binder? state store lease loan)))
-          (normalize-move-out-mutable? state store lease parent)]
-        [else (NormalizeBool.Ok false)]))))
+                (& w.state.opaque-places)
+                (normalize-opaque-loan-place (& w.state) loan))))]
+        [(or view? (try (normalize-opaque-view-binder? w loan)))
+          (normalize-move-out-mutable? w parent)]
+        [else (Ok false)]))))
 
 ;; The loan a write through `loan` would also go through: a view's parent
 ;; (the reference it was read through), or the view an opaque referent's
 ;; `&mut` was read out of; -1 when there is none.
 (define (normalize-write-parent [state : (& state NormalizeState)] [loan : i64]) : i64
-  (if (normalize-view-loan? state loan)
+  (if (normalize-i64-member? (& state.view-loans) loan)
     (match (& (array-ref state.body.loans loan).origin)
       [(own.OwnershipLoanOrigin.Parent parent) parent.index]
       [(own.OwnershipLoanOrigin.Direct) -1])
     (normalize-route-parent state loan)))
 
-;; The index of `key` in `opaque-route-loans`, or -1.
-(define (normalize-route-index [state : (& state NormalizeState)] [key : i64]) : i64
-  (let
-    [index : i64 0]
-    (while (and
-      (< index (array-length state.opaque-route-loans))
-      (!= (array-ref state.opaque-route-loans index) key))
-      (set! index (+ index 1)))
-    (if (< index (array-length state.opaque-route-loans))
-      index
-      -1)))
-
 ;; The loan recorded for `key` in `opaque-route-loans`, or -1.
 (define (normalize-route-parent [state : (& state NormalizeState)] [key : i64]) : i64
-  (let
-    [index : i64 (normalize-route-index state key)]
-    (if (< index 0)
-      -1
-      (array-ref state.opaque-route-parents index))))
+  (normalize-i64-assoc
+    (& state.opaque-route-loans)
+    (& state.opaque-route-parents)
+    key))
 
 ;; The view loan `place` is reached through when it or a place holding it is
 ;; routed (`normalize-note-view-binder!`, `normalize-carry-route!`), or -1: a
@@ -8561,7 +8270,7 @@
   [dest : i64]) : unit
   (let
     [view : i64 (normalize-place-route (& state) source-place)]
-    [slot : i64 (normalize-route-index (& state) (- -2 dest))]
+    [slot : i64 (normalize-i64-index (& state.opaque-route-loans) (- -2 dest))]
     [index : i64 0]
     (when
       (>= view 0)
@@ -8609,7 +8318,7 @@
           (>= place 0)
           (let
             [source : own.OwnershipSource
-              (try (normalize-place-source-copy! state place))]
+              (try (normalize-source-copy-at! state 0 place))]
             (try
               (normalize-exclusive-ok
                 state
@@ -8617,7 +8326,7 @@
                 place
                 (& source))))))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The first loan on the path of a write through `loan` that cannot be
 ;; written, or -1 (-1 itself names an owned place). A place is writable only
@@ -8636,7 +8345,7 @@
       (if (or
         (>= parent 0)
         (own.ownership-loan-exclusive? (& (array-ref state.body.loans loan)))
-        (normalize-view-loan? state loan))
+        (normalize-i64-member? (& state.view-loans) loan))
         (normalize-unwritable-loan state parent)
         loan))))
 
@@ -8661,11 +8370,6 @@
         own.OwnershipLoanKind.Exclusive)
       (normalize-view-loan-exclusive! state next))))
 
-(define (normalize-downgraded-loan?
-  [state : (& state NormalizeState)]
-  [loan : i64]) : bool
-  (normalize-i64-member? (& state.downgraded-loans) loan))
-
 ;; A mutable borrow or write of a place behind a shared reference would grant
 ;; exclusive authority that reference does not have (Rust E0596/E0594). Access
 ;; kind 5 names a shared reference's referent, the shared reference the
@@ -8682,12 +8386,12 @@
     (if (< blocked 0)
       (begin
         (normalize-view-loan-exclusive! state parent)
-        (NormalizeUnit.Ok unit))
+        (Ok unit))
       (let
         ;; A routed place holds a `&mut` read out of the blocked view.
         [through-mut? : bool
           (or
-            (normalize-downgraded-loan? (& state) blocked)
+            (normalize-i64-member? (& state.downgraded-loans) blocked)
             (>= (normalize-place-route (& state) place) 0))]
         (NormalizeUnit.Err
           (box
@@ -8718,22 +8422,20 @@
                 -1))))))))
 
 (define (normalize-borrow!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [mutable? : bool]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
     [borrowed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
+      (try (normalize-walk-child! w node 0 block depth))]
     ;; A view binder stands for the place it views (Rust's binding mode makes
     ;; it a reference): borrowing it whole borrows that referent through the
     ;; view's loan, as a dereference does, so a write through the view while
     ;; the borrow lives conflicts with it (E0506, #10400).
     [view : NormalizePlaceRoute
-      (try (normalize-view-binder-referent! state store lease borrowed))]
+      (try (normalize-view-binder-referent! w borrowed))]
     [place : i64
       (if (< view.place 0)
         borrowed.place
@@ -8741,16 +8443,16 @@
     ;; A place behind a reference parameter is reborrowed from its entry loan.
     [parent : i64
       (if (< view.place 0)
-        state.formed-loan
+        w.state.formed-loan
         view.loan)]
     [via : i64
       (if (< view.place 0)
-        state.formed-binder
+        w.state.formed-binder
         view.binder)]
     [kind : i64
-      (if (< (array-length state.type-references) (+ node.type 1))
+      (if (< (array-length w.state.type-references) (+ node.type 1))
         0
-        (array-ref state.type-references node.type))]
+        (array-ref w.state.type-references node.type))]
     (unless
       (=
         kind
@@ -8760,42 +8462,44 @@
       (return (normalize-value-type-error)))
     (when
       mutable?
-      (try (normalize-exclusive-ok state parent place (& node.source)))
-      (normalize-note-view-write! state place))
+      (try (normalize-exclusive-ok w.state parent place (& node.source)))
+      (normalize-note-view-write! w.state place))
     (let
-      [loan : i64 state.loan-count]
+      [loan : i64 w.state.loan-count]
       ;; The loan is attributed to the borrowed place (the formed child).
       [loan-source : own.OwnershipSource
-        (try (normalize-node-source-copy! state (- state.node-count 1)))]
+        (try (normalize-source-copy-at! w.state 2 (- w.state.node-count 1)))]
       [result : i64
-        (try (normalize-local! state node.type false (& node.source)))]
-      (try (normalize-charge! state 1 1 0))
+        (try (normalize-local! w.state node.type false (& node.source)))]
+      (try (normalize-charge! w.state 1 1 0))
       (normalize-loan-append!
-        state
+        w.state
         (own.OwnershipLoan
-          (normalize-place-id (& state) place)
+          (normalize-place-id (& w.state) place)
           (if mutable?
             own.OwnershipLoanKind.Exclusive
             own.OwnershipLoanKind.Shared)
-          (normalize-loan-origin (& state) parent)
+          (normalize-loan-origin (& w.state) parent)
           loan-source))
       ;; A view (a shared borrow typed as a region-tagged value read through a
       ;; reference) may be written later (`normalize-exclusive-ok`). So may
       ;; the opaque referent it reads when the path to it is all `&mut`: that
       ;; loan is issued shared here, for the view's read.
       (when
-        (and (not mutable?) (try (normalize-view-type! store lease node.typed)))
+        (and
+          (not mutable?)
+          (try (normalize-view-type! w.store w.lease node.typed)))
         (when
           (and
-            (normalize-deferred-loan? (& state) parent)
+            (normalize-deferred-loan? (& w.state) parent)
             (own.ownership-loan-exclusive?
-              (& (array-ref state.body.loans parent))))
-          (normalize-push! state.view-loans parent))
-        (normalize-push! state.view-loans loan)
-        (normalize-view-site! state loan node.expression))
+              (& (array-ref w.state.body.loans parent))))
+          (normalize-push! w.state.view-loans parent))
+        (normalize-push! w.state.view-loans loan)
+        (normalize-view-site! w.state loan node.expression))
       (try
         (normalize-borrow-emit!
-          state
+          w.state
           borrowed.block
           loan
           parent
@@ -8803,29 +8507,29 @@
           (& node.source)))
       (try
         (normalize-access-referents!
-          state
+          w.state
           borrowed.block
           place
           mutable?
           (& node.source)))
-      (normalize-emit-assign! state borrowed.block result (& node.source))
-      (try (normalize-note-origin! state result loan))
+      (normalize-emit-op! Assign w.state borrowed.block result (& node.source))
+      (try (normalize-note-origin! w.state result loan))
       ;; A reference to a place holding references keeps those loans too,
       ;; and they stay in that place: they are used through it here. A view
       ;; binder holds its referent's: they are used through the binder, whose
       ;; storage ends with it (its referent's opaque place never does).
-      (try (normalize-note-contents! state borrowed.place result))
+      (try (normalize-note-contents! w.state borrowed.place result))
       (try
         (normalize-note-use!
-          state
+          w.state
           borrowed.block
-          (array-ref state.instruction-counts borrowed.block)
+          (array-ref w.state.instruction-counts borrowed.block)
           borrowed.place))
       ;; A borrow through a reference keeps that reference's own loans live
       ;; (Rust's `'r: 'c`): the original owner stays borrowed while the
       ;; reborrow is live, even after the reference's last use.
-      (when (>= via 0) (try (normalize-note-outlives! state via result)))
-      (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block)))))
+      (when (>= via 0) (try (normalize-note-outlives! w.state via result)))
+      (Ok (NormalizeValue node.type result borrowed.block)))))
 
 ;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
 ;; not reached through a loan or an element, which stands for the place it
@@ -8833,21 +8537,19 @@
 ;; result, a reassigned view) views nothing (#9288); a reassigned view-alias
 ;; binder may, by the path (`normalize-view-own!`).
 (define (normalize-view-binder-route?
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [route : (& route NormalizePlaceRoute)]) : NormalizeBool
   (if (and
     (< route.loan 0)
     (not route.indexed)
     (>= route.place 0)
-    (= (normalize-place-root state route.place) route.place)
-    (> (normalize-reference-kind state route.place) 0)
+    (= (normalize-place-root (& w.state) route.place) route.place)
+    (> (normalize-reference-kind (& w.state) route.place) 0)
     (or
-      (normalize-i64-member? (& state.view-reassign-places) route.place)
-      (not (normalize-i64-member? (& state.frame-view-places) route.place))))
-    (normalize-view-binder! state store lease route.place)
-    (NormalizeBool.Ok false)))
+      (normalize-i64-member? (& w.state.view-reassign-places) route.place)
+      (not (normalize-i64-member? (& w.state.frame-view-places) route.place))))
+    (normalize-view-binder! w route.place)
+    (Ok false)))
 
 ;; Narrows the loan of `route`, a view binder's referent formed for this
 ;; access (`normalize-opaque-referent!`, not yet issued), to its field
@@ -8855,9 +8557,7 @@
 ;; only that field, as Rust's reborrow `&mut (*p).n` does, so a live borrow of
 ;; `p.n` conflicts with a read of `p.n` but not of a sibling field (#10446).
 (define (normalize-narrow-view-loan!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [route : (& route NormalizePlaceRoute)]
   [field : i64]) : NormalizeUnit
   (let
@@ -8866,24 +8566,24 @@
     (if (and
       (>= field 0)
       (>= route.binder 0)
-      (normalize-deferred-loan? (& state) route.loan)
-      (= (array-ref state.body.loans route.loan).place.index route.place)
-      (try (normalize-view-binder-route? (& state) store lease (& binder))))
+      (normalize-deferred-loan? (& w.state) route.loan)
+      (= (array-ref w.state.body.loans route.loan).place.index route.place)
+      (try (normalize-view-binder-route? w (& binder))))
       (let
         [source : own.OwnershipSource
-          (try (normalize-loan-source-copy! state route.loan))]
+          (try (normalize-source-copy-at! w.state 1 route.loan))]
         (set!
-          (array-ref state.body.loans route.loan)
+          (array-ref w.state.body.loans route.loan)
           (own.OwnershipLoan
-            (normalize-place-id (& state) field)
+            (normalize-place-id (& w.state) field)
             (if (own.ownership-loan-exclusive?
-              (& (array-ref state.body.loans route.loan)))
+              (& (array-ref w.state.body.loans route.loan)))
               own.OwnershipLoanKind.Exclusive
               own.OwnershipLoanKind.Shared)
             own.OwnershipLoanOrigin.Direct
             source))
-        (NormalizeUnit.Ok unit))
-      (NormalizeUnit.Ok unit))))
+        (Ok unit))
+      (Ok unit))))
 
 ;; Note the view-alias binder `place` was just formed through (`formed-view`),
 ;; to be stored into or mutably borrowed, where the binder may still view its
@@ -8939,7 +8639,7 @@
           (>= route.place 0)
           (normalize-i64-member? (& state.view-alias-places) route.place))
         (set! state.formed-view route.place))
-      (NormalizeInt.Ok -2))
+      (Ok -2))
     (let
       [paths : i64
         (try
@@ -8953,7 +8653,7 @@
           ;; Only its binding reaches: the access goes through the view, so
           ;; what is stored there lands in the viewed memory (#10693).
           (set! state.formed-view route.place)
-          (NormalizeInt.Ok -1))
+          (Ok -1))
         (begin
           ;; The access is the binder's own. Its referent is also written
           ;; through the view, as an access through the view is (its kind is
@@ -8970,7 +8670,7 @@
                   (>= viewed.loan 0)
                   (< (normalize-unwritable-loan (& state) viewed.loan) 0))]
               [source : own.OwnershipSource
-                (try (normalize-place-source-copy! state route.place))]
+                (try (normalize-source-copy-at! state 0 route.place))]
               (when write? (normalize-view-loan-exclusive! state viewed.loan))
               (try
                 (normalize-issue-deferred!
@@ -8997,7 +8697,7 @@
                     state.form-block
                     (- (array-ref state.instruction-counts state.form-block) 1)
                     route.place)))))
-          (NormalizeInt.Ok route.place))))))
+          (Ok route.place))))))
 
 ;; The referent route of `formed`, the place a borrow just formed, when it is
 ;; a view binder's own place (`normalize-view-binder!`): the place it views,
@@ -9006,54 +8706,49 @@
 ;; reaches the same place), or else of the binder's own type (a payload typed
 ;; as its value; a class holding references names `Unit`); else no route.
 (define (normalize-view-binder-referent!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [formed : (& formed NormalizeValue)]) : NormalizeRouteResult
   (let
     [route : NormalizePlaceRoute
       (NormalizePlaceRoute formed.place -1 -1 false false)]
-    [container : i64 (array-ref state.body.places formed.place).type.index]
+    [container : i64 (array-ref w.state.body.places formed.place).type.index]
     (if (and
-      (< state.formed-loan 0)
-      (not state.formed-indexed)
-      (try (normalize-view-binder-route? (& state) store lease (& route))))
+      (< w.state.formed-loan 0)
+      (not w.state.formed-indexed)
+      (try (normalize-view-binder-route? w (& route))))
       (let
         ;; Classes are per typed type (`normalize-place!`'s step container),
         ;; not per normalized one.
         [named : i64
           (try
             (normalize-class-referent-type!
-              state
-              store
-              lease
-              (array-ref state.place-typed formed.place)))]
+              w
+              (array-ref w.state.place-typed formed.place)))]
         [referent : i64
           (if (> named 0)
             named
             container)]
-        [_form : unit (set! state.form-block formed.block)]
-        [own : NormalizeInt (normalize-view-own! state (& route) referent)]
+        [_form : unit (set! w.state.form-block formed.block)]
+        [own : NormalizeInt (normalize-view-own! w.state (& route) referent)]
         ;; A region-tagged binder holding a value of its own frame (a call's
         ;; result, a reassigned view) views nothing (#9288); a reassigned
         ;; view-alias binder may, by the path (`normalize-view-own!`).
         [found : NormalizeRouteResult
           (match own
-            [(NormalizeInt.Ok at)
+            [(Ok at)
               (if (or
                 (>= at 0)
                 (and
                   (= at -2)
                   (normalize-i64-member?
-                    (& state.frame-view-places)
+                    (& w.state.frame-view-places)
                     formed.place)))
-                (NormalizeRouteResult.Ok
-                  (NormalizePlaceRoute -1 -1 -1 false false))
-                (normalize-view-referent! state (& route) referent))]
-            [(NormalizeInt.Err failure) (NormalizeRouteResult.Err failure)])]
-        (set! state.form-block -1)
+                (Ok (NormalizePlaceRoute -1 -1 -1 false false))
+                (normalize-view-referent! w.state (& route) referent))]
+            [(Err failure) (Err failure)])]
+        (set! w.state.form-block -1)
         found)
-      (NormalizeRouteResult.Ok (NormalizePlaceRoute -1 -1 -1 false false)))))
+      (Ok (NormalizePlaceRoute -1 -1 -1 false false)))))
 
 ;; Arguments evaluate left to right into fresh temporaries, so a later
 ;; argument cannot observe a write to an earlier argument's source. The call
@@ -9062,24 +8757,23 @@
 ;; it, matching the language's no-unwind abort policy. A primitive consumes its
 ;; value operands the same way; its result is a fresh value.
 (define (normalize-operands!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (cond
     [(normalize-builtin-code? node 150)
-      (normalize-receiver-tail! state store lease node block depth)]
+      (normalize-receiver-tail! w node block depth)]
     [(normalize-builtin-code? node 152)
-      (normalize-owned-element! state store lease node block depth)]
+      (normalize-owned-element! w node block depth)]
     [(normalize-builtin-code? node 154)
-      (normalize-literal-select! state store lease node block depth)]
+      (normalize-literal-select! w node block depth)]
     ;; A control-flow receiver is only a store's first operand.
     [(normalize-builtin-code? node 151)
-      (normalize-value-structural
-        "ownership normalization: store receiver outside its store")]
-    [else (normalize-call! state store lease node block depth)]))
+      (Err
+        (normalize-err-structural
+          "ownership normalization: store receiver outside its store"))]
+    [else (normalize-call! w node block depth)]))
 
 ;; A box, fixed-array, dynamic-array or tuple literal whose value carries a
 ;; cleanup obligation (SPEC 4.7.1): it owns its operands' obligations.
@@ -9153,11 +8847,13 @@
           (match (typed.typed-child-get! store lease offset 0)
             [(typed.TypedChildResult.Ok data)
               (normalize-primitive-occurrence? store lease data 101)]
-            [(typed.TypedChildResult.Err error) (normalize-bool-typed error)])
-          (NormalizeBool.Ok false)))]
-    [_ (NormalizeBool.Ok false)]))
+            [(typed.TypedChildResult.Err error)
+              (Err (normalize-err-typed error))])
+          (Ok false)))]
+    [_ (Ok false)]))
 
-;; Whether occurrence `id` is `ptr-offset` (193) or builtin form `code`.
+;; Whether occurrence `id` is a mutable borrow (-1), `ptr-offset` (193), or
+;; builtin form `code`.
 (define (normalize-primitive-occurrence?
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -9165,15 +8861,16 @@
   [code : i64]) : NormalizeBool
   (match (typed.typed-occurrence-get! store lease id)
     [(typed.TypedNodeResult.Ok view)
-      (NormalizeBool.Ok
+      (Ok
         (match (& view.operation)
+          [(typed.TypedOperation.Borrow true) (= code -1)]
           [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
             (= code 193)]
           [(typed.TypedOperation.Primitive
               (typed.TypedPrimitive.Builtin found _))
             (= found code)]
           [_ false]))]
-    [(typed.TypedNodeResult.Err error) (normalize-bool-typed error)]))
+    [(typed.TypedNodeResult.Err error) (Err (normalize-err-typed error))]))
 
 (define (normalize-owning-literal?
   [state : (& state NormalizeState)]
@@ -9204,42 +8901,38 @@
 ;; receiver join so the store can borrow it there. An outer place stays in
 ;; its original storage and contributes only a placeholder to the join.
 (define (normalize-receiver-tail!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (unless
-    (and (> state.receiver-depth 0) (= (array-length node.children) 1))
+    (and (> w.state.receiver-depth 0) (= (array-length node.children) 1))
     (return
-      (normalize-value-structural
-        "ownership normalization: receiver tail outside a store")))
+      (Err
+        (normalize-err-structural
+          "ownership normalization: receiver tail outside a store"))))
   (let
     [receiver : NormalizeDeferredReceiver
       (try
         (normalize-form-store-receiver!
-          state
-          store
-          lease
+          w
           (normalize-child-id node 0)
           block
           depth))]
     [formed : i64 receiver.borrowed.block]
     [place : i64 receiver.borrowed.place]
     [retained : NormalizeNode (normalize-borrow-node-copy (& receiver.node))]
-    (try (normalize-retain-node! state retained place))
+    (try (normalize-retain-node! w.state retained place))
     (let
       [temporary? : bool
-        (and (>= place 0) (= (normalize-binder-owner (& state) place) 7))]
+        (and (>= place 0) (= (normalize-binder-owner (& w.state) place) 7))]
       ;; A deferred temporary names the joined value at the store.
       (when temporary? (set! receiver.borrowed.place -1))
-      (__tl_array-push! state.receiver-targets receiver)
+      (__tl_array-push! w.state.receiver-targets receiver)
       (cond
         [(< formed 0) (normalize-value-exit)]
-        [temporary?
-          (NormalizeValueResult.Ok (NormalizeValue node.type place formed))]
-        [else (normalize-value! state formed node.type (& node.source))]))))
+        [temporary? (Ok (NormalizeValue node.type place formed))]
+        [else (normalize-value! w.state formed node.type (& node.source))]))))
 
 ;; An element moved out of a `for` loop's private array (form 152): the
 ;; macro's index visits each element once and no other code names the array,
@@ -9247,9 +8940,7 @@
 ;; the item binding owns. An element of an array of references (or of values
 ;; holding them) holds the array's loans.
 (define (normalize-owned-element!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
@@ -9257,23 +8948,20 @@
     (= (array-length node.children) 1)
     (return (normalize-value-type-error)))
   (let
-    [formed : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
-    (normalize-emit-read! state formed.block formed.place (& node.source))
+    [formed : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
+    (normalize-emit-op! Read w.state formed.block formed.place (& node.source))
     (let
       [element : NormalizeValue
-        (try (normalize-value! state formed.block node.type (& node.source)))]
-      (try (normalize-note-flow! state formed.place element.place))
-      (NormalizeValueResult.Ok element))))
+        (try (normalize-value! w.state formed.block node.type (& node.source)))]
+      (try (normalize-note-flow! w.state formed.place element.place))
+      (Ok element))))
 
 ;; A literal index into an array literal (form 154: the elements, then the
 ;; literal index): every element is evaluated in order, the selected one moves
 ;; into the result and the others are dropped, so the result holds only the
 ;; selected element's loans.
 (define (normalize-literal-select!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
@@ -9282,12 +8970,7 @@
     [selected : i64
       (if (< count 2)
         -1
-        (try
-          (normalize-literal-index!
-            state
-            store
-            lease
-            (normalize-child-id node (- count 1)))))]
+        (try (normalize-literal-index! w (normalize-child-id node (- count 1)))))]
     [values : (__tl_dyn-array i64) (normalize-no-i64s)]
     [active : i64 block]
     [index : i64 0]
@@ -9298,14 +8981,13 @@
     (while (< index count)
       (let
         [value : NormalizeValue
-          (try
-            (normalize-walk-child! state store lease node index active depth))]
+          (try (normalize-walk-child! w node index active depth))]
         ;; A diverging element is an exit: the later ones never run (each is
         ;; walked in a block nothing reaches) and nothing is selected.
         (if (or exited? (= value.type 13))
           (begin
             (set! exited? true)
-            (set! active (try (normalize-block! state (& node.source)))))
+            (set! active (try (normalize-block! w.state (& node.source)))))
           (begin
             (normalize-push! values value.place)
             (set! active value.block)))
@@ -9313,10 +8995,10 @@
     (when exited? (return (normalize-value-exit)))
     (let
       [result : i64
-        (try (normalize-local! state node.type false (& node.source)))]
+        (try (normalize-local! w.state node.type false (& node.source)))]
       (try
         (normalize-transfer!
-          state
+          w.state
           active
           (array-ref values selected)
           result
@@ -9325,13 +9007,14 @@
       (while (< index (- count 1))
         (when
           (!= index selected)
-          (normalize-emit-consume!
-            state
+          (normalize-emit-op!
+            Consume
+            w.state
             active
             (array-ref values index)
             (& node.source)))
         (set! index (+ index 1)))
-      (NormalizeValueResult.Ok (NormalizeValue node.type result active)))))
+      (Ok (NormalizeValue node.type result active)))))
 
 ;; A copy of a receiver tail's borrow node: retained (with the place it
 ;; forms) while the original waits for its reservation at the store.
@@ -9442,7 +9125,7 @@
             reserved.block
             (own.OwnershipTerminator.Goto (normalize-block-id (& state) merge))))
         (set! index (+ index 1))))
-    (NormalizeValueResult.Ok (NormalizeValue type joined merge))))
+    (Ok (NormalizeValue type joined merge))))
 
 ;; The loans the array operand of an element store took (from `first` to
 ;; `end`), and the activated loans on the same places.
@@ -9470,9 +9153,7 @@
 
 ;; An element store's literal index (child 1 of form 105, 125 or 126), or -1.
 (define (normalize-literal-element!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]) : NormalizeInt
   (if (not
     (and
@@ -9481,45 +9162,22 @@
         [(NormalizeOperation.Primitive (typed.TypedPrimitive.Builtin code _))
           (or (= code 105) (= code 125) (= code 126))]
         [_ false])))
-    (NormalizeInt.Ok -1)
-    (normalize-literal-index! state store lease (normalize-child-id node 1))))
+    (Ok -1)
+    (normalize-literal-index! w (normalize-child-id node 1))))
 
 ;; A nonnegative integer literal occurrence's value, or -1.
 (define (normalize-literal-index!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]) : NormalizeInt
   (let
-    [header : NormalizeHeader (try (normalize-header! state store lease id))]
+    [header : NormalizeHeader (try (normalize-header! w id))]
     (match (& header.operation)
       [(NormalizeOperation.Literal (ast.AstLiteral.Int value _))
-        (NormalizeInt.Ok
+        (Ok
           (if (>= value 0)
             value
             -1))]
-      [_ (NormalizeInt.Ok -1)])))
-
-;; A field code naming array element `element` in a diagnostic path (see
-;; `OwnershipMoveDiagnostic.fields`).
-(define (normalize-element-field [element : i64]) : i64
-  (- -1000000 element))
-
-;; The literal element a store loan writes, or -1.
-(define (normalize-store-element
-  [state : (& state NormalizeState)]
-  [loan : i64]) : i64
-  (let
-    [index : i64 0]
-    [element : i64 -1]
-    (while (< index (array-length state.store-loans))
-      (when
-        (and
-          (= (array-ref state.store-loans index) loan)
-          (< index (array-length state.store-elements)))
-        (set! element (array-ref state.store-elements index)))
-      (set! index (+ index 1)))
-    element))
+      [_ (Ok -1)])))
 
 (define (normalize-loan-place-among?
   [state : (& state NormalizeState)]
@@ -9549,16 +9207,9 @@
         (= (array-ref state.prefix-loans index) loan)
         (set!
           found
-          (normalize-store-loan? state (array-ref state.prefix-triggers index))))
-      (set! index (+ index 1)))
-    found))
-
-(define (normalize-store-loan? [state : (& state NormalizeState)] [loan : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (< index (array-length state.store-loans))
-      (when (= (array-ref state.store-loans index) loan) (set! found true))
+          (normalize-i64-member?
+            (& state.store-loans)
+            (array-ref state.prefix-triggers index))))
       (set! index (+ index 1)))
     found))
 
@@ -9579,80 +9230,41 @@
   (Some (__tl_dyn-array NormalizeDeferredReceiver) i64)
   (No))
 
-(defenum NormalizeDeferredResult
-  (Ok NormalizeDeferredReceiver)
-  (Err (Box OwnershipNormalizeFailure)))
-
-(defenum NormalizeBool
-  (Ok bool)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeBool` failures (see `normalize-body-unsupported`).
-(define (normalize-bool-typed [error : typed.TypedError]) : NormalizeBool
-  (NormalizeBool.Err (box (OwnershipNormalizeFailure.Typed error))))
-
-;; Whether occurrence `id` is a control-flow store receiver (form 151).
-(define (normalize-receiver-occurrence?
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : typed.TypedOccurrenceId]) : NormalizeBool
-  (match (typed.typed-occurrence-get! store lease id)
-    [(typed.TypedNodeResult.Ok view)
-      (NormalizeBool.Ok
-        (match (& view.operation)
-          [(typed.TypedOperation.Primitive
-              (typed.TypedPrimitive.Builtin code _))
-            (= code 151)]
-          ;; ArenaScope (as Sequence) takes this arm.
-          [_ false]))]
-    [(typed.TypedNodeResult.Err error) (normalize-bool-typed error)]))
-
-(define (normalize-mutable-borrow-occurrence?
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : typed.TypedOccurrenceId]) : NormalizeBool
-  (match (typed.typed-occurrence-get! store lease id)
-    [(typed.TypedNodeResult.Ok view)
-      (NormalizeBool.Ok
-        (match (& view.operation)
-          [(typed.TypedOperation.Borrow true) true]
-          ;; ArenaScope (as Sequence) takes this arm.
-          [_ false]))]
-    [(typed.TypedNodeResult.Err error) (normalize-bool-typed error)]))
-
 ;; Form the place a store's mutable-borrow receiver names, as
 ;; `normalize-reserve-emit!` does, leaving its reservation to the store.
 (define (normalize-form-store-receiver!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [block : i64]
   [depth : i64]) : NormalizeDeferredResult
-  (try (normalize-charge! state 1 1 0))
+  (try (normalize-charge! w.state 1 1 0))
   (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
+    [node : NormalizeNode (try (normalize-node! w id))]
     [active : i64
       (if (< block 0)
-        (try (normalize-block! state (& node.source)))
+        (try (normalize-block! w.state (& node.source)))
         block)]
     [borrowed : NormalizeValue
-      (try (normalize-walk-child! state store lease (& node) 0 active depth))]
+      (try (normalize-walk-child! w (& node) 0 active depth))]
     (unless
       (= (array-length node.children) 1)
-      (return (NormalizeDeferredResult.Err (box (normalize-type-error)))))
-    (normalize-note-view-write! state borrowed.place)
-    (NormalizeDeferredResult.Ok
+      (return (Err (box (normalize-type-error)))))
+    (normalize-note-view-write! w.state borrowed.place)
+    (Ok
       (NormalizeDeferredReceiver
         node
         borrowed
-        state.formed-loan
-        state.formed-binder))))
+        w.state.formed-loan
+        w.state.formed-binder))))
+
+(define (normalize-swap-receiver-targets!
+  [state : (&mut state NormalizeState)]
+  [next : (__tl_dyn-array NormalizeDeferredReceiver)]) : (__tl_dyn-array
+    NormalizeDeferredReceiver)
+  (replace! state.receiver-targets next))
 
 (define (normalize-call!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
@@ -9663,7 +9275,7 @@
     [operands : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length node.children))]
     [index : i64 0]
-    [mark : i64 state.reserved-count]
+    [mark : i64 w.state.reserved-count]
     ;; A store's written operand: an array element (forms 105 and 126, `set!` of
     ;; `array-ref`; form 125 through a slice reference) or box contents (form
     ;; 111, `set!` of `deref`).
@@ -9680,9 +9292,9 @@
           [(NormalizeOperation.Primitive (typed.TypedPrimitive.Builtin code _))
             (= code 104)]
           [_ false]))]
-    [first-loan : i64 state.loan-count]
+    [first-loan : i64 w.state.loan-count]
     [store-end : i64 -1]
-    [slot-write? : bool (try (normalize-slot-write? store lease node))]
+    [slot-write? : bool (try (normalize-slot-write? w.store w.lease node))]
     ;; A store's receiver place is formed in order (its index operands run
     ;; first) but reserved only at the store, after the stored value (SPEC
     ;; 5.10: the destination is resolved again after the right-hand side, which
@@ -9701,43 +9313,31 @@
                 store?
                 (= index 0)
                 (try
-                  (normalize-receiver-occurrence?
-                    store
-                    lease
-                    (normalize-child-id node 0))))
+                  (normalize-primitive-occurrence?
+                    w.store
+                    w.lease
+                    (normalize-child-id node 0)
+                    151)))
               (let
                 [select : NormalizeNode
-                  (try
-                    (normalize-node!
-                      state
-                      store
-                      lease
-                      (normalize-child-id node 0)))]
+                  (try (normalize-node! w (normalize-child-id node 0)))]
                 [type : i64 select.type]
                 [saved : (__tl_dyn-array NormalizeDeferredReceiver)
-                  (replace!
-                    state.receiver-targets
-                    (normalize-no-deferred-receivers))]
+                  (normalize-swap-receiver-targets!
+                    w.state
+                    (__tl_make-array NormalizeDeferredReceiver 0))]
                 [_open : unit
-                  (set! state.receiver-depth (+ state.receiver-depth 1))]
+                  (set! w.state.receiver-depth (+ w.state.receiver-depth 1))]
                 [selected : NormalizeValue
-                  (try
-                    (normalize-walk-child!
-                      state
-                      store
-                      lease
-                      (& select)
-                      0
-                      active
-                      depth))]
+                  (try (normalize-walk-child! w (& select) 0 active depth))]
                 [_close : unit
-                  (set! state.receiver-depth (- state.receiver-depth 1))]
+                  (set! w.state.receiver-depth (- w.state.receiver-depth 1))]
                 [targets : (__tl_dyn-array NormalizeDeferredReceiver)
-                  (replace! state.receiver-targets saved)]
+                  (normalize-swap-receiver-targets! w.state saved)]
                 (unless
                   (= (array-length select.children) 1)
                   (return (normalize-value-type-error)))
-                (try (normalize-retain-node! state select selected.place))
+                (try (normalize-retain-node! w.state select selected.place))
                 (set! selection (NormalizeMaybeSelection.Some targets type))
                 (NormalizeValue
                   (if (= selected.type 13)
@@ -9749,17 +9349,16 @@
                 store?
                 (= index 0)
                 (try
-                  (normalize-mutable-borrow-occurrence?
-                    store
-                    lease
-                    (normalize-child-id node 0))))
+                  (normalize-primitive-occurrence?
+                    w.store
+                    w.lease
+                    (normalize-child-id node 0)
+                    -1)))
               (let
                 [receiver : NormalizeDeferredReceiver
                   (try
                     (normalize-form-store-receiver!
-                      state
-                      store
-                      lease
+                      w
                       (normalize-child-id node 0)
                       active
                       depth))]
@@ -9772,23 +9371,17 @@
                 formed)]
             [else
               (try
-                (normalize-argument-in-context!
-                  state
-                  store
-                  lease
+                (normalize-in-context!
+                  w
                   (normalize-child-id node index)
                   active
                   depth
-                  ;; Calls and builtin forms take two-phase mutable operands;
-                  ;; a tuple literal (form 129) and a closure's captures
-                  ;; (form 135) move their values in.
                   (match (& node.operation)
                     [(NormalizeOperation.Call _ _ _ _ _ _) true]
                     [(NormalizeOperation.Primitive
                         (typed.TypedPrimitive.Builtin code _))
-                      (not (normalize-builtin-moves-operands? code))]
+                      (not (or (= code 129) (= code 135) (= code 136)))]
                     [_ false])
-                  ;; A constructor's arguments are stored (3); a call's are passed (2).
                   (match (& node.operation)
                     [(NormalizeOperation.Call key _ discharge? indirect? _ _)
                       (if (and discharge? (< key 0) (not indirect?))
@@ -9801,11 +9394,11 @@
           ;; operand after a diverging left one), and the call is never made.
           (begin
             (set! exited? true)
-            (set! active (try (normalize-block! state (& node.source)))))
+            (set! active (try (normalize-block! w.state (& node.source)))))
           (begin
-            (try (normalize-charge! state 1 1 0))
+            (try (normalize-charge! w.state 1 1 0))
             (set! (array-ref operands index) value.place)
-            (when (= index 0) (set! store-end state.loan-count))
+            (when (= index 0) (set! store-end w.state.loan-count))
             (set! active value.block)))
         (set! index (+ index 1))))
     ;; Reservations the evaluated operands made are never activated, and a
@@ -9817,23 +9410,23 @@
       exited?
       (let
         [dropped : i64 mark]
-        (while (< dropped state.reserved-count)
+        (while (< dropped w.state.reserved-count)
           (when
-            (>= (array-ref state.reserved-children dropped) 0)
+            (>= (array-ref w.state.reserved-children dropped) 0)
             (try
               (normalize-emit!
-                state
+                w.state
                 active
                 (own.OwnershipOperation.Reborrow
                   (normalize-loan-id
-                    (& state)
-                    (array-ref state.reserved-children dropped)))
+                    (& w.state)
+                    (array-ref w.state.reserved-children dropped)))
                 (& node.source))))
           (set! dropped (+ dropped 1))))
-      (set! state.reserved-count mark)
+      (set! w.state.reserved-count mark)
       (match deferred
         [(NormalizeMaybeDeferred.Some receiver)
-          (try (normalize-retain-node! state receiver.node -1))]
+          (try (normalize-retain-node! w.state receiver.node -1))]
         [(NormalizeMaybeDeferred.No) unit])
       (return (normalize-value-exit)))
     (match selection
@@ -9843,15 +9436,15 @@
             (and
               (> (array-length operands) 1)
               (normalize-cleanup-type?
-                (& state)
+                (& w.state)
                 (array-ref
-                  state.body.places
+                  w.state.body.places
                   (array-ref operands (- (array-length operands) 1))).type.index))]
-          [_first : unit (set! first-loan state.loan-count)]
+          [_first : unit (set! first-loan w.state.loan-count)]
           [joined : NormalizeValue
             (try
               (normalize-receiver-store!
-                state
+                w.state
                 targets
                 (array-ref operands 0)
                 type
@@ -9859,7 +9452,7 @@
                 active
                 (& node.source)))]
           (set! (array-ref operands 0) joined.place)
-          (set! store-end state.loan-count)
+          (set! store-end w.state.loan-count)
           (set! active joined.block))]
       [(NormalizeMaybeSelection.No) unit])
     (match deferred
@@ -9873,21 +9466,21 @@
               (and
                 (> (array-length operands) 1)
                 (normalize-cleanup-type?
-                  (& state)
+                  (& w.state)
                   (array-ref
-                    state.body.places
+                    w.state.body.places
                     (array-ref operands (- (array-length operands) 1))).type.index))
               (try
                 (normalize-overwrite-check!
-                  state
+                  w.state
                   active
                   receiver.borrowed.place
                   (& node.source))))]
-          [_first : unit (set! first-loan state.loan-count)]
+          [_first : unit (set! first-loan w.state.loan-count)]
           [reserved : NormalizeValue
             (try
               (normalize-reserve-place!
-                state
+                w.state
                 (& receiver.node)
                 (NormalizeValue
                   receiver.borrowed.type
@@ -9895,14 +9488,14 @@
                   active)
                 receiver.parent
                 receiver.via))]
-          (try (normalize-retain-node! state receiver.node reserved.place))
+          (try (normalize-retain-node! w.state receiver.node reserved.place))
           (set! (array-ref operands 0) reserved.place)
-          (set! store-end state.loan-count)
+          (set! store-end w.state.loan-count)
           (set! active reserved.block))]
       [(NormalizeMaybeDeferred.No) unit])
     (try
       (normalize-activate-reservations!
-        state
+        w.state
         active
         mark
         first-loan
@@ -9913,11 +9506,9 @@
     ;; assignment to the written place.
     (when
       writes?
-      (normalize-mark-store-loans!
-        state
-        first-loan
-        store-end
-        (try (normalize-literal-element! state store lease node))))
+      (let
+        [elem : i64 (try (normalize-literal-element! w node))]
+        (normalize-mark-store-loans! w.state first-loan store-end elem)))
     ;; A stored value (the last operand of a store, or a push, form 104)
     ;; goes into the place the first operand borrows, which now holds the
     ;; value's loans (an array of references). A parameter's referent keeps
@@ -9940,23 +9531,23 @@
         [stored : i64 (array-ref operands (- (array-length operands) 1))]
         [loan : i64 first-loan]
         (when
-          (!= (normalize-reference-kind (& state) stored) 0)
+          (!= (normalize-reference-kind (& w.state) stored) 0)
           (while (< loan store-end)
             (let
-              [target : i64 (normalize-store-target (& state) loan)]
-              (try (normalize-note-flow! state stored target))
+              [target : i64 (normalize-store-target (& w.state) loan)]
+              (try (normalize-note-flow! w.state stored target))
               (set! loan (+ loan 1)))))))
     ;; A call that may assign a module value writes it here, after its
     ;; operands (#7904); a safe spawn (form 136) is keyed by its occurrence.
     (match (& node.operation)
       [(NormalizeOperation.Call _ _ _ _ _ record)
-        (try (normalize-global-writes! state active record (& node.source)))]
+        (try (normalize-global-writes! w.state active record (& node.source)))]
       [_
         (when
           (normalize-builtin-code? node 136)
           (try
             (normalize-global-writes!
-              state
+              w.state
               active
               (- -2 node.handle.index)
               (& node.source))))])
@@ -9968,13 +9559,13 @@
         (normalize-builtin-code? node 125)
         (> (array-length operands) 2)
         (normalize-cleanup-type?
-          (& state)
+          (& w.state)
           (array-ref
-            state.body.places
+            w.state.body.places
             (array-ref operands (- (array-length operands) 1))).type.index))
       (try
         (normalize-overwrite-check!
-          state
+          w.state
           active
           (array-ref operands 0)
           (& node.source))))
@@ -9987,35 +9578,37 @@
       ;; into a container's own storage.
       (try
         (normalize-obligation-consume!
-          state
+          w.state
           (array-ref operands index)
           (match (& node.operation)
             [(NormalizeOperation.Call _ _ discharge? _ _ _) discharge?]
             [_
               (or
-                (normalize-owning-literal? (& state) node)
+                (normalize-owning-literal? (& w.state) node)
                 (and
                   (= index (- (array-length operands) 1))
                   (normalize-container-store?
-                    (& state)
+                    (& w.state)
                     node
                     first-loan
                     store-end
                     slot-write?)))])
           (& node.source)))
-      (normalize-emit-consume!
-        state
+      (normalize-emit-op!
+        Consume
+        w.state
         active
         (array-ref operands index)
         (& node.source))
       (set! index (+ index 1)))
     (if (= node.type 13)
       (begin
-        (try (normalize-terminate! state active own.OwnershipTerminator.Abort))
+        (try
+          (normalize-terminate! w.state active own.OwnershipTerminator.Abort))
         (normalize-value-exit))
       (let
         [result : NormalizeValue
-          (try (normalize-value! state active node.type (& node.source)))]
+          (try (normalize-value! w.state active node.type (& node.source)))]
         ;; A call relates its operands and result through its callee's
         ;; signature, instantiated afresh for this call
         ;; (`normalize-region-edges`). An operation without one (a
@@ -10027,7 +9620,7 @@
               [_ -1])]
           (if (>= signature 0)
             (normalize-note-call!
-              state
+              w.state
               signature
               (& operands)
               result.place
@@ -10044,7 +9637,7 @@
               (while (< index (array-length operands))
                 (try
                   (normalize-note-flow!
-                    state
+                    w.state
                     (array-ref operands index)
                     result.place))
                 (set! index (+ index 1))))))
@@ -10052,54 +9645,42 @@
           [(NormalizeOperation.Call _ _ _ _ _ _)
             (try
               (normalize-temporary-disposals!
-                state
+                w.state
                 result.block
                 (& operands)
                 (& node.source)))]
           [_ unit])
-        (NormalizeValueResult.Ok result)))))
+        (Ok result)))))
 
 ;; The place of every global binder the write table names, made before the
 ;; walk: a module value is initialized at entry wherever it is first named.
-(define (normalize-global-places!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]) : NormalizeUnit
+(define (normalize-global-places! [w : (&mut w (NormalizeWalk s st l i))]) : NormalizeUnit
   (let
     [records : (__tl_dyn-array i64) (normalize-no-i64s)]
     [index : i64 0]
-    (normalize-append-unique! (&mut records) (& state.global-writes.binders))
+    (normalize-append-unique! (&mut records) (& w.state.global-writes.binders))
     (normalize-append-unique!
       (&mut records)
-      (& state.global-writes.cleanup-binders))
+      (& w.state.global-writes.cleanup-binders))
     (normalize-append-unique!
       (&mut records)
-      (& state.global-writes.owner-binders))
-    (try (normalize-charge! state 0 (array-length records) 0))
+      (& w.state.global-writes.owner-binders))
+    (try (normalize-charge! w.state 0 (array-length records) 0))
     (while (< index (array-length records))
       (let
         [id : typed.TypedBinderId
-          (match (typed.typed-binder-at! store lease (array-ref records index))
+          (match (typed.typed-binder-at!
+            w.store
+            w.lease
+            (array-ref records index))
             [(typed.TypedBinderResult.Ok id) id]
             [(typed.TypedBinderResult.Err error)
-              (return (normalize-unit-typed error))])]
-        [place : i64 (try (normalize-binder! state store lease id))]
-        (normalize-push! state.global-binders (array-ref records index))
-        (normalize-push! state.global-places place))
+              (return (Err (normalize-err-typed error)))])]
+        [place : i64 (try (normalize-binder! w id))]
+        (normalize-push! w.state.global-binders (array-ref records index))
+        (normalize-push! w.state.global-places place))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
-
-(define (normalize-global-place
-  [state : (& state NormalizeState)]
-  [binder : i64]) : i64
-  (let
-    [index : i64 0]
-    (while (< index (array-length state.global-binders))
-      (when
-        (= (array-ref state.global-binders index) binder)
-        (return (array-ref state.global-places index)))
-      (set! index (+ index 1)))
-    -1))
+    (Ok unit)))
 
 ;; The first index of sorted `calls` at or after `record`.
 (define (normalize-entries-lower-bound
@@ -10127,7 +9708,7 @@
     [count : i64 (array-length state.global-writes.owners)]
     [record : i64 -1]
     [index : i64 0]
-    (when (= count 0) (return (NormalizeUnit.Ok unit)))
+    (when (= count 0) (return (Ok unit)))
     (try (normalize-charge! state 0 (+ count state.binder-count) 0))
     (while (< index state.binder-count)
       (when
@@ -10150,7 +9731,7 @@
             (array-ref state.global-writes.owner-pending? index)
             source)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Typed call record `record` assigns each module value it may assign
 ;; (`OwnershipNormalizeGlobalWrites`, sorted by call record), as the callee
@@ -10180,7 +9761,7 @@
           (array-ref state.global-writes.pending? index)
           source))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; A temporary of a type with a declared cleanup, borrowed for a call, is
 ;; disposed of when the call returns: its cleanup assigns each module value
@@ -10195,7 +9776,7 @@
   (let
     [count : i64 (array-length state.global-writes.cleanup-keys)]
     [index : i64 0]
-    (when (= count 0) (return (NormalizeUnit.Ok unit)))
+    (when (= count 0) (return (Ok unit)))
     (try
       (normalize-charge!
         state
@@ -10243,7 +9824,7 @@
                   (set! entry (+ entry 1))))))
           (set! at (+ at 1))))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Assign the module value of typed binder record `binder` at `block`, as
 ;; effect-graph node `callee` may (global node `global`); kept, with the
@@ -10260,29 +9841,34 @@
   [pending? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [place : i64 (normalize-global-place (& state) binder)]
+    [place : i64
+      (normalize-i64-assoc
+        (& state.global-binders)
+        (& state.global-places)
+        binder)]
     [copy : own.OwnershipSource (try (normalize-source-copy! state source))]
     (when
       (< place 0)
       (return
-        (normalize-unit-structural
-          "ownership normalization: unresolved global binder")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: unresolved global binder"))))
     (if pending?
       (let
         [marker : i64 (try (normalize-local! state 0 true source))]
-        (normalize-emit-read! state block marker source)
+        (normalize-emit-op! Read state block marker source)
         (normalize-push! state.probe-places marker)
         (normalize-push! state.probe-targets place)
         (normalize-push! state.probe-callees callee)
         (normalize-push! state.probe-globals global)
         (normalize-push-source! (&mut state.probe-sources) copy))
       (begin
-        (normalize-emit-assign! state block place source)
+        (normalize-emit-op! Assign state block place source)
         (normalize-push! state.effect-places place)
         (normalize-push-source! (&mut state.effect-sources) copy)
         (normalize-push! state.effect-callees callee)
         (normalize-push! state.effect-globals global)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The records of the global binders some loan borrows (a module value or a
 ;; part of one): only such a global can conflict with a call's effect on it.
@@ -10297,8 +9883,8 @@
         [loan : i64 0]
         [found : bool false]
         (when
-          (normalize-global-local?
-            state
+          (normalize-i64-member?
+            (& state.global-locals)
             (array-ref state.body.places place).local.index)
           (while (and (not found) (< loan (array-length state.body.loans)))
             (when
@@ -10349,10 +9935,6 @@
 ;; its borrow reaches the probe, so it may have been issued. Those calls
 ;; conflict if the effect graph later finds that the callee may assign the
 ;; global; this is the check the core applies to a known effect's write.
-(defenum NormalizeDeferredEffectsResult
-  (Ok OwnershipNormalizeDeferred)
-  (Err (Box OwnershipNormalizeFailure)))
-
 (define (normalize-deferred-effects
   [state : (& state NormalizeState)]
   [limits : own.OwnershipLimits]) : NormalizeDeferredEffectsResult
@@ -10369,11 +9951,9 @@
       (or
         (= (array-length state.probe-places) 0)
         (= (array-length state.body.loans) 0))
-      (return (NormalizeDeferredEffectsResult.Ok out)))
+      (return (Ok out)))
     (match (own.ownership-loan-liveness (& state.body) limits)
-      [(own.OwnershipLoanLivenessResult.Err _)
-        (NormalizeDeferredEffectsResult.Err
-          (box OwnershipNormalizeFailure.Resource))]
+      [(own.OwnershipLoanLivenessResult.Err _) (Err (normalize-err-resource))]
       [(own.OwnershipLoanLivenessResult.Ok liveness)
         (let
           [places : i64 (array-length state.body.places)]
@@ -10521,7 +10101,7 @@
                     (own.ownership-source-copy
                       (& (array-ref state.body.loans found).source))))))
             (set! index (+ index 1)))
-          (NormalizeDeferredEffectsResult.Ok out))])))
+          (Ok out))])))
 
 ;; Mark with `stamp` every block that has a path of at least one edge to
 ;; `target`: one backward walk, each block entering `work` at most once.
@@ -10575,9 +10155,7 @@
     -1))
 
 (define (normalize-execute!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
@@ -10617,87 +10195,92 @@
     (unless
       valid?
       (return
-        (normalize-value-structural
-          "ownership normalization: selected child arity")))
+        (Err
+          (normalize-err-structural
+            "ownership normalization: selected child arity"))))
     (match (& node.operation)
       [(NormalizeOperation.Literal literal)
         (if (normalize-literal-type? literal node.type)
-          (normalize-value! state block node.type (& node.source))
+          (normalize-value! w.state block node.type (& node.source))
           (normalize-value-type-error))]
       [(NormalizeOperation.Read binder)
         (let
           [source : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
-          [type : i64 (array-ref state.body.places source).type.index]
+          [type : i64 (array-ref w.state.body.places source).type.index]
           (unless (= type node.type) (return (normalize-value-type-error)))
           (let
             [dest : i64
-              (try (normalize-local! state type false (& node.source)))]
-            (try (normalize-transfer! state block source dest (& node.source)))
+              (try (normalize-local! w.state type false (& node.source)))]
+            (try
+              (normalize-transfer! w.state block source dest (& node.source)))
             (normalize-note-copied-referent!
-              state
+              w.state
               source
               dest
               type
               node.expression)
             (when
               (and
-                (normalize-let-owner? (normalize-binder-owner (& state) source))
-                (not (normalize-copy-type? (& state) type)))
+                (normalize-let-owner?
+                  (normalize-binder-owner (& w.state) source))
+                (not (normalize-copy-type? (& w.state) type)))
               (try
-                (normalize-owner-moved! state block source dest (& node.source))))
+                (normalize-owner-moved!
+                  w.state
+                  block
+                  source
+                  dest
+                  (& node.source))))
             ;; Reading an affine handle whole moves it: the copy leaves
             ;; the binder empty.
             (when
               (and
-                (= (normalize-binder-owner (& state) source) 3)
-                (normalize-copy-type? (& state) type))
-              (normalize-emit-invalidate! state block source (& node.source)))
-            (NormalizeValueResult.Ok (NormalizeValue type dest block))))]
+                (= (normalize-binder-owner (& w.state) source) 3)
+                (normalize-copy-type? (& w.state) type))
+              (normalize-emit-op!
+                Invalidate
+                w.state
+                block
+                source
+                (& node.source)))
+            (Ok (NormalizeValue type dest block))))]
       [(NormalizeOperation.EndBrand binder)
         (let
           [target : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
-          (try (normalize-end-brand! state block target (& node.source)))
-          (normalize-value! state block node.type (& node.source)))]
+          (try (normalize-end-brand! w.state block target (& node.source)))
+          (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.ArenaEnd binder cleanup?)
         (let
           [target : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
           (try
-            (normalize-arena-end! state block target cleanup? (& node.source)))
-          (normalize-value! state block node.type (& node.source)))]
+            (normalize-arena-end! w.state block target cleanup? (& node.source)))
+          (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.ThreadUsers binder)
         (let
           [owner : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
-          [marker : i64 (try (normalize-thread-marker! state owner))]
-          (normalize-emit-assign! state block marker (& node.source))
-          (normalize-value! state block node.type (& node.source)))]
+          [marker : i64 (try (normalize-thread-marker! w.state owner))]
+          (normalize-emit-op! Assign w.state block marker (& node.source))
+          (normalize-value! w.state block node.type (& node.source)))]
       ;; Exit 9 (destroy), 10 (rewind) or 11 (an `:invalidate` call): the
       ;; owner must be empty here.
       [(NormalizeOperation.RequireUnheld pair-box)
@@ -10706,73 +10289,63 @@
           [owner : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& pair.checked.handle)))))]
           [arena : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& pair.arena.handle)))))]
           (try
             (normalize-exit-check!
-              state
+              w.state
               block
               owner
               owner
               0
               (+ 9 pair.kind)
               (own.OwnershipOperation.RequireEmpty
-                (normalize-place-id (& state) owner))
+                (normalize-place-id (& w.state) owner))
               (& node.source)))
           (set!
-            (array-ref state.exit-arenas (- (array-length state.exit-arenas) 1))
+            (array-ref
+              w.state.exit-arenas
+              (- (array-length w.state.exit-arenas) 1))
             arena)
-          (normalize-value! state block node.type (& node.source)))]
+          (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.RequireReleased pair-box)
         (let
           [pair : (& pair-box NormalizeBinderPair) (& (deref pair-box))]
           [user : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& pair.checked.handle)))))]
           [owner : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& pair.owner.handle)))))]
           (try
-            (normalize-release-check! state block user owner (& node.source)))
-          (normalize-value! state block node.type (& node.source)))]
+            (normalize-release-check! w.state block user owner (& node.source)))
+          (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.Invalidate binder)
         (let
           [target : i64
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
-          (normalize-emit-invalidate! state block target (& node.source))
-          (normalize-value! state block node.type (& node.source)))]
+          (normalize-emit-op! Invalidate w.state block target (& node.source))
+          (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.Initialize binder)
         (normalize-bind-write!
-          state
-          store
-          lease
+          w
           node
           (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle)))
           false
@@ -10780,56 +10353,48 @@
           depth)]
       [(NormalizeOperation.Assign binder)
         (normalize-bind-write!
-          state
-          store
-          lease
+          w
           node
           (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle)))
           true
           block
           depth)]
-      [(NormalizeOperation.Unary op)
-        (normalize-unary! state store lease node op block depth)]
-      [(NormalizeOperation.Binary op)
-        (normalize-binary! state store lease node op block depth)]
-      [(NormalizeOperation.If)
-        (normalize-if! state store lease node block depth)]
-      [(NormalizeOperation.While)
-        (normalize-while! state store lease node block depth)]
+      [(NormalizeOperation.Unary op) (normalize-unary! w node op block depth)]
+      [(NormalizeOperation.Binary op) (normalize-binary! w node op block depth)]
+      [(NormalizeOperation.If) (normalize-if! w node block depth)]
+      [(NormalizeOperation.While) (normalize-while! w node block depth)]
       [(NormalizeOperation.Break)
-        (normalize-loop-control! state node block state.break-target 2)]
+        (normalize-loop-control! w.state node block w.state.break-target 2)]
       [(NormalizeOperation.Continue)
-        (normalize-loop-control! state node block state.continue-target 3)]
+        (normalize-loop-control! w.state node block w.state.continue-target 3)]
       [(or (NormalizeOperation.Sequence) (NormalizeOperation.ArenaScope))
-        (normalize-sequence! state store lease node block depth)]
+        (normalize-sequence! w node block depth)]
       [(NormalizeOperation.Return propagates?)
-        (normalize-return! state store lease node block depth propagates?)]
+        (normalize-return! w node block depth propagates?)]
       [(NormalizeOperation.Call _ _ _ _ _ _)
-        (try (normalize-owner-authority! state store lease node block))
-        (normalize-call! state store lease node block depth)]
+        (try (normalize-owner-authority! w node block))
+        (normalize-call! w node block depth)]
       [(NormalizeOperation.Primitive _)
-        (normalize-operands! state store lease node block depth)]
+        (normalize-operands! w node block depth)]
       [(NormalizeOperation.FormPlace place)
         (normalize-form-place!
-          state
-          store
-          lease
+          w
           node
           (typed.TypedPlaceId (typed.typed-handle-copy (& place.handle)))
           block
           depth)]
       [(NormalizeOperation.TakePlace)
-        (normalize-take-place! state store lease node block depth)]
+        (normalize-take-place! w node block depth)]
       [(NormalizeOperation.AssignPlace)
-        (normalize-assign-place! state store lease node block depth)]
+        (normalize-assign-place! w node block depth)]
       [(NormalizeOperation.ReplacePlace)
-        (normalize-replace-place! state store lease node block depth)]
+        (normalize-replace-place! w node block depth)]
       [(NormalizeOperation.Match borrowed?)
-        (normalize-match! state store lease node borrowed? block depth)]
+        (normalize-match! w node borrowed? block depth)]
       [(or (NormalizeOperation.Arm) (NormalizeOperation.Pattern _))
         (normalize-value-type-error)]
       [(NormalizeOperation.Borrow mutable?)
-        (normalize-borrow! state store lease node mutable? block depth)])))
+        (normalize-borrow! w node mutable? block depth)])))
 
 ;; --- Match ------------------------------------------------------------------
 ;; One arm's pattern is scanned once in the testing block: every refutable
@@ -10837,20 +10402,18 @@
 ;; recorded with the position it takes (-1 in a borrowed match). The arm
 ;; branches on an opaque test result; its block then performs the bindings.
 (define (normalize-pattern!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [borrowed? : bool]
   [scrutinee : i64]
   [block : i64]
   [depth : i64]) : NormalizeInt
-  (unless (< depth state.limits.depth) (return (normalize-int-resource)))
+  (unless
+    (< depth w.state.limits.depth)
+    (return (Err (normalize-err-resource))))
   (normalize-pattern-node!
-    state
-    store
-    lease
-    (try (normalize-node! state store lease id))
+    w
+    (try (normalize-node! w id))
     borrowed?
     scrutinee
     block
@@ -10858,9 +10421,7 @@
 
 ;; A pattern node already read (`normalize-node!` reads each node once).
 (define (normalize-pattern-node!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : NormalizeNode]
   [borrowed? : bool]
   [scrutinee : i64]
@@ -10882,61 +10443,67 @@
             (when
               (= (array-length node.children) 0)
               (return
-                (normalize-int-structural
-                  "ownership normalization: pattern without a position")))
-            (try
-              (normalize-walk-child! state store lease (& node) 0 block depth)))]
+                (Err
+                  (normalize-err-structural
+                    "ownership normalization: pattern without a position"))))
+            (try (normalize-walk-child! w (& node) 0 block depth)))]
         ;; Owned box contents kept whole are reached through the whole box
         ;; (a boxed route): a binding there reads the box for a Copy value
         ;; and consumes it for a move-only one. A part with a place of its
         ;; own is bound as a tuple's part is (#9292).
         (when
           (or
-            (>= state.formed-loan 0)
-            (and state.formed-indexed (< state.formed-box 0)))
+            (>= w.state.formed-loan 0)
+            (and w.state.formed-indexed (< w.state.formed-box 0)))
           (return
-            (normalize-int-unsupported
-              "ownership normalization: match on a place behind a reference or at an array element")))
-        (when state.formed-indexed (set! box state.formed-box))
+            (Err
+              (normalize-err-unsupported
+                "ownership normalization: match on a place behind a reference or at an array element"))))
+        (when w.state.formed-indexed (set! box w.state.formed-box))
         (set! position formed.place)))
     (match (& node.operation)
       [(NormalizeOperation.Pattern kind)
         (match kind
           [(NormalizePattern.Test shell?)
             (set! refutable 1)
-            (try (normalize-note-shell! state shell? borrowed? position))
-            (normalize-emit-read!
-              state
+            (try (normalize-note-shell! w.state shell? borrowed? position))
+            (normalize-emit-op!
+              Read
+              w.state
               block
               (if borrowed?
                 scrutinee
                 position)
               (& node.source))]
           [(NormalizePattern.Bind binder)
-            (try (normalize-charge! state 1 1 0))
+            (try (normalize-charge! w.state 1 1 0))
             (let
-              [at : i64 state.pattern-count]
-              (normalize-reserve! state.pattern-binders at typed.TypedBinderId)
-              (normalize-reserve-i64! state.pattern-positions at)
-              (normalize-reserve-i64! state.pattern-boxes at)
-              (normalize-reserve-i64! state.pattern-sources at)
+              [at : i64 w.state.pattern-count]
+              (normalize-reserve!
+                w.state.pattern-binders
+                at
+                typed.TypedBinderId)
+              (normalize-reserve-i64! w.state.pattern-positions at)
+              (normalize-reserve-i64! w.state.pattern-boxes at)
+              (normalize-reserve-i64! w.state.pattern-sources at)
               (set!
-                (array-ref state.pattern-binders at)
+                (array-ref w.state.pattern-binders at)
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle))))
-              (set! (array-ref state.pattern-positions at) position)
-              (set! (array-ref state.pattern-boxes at) box)
+              (set! (array-ref w.state.pattern-positions at) position)
+              (set! (array-ref w.state.pattern-boxes at) box)
               (set!
-                (array-ref state.pattern-sources at)
+                (array-ref w.state.pattern-sources at)
                 (if borrowed?
                   scrutinee
                   -1))
-              (set! state.pattern-count (+ at 1)))]
+              (set! w.state.pattern-count (+ at 1)))]
           ;; The length test reads the reference.
           [(NormalizePattern.Slice)
             (set! refutable 1)
-            (normalize-emit-read!
-              state
+            (normalize-emit-op!
+              Read
+              w.state
               block
               (if borrowed?
                 scrutinee
@@ -10944,15 +10511,17 @@
               (& node.source))]
           [(NormalizePattern.Alternatives)
             (return
-              (normalize-int-structural
-                "ownership normalization: binding or-pattern below an arm's top"))]
+              (Err
+                (normalize-err-structural
+                  "ownership normalization: binding or-pattern below an arm's top")))]
           [(NormalizePattern.Wildcard shell?)
-            (try (normalize-note-shell! state shell? borrowed? position))]
+            (try (normalize-note-shell! w.state shell? borrowed? position))]
           [_ unit])]
       [_
         (return
-          (normalize-int-structural
-            "ownership normalization: arm pattern is not a pattern"))])
+          (Err
+            (normalize-err-structural
+              "ownership normalization: arm pattern is not a pattern")))])
     (let
       ;; A slice pattern's elements are reached through its reference:
       ;; they have no positions and derive from that reference.
@@ -10965,9 +10534,7 @@
           (=
             (try
               (normalize-pattern!
-                state
-                store
-                lease
+                w
                 (normalize-child-id (& node) index)
                 (or borrowed? slice?)
                 (if (and slice? (not borrowed?))
@@ -10978,15 +10545,8 @@
             1)
           (set! refutable 1))
         (set! index (+ index 1))))
-    (try (normalize-retain-node! state node -1))
-    (NormalizeInt.Ok refutable)))
-
-(define (normalize-arm? [node : (& node NormalizeNode)]) : bool
-  (and
-    (match (& node.operation)
-      [(NormalizeOperation.Arm) true]
-      [_ false])
-    (= (array-length node.children) 2)))
+    (try (normalize-retain-node! w.state node -1))
+    (Ok refutable)))
 
 ;; Whether pattern binder `index` (counted from `first`) takes a move-only
 ;; part of the contents of owned box `box`.
@@ -11084,11 +10644,11 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [type : i64]) : NormalizeBool
   (if (< type 0)
-    (NormalizeBool.Ok false)
+    (Ok false)
     (match (typed.typed-type-value-at! store lease type)
       [(typed.TypedTypeValueResult.Ok value)
-        (NormalizeBool.Ok (normalize-shared-reference-ast-type? (& value)))]
-      [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))
+        (Ok (normalize-shared-reference-ast-type? (& value)))]
+      [(typed.TypedTypeValueResult.Err error) (Err (normalize-err-typed error))])))
 
 ;; A binder of a borrowed match whose scrutinee is a fresh view
 ;; (`normalize-borrow!`) views a part of it, reached through that view's loan
@@ -11098,35 +10658,31 @@
 ;; path to it was. A `&mut` keeps the route, since its own authority depends on
 ;; the path it was read through.
 (define (normalize-note-view-binder!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [scrutinee : i64]
   [binder : i64]) : NormalizeUnit
   (let
-    [view : i64 (normalize-direct-origin (& state) scrutinee)]
+    [view : i64 (normalize-direct-origin (& w.state) scrutinee)]
     (when
       (and
-        (normalize-view-loan? (& state) view)
+        (normalize-i64-member? (& w.state.view-loans) view)
         (or
-          (not (= (normalize-reference-kind (& state) binder) 1))
+          (!= (normalize-reference-kind (& w.state) binder) 1)
           (not
             (try
               (normalize-shared-reference-type!
-                store
-                lease
-                (array-ref state.place-typed binder))))))
-      (normalize-push! state.opaque-route-loans (- -2 binder))
-      (normalize-push! state.opaque-route-parents view))
-    (NormalizeUnit.Ok unit)))
+                w.store
+                w.lease
+                (array-ref w.state.place-typed binder))))))
+      (normalize-push! w.state.opaque-route-loans (- -2 binder))
+      (normalize-push! w.state.opaque-route-parents view))
+    (Ok unit)))
 
 ;; The arm's bindings, in pattern order from `first`: a by-value binder takes
 ;; its position (a copy, or a move that leaves the position empty); a borrowed
 ;; binder is a reference derived from the scrutinee reference.
 (define (normalize-pattern-bindings!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [first : i64]
   [block : i64]
   ;; False for a binding or-pattern's later candidates: the first declared
@@ -11139,40 +10695,38 @@
     [places : (__tl_dyn-array i64)
       (let
         [out : (__tl_dyn-array i64)
-          (__tl_make-array i64 (- state.pattern-count first))]
+          (__tl_make-array i64 (- w.state.pattern-count first))]
         [cursor : i64 first]
-        (while (< cursor state.pattern-count)
+        (while (< cursor w.state.pattern-count)
           (set!
             (array-ref out (- cursor first))
             (try
               (normalize-binder!
-                state
-                store
-                lease
+                w
                 (typed.TypedBinderId
                   (typed.typed-handle-copy
-                    (& (array-ref state.pattern-binders cursor).handle))))))
+                    (& (array-ref w.state.pattern-binders cursor).handle))))))
           (set! cursor (+ cursor 1)))
         out)]
-    (while (< index state.pattern-count)
+    (while (< index w.state.pattern-count)
       (let
-        [position : i64 (array-ref state.pattern-positions index)]
+        [position : i64 (array-ref w.state.pattern-positions index)]
         [place : i64 (array-ref places (- index first))]
-        [source-place : i64 (array-ref state.pattern-sources index)]
+        [source-place : i64 (array-ref w.state.pattern-sources index)]
         ;; The owner kind of a `let` owner this binder takes whole, else -1.
         [whole : i64
           (let
             [kind : i64
               (if (>= position 0)
-                (normalize-binder-owner (& state) position)
+                (normalize-binder-owner (& w.state) position)
                 0)]
             (if (and
               (normalize-let-owner? kind)
-              (< (array-ref state.pattern-boxes index) 0)
+              (< (array-ref w.state.pattern-boxes index) 0)
               (not
                 (normalize-copy-type?
-                  (& state)
-                  (array-ref state.body.places place).type.index)))
+                  (& w.state)
+                  (array-ref w.state.body.places place).type.index)))
               kind
               -1))]
         [view-alias? : bool
@@ -11180,107 +10734,96 @@
             (< position 0)
             (>= source-place 0)
             (let
-              [direct : i64 (normalize-direct-origin (& state) source-place)]
+              [direct : i64 (normalize-direct-origin (& w.state) source-place)]
               [loan : i64
                 (if (>= direct 0)
                   direct
-                  (normalize-local-referent-loan (& state) source-place))]
-              (and (>= loan 0) (normalize-view-loan? (& state) loan))))]
+                  (normalize-local-referent-loan (& w.state) source-place))]
+              (and
+                (>= loan 0)
+                (normalize-i64-member? (& w.state.view-loans) loan))))]
         ;; A binder that takes a `let` owner whole owns its value from here,
         ;; as a `let` binding of it does.
         (when
           (>= whole 0)
           (set!
             (array-ref
-              state.binders
-              (- (normalize-binder-of (& state) place) 1)).owner
+              w.state.binders
+              (- (normalize-binder-of (& w.state) place) 1)).owner
             whole))
         (when
           declare?
-          (try (normalize-initializer! state place))
-          (try
-            (normalize-scope-bind!
-              state
-              store
-              lease
-              block
-              place
-              view-alias?
-              source)))
+          (try (normalize-initializer! w.state place))
+          (try (normalize-scope-bind! w block place view-alias? source)))
         ;; At owned box contents: when a binder takes a move-only part,
         ;; the pattern moves the parts out of the box, consuming it once
         ;; and handing each binder its part; otherwise each binder reads
         ;; its Copy part. Then initialize.
-        (if (and (>= position 0) (>= (array-ref state.pattern-boxes index) 0))
+        (if (and (>= position 0) (>= (array-ref w.state.pattern-boxes index) 0))
           (let
-            [box : i64 (array-ref state.pattern-boxes index)]
+            [box : i64 (array-ref w.state.pattern-boxes index)]
             (cond
-              [(not (normalize-boxed-moves? (& state) (& places) first box))
-                (normalize-emit-read! state block position source)]
-              [(normalize-boxed-first? (& state) first index box)
+              [(not (normalize-boxed-moves? (& w.state) (& places) first box))
+                (normalize-emit-op! Read w.state block position source)]
+              [(normalize-boxed-first? (& w.state) first index box)
                 (try
                   (normalize-consume-box-parts!
-                    state
+                    w.state
                     (& places)
                     first
                     box
                     block
                     source))]
               [else unit])
-            (normalize-emit-assign! state block place source)
+            (normalize-emit-op! Assign w.state block place source)
             ;; The binder takes the loans the box contents hold, as a part
             ;; moved out of the box does.
-            (try (normalize-note-flow! state position place)))
+            (try (normalize-note-flow! w.state position place)))
           (if (< position 0)
             (begin
-              (normalize-emit-assign! state block place source)
-              (try
-                (normalize-note-view-binder!
-                  state
-                  store
-                  lease
-                  source-place
-                  place))
+              (normalize-emit-op! Assign w.state block place source)
+              (try (normalize-note-view-binder! w source-place place))
               (let
-                [edge : i64 state.flow-count]
-                (try (normalize-note-flow! state source-place place))
+                [edge : i64 w.state.flow-count]
+                (try (normalize-note-flow! w.state source-place place))
                 (when
-                  (and view-alias? (> state.flow-count edge))
+                  (and view-alias? (> w.state.flow-count edge))
                   (when
-                    (>= edge (array-length state.pattern-view-flows))
+                    (>= edge (array-length w.state.pattern-view-flows))
                     (normalize-extend!
-                      state.pattern-view-flows
+                      w.state.pattern-view-flows
                       (+ 8 (* 2 edge))
                       false
                       bool))
-                  (set! (array-ref state.pattern-view-flows edge) true))))
+                  (set! (array-ref w.state.pattern-view-flows edge) true))))
             (begin
-              (try (normalize-transfer! state block position place source))
+              (try (normalize-transfer! w.state block position place source))
               ;; It moves the owner out, as a `let` initializer naming it
               ;; does.
               (when
                 (>= whole 0)
-                (try (normalize-owner-moved! state block position place source))))))
+                (try
+                  (normalize-owner-moved! w.state block position place source))))))
         ;; A binder that takes a value carrying a cleanup obligation owns it
         ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
         ;; of a binding or-pattern sets the first's marker on its own path.
         (when
-          (normalize-let-owner? (normalize-binder-owner (& state) place))
+          (normalize-let-owner? (normalize-binder-owner (& w.state) place))
           (if declare?
             (try
               (normalize-owner-bind!
-                state
+                w.state
                 block
                 place
-                (normalize-binder-owner (& state) place)
+                (normalize-binder-owner (& w.state) place)
                 source))
             (let
-              [marker : i64 (normalize-owner-marker (& state) place)]
+              [marker : i64 (normalize-owner-marker (& w.state) place)]
               (when
                 (>= marker 0)
-                (normalize-emit-assign! state block marker source)))))
+                (normalize-emit-op! Assign w.state block marker source)))))
         (set! index (+ index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Where an arm's body starts and where the next arm tests.
 (defstruct NormalizeArmEntry
@@ -11288,23 +10831,12 @@
   ;; -1 after an irrefutable arm.
   (next i64))
 
-(defenum NormalizeArmEntryResult
-  (Ok NormalizeArmEntry)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeArmEntryResult` failures (see `normalize-body-unsupported`).
-(define (normalize-arm-entry-structural [message : String]) : NormalizeArmEntryResult
-  (NormalizeArmEntryResult.Err
-    (box (OwnershipNormalizeFailure.Structural message))))
-
 ;; An arm's pattern test and bindings, from `active`. A binding or-pattern
 ;; tests its candidates in turn: each binds the arm's binders from its own
 ;; positions in a block of its own, and all of them join where the body
 ;; starts.
 (define (normalize-arm-entry!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [borrowed? : bool]
   [scrutinee : i64]
@@ -11312,16 +10844,16 @@
   [first : i64]
   [depth : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeArmEntryResult
-  (set! state.arm-shell -1)
+  (set! w.state.arm-shell -1)
   (let
-    [node : NormalizeNode (try (normalize-node! state store lease id))]
+    [node : NormalizeNode (try (normalize-node! w id))]
     [alternatives? : bool
       (match (& node.operation)
         [(NormalizeOperation.Pattern (NormalizePattern.Alternatives)) true]
         [_ false])]
     (if alternatives?
       (let
-        [body : i64 (try (normalize-block! state source))]
+        [body : i64 (try (normalize-block! w.state source))]
         [test-block : i64 active]
         ;; By value, child 0 forms the arm's position, which each candidate
         ;; forms again for itself.
@@ -11329,25 +10861,15 @@
           (if borrowed?
             0
             (begin
-              (try
-                (normalize-walk-child!
-                  state
-                  store
-                  lease
-                  (& node)
-                  0
-                  active
-                  depth))
+              (try (normalize-walk-child! w (& node) 0 active depth))
               1))]
         (while (< candidate (array-length node.children))
           (let
-            [mark : i64 state.pattern-count]
+            [mark : i64 w.state.pattern-count]
             [step : NormalizeArmEntry
               (try
                 (normalize-arm-candidate!
-                  state
-                  store
-                  lease
+                  w
                   (normalize-child-id (& node) candidate)
                   borrowed?
                   scrutinee
@@ -11367,46 +10889,28 @@
                 (< step.next 0)
                 (< (+ candidate 1) (array-length node.children)))
               (return
-                (normalize-arm-entry-structural
-                  "ownership normalization: unreachable or-pattern candidate")))
+                (Err
+                  (normalize-err-structural
+                    "ownership normalization: unreachable or-pattern candidate"))))
             (try
               (normalize-terminate!
-                state
+                w.state
                 step.block
                 (own.OwnershipTerminator.Goto
-                  (normalize-block-id (& state) body))))
+                  (normalize-block-id (& w.state) body))))
             (set! test-block step.next)
             (set! candidate (+ candidate 1))))
-        (try (normalize-retain-node! state node -1))
-        (NormalizeArmEntryResult.Ok (NormalizeArmEntry body test-block)))
-      (match (normalize-arm-test!
-        state
-        (try
-          (normalize-pattern-node!
-            state
-            store
-            lease
-            node
-            borrowed?
-            scrutinee
-            active
-            depth))
-        active
-        source)
-        [(NormalizeArmEntryResult.Err failure)
-          (NormalizeArmEntryResult.Err failure)]
-        [(NormalizeArmEntryResult.Ok entry)
+        (try (normalize-retain-node! w.state node -1))
+        (Ok (NormalizeArmEntry body test-block)))
+      (let
+        [refutable : i64
           (try
-            (normalize-pattern-bindings!
-              state
-              store
-              lease
-              first
-              entry.block
-              true
-              source))
-          (try (normalize-shell-taken! state entry.block source))
-          (NormalizeArmEntryResult.Ok entry)]))))
+            (normalize-pattern-node! w node borrowed? scrutinee active depth))]
+        [entry : NormalizeArmEntry
+          (try (normalize-arm-test! w.state refutable active source))]
+        (try (normalize-pattern-bindings! w first entry.block true source))
+        (try (normalize-shell-taken! w.state entry.block source))
+        (Ok entry)))))
 
 ;; The arm's top pattern at `position` takes its owner's shell over: the
 ;; first noted, the top one, is the arm's.
@@ -11418,7 +10922,7 @@
   (when
     (and shell? (not borrowed?) (< state.arm-shell 0))
     (set! state.arm-shell position))
-  (NormalizeUnit.Ok unit))
+  (Ok unit))
 
 ;; An arm that takes its enum owner's shell over (`typed.TypedPattern.Variant`)
 ;; leaves the owner empty once its binders hold the payloads that carried
@@ -11438,7 +10942,7 @@
         -1)]
     (set! state.arm-shell -1)
     (cond
-      [(and whole? (< marker 0)) (NormalizeUnit.Ok unit)]
+      [(and whole? (< marker 0)) (Ok unit)]
       [(or
         whole?
         (and
@@ -11450,21 +10954,19 @@
             10)))
         (when
           (>= marker 0)
-          (normalize-emit-invalidate! state block marker source))
+          (normalize-emit-op! Invalidate state block marker source))
         (normalize-emit!
           state
           block
           (own.OwnershipOperation.Invalidate
             (normalize-place-id (& state) place))
           source)]
-      [else (NormalizeUnit.Ok unit)])))
+      [else (Ok unit)])))
 
 ;; One candidate of a binding or-pattern: its test from `active`, then its
 ;; bindings in the block it matches into.
 (define (normalize-arm-candidate!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
   [borrowed? : bool]
   [scrutinee : i64]
@@ -11473,34 +10975,14 @@
   [declare? : bool]
   [depth : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeArmEntryResult
-  (match (normalize-arm-test!
-    state
-    (try
-      (normalize-pattern!
-        state
-        store
-        lease
-        id
-        borrowed?
-        scrutinee
-        active
-        (+ depth 1)))
-    active
-    source)
-    [(NormalizeArmEntryResult.Err failure)
-      (NormalizeArmEntryResult.Err failure)]
-    [(NormalizeArmEntryResult.Ok entry)
-      (try
-        (normalize-pattern-bindings!
-          state
-          store
-          lease
-          first
-          entry.block
-          declare?
-          source))
-      (try (normalize-shell-taken! state entry.block source))
-      (NormalizeArmEntryResult.Ok entry)]))
+  (let
+    [refutable : i64
+      (try (normalize-pattern! w id borrowed? scrutinee active (+ depth 1)))]
+    [entry : NormalizeArmEntry
+      (try (normalize-arm-test! w.state refutable active source))]
+    (try (normalize-pattern-bindings! w first entry.block declare? source))
+    (try (normalize-shell-taken! w.state entry.block source))
+    (Ok entry)))
 
 ;; A refutable pattern (1) branches from `active` on its test into a block of
 ;; its own, else into the next test's; an irrefutable one stays in `active`.
@@ -11522,8 +11004,8 @@
             (normalize-place-id (& state) test.place)
             (normalize-block-id (& state) matched)
             (normalize-block-id (& state) next))))
-      (NormalizeArmEntryResult.Ok (NormalizeArmEntry matched next)))
-    (NormalizeArmEntryResult.Ok (NormalizeArmEntry active -1))))
+      (Ok (NormalizeArmEntry matched next)))
+    (Ok (NormalizeArmEntry active -1))))
 
 ;; --- Reassigned reference bindings (location-sensitive origins, #8449) -----
 ;;
@@ -11752,7 +11234,7 @@
       ;; Avoid an index (and predecessors) when no place has two definitions.
       (while (and (< place places) (< (array-ref def-total place) 2))
         (set! place (+ place 1)))
-      (when (= place places) (return (NormalizeUnit.Ok unit)))
+      (when (= place places) (return (Ok unit)))
       (let
         [transfers : NormalizeTransfers
           (normalize-transfer-index (& state.body) (& state.instruction-counts))]
@@ -11777,7 +11259,7 @@
                 alt-count
                 alt-places)))
           (set! place (+ place 1)))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Predecessors of every block, flat: block `b`'s are `list` entries
 ;; `start[b]` up to `start[b + 1]`. No array holds arrays, so building it
@@ -11964,7 +11446,7 @@
                       (array-ref defs (array-ref reaching r))))
                   (set! r (+ r 1))))))
           (set! use (+ use 1))))
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 ;; A block's last definition generates its own exit even when disconnected
 ;; from the body entry. Propagate that definition until a block kills it,
@@ -11993,8 +11475,7 @@
             (while (> size 0)
               (when
                 (>= (deref work) limit)
-                (return
-                  (NormalizeUnit.Err (box OwnershipNormalizeFailure.Resource))))
+                (return (Err (normalize-err-resource))))
               (set! (deref work) (+ (deref work) 1))
               (set! size (- size 1))
               (let
@@ -12019,7 +11500,7 @@
                             (set! size (+ size 1))))))
                     (set! edge (+ edge 1)))))))))
       (set! generator (+ generator 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The definitions (indices into `defs`) reaching position `index` of `block`:
 ;; the last one before it in the block, else those reaching the block entry.
@@ -12052,21 +11533,19 @@
     out))
 
 (define (normalize-match!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
   [borrowed? : bool]
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
     [scrutinee : NormalizeValue
-      (try (normalize-walk-child! state store lease node 0 block depth))]
-    [merge : i64 (try (normalize-block! state (& node.source)))]
+      (try (normalize-walk-child! w node 0 block depth))]
+    [merge : i64 (try (normalize-block! w.state (& node.source)))]
     [result : i64
       (if (= node.type 13)
         -1
-        (try (normalize-local! state node.type false (& node.source))))]
+        (try (normalize-local! w.state node.type false (& node.source))))]
     [active : i64 scrutinee.block]
     [arm : i64 1]
     [reached? : bool false]
@@ -12081,45 +11560,52 @@
       (and
         (>= scrutinee.block 0)
         (not borrowed?)
-        (not (normalize-copy-type? (& state) scrutinee.type))
-        (normalize-global-local?
-          (& state)
-          (array-ref state.body.places scrutinee.place).local.index))
+        (not (normalize-copy-type? (& w.state) scrutinee.type))
+        (normalize-i64-member?
+          (& w.state.global-locals)
+          (array-ref w.state.body.places scrutinee.place).local.index))
       (return
-        (normalize-value-global-move-out state scrutinee.place (& node.source))))
+        (normalize-value-global-move-out
+          w.state
+          scrutinee.place
+          (& node.source))))
     (when
       (or
         (< scrutinee.block 0)
         ;; An unnamed element scrutinee (its place is the whole array).
         (!=
-          (array-ref state.body.places scrutinee.place).type.index
+          (array-ref w.state.body.places scrutinee.place).type.index
           scrutinee.type)
         (and
           borrowed?
-          (= (normalize-reference-kind (& state) scrutinee.place) 0)))
+          (= (normalize-reference-kind (& w.state) scrutinee.place) 0)))
       (return
-        (normalize-value-unsupported
-          "ownership normalization: match scrutinee outside the subset")))
+        (Err
+          (normalize-err-unsupported
+            "ownership normalization: match scrutinee outside the subset"))))
     (while (< arm (array-length node.children))
       (let
         [arm-node : NormalizeNode
-          (try
-            (normalize-node! state store lease (normalize-child-id node arm)))]
-        [first : i64 state.pattern-count]
+          (try (normalize-node! w (normalize-child-id node arm)))]
+        [first : i64 w.state.pattern-count]
         ;; The arm's pattern binders are in scope in its body.
-        [owners : i64 state.owner-count]
+        [owners : i64 w.state.owner-count]
         (unless
-          (and (normalize-arm? (& arm-node)) (>= active 0))
+          (and
+            (match (& arm-node.operation)
+              [(NormalizeOperation.Arm) true]
+              [_ false])
+            (= (array-length arm-node.children) 2)
+            (>= active 0))
           (return
-            (normalize-value-structural
-              "ownership normalization: match arm shape")))
+            (Err
+              (normalize-err-structural
+                "ownership normalization: match arm shape"))))
         (let
           [entry : NormalizeArmEntry
             (try
               (normalize-arm-entry!
-                state
-                store
-                lease
+                w
                 (normalize-child-id (& arm-node) 0)
                 borrowed?
                 scrutinee.place
@@ -12132,13 +11618,12 @@
           (let
             [body : NormalizeValue
               (try
-                (normalize-walk-in-context!
-                  state
-                  store
-                  lease
+                (normalize-in-context!
+                  w
                   (normalize-child-id (& arm-node) 1)
                   arm-block
                   (+ depth 1)
+                  false
                   0))]
             (unless
               (or (= body.type 13) (= body.type node.type))
@@ -12149,27 +11634,27 @@
                 (>= result 0)
                 (try
                   (normalize-transfer!
-                    state
+                    w.state
                     body.block
                     body.place
                     result
                     (& node.source))))
               (try
                 (normalize-exit-owners!
-                  state
+                  w.state
                   body.block
                   owners
                   0
                   (& arm-node.source)))
               (try
                 (normalize-terminate!
-                  state
+                  w.state
                   body.block
                   (own.OwnershipTerminator.Goto
-                    (normalize-block-id (& state) merge))))
+                    (normalize-block-id (& w.state) merge))))
               (set! reached? true)))
-          (set! state.owner-count owners)
-          (try (normalize-retain-node! state arm-node -1))
+          (set! w.state.owner-count owners)
+          (try (normalize-retain-node! w.state arm-node -1))
           (set! active next)
           (set! arm (+ arm 1)))))
     ;; A refutable last arm leaves a test failure the typechecker proved
@@ -12179,24 +11664,24 @@
     (cond
       [(not reached?) (normalize-value-exit)]
       [(= node.type 13) (normalize-value-type-error)]
-      [else (NormalizeValueResult.Ok (NormalizeValue node.type result merge))])))
+      [else (Ok (NormalizeValue node.type result merge))])))
 
 ;; The entry block issues every parameter loan before the body runs. Without
 ;; reference parameters the walk creates its own entry block.
 (define (normalize-parameter-entry! [state : (&mut state NormalizeState)]) : NormalizeInt
   (if (= (array-length state.parameter-loans) 0)
-    (NormalizeInt.Ok -1)
+    (Ok -1)
     (let
       [first : i64 (array-ref state.parameter-loans 0)]
       [source : own.OwnershipSource
-        (try (normalize-loan-source-copy! state first))]
+        (try (normalize-source-copy-at! state 1 first))]
       [block : i64 (try (normalize-block! state (& source)))]
       [index : i64 0]
       (while (< index (array-length state.parameter-loans))
         (let
           [loan : i64 (array-ref state.parameter-loans index)]
           [loan-source : own.OwnershipSource
-            (try (normalize-loan-source-copy! state loan))]
+            (try (normalize-source-copy-at! state 1 loan))]
           (try
             (normalize-emit!
               state
@@ -12204,7 +11689,7 @@
               (own.OwnershipOperation.Borrow (normalize-loan-id (& state) loan))
               (& loan-source)))
           (set! index (+ index 1))))
-      (NormalizeInt.Ok block))))
+      (Ok block))))
 
 ;; --- Type-based regions (#8449) ---------------------------------------------
 ;;
@@ -12488,14 +11973,6 @@
   (records-used i64)
   (work-used i64))
 
-(defenum NormalizeShapesResult
-  (Ok NormalizeShapes)
-  (Err (Box OwnershipNormalizeFailure)))
-
-;; `NormalizeShapesResult` failures (see `normalize-body-unsupported`).
-(define (normalize-shapes-typed [error : typed.TypedError]) : NormalizeShapesResult
-  (NormalizeShapesResult.Err (box (OwnershipNormalizeFailure.Typed error))))
-
 ;; The deepest type-edge descent a shape or referent walk takes: the root is
 ;; at depth 0 and a walk that would descend to 257 fails closed (#9584).
 (define normalize-shape-depth-limit : i64
@@ -12527,8 +12004,8 @@
     (begin
       (set! shapes.records-used (+ shapes.records-used records))
       (set! shapes.work-used (+ shapes.work-used work))
-      (NormalizeUnit.Ok unit))
-    (normalize-unit-resource)))
+      (Ok unit))
+    (Err (normalize-err-resource))))
 
 ;; The work the shapes' budget has left.
 (define (normalize-shape-work-left [shapes : (& shapes NormalizeShapes)]) : i64
@@ -12544,8 +12021,8 @@
       (normalize-probe-table-get! (&mut shapes.interned) key 0 allowance)]
     (try (normalize-shape-charge! shapes 0 shapes.interned.probes))
     (if shapes.interned.stopped
-      (normalize-int-resource)
-      (NormalizeInt.Ok hit))))
+      (Err (normalize-err-resource))
+      (Ok hit))))
 
 ;; Intern `key` as `value`: its growth (cells before allocating, then the
 ;; reinsertion probes) and its probes are charged.
@@ -12567,7 +12044,7 @@
         growth
         (normalize-shape-work-left shapes))
       (try (normalize-shape-charge! shapes 0 shapes.interned.probes))
-      (when shapes.interned.stopped (return (normalize-unit-resource))))
+      (when shapes.interned.stopped (return (Err (normalize-err-resource)))))
     (normalize-probe-table-put!
       (&mut shapes.interned)
       key
@@ -12575,8 +12052,8 @@
       (normalize-shape-work-left shapes))
     (try (normalize-shape-charge! shapes 0 shapes.interned.probes))
     (if shapes.interned.stopped
-      (normalize-unit-resource)
-      (NormalizeUnit.Ok unit))))
+      (Err (normalize-err-resource))
+      (Ok unit))))
 
 ;; The backing cells `count` pushes allocate on a column of `len` cells and
 ;; capacity `cap` (`normalize-reserve-i64!`: a full column grows to twice its
@@ -12620,13 +12097,11 @@
   [shapes : (&mut shapes NormalizeShapes)]
   [rows? : bool]) : NormalizeUnit
   (if rows?
-    (let
-      [len : i64 shapes.row-pool.len]
-      [cells : i64
-        (+
-          (normalize-pushes-cells len (array-length shapes.row-pool.items) 1)
-          (normalize-pushes-cells len (array-length shapes.row-invs.items) 1))]
-      (normalize-shape-charge! shapes cells (+ 2 cells)))
+    (normalize-shape-columns!
+      shapes
+      2
+      shapes.row-pool.len
+      (array-length shapes.row-pool.items))
     (normalize-shape-column!
       shapes
       shapes.name-pool.len
@@ -12652,7 +12127,7 @@
         (array-length shapes.seg-child.items)
         count)]
     (if (or (< node-cells 0) (< seg-cells 0))
-      (normalize-unit-resource)
+      (Err (normalize-err-resource))
       (normalize-shape-charge!
         shapes
         (+ (* 14 node-cells) (* 4 seg-cells))
@@ -12708,90 +12183,55 @@
           (try (normalize-shape-charge! shapes (+ have 1) (+ have 1)))
           (normalize-push-i64! (&mut shapes.universal) name)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Room for one more shape record (its four columns).
-(define (normalize-shape-record-room! [shapes : (&mut shapes NormalizeShapes)]) : NormalizeUnit
-  ;; Its nine columns grow in lockstep.
-  (let
-    [cells : i64
-      (*
-        9
-        (normalize-pushes-cells
-          shapes.roots.len
-          (array-length shapes.roots.items)
-          1))]
-    (normalize-shape-charge! shapes cells (+ 9 cells))))
+(defmacro (normalize-shape-columns!
+  [shapes : Expr]
+  [cols : Expr]
+  [len : Expr]
+  [cap : Expr]) : Expr
+  `(let
+    [cells : i64 (* ,cols (normalize-pushes-cells ,len ,cap 1))]
+    (normalize-shape-charge! ,shapes cells (+ ,cols cells))))
 
-;; `a + b` for counts, or -1 when it overflows.
-(define (normalize-count-add [a : i64] [b : i64]) : i64
-  (if (> a (- 9223372036854775807 b))
-    -1
-    (+ a b)))
-
-;; Append to the name run that starts at `first` the names from `at`
-;; (`count` of them) it does not hold yet, keeping first occurrences.
-(define (normalize-shape-run-merge!
+;; Append to the name run (`row?` false) or row run (`row?` true) from `first`
+;; unless already present.
+(define (normalize-shape-entry-add!
   [shapes : (&mut shapes NormalizeShapes)]
-  [first : i64]
-  [at : i64]
-  [count : i64]) : NormalizeUnit
-  (let
-    [index : i64 0]
-    (while (< index count)
-      (try
-        (normalize-shape-run-add!
-          shapes
-          first
-          (array-ref shapes.name-pool.items (+ at index))))
-      (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
-
-;; Append name `item` to the name run from `first` (the pool's end) unless it
-;; holds it already.
-(define (normalize-shape-run-add!
-  [shapes : (&mut shapes NormalizeShapes)]
-  [first : i64]
-  [item : i64]) : NormalizeUnit
-  (let
-    [end : i64 shapes.name-pool.len]
-    [index : i64 first]
-    (try (normalize-shape-charge! shapes 0 (+ (- end first) 1)))
-    (while (< index end)
-      (when
-        (= (array-ref shapes.name-pool.items index) item)
-        (return (NormalizeUnit.Ok unit)))
-      (set! index (+ index 1)))
-    (try (normalize-shape-pool-room! shapes false))
-    (normalize-i64s-push! (&mut shapes.name-pool) item)
-    (NormalizeUnit.Ok unit)))
-
-;; Append row (`name`, `inv?`) to the row run from `first` (the rows' end)
-;; unless it holds it already.
-(define (normalize-shape-row-add!
-  [shapes : (&mut shapes NormalizeShapes)]
+  [row? : bool]
   [first : i64]
   [name : i64]
   [inv? : bool]) : NormalizeUnit
   (let
-    [end : i64 shapes.row-pool.len]
+    [end : i64
+      (if row?
+        shapes.row-pool.len
+        shapes.name-pool.len)]
     [index : i64 first]
     (try (normalize-shape-charge! shapes 0 (+ (- end first) 1)))
     (while (< index end)
       (when
-        (and
-          (= (array-ref shapes.row-pool.items index) name)
-          (= (array-ref shapes.row-invs.items index) inv?))
-        (return (NormalizeUnit.Ok unit)))
+        (if row?
+          (and
+            (= (array-ref shapes.row-pool.items index) name)
+            (= (array-ref shapes.row-invs.items index) inv?))
+          (= (array-ref shapes.name-pool.items index) name))
+        (return (Ok unit)))
       (set! index (+ index 1)))
-    (try (normalize-shape-pool-room! shapes true))
-    (normalize-i64s-push! (&mut shapes.row-pool) name)
-    (normalize-bools-push! (&mut shapes.row-invs) inv?)
-    (NormalizeUnit.Ok unit)))
+    (try (normalize-shape-pool-room! shapes row?))
+    (if row?
+      (begin
+        (normalize-i64s-push! (&mut shapes.row-pool) name)
+        (normalize-bools-push! (&mut shapes.row-invs) inv?))
+      (normalize-i64s-push! (&mut shapes.name-pool) name))
+    (Ok unit)))
 
-;; Merge the `count` rows from `at` into the row run from `first`.
-(define (normalize-shape-row-merge!
+;; Merge `count` names (`row?` false) or rows (`row?` true) from `at` into
+;; the run starting at `first`, keeping first occurrences.
+(define (normalize-shape-entry-merge!
   [shapes : (&mut shapes NormalizeShapes)]
+  [row? : bool]
   [first : i64]
   [at : i64]
   [count : i64]) : NormalizeUnit
@@ -12799,13 +12239,21 @@
     [index : i64 0]
     (while (< index count)
       (try
-        (normalize-shape-row-add!
-          shapes
-          first
-          (array-ref shapes.row-pool.items (+ at index))
-          (array-ref shapes.row-invs.items (+ at index))))
+        (if row?
+          (normalize-shape-entry-add!
+            shapes
+            true
+            first
+            (array-ref shapes.row-pool.items (+ at index))
+            (array-ref shapes.row-invs.items (+ at index)))
+          (normalize-shape-entry-add!
+            shapes
+            false
+            first
+            (array-ref shapes.name-pool.items (+ at index))
+            false)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; An outlives item whose reference is the one its node lies under.
 (define normalize-out-inherited : i64
@@ -12827,17 +12275,17 @@
         (and
           (= (array-ref shapes.out-names.items index) name)
           (= (array-ref shapes.out-outers.items index) outer))
-        (return (NormalizeUnit.Ok unit)))
+        (return (Ok unit)))
       (set! index (+ index 1)))
-    (let
-      [cells : i64
-        (+
-          (normalize-pushes-cells end (array-length shapes.out-names.items) 1)
-          (normalize-pushes-cells end (array-length shapes.out-outers.items) 1))]
-      (try (normalize-shape-charge! shapes cells (+ 2 cells))))
+    (try
+      (normalize-shape-columns!
+        shapes
+        2
+        end
+        (array-length shapes.out-names.items)))
     (normalize-i64s-push! (&mut shapes.out-names) name)
     (normalize-i64s-push! (&mut shapes.out-outers) outer)
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-shape-seg!
   [shapes : (&mut shapes NormalizeShapes)]
@@ -12845,20 +12293,17 @@
   [name : i64]
   [inv? : bool]
   [outer : i64]) : NormalizeUnit
-  (let
-    [cells : i64
-      (*
-        4
-        (normalize-pushes-cells
-          shapes.segs.child.len
-          (array-length shapes.segs.child.items)
-          1))]
-    (try (normalize-shape-charge! shapes cells (+ 4 cells)))
-    (normalize-i64s-push! (&mut shapes.segs.child) child)
-    (normalize-i64s-push! (&mut shapes.segs.name) name)
-    (normalize-bools-push! (&mut shapes.segs.inv) inv?)
-    (normalize-i64s-push! (&mut shapes.segs.outer) outer)
-    (NormalizeUnit.Ok unit)))
+  (try
+    (normalize-shape-columns!
+      shapes
+      4
+      shapes.segs.child.len
+      (array-length shapes.segs.child.items)))
+  (normalize-i64s-push! (&mut shapes.segs.child) child)
+  (normalize-i64s-push! (&mut shapes.segs.name) name)
+  (normalize-bools-push! (&mut shapes.segs.inv) inv?)
+  (normalize-i64s-push! (&mut shapes.segs.outer) outer)
+  (Ok unit))
 
 ;; The node of type node `id` under inherited invariance `inv?`, at type-edge
 ;; depth `depth`: interned, so a type spelled again is one node. A reused
@@ -12874,7 +12319,7 @@
       (> depth normalize-shape-depth-limit)
       (< id 0)
       (> id 4611686018427387903))
-    (return (normalize-int-resource)))
+    (return (Err (normalize-err-resource))))
   (try (normalize-shape-charge! shapes 0 1))
   (when
     (!= shapes.generation (ast.ty-node-pool-generation-value))
@@ -12892,8 +12337,8 @@
       (if (>
         (+ depth (array-ref shapes.node-height.items (- hit 1)))
         normalize-shape-depth-limit)
-        (normalize-int-resource)
-        (NormalizeInt.Ok (- hit 1)))
+        (Err (normalize-err-resource))
+        (Ok (- hit 1)))
       (let
         [node : i64
           (try
@@ -12904,7 +12349,7 @@
               inv?
               depth))]
         (try (normalize-shape-intern-put! shapes key (+ node 1)))
-        (NormalizeInt.Ok node)))))
+        (Ok node)))))
 
 ;; A nominal type's lifetime arguments: each is invariant unless declared
 ;; covariant (`name` -1 declares none) and in a covariant context. The lender
@@ -12939,7 +12384,7 @@
             (or inv? (not (normalize-nominal-covariant? variances name index)))
             normalize-outer-inherit)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; One child segment per element of `types`.
 (define (normalize-shape-children!
@@ -12963,7 +12408,7 @@
               depth))]
         (try (normalize-shape-seg! shapes child -1 false outer)))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Build a fresh node for `ty` (see `normalize-shape-node!`).
 (define (normalize-shape-build!
@@ -12972,7 +12417,9 @@
   [ty : ast.AstType]
   [inv? : bool]
   [depth : i64]) : NormalizeInt
-  (when (> depth normalize-shape-depth-limit) (return (normalize-int-resource)))
+  (when
+    (> depth normalize-shape-depth-limit)
+    (return (Err (normalize-err-resource))))
   (let
     [base : i64 shapes.segs.child.len]
     [below : i64 (+ depth 1)]
@@ -13096,8 +12543,12 @@
           (let
             [deep : i64 (+ (array-ref shapes.node-height.items child) 1)]
             (when (> deep height) (set! height deep))))
-        (set! len (normalize-count-add len size))
-        (when (< len 0) (return (normalize-int-resource))))
+        (set!
+          len
+          (if (> len (- 9223372036854775807 size))
+            -1
+            (+ len size)))
+        (when (< len 0) (return (Err (normalize-err-resource)))))
       (set! index (+ index 1)))
     ;; A node without positions is the shared one of its height.
     (when
@@ -13110,7 +12561,7 @@
           (set! shapes.segs.name.len base)
           (set! shapes.segs.inv.len base)
           (set! shapes.segs.outer.len base)
-          (return (NormalizeInt.Ok (- known 1))))))
+          (return (Ok (- known 1))))))
     ;; Distinct names, then distinct names after the first position.
     (set! index 0)
     (while (< index count)
@@ -13124,8 +12575,9 @@
         (when
           (>= child 0)
           (try
-            (normalize-shape-run-merge!
+            (normalize-shape-entry-merge!
               shapes
+              false
               tail-first
               (array-ref shapes.node-tail-first.items child)
               (array-ref shapes.node-tail-count.items child)))))
@@ -13142,14 +12594,16 @@
           [child : i64 (array-ref shapes.segs.child.items (+ base index))]
           (if (< child 0)
             (try
-              (normalize-shape-row-add!
+              (normalize-shape-entry-add!
                 shapes
+                true
                 rows-first
                 (array-ref shapes.segs.name.items (+ base index))
                 (array-ref shapes.segs.inv.items (+ base index))))
             (try
-              (normalize-shape-row-merge!
+              (normalize-shape-entry-merge!
                 shapes
+                true
                 rows-first
                 (array-ref shapes.node-rows-first.items child)
                 (array-ref shapes.node-rows-count.items child)))))
@@ -13281,7 +12735,7 @@
             (while (<= shapes.empty-nodes.len height)
               (normalize-i64s-push! (&mut shapes.empty-nodes) 0)))
           (set! (array-ref shapes.empty-nodes.items height) (+ node 1))))
-      (NormalizeInt.Ok node))))
+      (Ok node))))
 
 ;; Merge segment `index`'s names into the name-pool run from `first`.
 (define (normalize-shape-seg-names!
@@ -13291,12 +12745,15 @@
   (let
     [child : i64 (array-ref shapes.segs.child.items at)]
     (if (< child 0)
-      (normalize-shape-run-add!
+      (normalize-shape-entry-add!
         shapes
+        false
         first
-        (array-ref shapes.segs.name.items at))
-      (normalize-shape-run-merge!
+        (array-ref shapes.segs.name.items at)
+        false)
+      (normalize-shape-entry-merge!
         shapes
+        false
         first
         (array-ref shapes.node-names-first.items child)
         (array-ref shapes.node-names-count.items child)))))
@@ -13305,22 +12762,18 @@
 ;; references (an element of an array of references): the type a synthetic
 ;; referent place stands for. Unit when `ty` holds no reference; a walk past
 ;; the type-edge depth bound fails closed rather than claiming none.
-(defenum NormalizeReferent
-  (Ok ast.AstType)
-  (Err (Box OwnershipNormalizeFailure)))
-
 (define (normalize-referent-ast [ty : ast.AstType] [depth : i64]) : NormalizeReferent
   (if (> depth normalize-shape-depth-limit)
-    (NormalizeReferent.Err (box OwnershipNormalizeFailure.Resource))
+    (Err (normalize-err-resource))
     (match ty
       [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
-        (NormalizeReferent.Ok (ast.ty-node-get inner))]
+        (Ok (ast.ty-node-get inner))]
       [(ast.AstType.Region _ inner)
         (normalize-referent-ast (ast.ty-node-get inner) (+ depth 1))]
       [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
            (ast.AstType.Box elem) (ast.AstType.Slice elem))
         (normalize-referent-ast (ast.ty-node-get elem) (+ depth 1))]
-      [_ (NormalizeReferent.Ok ast.AstType.Unit)])))
+      [_ (Ok ast.AstType.Unit)])))
 
 ;; Shapes of at most `normalize-flat-limit` positions are kept flat, as
 ;; positions in order (name, invariance, and the position, within the shape,
@@ -13335,17 +12788,6 @@
   64)
 
 ;; Room for one more flat position (three lockstep columns).
-(define (normalize-flat-room! [shapes : (&mut shapes NormalizeShapes)]) : NormalizeUnit
-  (let
-    [cells : i64
-      (*
-        3
-        (normalize-pushes-cells
-          shapes.flat-names.len
-          (array-length shapes.flat-names.items)
-          1))]
-    (normalize-shape-charge! shapes cells (+ 3 cells))))
-
 ;; Append flat position (`name`, `inv?`, `outer`), unless the shape from
 ;; `start` already holds `normalize-flat-limit` of them: then 0 (too long).
 (define (normalize-flat-push!
@@ -13355,13 +12797,18 @@
   [inv? : bool]
   [outer : i64]) : NormalizeInt
   (if (>= (- shapes.flat-names.len start) normalize-flat-limit)
-    (NormalizeInt.Ok 0)
+    (Ok 0)
     (begin
-      (try (normalize-flat-room! shapes))
+      (try
+        (normalize-shape-columns!
+          shapes
+          3
+          shapes.flat-names.len
+          (array-length shapes.flat-names.items)))
       (normalize-i64s-push! (&mut shapes.flat-names) name)
       (normalize-bools-push! (&mut shapes.flat-invs) inv?)
       (normalize-i64s-push! (&mut shapes.flat-outers) outer)
-      (NormalizeInt.Ok 1))))
+      (Ok 1))))
 
 ;; A nominal type's lifetime arguments as flat positions (see
 ;; `normalize-shape-lifetimes`).
@@ -13392,7 +12839,7 @@
                     (or inv? (= variance 0))
                     outer))
                 0))
-            (return (NormalizeInt.Ok 0))))
+            (return (Ok 0))))
         (when
           (=
             (try
@@ -13405,9 +12852,9 @@
                   (not (normalize-nominal-covariant? variances name index)))
                 outer))
             0)
-          (return (NormalizeInt.Ok 0))))
+          (return (Ok 0))))
       (set! index (+ index 1)))
-    (NormalizeInt.Ok 1)))
+    (Ok 1)))
 
 ;; The positional walk of `ty` into flat positions from `start`: 1 when it
 ;; completes, 0 when the shape is too long or the walk passes its visits
@@ -13432,10 +12879,10 @@
   [inv? : bool]
   [outer : i64]
   [depth : i64]) : NormalizeInt
-  (when (> depth normalize-shape-depth-limit) (return (normalize-int-resource)))
   (when
-    (>= shapes.flat-visited normalize-flat-visits)
-    (return (NormalizeInt.Ok 0)))
+    (> depth normalize-shape-depth-limit)
+    (return (Err (normalize-err-resource))))
+  (when (>= shapes.flat-visited normalize-flat-visits) (return (Ok 0)))
   (set! shapes.flat-visited (+ shapes.flat-visited 1))
   (try (normalize-shape-charge! shapes 0 1))
   (let
@@ -13444,7 +12891,7 @@
     (match ty
       [(ast.AstType.Ref lifetime inner)
         (if (= (try (normalize-flat-push! shapes start lifetime inv? outer)) 0)
-          (NormalizeInt.Ok 0)
+          (Ok 0)
           (normalize-flat-walk!
             shapes
             variances
@@ -13455,7 +12902,7 @@
             below))]
       [(ast.AstType.MutRef lifetime inner)
         (if (= (try (normalize-flat-push! shapes start lifetime inv? outer)) 0)
-          (NormalizeInt.Ok 0)
+          (Ok 0)
           (normalize-flat-walk!
             shapes
             variances
@@ -13466,7 +12913,7 @@
             below))]
       [(ast.AstType.Region lifetime inner)
         (if (= (try (normalize-flat-push! shapes start lifetime inv? outer)) 0)
-          (NormalizeInt.Ok 0)
+          (Ok 0)
           (normalize-flat-walk!
             shapes
             variances
@@ -13477,7 +12924,7 @@
             below))]
       [(ast.AstType.Invalidate lifetime inner)
         (if (= (try (normalize-flat-push! shapes start lifetime true outer)) 0)
-          (NormalizeInt.Ok 0)
+          (Ok 0)
           (normalize-flat-walk!
             shapes
             variances
@@ -13527,7 +12974,7 @@
               -1
               below))
           0)
-          (NormalizeInt.Ok 0)
+          (Ok 0)
           (normalize-flat-walk!
             shapes
             variances
@@ -13546,7 +12993,7 @@
           inv?
           outer
           below)]
-      [_ (NormalizeInt.Ok 1)])))
+      [_ (Ok 1)])))
 
 (define (normalize-flat-list!
   [shapes : (&mut shapes NormalizeShapes)]
@@ -13572,9 +13019,9 @@
               outer
               depth))
           0)
-        (return (NormalizeInt.Ok 0)))
+        (return (Ok 0)))
       (set! index (+ index 1)))
-    (NormalizeInt.Ok 1)))
+    (Ok 1)))
 
 ;; Node `node`'s positions as flat positions from `start`, a reference this
 ;; node lies under at position `outer` (-1: none). Its head reference, its
@@ -13602,7 +13049,12 @@
         [child : i64 (array-ref shapes.seg-child.items seg)]
         (cond
           [(< child 0)
-            (try (normalize-flat-room! shapes))
+            (try
+              (normalize-shape-columns!
+                shapes
+                3
+                shapes.flat-names.len
+                (array-length shapes.flat-names.items)))
             (normalize-i64s-push!
               (&mut shapes.flat-names)
               (array-ref shapes.seg-name.items seg))
@@ -13613,7 +13065,7 @@
           [(= (array-ref shapes.node-len.items child) 0) unit]
           [else (try (normalize-flat-from-node! shapes start child under))]))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Drop the flat positions from `start` (a walk that gave up).
 (define (normalize-flat-truncate!
@@ -13637,19 +13089,23 @@
     [index : i64 0]
     (while (< index len)
       (try
-        (normalize-shape-run-add!
+        (normalize-shape-entry-add!
           shapes
+          false
           names-first
-          (array-ref shapes.flat-names.items (+ start index))))
+          (array-ref shapes.flat-names.items (+ start index))
+          false))
       (set! index (+ index 1)))
     (set! tail-first shapes.name-pool.len)
     (set! index 1)
     (while (< index len)
       (try
-        (normalize-shape-run-add!
+        (normalize-shape-entry-add!
           shapes
+          false
           tail-first
-          (array-ref shapes.flat-names.items (+ start index))))
+          (array-ref shapes.flat-names.items (+ start index))
+          false))
       (set! index (+ index 1)))
     (normalize-shape-record!
       shapes
@@ -13728,9 +13184,7 @@
 ;; DAG zip reproduces): names and invariance from `from-names`/`from-invs`
 ;; at `fs` and `to-names`/`to-invs` at `ts`.
 (define (normalize-relate-flat!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [to-key : i64]
@@ -13747,7 +13201,7 @@
     [index : i64 0]
     [mismatch : bool false]
     (when
-      (normalize-edges-work! edges (* 2 count))
+      (normalize-edges-work! r.edges (* 2 count))
       (while (and (not both?) (< index count))
         (when
           (!=
@@ -13756,21 +13210,12 @@
           (set! mismatch true))
         (set! index (+ index 1)))
       (if mismatch
-        (normalize-relate-all!
-          edges
-          nodes
-          shapes
-          from-key
-          from-shape
-          to-key
-          to-shape)
+        (normalize-relate-all-ctx! r from-key from-shape to-key to-shape)
         (begin
           (set! index 0)
-          (while (and (< index count) (not edges.exhausted))
+          (while (and (< index count) (not r.edges.exhausted))
             (normalize-relate-triple!
-              edges
-              nodes
-              shapes
+              r
               from-key
               from-shape
               to-key
@@ -13793,7 +13238,12 @@
   [tail-count : i64]
   [view? : bool]
   [reference? : bool]) : NormalizeInt
-  (try (normalize-shape-record-room! shapes))
+  (try
+    (normalize-shape-columns!
+      shapes
+      9
+      shapes.roots.len
+      (array-length shapes.roots.items)))
   (let
     [id : i64 shapes.roots.len]
     (normalize-i64s-push! (&mut shapes.roots) root)
@@ -13805,7 +13255,7 @@
     (normalize-i64s-push! (&mut shapes.shape-tail-count) tail-count)
     (normalize-bools-push! (&mut shapes.views) view?)
     (normalize-bools-push! (&mut shapes.references) reference?)
-    (NormalizeInt.Ok id)))
+    (Ok id)))
 
 ;; The shape without names that is neither a view's nor a reference's, made
 ;; once and shared: shapes are read only through their contents.
@@ -13815,7 +13265,7 @@
     (set!
       shapes.empty
       (try (normalize-shape-record! shapes -1 -1 0 0 0 0 0 false false))))
-  (NormalizeInt.Ok shapes.empty))
+  (Ok shapes.empty))
 
 ;; Append the shape of `ty`; returns its id. A type nested past the walk's
 ;; depth bound has no complete shape, and the body fails closed.
@@ -13896,26 +13346,25 @@
           (if deref?
             (array-ref shapes.cache-deref record)
             (array-ref shapes.cache-plain record))]
-        (when (> hit 0) (return (NormalizeInt.Ok (- hit 1))))))
+        (when (> hit 0) (return (Ok (- hit 1))))))
     (match (typed.typed-type-value-at! store lease record)
       [(typed.TypedTypeValueResult.Ok value)
         (let
           [added : NormalizeInt
             (if deref?
               (match (normalize-referent-ast value 0)
-                [(NormalizeReferent.Ok referent)
-                  (normalize-shape-add! shapes variances referent)]
-                [(NormalizeReferent.Err failure) (NormalizeInt.Err failure)])
+                [(Ok referent) (normalize-shape-add! shapes variances referent)]
+                [(Err failure) (Err failure)])
               (normalize-shape-add! shapes variances value))]
           (match added
-            [(NormalizeInt.Ok id)
+            [(Ok id)
               (when
                 cached?
                 (if deref?
                   (set! (array-ref shapes.cache-deref record) (+ id 1))
                   (set! (array-ref shapes.cache-plain record) (+ id 1))))
-              (NormalizeInt.Ok id)]
-            [(NormalizeInt.Err failure) (NormalizeInt.Err failure)]))]
+              (Ok id)]
+            [(Err failure) (Err failure)]))]
       [(typed.TypedTypeValueResult.Err error) (normalize-int-typed error)])))
 
 ;; Shape `shape`'s root node, -1 when it has no positions.
@@ -13996,22 +13445,46 @@
       "\n__typelisp_call_owned_lifetime_"
       0)))
 
-(define (normalize-i64-member?
+(define (normalize-i64-index
   [items : (& items (__tl_dyn-array i64))]
-  [value : i64]) : bool
+  [value : i64]) : i64
   (let
     [index : i64 0]
     (while (< index (array-length items))
-      (when (= (array-ref items index) value) (return true))
+      (when (= (array-ref items index) value) (return index))
       (set! index (+ index 1)))
-    false))
+    -1))
 
-;; The shape caches cover the typed type records below the body's type count
-;; once it has a value type, and none before.
-(define (normalize-shape-cache-size [state : (& state NormalizeState)]) : i64
-  (if (> state.type-count normalize-first-value-type)
-    state.type-count
-    0))
+(define (normalize-i64-member?
+  [items : (& items (__tl_dyn-array i64))]
+  [value : i64]) : bool
+  (>= (normalize-i64-index items value) 0))
+
+(define (normalize-i64-assoc
+  [keys : (& keys (__tl_dyn-array i64))]
+  [vals : (& vals (__tl_dyn-array i64))]
+  [target : i64]) : i64
+  (let
+    [index : i64 (normalize-i64-index keys target)]
+    (if (and (>= index 0) (< index (array-length vals)))
+      (array-ref vals index)
+      -1)))
+
+(define (normalize-i64-assoc-last
+  [keys : (& keys (__tl_dyn-array i64))]
+  [vals : (& vals (__tl_dyn-array i64))]
+  [target : i64]) : i64
+  (let
+    [index : i64
+      (-
+        (if (< (array-length keys) (array-length vals))
+          (array-length keys)
+          (array-length vals))
+        1)]
+    (while (>= index 0)
+      (when (= (array-ref keys index) target) (return (array-ref vals index)))
+      (set! index (- index 1)))
+    -1))
 
 ;; Charge the record and work building `shapes` used to the body's budget.
 (define (normalize-shapes-charge!
@@ -14028,106 +13501,62 @@
   [lender? : bool]
   [records : i64]
   [work : i64]) : NormalizeShapes
-  (NormalizeShapes
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
+  (normalize-ctor-rep
+    NormalizeShapes
+    (rep 14 (normalize-i64s))
     (NormalizeShapeSegs
       (normalize-i64s)
       (normalize-i64s)
       (normalize-bools)
       (normalize-i64s))
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
+    (rep 3 (normalize-i64s))
     (normalize-bools)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
+    (rep 3 (normalize-i64s))
     (normalize-bools)
-    (normalize-i64s)
-    (normalize-i64s)
+    (rep 2 (normalize-i64s))
     (normalize-probe-table-new)
     (ast.ty-node-pool-generation-value)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-bools)
-    (normalize-i64s)
-    0
-    (normalize-bools)
-    (normalize-bools)
+    (rep 8 (normalize-i64s))
+    (seq (normalize-bools) (normalize-i64s) 0)
+    (rep 2 (normalize-bools))
     (__tl_make-array i64 place-count)
-    (normalize-i64s)
-    (normalize-i64s)
-    (normalize-bools)
-    (normalize-bools)
-    -1
-    (normalize-no-i64s)
-    (__tl_make-array i64 cache-size)
-    (__tl_make-array i64 cache-size)
-    -1
-    lender?
-    records
-    work
-    (normalize-shapes-base-cells place-count cache-size)
-    0))
-
-;; The cells empty shapes hold: a shape per place and two cache cells per
-;; typed record. They count against the budget before anything else.
-(define (normalize-shapes-base-cells [place-count : i64] [cache-size : i64]) : i64
-  (+ place-count (* 2 cache-size)))
+    (rep 2 (normalize-i64s))
+    (rep 2 (normalize-bools))
+    (seq -1 (normalize-no-i64s))
+    (rep 2 (__tl_make-array i64 cache-size))
+    (seq -1 lender? records work (+ place-count (* 2 cache-size)) 0)))
 
 ;; Shapes for every place, call and the return type, and the universal names
 ;; (every lifetime a parameter's or the return type names).
 (define (normalize-compute-shapes!
-  [state : (& state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [return-type : i64]
   [lender? : bool]) : NormalizeShapesResult
-  (when
-    (>
-      (normalize-shapes-base-cells
-        state.place-count
-        (normalize-shape-cache-size state))
-      (- state.limits.records state.records))
-    (return
-      (NormalizeShapesResult.Err (box OwnershipNormalizeFailure.Resource))))
   (let
+    [cache-size : i64
+      (if (> w.state.type-count normalize-first-value-type)
+        w.state.type-count
+        0)]
+    [_ : i64
+      (if (>
+        (+ w.state.place-count (* 2 cache-size))
+        (- w.state.limits.records w.state.records))
+        (return (Err (normalize-err-resource)))
+        0)]
     [shapes : NormalizeShapes
       (normalize-shapes-new
-        state.place-count
-        (normalize-shape-cache-size state)
+        w.state.place-count
+        cache-size
         lender?
-        (- state.limits.records state.records)
-        (- state.limits.work state.work))]
+        (- w.state.limits.records w.state.records)
+        (- w.state.limits.work w.state.work))]
     [place : i64 0]
     [index : i64 0]
-    (when
-      state.variances.incomplete?
-      (return
-        (NormalizeShapesResult.Err (box OwnershipNormalizeFailure.Resource))))
-    (while (< place state.place-count)
+    (when w.state.variances.incomplete? (return (Err (normalize-err-resource))))
+    (while (< place w.state.place-count)
       (let
-        [record : i64 (array-ref state.place-typed place)]
-        [through : i64 (array-ref state.place-deref place)]
+        [record : i64 (array-ref w.state.place-typed place)]
+        [through : i64 (array-ref w.state.place-deref place)]
         (set!
           (array-ref shapes.place-shapes place)
           (cond
@@ -14135,36 +13564,36 @@
               (try
                 (normalize-typed-shape!
                   (&mut shapes)
-                  (& state.variances)
-                  store
-                  lease
+                  (& w.state.variances)
+                  w.store
+                  w.lease
                   record
                   false))]
-            [(and (>= through 0) (>= (array-ref state.place-typed through) 0))
+            [(and (>= through 0) (>= (array-ref w.state.place-typed through) 0))
               (try
                 (normalize-typed-shape!
                   (&mut shapes)
-                  (& state.variances)
-                  store
-                  lease
-                  (array-ref state.place-typed through)
+                  (& w.state.variances)
+                  w.store
+                  w.lease
+                  (array-ref w.state.place-typed through)
                   true))]
             [else -1])))
       (set! place (+ place 1)))
     ;; Calls: the callee signature's formal parameter and result shapes.
-    (while (< index state.call-sigs.len)
+    (while (< index w.state.call-sigs.len)
       (match (typed.typed-type-value-at!
-        store
-        lease
-        (array-ref state.call-sigs.items index))
+        w.store
+        w.lease
+        (array-ref w.state.call-sigs.items index))
         [(typed.TypedTypeValueResult.Ok signature)
           (match signature
             [(ast.AstType.Func params-box ret)
               (let
                 [params (& (deref params-box))]
-                [count : i64 (array-ref state.call-counts.items index)]
+                [count : i64 (array-ref w.state.call-counts.items index)]
                 [first : i64
-                  (if (array-ref state.call-indirect.items index)
+                  (if (array-ref w.state.call-indirect.items index)
                     1
                     0)]
                 [operand : i64 0]
@@ -14177,7 +13606,7 @@
                         (try
                           (normalize-shape-add!
                             (&mut shapes)
-                            (& state.variances)
+                            (& w.state.variances)
                             (ast.ty-node-get
                               (ast.ast-type-list-get
                                 params
@@ -14205,14 +13634,15 @@
                     (try
                       (normalize-shape-add!
                         (&mut shapes)
-                        (& state.variances)
+                        (& w.state.variances)
                         (ast.ty-node-get ret)))]
                   (try (normalize-shape-call-room! (&mut shapes) true))
                   (normalize-i64s-push! (&mut shapes.call-ret-shapes) shape)
                   (when
                     lender?
                     (let
-                      [result : i64 (array-ref state.call-results.items index)]
+                      [result : i64
+                        (array-ref w.state.call-results.items index)]
                       [actual : i64
                         (if (>= result 0)
                           (array-ref shapes.place-shapes result)
@@ -14228,12 +13658,12 @@
                           (=
                             (array-ref shapes.lens.items actual)
                             (+ (array-ref shapes.lens.items shape) 1))
-                          (match (& state.variances.lenders)
+                          (match (& w.state.variances.lenders)
                             [(OwnershipNormalizeLenderInput.Gated inputs)
                               (>
                                 (bit-and
                                   (normalize-lender-flag
-                                    state
+                                    (& w.state)
                                     (& (array-ref inputs 0))
                                     result)
                                   2)
@@ -14242,7 +13672,7 @@
             [_
               (let
                 [operand : i64 0]
-                (while (< operand (array-ref state.call-counts.items index))
+                (while (< operand (array-ref w.state.call-counts.items index))
                   (try (normalize-shape-call-room! (&mut shapes) false))
                   (normalize-i64s-push! (&mut shapes.call-shapes) -1)
                   (when
@@ -14255,17 +13685,19 @@
                   lender?
                   (normalize-bools-push! (&mut shapes.call-result-tags) false)))])]
         [(typed.TypedTypeValueResult.Err error)
-          (return (normalize-shapes-typed error))])
+          (return (Err (normalize-err-typed error)))])
       (set! index (+ index 1)))
     ;; The universal names: those of every parameter binder's type and the
     ;; declared return type.
     (set! index 0)
-    (while (< index state.binder-count)
+    (while (< index w.state.binder-count)
       (when
-        (array-ref state.binders index).parameter?
+        (array-ref w.state.binders index).parameter?
         (let
           [record : i64
-            (array-ref state.place-typed (array-ref state.binders index).place)]
+            (array-ref
+              w.state.place-typed
+              (array-ref w.state.binders index).place)]
           (when
             (>= record 0)
             (let
@@ -14273,9 +13705,9 @@
                 (try
                   (normalize-typed-shape!
                     (&mut shapes)
-                    (& state.variances)
-                    store
-                    lease
+                    (& w.state.variances)
+                    w.store
+                    w.lease
                     record
                     false))]
               (try (normalize-shape-universal-add! (&mut shapes) id))))))
@@ -14287,14 +13719,14 @@
           (try
             (normalize-typed-shape!
               (&mut shapes)
-              (& state.variances)
-              store
-              lease
+              (& w.state.variances)
+              w.store
+              w.lease
               return-type
               false))]
         (set! shapes.return-shape id)
         (try (normalize-shape-universal-add! (&mut shapes) id))))
-    (NormalizeShapesResult.Ok shapes)))
+    (Ok shapes)))
 
 ;; Region nodes: one per universal name (key -1), per name of a region root's
 ;; type (key: the root place), and per formal name of a call (key -2 - call).
@@ -14589,19 +14021,21 @@
   (scratch-names NormalizeI64s)
   (scratch-invs NormalizeBools))
 
+;; Borrowed region-edge context threading edges, nodes, and shapes.
+(defstruct NormalizeRelate
+  (:lifetimes edges nodes shapes)
+  (edges (&mut edges NormalizeRegionEdges))
+  (nodes (& nodes NormalizeNodes))
+  (shapes (& shapes NormalizeShapes)))
+
 ;; No edges yet, with `limit` work and `records-limit` cells left.
 (define (normalize-region-edges-empty [limit : i64] [records-limit : i64]) : NormalizeRegionEdges
-  (NormalizeRegionEdges
-    (normalize-i64s)
-    (normalize-i64s)
-    limit
-    (< records-limit 0)
-    (normalize-bools)
-    0
-    0
-    records-limit
-    (normalize-i64s)
-    (normalize-bools)))
+  (normalize-ctor-rep
+    NormalizeRegionEdges
+    (rep 2 (normalize-i64s))
+    (seq limit (< records-limit 0) (normalize-bools))
+    (rep 2 0)
+    (seq records-limit (normalize-i64s) (normalize-bools))))
 
 ;; Spend `records` cells and `work` steps of the graph's budget, before the
 ;; allocation or traversal they pay for; false (and the graph exhausted) when
@@ -14793,9 +14227,7 @@
 ;; loan) is left out: its outer node `head` (`normalize-outer-node`) and the
 ;; node of its outer name.
 (define (normalize-relate-callee!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+  [r : (&mut r (NormalizeRelate e n s))]
   [root : i64]
   [shape : i64]
   [head : i64]
@@ -14806,18 +14238,18 @@
     [outer : i64
       (if (and
         (>= shape 0)
-        (array-ref shapes.references.items shape)
-        (> (array-ref shapes.lens.items shape) 0))
+        (array-ref r.shapes.references.items shape)
+        (> (array-ref r.shapes.lens.items shape) 0))
         (normalize-node-of
-          nodes
-          shapes
+          r.nodes
+          r.shapes
           root
-          (normalize-shape-first shapes shape))
+          (normalize-shape-first r.shapes shape))
         -1)]
     [i : i64 0]
-    (normalize-key-nodes-into! nodes shapes root shape (&mut callee))
-    (normalize-key-nodes-into! nodes shapes key -1 (&mut call))
-    (while (and (< i (array-length callee)) (not edges.exhausted))
+    (normalize-key-nodes-into! r.nodes r.shapes root shape (&mut callee))
+    (normalize-key-nodes-into! r.nodes r.shapes key -1 (&mut call))
+    (while (and (< i (array-length callee)) (not r.edges.exhausted))
       (unless
         (or (= (array-ref callee i) outer) (= (array-ref callee i) head))
         (let
@@ -14825,13 +14257,13 @@
           (while (< j (array-length call))
             (unless
               (normalize-call-owned-lifetime?
-                (array-ref nodes.names.items (array-ref call j)))
+                (array-ref r.nodes.names.items (array-ref call j)))
               (normalize-region-edge!
-                edges
+                r.edges
                 (array-ref callee i)
                 (array-ref call j))
               (normalize-region-edge!
-                edges
+                r.edges
                 (array-ref call j)
                 (array-ref callee i)))
             (set! j (+ j 1)))))
@@ -14839,6 +14271,33 @@
 
 ;; Relate every node of one side with every node of the other, both ways: a
 ;; transfer whose shapes do not line up.
+(define (normalize-relate-all-ctx!
+  [r : (&mut r (NormalizeRelate e n s))]
+  [from-key : i64]
+  [from-shape : i64]
+  [to-key : i64]
+  [to-shape : i64]) : unit
+  (let
+    [left : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [right : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [i : i64 0]
+    (normalize-key-nodes-into! r.nodes r.shapes from-key from-shape (&mut left))
+    (normalize-key-nodes-into! r.nodes r.shapes to-key to-shape (&mut right))
+    (while (and (< i (array-length left)) (not r.edges.exhausted))
+      (let
+        [j : i64 0]
+        (while (< j (array-length right))
+          (normalize-region-edge!
+            r.edges
+            (array-ref left i)
+            (array-ref right j))
+          (normalize-region-edge!
+            r.edges
+            (array-ref right j)
+            (array-ref left i))
+          (set! j (+ j 1))))
+      (set! i (+ i 1)))))
+
 (define (normalize-relate-all!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -14848,19 +14307,9 @@
   [to-key : i64]
   [to-shape : i64]) : unit
   (let
-    [left : (__tl_dyn-array i64) (normalize-no-i64s)]
-    [right : (__tl_dyn-array i64) (normalize-no-i64s)]
-    [i : i64 0]
-    (normalize-key-nodes-into! nodes shapes from-key from-shape (&mut left))
-    (normalize-key-nodes-into! nodes shapes to-key to-shape (&mut right))
-    (while (and (< i (array-length left)) (not edges.exhausted))
-      (let
-        [j : i64 0]
-        (while (< j (array-length right))
-          (normalize-region-edge! edges (array-ref left i) (array-ref right j))
-          (normalize-region-edge! edges (array-ref right j) (array-ref left i))
-          (set! j (+ j 1))))
-      (set! i (+ i 1)))))
+    [r : (NormalizeRelate edges nodes shapes)
+      (NormalizeRelate edges nodes shapes)]
+    (normalize-relate-all-ctx! (&mut r) from-key from-shape to-key to-shape)))
 
 ;; The distinct (from name, to name, from invariance) triples of two aligned
 ;; shapes, in first-occurrence order, and whether any aligned positions
@@ -14886,13 +14335,6 @@
       (set!
         (array-ref stack.items (- stack.len 1))
         (array-ref shapes.node-canon.items top)))))
-
-(define (normalize-zip-item-len
-  [shapes : (& shapes NormalizeShapes)]
-  [item : i64]) : i64
-  (if (< item 0)
-    1
-    (array-ref shapes.node-len.items item)))
 
 ;; Replace the top node of `stack` with its segments, once their charge fits.
 (define (normalize-zip-expand!
@@ -15016,8 +14458,14 @@
       (let
         [ta : i64 (array-ref a.items (- a.len 1))]
         [tb : i64 (array-ref b.items (- b.len 1))]
-        [la : i64 (normalize-zip-item-len shapes ta)]
-        [lb : i64 (normalize-zip-item-len shapes tb)]
+        [la : i64
+          (if (< ta 0)
+            1
+            (array-ref shapes.node-len.items ta))]
+        [lb : i64
+          (if (< tb 0)
+            1
+            (array-ref shapes.node-len.items tb))]
         (cond
           [(= la 0) (set! a.len (- a.len 1))]
           [(= lb 0) (set! b.len (- b.len 1))]
@@ -15134,9 +14582,7 @@
 ;; node: more edges, never fewer. Shapes that do not line up relate every
 ;; node, the outer ones included (`normalize-relate-all!`).
 (define (normalize-relate-heads!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [from-skip : i64]
@@ -15152,53 +14598,51 @@
       (and (>= to-head 0) (= to-skip 0)))
     (>= from-shape 0)
     (>= to-shape 0)
-    (> (- (array-ref shapes.lens.items from-shape) from-skip) 0)
+    (> (- (array-ref r.shapes.lens.items from-shape) from-skip) 0)
     (=
-      (- (array-ref shapes.lens.items from-shape) from-skip)
-      (- (array-ref shapes.lens.items to-shape) to-skip)))
+      (- (array-ref r.shapes.lens.items from-shape) from-skip)
+      (- (array-ref r.shapes.lens.items to-shape) to-skip)))
     (let
       [left : (__tl_dyn-array i64) (normalize-no-i64s)]
       [right : (__tl_dyn-array i64) (normalize-no-i64s)]
       [i : i64 0]
       (normalize-head-nodes-into!
-        nodes
-        shapes
+        r.nodes
+        r.shapes
         from-key
         from-shape
         from-skip
         from-head
         (&mut left))
       (normalize-head-nodes-into!
-        nodes
-        shapes
+        r.nodes
+        r.shapes
         to-key
         to-shape
         to-skip
         to-head
         (&mut right))
-      (while (and (< i (array-length left)) (not edges.exhausted))
+      (while (and (< i (array-length left)) (not r.edges.exhausted))
         (let
           [j : i64 0]
           (while (< j (array-length right))
             (normalize-region-edge!
-              edges
+              r.edges
               (array-ref left i)
               (array-ref right j))
             (when
               both?
               (normalize-region-edge!
-                edges
+                r.edges
                 (array-ref right j)
                 (array-ref left i)))
             (set! j (+ j 1))))
         (set! i (+ i 1)))
       (if (and
-        (or (= from-skip 0) (normalize-shape-flat? shapes from-shape))
-        (or (= to-skip 0) (normalize-shape-flat? shapes to-shape)))
-        (normalize-relate!
-          edges
-          nodes
-          shapes
+        (or (= from-skip 0) (normalize-shape-flat? r.shapes from-shape))
+        (or (= to-skip 0) (normalize-shape-flat? r.shapes to-shape)))
+        (normalize-relate-ctx!
+          r
           from-key
           from-shape
           (+ from-skip 1)
@@ -15206,10 +14650,8 @@
           to-shape
           (+ to-skip 1)
           both?)
-        (normalize-relate!
-          edges
-          nodes
-          shapes
+        (normalize-relate-ctx!
+          r
           from-key
           from-shape
           from-skip
@@ -15217,10 +14659,8 @@
           to-shape
           to-skip
           both?)))
-    (normalize-relate!
-      edges
-      nodes
-      shapes
+    (normalize-relate-ctx!
+      r
       from-key
       from-shape
       from-skip
@@ -15234,10 +14674,8 @@
 ;; covariant position flows from -> to, an invariant one both ways
 ;; (`both?` forces both ways: an identity). Shapes that do not line up
 ;; relate everything both ways.
-(define (normalize-relate!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+(define (normalize-relate-ctx!
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [from-skip : i64]
@@ -15249,16 +14687,9 @@
     (< from-shape 0)
     (< to-shape 0)
     (!=
-      (- (array-ref shapes.lens.items from-shape) from-skip)
-      (- (array-ref shapes.lens.items to-shape) to-skip)))
-    (normalize-relate-all!
-      edges
-      nodes
-      shapes
-      from-key
-      from-shape
-      to-key
-      to-shape)
+      (- (array-ref r.shapes.lens.items from-shape) from-skip)
+      (- (array-ref r.shapes.lens.items to-shape) to-skip)))
+    (normalize-relate-all-ctx! r from-key from-shape to-key to-shape)
     ;; An identity relates each position both ways whatever its variance (a
     ;; borrow's referent is invariant under `&mut` where the borrowed place
     ;; may be covariant); a directed transfer whose variances differ is two
@@ -15268,92 +14699,86 @@
     ;; both sides gives its rows, and a single position each its triple,
     ;; without a zip.
     (let
-      [count : i64 (- (array-ref shapes.lens.items from-shape) from-skip)]
+      [count : i64 (- (array-ref r.shapes.lens.items from-shape) from-skip)]
       (when (<= count 0) (return unit))
       (when
-        (or edges.exhausted (not (normalize-edges-work! edges 1)))
+        (or r.edges.exhausted (not (normalize-edges-work! r.edges 1)))
         (return unit))
       (let
-        [from-root : i64 (normalize-shape-root shapes from-shape)]
-        [to-root : i64 (normalize-shape-root shapes to-shape)]
-        [from-flat? : bool (normalize-shape-flat? shapes from-shape)]
-        [to-flat? : bool (normalize-shape-flat? shapes to-shape)]
+        [from-root : i64 (normalize-shape-root r.shapes from-shape)]
+        [to-root : i64 (normalize-shape-root r.shapes to-shape)]
+        [from-flat? : bool (normalize-shape-flat? r.shapes from-shape)]
+        [to-flat? : bool (normalize-shape-flat? r.shapes to-shape)]
         (cond
           [(and from-flat? to-flat?)
             (normalize-relate-flat!
-              edges
-              nodes
-              shapes
+              r
               from-key
               from-shape
               to-key
               to-shape
-              (& shapes.flat-names.items)
-              (& shapes.flat-invs.items)
-              (+ (array-ref shapes.flat-first.items from-shape) from-skip)
-              (& shapes.flat-names.items)
-              (& shapes.flat-invs.items)
-              (+ (array-ref shapes.flat-first.items to-shape) to-skip)
+              (& r.shapes.flat-names.items)
+              (& r.shapes.flat-invs.items)
+              (+ (array-ref r.shapes.flat-first.items from-shape) from-skip)
+              (& r.shapes.flat-names.items)
+              (& r.shapes.flat-invs.items)
+              (+ (array-ref r.shapes.flat-first.items to-shape) to-skip)
               count
               both?)]
           ;; A borrow's skipped position can pair a flat shape with a DAG one
           ;; one position longer: lay the DAG's few positions out.
           [from-flat?
-            (normalize-flat-scratch! edges shapes to-root to-skip)
+            (normalize-flat-scratch! r.edges r.shapes to-root to-skip)
             ;; The scratch is copied out of `edges`: charge both copies
             ;; first, and stop if laying it out or the charge exhausted.
             (when
               (or
-                edges.exhausted
+                r.edges.exhausted
                 (not
                   (normalize-edges-charge!
-                    edges
-                    (normalize-scratch-copy-cells edges)
-                    (normalize-scratch-copy-cells edges))))
+                    r.edges
+                    (normalize-scratch-copy-cells r.edges)
+                    (normalize-scratch-copy-cells r.edges))))
               (return unit))
             (let
               [names : (__tl_dyn-array i64)
-                (normalize-clone-i64-array (& edges.scratch-names.items))]
+                (normalize-clone-i64-array (& r.edges.scratch-names.items))]
               [invs : (__tl_dyn-array bool)
-                (normalize-clone-bool-array (& edges.scratch-invs.items))]
+                (normalize-clone-bool-array (& r.edges.scratch-invs.items))]
               (normalize-relate-flat!
-                edges
-                nodes
-                shapes
+                r
                 from-key
                 from-shape
                 to-key
                 to-shape
-                (& shapes.flat-names.items)
-                (& shapes.flat-invs.items)
-                (+ (array-ref shapes.flat-first.items from-shape) from-skip)
+                (& r.shapes.flat-names.items)
+                (& r.shapes.flat-invs.items)
+                (+ (array-ref r.shapes.flat-first.items from-shape) from-skip)
                 (& names)
                 (& invs)
                 0
                 count
                 both?))]
           [to-flat?
-            (normalize-flat-scratch! edges shapes from-root from-skip)
+            (normalize-flat-scratch! r.edges r.shapes from-root from-skip)
             ;; The scratch is copied out of `edges`: charge both copies
             ;; first, and stop if laying it out or the charge exhausted.
             (when
               (or
-                edges.exhausted
+                r.edges.exhausted
                 (not
                   (normalize-edges-charge!
-                    edges
-                    (normalize-scratch-copy-cells edges)
-                    (normalize-scratch-copy-cells edges))))
+                    r.edges
+                    (normalize-scratch-copy-cells r.edges)
+                    (normalize-scratch-copy-cells r.edges))))
               (return unit))
             (let
               [names : (__tl_dyn-array i64)
-                (normalize-clone-i64-array (& edges.scratch-names.items))]
+                (normalize-clone-i64-array (& r.edges.scratch-names.items))]
               [invs : (__tl_dyn-array bool)
-                (normalize-clone-bool-array (& edges.scratch-invs.items))]
+                (normalize-clone-bool-array (& r.edges.scratch-invs.items))]
               (normalize-relate-flat!
-                edges
-                nodes
-                shapes
+                r
                 from-key
                 from-shape
                 to-key
@@ -15361,60 +14786,57 @@
                 (& names)
                 (& invs)
                 0
-                (& shapes.flat-names.items)
-                (& shapes.flat-invs.items)
-                (+ (array-ref shapes.flat-first.items to-shape) to-skip)
+                (& r.shapes.flat-names.items)
+                (& r.shapes.flat-invs.items)
+                (+ (array-ref r.shapes.flat-first.items to-shape) to-skip)
                 count
                 both?))]
           [(and
               (= from-skip 0)
               (= to-skip 0)
               (=
-                (array-ref shapes.node-canon.items from-root)
-                (array-ref shapes.node-canon.items to-root)))
+                (array-ref r.shapes.node-canon.items from-root)
+                (array-ref r.shapes.node-canon.items to-root)))
             (let
-              [canon : i64 (array-ref shapes.node-canon.items from-root)]
-              [first : i64 (array-ref shapes.node-rows-first.items canon)]
-              [rows : i64 (array-ref shapes.node-rows-count.items canon)]
+              [canon : i64 (array-ref r.shapes.node-canon.items from-root)]
+              [first : i64 (array-ref r.shapes.node-rows-first.items canon)]
+              [rows : i64 (array-ref r.shapes.node-rows-count.items canon)]
               [index : i64 0]
-              (while (and (< index rows) (normalize-edges-work! edges 1))
+              (while (and (< index rows) (normalize-edges-work! r.edges 1))
                 (let
-                  [name : i64 (array-ref shapes.row-pool.items (+ first index))]
+                  [name : i64
+                    (array-ref r.shapes.row-pool.items (+ first index))]
                   (normalize-relate-triple!
-                    edges
-                    nodes
-                    shapes
+                    r
                     from-key
                     from-shape
                     to-key
                     to-shape
                     name
                     name
-                    (or both? (array-ref shapes.row-invs.items (+ first index)))))
+                    (or
+                      both?
+                      (array-ref r.shapes.row-invs.items (+ first index)))))
                 (set! index (+ index 1))))]
           [(and (= count 1) (= from-skip 0) (= to-skip 0))
             ;; One position each: its row is its node's only row.
             (let
               [from-row : i64
-                (array-ref shapes.node-rows-first.items from-root)]
-              [to-row : i64 (array-ref shapes.node-rows-first.items to-root)]
-              [from-name : i64 (array-ref shapes.row-pool.items from-row)]
-              [to-name : i64 (array-ref shapes.row-pool.items to-row)]
-              [from-inv? : bool (array-ref shapes.row-invs.items from-row)]
-              [to-inv? : bool (array-ref shapes.row-invs.items to-row)]
+                (array-ref r.shapes.node-rows-first.items from-root)]
+              [to-row : i64 (array-ref r.shapes.node-rows-first.items to-root)]
+              [from-name : i64 (array-ref r.shapes.row-pool.items from-row)]
+              [to-name : i64 (array-ref r.shapes.row-pool.items to-row)]
+              [from-inv? : bool (array-ref r.shapes.row-invs.items from-row)]
+              [to-inv? : bool (array-ref r.shapes.row-invs.items to-row)]
               (if (and (not both?) (!= from-inv? to-inv?))
-                (normalize-relate-all!
-                  edges
-                  nodes
-                  shapes
+                (normalize-relate-all-ctx!
+                  r
                   from-key
                   from-shape
                   to-key
                   to-shape)
                 (normalize-relate-triple!
-                  edges
-                  nodes
-                  shapes
+                  r
                   from-key
                   from-shape
                   to-key
@@ -15426,20 +14848,18 @@
             (let
               [zip : NormalizeZip
                 (normalize-shape-zip!
-                  edges
-                  shapes
+                  r.edges
+                  r.shapes
                   from-root
                   from-skip
                   to-root
                   to-skip)]
               [index : i64 0]
               (cond
-                [edges.exhausted unit]
+                [r.edges.exhausted unit]
                 [(and (not both?) zip.mismatch)
-                  (normalize-relate-all!
-                    edges
-                    nodes
-                    shapes
+                  (normalize-relate-all-ctx!
+                    r
                     from-key
                     from-shape
                     to-key
@@ -15447,9 +14867,7 @@
                 [else
                   (while (< index zip.from.len)
                     (normalize-relate-triple!
-                      edges
-                      nodes
-                      shapes
+                      r
                       from-key
                       from-shape
                       to-key
@@ -15459,12 +14877,34 @@
                       (or both? (array-ref zip.inv.items index)))
                     (set! index (+ index 1)))]))])))))
 
-;; The edges of one position of names `from-name` and `to-name`: from -> to,
-;; and back when `both-ways?`; a name without a node relates everything.
-(define (normalize-relate-triple!
+(define (normalize-relate!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
   [shapes : (& shapes NormalizeShapes)]
+  [from-key : i64]
+  [from-shape : i64]
+  [from-skip : i64]
+  [to-key : i64]
+  [to-shape : i64]
+  [to-skip : i64]
+  [both? : bool]) : unit
+  (let
+    [r : (NormalizeRelate edges nodes shapes)
+      (NormalizeRelate edges nodes shapes)]
+    (normalize-relate-ctx!
+      (&mut r)
+      from-key
+      from-shape
+      from-skip
+      to-key
+      to-shape
+      to-skip
+      both?)))
+
+;; The edges of one position of names `from-name` and `to-name`: from -> to,
+;; and back when `both-ways?`; a name without a node relates everything.
+(define (normalize-relate-triple!
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [to-key : i64]
@@ -15473,20 +14913,13 @@
   [to-name : i64]
   [both-ways? : bool]) : unit
   (let
-    [from : i64 (normalize-node-of nodes shapes from-key from-name)]
-    [to : i64 (normalize-node-of nodes shapes to-key to-name)]
+    [from : i64 (normalize-node-of r.nodes r.shapes from-key from-name)]
+    [to : i64 (normalize-node-of r.nodes r.shapes to-key to-name)]
     (if (or (< from 0) (< to 0))
-      (normalize-relate-all!
-        edges
-        nodes
-        shapes
-        from-key
-        from-shape
-        to-key
-        to-shape)
+      (normalize-relate-all-ctx! r from-key from-shape to-key to-shape)
       (begin
-        (normalize-region-edge! edges from to)
-        (when both-ways? (normalize-region-edge! edges to from))))))
+        (normalize-region-edge! r.edges from to)
+        (when both-ways? (normalize-region-edge! r.edges to from))))))
 
 ;; A borrow `to-key` of a place of root `from-key` and shape `from-shape`: its
 ;; referent positions are the place's own regions. When the reference's type
@@ -15497,9 +14930,7 @@
 ;; (`normalize-outer-node?`; `from-head`, `to-head`, or -1): the borrowed
 ;; place's is its first position, and the reference's is its outer region.
 (define (normalize-relate-borrow!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [from-head : i64]
@@ -15510,12 +14941,10 @@
     (>= from-shape 0)
     (>= to-shape 0)
     (=
-      (array-ref shapes.lens.items from-shape)
-      (- (array-ref shapes.lens.items to-shape) 1)))
+      (array-ref r.shapes.lens.items from-shape)
+      (- (array-ref r.shapes.lens.items to-shape) 1)))
     (normalize-relate-heads!
-      edges
-      nodes
-      shapes
+      r
       from-key
       from-shape
       0
@@ -15531,29 +14960,43 @@
       [outer : i64
         (cond
           [(>= to-head 0) to-head]
-          [(and (>= to-shape 0) (> (array-ref shapes.lens.items to-shape) 0))
+          [(and (>= to-shape 0) (> (array-ref r.shapes.lens.items to-shape) 0))
             (normalize-node-of
-              nodes
-              shapes
+              r.nodes
+              r.shapes
               to-key
-              (normalize-shape-first shapes to-shape))]
+              (normalize-shape-first r.shapes to-shape))]
           [else -1])]
       [i : i64 0]
-      (normalize-key-nodes-into! nodes shapes from-key from-shape (&mut place))
-      (normalize-key-nodes-into! nodes shapes to-key to-shape (&mut reference))
+      (normalize-key-nodes-into!
+        r.nodes
+        r.shapes
+        from-key
+        from-shape
+        (&mut place))
+      (normalize-key-nodes-into!
+        r.nodes
+        r.shapes
+        to-key
+        to-shape
+        (&mut reference))
       (while (< i (array-length place))
         (let
           [j : i64 0]
           (while (< j (array-length reference))
             (if (= (array-ref reference j) outer)
-              (normalize-region-edge-kind! edges (array-ref place i) outer true)
+              (normalize-region-edge-kind!
+                r.edges
+                (array-ref place i)
+                outer
+                true)
               (begin
                 (normalize-region-edge!
-                  edges
+                  r.edges
                   (array-ref place i)
                   (array-ref reference j))
                 (normalize-region-edge!
-                  edges
+                  r.edges
                   (array-ref reference j)
                   (array-ref place i))))
             (set! j (+ j 1))))
@@ -15569,6 +15012,55 @@
 ;; type relates everything. Outer nodes (`normalize-outer-node?`): the
 ;; reborrow's own (`to-head`, or -1) is its outer position, and the root's,
 ;; which holds the loans of the reference the root is, bounds it too.
+(define (normalize-relate-reborrow-ctx!
+  [r : (&mut r (NormalizeRelate e n s))]
+  [from-key : i64]
+  [from-shape : i64]
+  [to-key : i64]
+  [to-shape : i64]
+  [to-head : i64]) : unit
+  (if (< to-shape 0)
+    (normalize-relate-all-ctx! r from-key from-shape to-key to-shape)
+    ;; A position's edges depend only on its name and whether it is the
+    ;; first: the first position, then the distinct names after it (a name
+    ;; there may repeat the first one's) add every distinct edge in order.
+    (let
+      [index : i64 0]
+      [count : i64 (normalize-shape-name-count r.shapes to-shape true)]
+      [others : (__tl_dyn-array i64) (normalize-no-i64s)]
+      (normalize-key-nodes-into!
+        r.nodes
+        r.shapes
+        from-key
+        (if (>= from-key 0)
+          (array-ref r.shapes.place-shapes from-key)
+          from-shape)
+        (&mut others))
+      (when
+        (> (array-ref r.shapes.lens.items to-shape) 0)
+        (normalize-reborrow-position!
+          r
+          from-key
+          from-shape
+          to-key
+          to-shape
+          (& others)
+          (normalize-shape-first r.shapes to-shape)
+          to-head
+          true))
+      (while (< index count)
+        (normalize-reborrow-position!
+          r
+          from-key
+          from-shape
+          to-key
+          to-shape
+          (& others)
+          (normalize-shape-name-at r.shapes to-shape true index)
+          -1
+          false)
+        (set! index (+ index 1))))))
+
 (define (normalize-relate-reborrow!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -15578,66 +15070,22 @@
   [to-key : i64]
   [to-shape : i64]
   [to-head : i64]) : unit
-  (if (< to-shape 0)
-    (normalize-relate-all!
-      edges
-      nodes
-      shapes
+  (let
+    [r : (NormalizeRelate edges nodes shapes)
+      (NormalizeRelate edges nodes shapes)]
+    (normalize-relate-reborrow-ctx!
+      (&mut r)
       from-key
       from-shape
       to-key
-      to-shape)
-    ;; A position's edges depend only on its name and whether it is the
-    ;; first: the first position, then the distinct names after it (a name
-    ;; there may repeat the first one's) add every distinct edge in order.
-    (let
-      [index : i64 0]
-      [count : i64 (normalize-shape-name-count shapes to-shape true)]
-      [others : (__tl_dyn-array i64) (normalize-no-i64s)]
-      (normalize-key-nodes-into!
-        nodes
-        shapes
-        from-key
-        (if (>= from-key 0)
-          (array-ref shapes.place-shapes from-key)
-          from-shape)
-        (&mut others))
-      (when
-        (> (array-ref shapes.lens.items to-shape) 0)
-        (normalize-reborrow-position!
-          edges
-          nodes
-          shapes
-          from-key
-          from-shape
-          to-key
-          to-shape
-          (& others)
-          (normalize-shape-first shapes to-shape)
-          to-head
-          true))
-      (while (< index count)
-        (normalize-reborrow-position!
-          edges
-          nodes
-          shapes
-          from-key
-          from-shape
-          to-key
-          to-shape
-          (& others)
-          (normalize-shape-name-at shapes to-shape true index)
-          -1
-          false)
-        (set! index (+ index 1))))))
+      to-shape
+      to-head)))
 
 ;; The edges of a reborrow position of lifetime `name` (`first?`: its outer
 ;; one, whose node is `head` when that is not -1), see
 ;; `normalize-relate-reborrow!`.
 (define (normalize-reborrow-position!
-  [edges : (&mut edges NormalizeRegionEdges)]
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
+  [r : (&mut r (NormalizeRelate e n s))]
   [from-key : i64]
   [from-shape : i64]
   [to-key : i64]
@@ -15650,59 +15098,55 @@
     [to : i64
       (if (>= head 0)
         head
-        (normalize-node-of nodes shapes to-key name))]
-    [from : i64 (normalize-node-of nodes shapes from-key name)]
+        (normalize-node-of r.nodes r.shapes to-key name))]
+    [from : i64 (normalize-node-of r.nodes r.shapes from-key name)]
     [from-head : i64
       (if (>= from-key 0)
-        (array-ref nodes.outer from-key)
+        (array-ref r.nodes.outer from-key)
         -1)]
     (cond
       [(< to 0)
-        (normalize-relate-all!
-          edges
-          nodes
-          shapes
-          from-key
-          from-shape
-          to-key
-          to-shape)]
+        (normalize-relate-all-ctx! r from-key from-shape to-key to-shape)]
       [(and (>= from 0) first?)
-        (normalize-region-edge-kind! edges from to true)
+        (normalize-region-edge-kind! r.edges from to true)
         (when
           (>= from-head 0)
-          (normalize-region-edge-kind! edges from-head to true))]
+          (normalize-region-edge-kind! r.edges from-head to true))]
       [(>= from 0)
-        (normalize-region-edge! edges from to)
-        (normalize-region-edge! edges to from)]
+        (normalize-region-edge! r.edges from to)
+        (normalize-region-edge! r.edges to from)]
       [else
         (let
           [at : i64 0]
           (while (< at (array-length others))
-            (normalize-region-edge-kind! edges (array-ref others at) to first?)
+            (normalize-region-edge-kind!
+              r.edges
+              (array-ref others at)
+              to
+              first?)
             (unless
               first?
-              (normalize-region-edge! edges to (array-ref others at)))
+              (normalize-region-edge! r.edges to (array-ref others at)))
             (set! at (+ at 1))))])))
 
 ;; The region edges of every recorded flow, borrow, reborrow, call and return.
-(define (normalize-region-edges
+(define (normalize-region-edges-fill!
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
   [nodes : (& nodes NormalizeNodes)]
-  [limit : i64]
-  [records-limit : i64]) : NormalizeRegionEdges
+  [edges : (&mut edges NormalizeRegionEdges)]) : unit
   (let
-    [edges : NormalizeRegionEdges
-      (normalize-region-edges-empty limit records-limit)]
+    [r : (NormalizeRelate edges nodes shapes)
+      (NormalizeRelate edges nodes shapes)]
     [index : i64 0]
-    (while (and (< index state.flow-count) (not edges.exhausted))
+    (while (and (< index state.flow-count) (not r.edges.exhausted))
       (when
         (>= (array-ref state.flow-from index) 0)
         (let
           [from : i64 (array-ref state.flow-from-place index)]
           [to : i64 (array-ref state.flow-to-place index)]
-          [from-shape : i64 (array-ref shapes.place-shapes from)]
-          [to-shape : i64 (array-ref shapes.place-shapes to)]
+          [from-shape : i64 (array-ref r.shapes.place-shapes from)]
+          [to-shape : i64 (array-ref r.shapes.place-shapes to)]
           [contents? : bool (array-ref state.flow-contents index)]
           [reassigned? : bool
             (normalize-i64-member? (& state.view-reassign-places) to)]
@@ -15711,57 +15155,51 @@
             [(and
                 contents?
                 (>= from-shape 0)
-                (array-ref shapes.views.items from-shape))
-              (normalize-relate-reborrow!
-                (&mut edges)
-                nodes
-                shapes
+                (array-ref r.shapes.views.items from-shape))
+              (normalize-relate-reborrow-ctx!
+                (&mut r)
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 (normalize-region-root state to)
                 to-shape
-                (normalize-outer-node state nodes to))]
+                (normalize-outer-node state r.nodes to))]
             [contents?
               (normalize-relate-borrow!
-                (&mut edges)
-                nodes
-                shapes
+                (&mut r)
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
-                (normalize-outer-node state nodes from)
+                (normalize-outer-node state r.nodes from)
                 (normalize-region-root state to)
                 to-shape
-                (normalize-outer-node state nodes to))]
+                (normalize-outer-node state r.nodes to))]
             ;; A reborrow `to` through reference `from`.
             [(array-ref state.flow-outlives index)
-              (normalize-relate-reborrow!
-                (&mut edges)
-                nodes
-                shapes
+              (normalize-relate-reborrow-ctx!
+                (&mut r)
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 (normalize-region-root state to)
                 to-shape
-                (normalize-outer-node state nodes to))]
+                (normalize-outer-node state r.nodes to))]
             [(and
                 (>= from-shape 0)
                 (>= to-shape 0)
-                (= (array-ref shapes.lens.items from-shape) 0)
-                (= (array-ref shapes.lens.items to-shape) 0))
+                (= (array-ref r.shapes.lens.items from-shape) 0)
+                (= (array-ref r.shapes.lens.items to-shape) 0))
               unit]
             ;; Typing retains the view tag on a copied pattern field. Its
             ;; canonical Copy value carries no loan when the tag is its only
             ;; region and its class holds no references. Equating that tag
             ;; with the whole payload would keep the match borrowed (#10688).
             [(and
-                (not shapes.lender?)
+                (not r.shapes.lender?)
                 (< index (array-length state.pattern-view-flows))
                 (array-ref state.pattern-view-flows index)
                 (>= from-shape 0)
-                (array-ref shapes.views.items from-shape)
+                (array-ref r.shapes.views.items from-shape)
                 (>= to-shape 0)
-                (array-ref shapes.views.items to-shape)
-                (= (array-ref shapes.lens.items to-shape) 1)
+                (array-ref r.shapes.views.items to-shape)
+                (= (array-ref r.shapes.lens.items to-shape) 1)
                 (= (normalize-reference-kind state to) 0)
                 (normalize-copy-type?
                   state
@@ -15769,17 +15207,15 @@
               unit]
             [else
               (normalize-relate-heads!
-                (&mut edges)
-                nodes
-                shapes
+                (&mut r)
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 0
-                (normalize-outer-node state nodes from)
+                (normalize-outer-node state r.nodes from)
                 (normalize-region-root state to)
                 to-shape
                 0
-                (normalize-outer-node state nodes to)
+                (normalize-outer-node state r.nodes to)
                 false)
               ;; A view passed on to a view (a match binder of its
               ;; scrutinee's view) aliases the same viewed memory: only its
@@ -15799,20 +15235,20 @@
                 (and
                   (>= from-shape 0)
                   (>= to-shape 0)
-                  (array-ref shapes.views.items from-shape)
-                  (array-ref shapes.views.items to-shape))
+                  (array-ref r.shapes.views.items from-shape)
+                  (array-ref r.shapes.views.items to-shape))
                 (when
                   reassigned?
                   (normalize-region-edge!
-                    (&mut edges)
-                    (normalize-outer-node state nodes from)
+                    r.edges
+                    (normalize-outer-node state r.nodes from)
                     (normalize-node-of
-                      nodes
-                      shapes
+                      r.nodes
+                      r.shapes
                       (normalize-region-root
                         state
                         (array-ref state.flow-from index))
-                      (normalize-shape-first shapes from-shape))))
+                      (normalize-shape-first r.shapes from-shape))))
                 (when
                   (or
                     (not reassigned?)
@@ -15820,14 +15256,12 @@
                   (let
                     [skip : i64
                       (if (and
-                        (normalize-shape-flat? shapes from-shape)
-                        (normalize-shape-flat? shapes to-shape))
+                        (normalize-shape-flat? r.shapes from-shape)
+                        (normalize-shape-flat? r.shapes to-shape))
                         1
                         0)]
-                    (normalize-relate!
-                      (&mut edges)
-                      nodes
-                      shapes
+                    (normalize-relate-ctx!
+                      (&mut r)
                       (normalize-region-root
                         state
                         (array-ref state.flow-from index))
@@ -15842,60 +15276,56 @@
     ;; result place. An indirect callee's own regions also reach the formals
     ;; they name (a closure's captures).
     (set! index 0)
-    (while (and (< index state.call-sigs.len) (not edges.exhausted))
+    (while (and (< index state.call-sigs.len) (not r.edges.exhausted))
       (let
         [operand : i64 0]
         [key : i64 (- -2 index)]
         (while (and
           (< operand (array-ref state.call-counts.items index))
-          (not edges.exhausted))
+          (not r.edges.exhausted))
           (let
             [slot : i64 (+ (array-ref state.call-starts.items index) operand)]
             [place : i64 (array-ref state.call-operands.items slot)]
-            [formal : i64 (array-ref shapes.call-shapes.items slot)]
+            [formal : i64 (array-ref r.shapes.call-shapes.items slot)]
             (when
               (>= place 0)
               (let
-                [pshape : i64 (array-ref shapes.place-shapes place)]
+                [pshape : i64 (array-ref r.shapes.place-shapes place)]
                 (if (< formal 0)
                   (normalize-relate-callee!
-                    (&mut edges)
-                    nodes
-                    shapes
+                    (&mut r)
                     (normalize-region-root state place)
                     pshape
-                    (normalize-outer-node state nodes place)
+                    (normalize-outer-node state r.nodes place)
                     key)
                   (unless
                     (and
                       (>= pshape 0)
-                      (= (array-ref shapes.lens.items pshape) 0)
-                      (= (array-ref shapes.lens.items formal) 0))
+                      (= (array-ref r.shapes.lens.items pshape) 0)
+                      (= (array-ref r.shapes.lens.items formal) 0))
                     (let
                       ;; An `:invalidate` formal has a head position that an
                       ;; operand which is not itself such a parameter lacks,
                       ;; and makes the rest invariant. The lane relates the
-                      ;; rest as an identity: a transfer whose shapes do not
+                      ;; rest as an identity: a transfer whose r.shapes do not
                       ;; line up would put the ended owner's lenders under
                       ;; every lifetime of the call
                       ;; (`normalize-lender-passed!`).
                       [ended? : bool
                         (and
-                          shapes.lender?
-                          (array-ref shapes.call-ends.items slot)
+                          r.shapes.lender?
+                          (array-ref r.shapes.call-ends.items slot)
                           (>= pshape 0)
-                          (> (array-ref shapes.lens.items pshape) 0)
+                          (> (array-ref r.shapes.lens.items pshape) 0)
                           (=
-                            (+ (array-ref shapes.lens.items pshape) 1)
-                            (array-ref shapes.lens.items formal)))]
+                            (+ (array-ref r.shapes.lens.items pshape) 1)
+                            (array-ref r.shapes.lens.items formal)))]
                       (normalize-relate-heads!
-                        (&mut edges)
-                        nodes
-                        shapes
+                        (&mut r)
                         (normalize-region-root state place)
                         pshape
                         0
-                        (normalize-outer-node state nodes place)
+                        (normalize-outer-node state r.nodes place)
                         key
                         formal
                         (if ended?
@@ -15909,12 +15339,12 @@
           (when
             (>= res-place 0)
             (let
-              [ret-shape : i64 (array-ref shapes.call-ret-shapes.items index)]
-              [res-shape : i64 (array-ref shapes.place-shapes res-place)]
+              [ret-shape : i64 (array-ref r.shapes.call-ret-shapes.items index)]
+              [res-shape : i64 (array-ref r.shapes.place-shapes res-place)]
               [to-skip : i64
                 (if (and
-                  shapes.lender?
-                  (array-ref shapes.call-result-tags.items index))
+                  r.shapes.lender?
+                  (array-ref r.shapes.call-result-tags.items index))
                   1
                   0)]
               (unless
@@ -15922,12 +15352,10 @@
                   (= to-skip 0)
                   (>= ret-shape 0)
                   (>= res-shape 0)
-                  (= (array-ref shapes.lens.items ret-shape) 0)
-                  (= (array-ref shapes.lens.items res-shape) 0))
+                  (= (array-ref r.shapes.lens.items ret-shape) 0)
+                  (= (array-ref r.shapes.lens.items res-shape) 0))
                 (normalize-relate-heads!
-                  (&mut edges)
-                  nodes
-                  shapes
+                  (&mut r)
                   key
                   ret-shape
                   0
@@ -15935,7 +15363,7 @@
                   (normalize-region-root state res-place)
                   res-shape
                   to-skip
-                  (normalize-outer-node state nodes res-place)
+                  (normalize-outer-node state r.nodes res-place)
                   false))))))
       (set! index (+ index 1)))
     ;; Returned values into the declared return type's universal regions.
@@ -15943,99 +15371,103 @@
     (let
       [ret-zero? : bool
         (and
-          (>= shapes.return-shape 0)
-          (= (array-ref shapes.lens.items shapes.return-shape) 0))]
-      (while (and (< index state.return-places.len) (not edges.exhausted))
+          (>= r.shapes.return-shape 0)
+          (= (array-ref r.shapes.lens.items r.shapes.return-shape) 0))]
+      (while (and (< index state.return-places.len) (not r.edges.exhausted))
         (let
           [place : i64 (array-ref state.return-places.items index)]
           (when
             (>= place 0)
             (let
-              [pshape : i64 (array-ref shapes.place-shapes place)]
+              [pshape : i64 (array-ref r.shapes.place-shapes place)]
               (unless
                 (and
                   ret-zero?
                   (>= pshape 0)
-                  (= (array-ref shapes.lens.items pshape) 0))
+                  (= (array-ref r.shapes.lens.items pshape) 0))
                 (normalize-relate-heads!
-                  (&mut edges)
-                  nodes
-                  shapes
+                  (&mut r)
                   (normalize-region-root state place)
                   pshape
                   0
-                  (normalize-outer-node state nodes place)
+                  (normalize-outer-node state r.nodes place)
                   -1
-                  shapes.return-shape
+                  r.shapes.return-shape
                   0
                   -1
                   false)))))
         (set! index (+ index 1))))
     ;; Well-formedness of every root's, formal's and the return's type.
     (set! index 0)
-    (while (and (< index state.place-count) (not edges.exhausted))
+    (while (and (< index state.place-count) (not r.edges.exhausted))
       (when
         (and
           (< (own.ownership-parent (& (array-ref state.body.places index))) 0)
           (< (array-ref state.region-roots index) 0)
-          (>= (array-ref shapes.place-shapes index) 0)
+          (>= (array-ref r.shapes.place-shapes index) 0)
           (>
-            (array-ref shapes.lens.items (array-ref shapes.place-shapes index))
+            (array-ref
+              r.shapes.lens.items
+              (array-ref r.shapes.place-shapes index))
             0))
-        (normalize-shape-outlives!
-          (&mut edges)
-          nodes
-          shapes
+        (normalize-shape-outlives-ctx!
+          (&mut r)
           index
-          (array-ref shapes.place-shapes index)))
+          (array-ref r.shapes.place-shapes index)))
       (set! index (+ index 1)))
     (set! index 0)
-    (while (and (< index state.call-sigs.len) (not edges.exhausted))
+    (while (and (< index state.call-sigs.len) (not r.edges.exhausted))
       (let
         [operand : i64 0]
         [key : i64 (- -2 index)]
         (while (and
           (< operand (array-ref state.call-counts.items index))
-          (not edges.exhausted))
+          (not r.edges.exhausted))
           (let
             [cshape : i64
               (array-ref
-                shapes.call-shapes.items
+                r.shapes.call-shapes.items
                 (+ (array-ref state.call-starts.items index) operand))]
             (when
-              (and (>= cshape 0) (> (array-ref shapes.lens.items cshape) 0))
-              (normalize-shape-outlives! (&mut edges) nodes shapes key cshape)))
+              (and (>= cshape 0) (> (array-ref r.shapes.lens.items cshape) 0))
+              (normalize-shape-outlives-ctx! (&mut r) key cshape)))
           (set! operand (+ operand 1)))
         (let
-          [rshape : i64 (array-ref shapes.call-ret-shapes.items index)]
+          [rshape : i64 (array-ref r.shapes.call-ret-shapes.items index)]
           (when
-            (and (>= rshape 0) (> (array-ref shapes.lens.items rshape) 0))
-            (normalize-shape-outlives! (&mut edges) nodes shapes key rshape))))
+            (and (>= rshape 0) (> (array-ref r.shapes.lens.items rshape) 0))
+            (normalize-shape-outlives-ctx! (&mut r) key rshape))))
       (set! index (+ index 1)))
     (when
       (and
-        (>= shapes.return-shape 0)
-        (> (array-ref shapes.lens.items shapes.return-shape) 0))
-      (normalize-shape-outlives!
-        (&mut edges)
-        nodes
-        shapes
-        -1
-        shapes.return-shape))
+        (>= r.shapes.return-shape 0)
+        (> (array-ref r.shapes.lens.items r.shapes.return-shape) 0))
+      (normalize-shape-outlives-ctx! (&mut r) -1 r.shapes.return-shape))
     ;; `program` outlives every region, as Rust's `'static`: a call's
     ;; `program` region flows into the universal one, live to the exit, so a
     ;; `&mut` stored or reborrowed for `program` stays borrowed for the rest of
     ;; the body (a second one would alias it).
     (when
-      (>= nodes.program 0)
+      (>= r.nodes.program 0)
       (set! index 0)
-      (while (and (< index nodes.keys.len) (not edges.exhausted))
+      (while (and (< index r.nodes.keys.len) (not r.edges.exhausted))
         (when
           (and
-            (<= (array-ref nodes.keys.items index) -2)
-            (normalize-program-lifetime? (array-ref nodes.names.items index)))
-          (normalize-region-edge! (&mut edges) index nodes.program))
-        (set! index (+ index 1))))
+            (<= (array-ref r.nodes.keys.items index) -2)
+            (normalize-program-lifetime? (array-ref r.nodes.names.items index)))
+          (normalize-region-edge! r.edges index r.nodes.program))
+        (set! index (+ index 1))))))
+
+(define (normalize-region-edges
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [limit : i64]
+  [records-limit : i64]) : NormalizeRegionEdges
+  (let
+    [edges : NormalizeRegionEdges
+      (normalize-region-edges-empty limit records-limit)]
+    (normalize-region-edges-fill! state shapes nodes (&mut edges))
     edges))
 
 ;; Well-formedness: in key `key`'s shape, each region outlives the reference
@@ -16044,6 +15476,85 @@
 ;; does. These are outlives edges: they do not change where a reference
 ;; points. A root's outer node (`normalize-outer-node?`) is its outer
 ;; reference's region.
+(define (normalize-shape-outlives-ctx!
+  [r : (&mut r (NormalizeRelate e n s))]
+  [key : i64]
+  [shape : i64]) : unit
+  (let
+    [head : i64
+      (if (>= key 0)
+        (array-ref r.nodes.outer key)
+        -1)]
+    (when
+      (normalize-shape-flat? r.shapes shape)
+      (let
+        [first : i64 (array-ref r.shapes.flat-first.items shape)]
+        [len : i64 (array-ref r.shapes.lens.items shape)]
+        [index : i64 0]
+        (while (and (< index len) (normalize-edges-work! r.edges 1))
+          (let
+            [outer : i64 (array-ref r.shapes.flat-outers.items (+ first index))]
+            (when
+              (>= outer 0)
+              (normalize-region-edge-kind!
+                r.edges
+                (normalize-node-of
+                  r.nodes
+                  r.shapes
+                  key
+                  (array-ref r.shapes.flat-names.items (+ first index)))
+                (if (and (= outer 0) (>= head 0))
+                  head
+                  (normalize-node-of
+                    r.nodes
+                    r.shapes
+                    key
+                    (array-ref r.shapes.flat-names.items (+ first outer))))
+                true)))
+          (set! index (+ index 1)))
+        (return unit)))
+    (let
+      [root : i64 (normalize-shape-root r.shapes shape)]
+      (when
+        (>= root 0)
+        (let
+          [at : i64 (array-ref r.shapes.node-out-first.items root)]
+          [end : i64
+            (+
+              (array-ref r.shapes.node-out-first.items root)
+              (array-ref r.shapes.node-out-count.items root))]
+          ;; At the root an inherited item lies under no reference.
+          (while (and (< at end) (normalize-edges-work! r.edges 1))
+            (let
+              [outer : i64 (array-ref r.shapes.out-outers.items at)]
+              (when
+                (!= outer normalize-out-inherited)
+                (normalize-region-edge-kind!
+                  r.edges
+                  (normalize-node-of
+                    r.nodes
+                    r.shapes
+                    key
+                    (array-ref r.shapes.out-names.items at))
+                  (normalize-node-of r.nodes r.shapes key outer)
+                  true)
+                ;; Without positions, an item under the outer name may lie
+                ;; under the outer reference itself.
+                (when
+                  (and
+                    (>= head 0)
+                    (= outer (normalize-shape-first r.shapes shape)))
+                  (normalize-region-edge-kind!
+                    r.edges
+                    (normalize-node-of
+                      r.nodes
+                      r.shapes
+                      key
+                      (array-ref r.shapes.out-names.items at))
+                    head
+                    true))))
+            (set! at (+ at 1))))))))
+
 (define (normalize-shape-outlives!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -16051,79 +15562,9 @@
   [key : i64]
   [shape : i64]) : unit
   (let
-    [head : i64
-      (if (>= key 0)
-        (array-ref nodes.outer key)
-        -1)]
-    (when
-      (normalize-shape-flat? shapes shape)
-      (let
-        [first : i64 (array-ref shapes.flat-first.items shape)]
-        [len : i64 (array-ref shapes.lens.items shape)]
-        [index : i64 0]
-        (while (and (< index len) (normalize-edges-work! edges 1))
-          (let
-            [outer : i64 (array-ref shapes.flat-outers.items (+ first index))]
-            (when
-              (>= outer 0)
-              (normalize-region-edge-kind!
-                edges
-                (normalize-node-of
-                  nodes
-                  shapes
-                  key
-                  (array-ref shapes.flat-names.items (+ first index)))
-                (if (and (= outer 0) (>= head 0))
-                  head
-                  (normalize-node-of
-                    nodes
-                    shapes
-                    key
-                    (array-ref shapes.flat-names.items (+ first outer))))
-                true)))
-          (set! index (+ index 1)))
-        (return unit)))
-    (let
-      [root : i64 (normalize-shape-root shapes shape)]
-      (when
-        (>= root 0)
-        (let
-          [at : i64 (array-ref shapes.node-out-first.items root)]
-          [end : i64
-            (+
-              (array-ref shapes.node-out-first.items root)
-              (array-ref shapes.node-out-count.items root))]
-          ;; At the root an inherited item lies under no reference.
-          (while (and (< at end) (normalize-edges-work! edges 1))
-            (let
-              [outer : i64 (array-ref shapes.out-outers.items at)]
-              (when
-                (!= outer normalize-out-inherited)
-                (normalize-region-edge-kind!
-                  edges
-                  (normalize-node-of
-                    nodes
-                    shapes
-                    key
-                    (array-ref shapes.out-names.items at))
-                  (normalize-node-of nodes shapes key outer)
-                  true)
-                ;; Without positions, an item under the outer name may lie
-                ;; under the outer reference itself.
-                (when
-                  (and
-                    (>= head 0)
-                    (= outer (normalize-shape-first shapes shape)))
-                  (normalize-region-edge-kind!
-                    edges
-                    (normalize-node-of
-                      nodes
-                      shapes
-                      key
-                      (array-ref shapes.out-names.items at))
-                    head
-                    true))))
-            (set! at (+ at 1))))))))
+    [r : (NormalizeRelate edges nodes shapes)
+      (NormalizeRelate edges nodes shapes)]
+    (normalize-shape-outlives-ctx! (&mut r) key shape)))
 
 ;; Close node loan sets (rows of `words` 64-bit words) over the region edges,
 ;; leaving out the outlives edges unless `outlives?`: a worklist over the
@@ -16213,7 +15654,7 @@
                 target)
               (set! pending (+ pending 1))))
           (set! edge (+ edge 1)))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; --- Reference origins -----------------------------------------------------
 ;;
@@ -16240,8 +15681,10 @@
           (= (array-length state.use-places) state.retire-count)
           (= (array-length state.reborrow-loans) 0)
           (= (array-length state.deref-places) 0)))
-      (return (NormalizeUnit.Ok unit)))
-    (unless (<= places (/ 16777216 width)) (return (normalize-unit-resource)))
+      (return (Ok unit)))
+    (unless
+      (<= places (/ 16777216 width))
+      (return (Err (normalize-err-resource))))
     (let
       ;; Per use, the value places a reassigned binding's use reads instead
       ;; (`normalize-split-reassigned!`).
@@ -16273,7 +15716,7 @@
             (- state.limits.records state.records))]
         ;; An exhausted first graph fails the body before the second is built.
         [_first : unit
-          (when edges.exhausted (return (normalize-unit-resource)))]
+          (when edges.exhausted (return (Err (normalize-err-resource))))]
         [aim-nodes : NormalizeNodes
           (normalize-build-nodes (& state) shapes false)]
         ;; One allowance: the second graph gets what the first left.
@@ -16291,7 +15734,7 @@
             (not edges.exhausted)
             (not aim-edges.exhausted)
             (<= (+ count 2) (/ 16777216 words)))
-          (return (normalize-unit-resource)))
+          (return (Err (normalize-err-resource))))
         (try
           (normalize-charge!
             state
@@ -16451,8 +15894,8 @@
       count
       words
       outlives?)
-      [(NormalizeUnit.Ok _) (NormalizeWords.Ok bits)]
-      [(NormalizeUnit.Err failure) (NormalizeWords.Err failure)])))
+      [(Ok _) (Ok bits)]
+      [(Err failure) (Err failure)])))
 
 ;; The lowest set bit of `word` at or above bit `from` (0..63), or 64.
 (define (normalize-low-bit [word : i64] [from : i64]) : i64
@@ -16685,11 +16128,12 @@
                 (shl 1 (bit-and expected 63))
                 0))
             (return
-              (normalize-unit-unsupported
-                "ownership normalization: dereference of a joined or reassigned reference")))
+              (Err
+                (normalize-err-unsupported
+                  "ownership normalization: dereference of a joined or reassigned reference"))))
           (set! word (+ word 1)))
         (set! index (+ index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Per root, whether the body may make it hold another value: a write of the
 ;; whole root, or an exclusive loan of it that is not one of the reborrows
@@ -16737,24 +16181,6 @@
       (set! loan (+ loan 1)))
     out))
 
-;; The entry loan of reference parameter `place` when the body never makes it
-;; hold another value (`rebound`): it points at that loan's referent
-;; throughout, whatever its referent's lifetimes, so a reborrow through it is
-;; that loan's child. -1 otherwise.
-(define (normalize-fixed-parameter-loan
-  [state : (& state NormalizeState)]
-  [rebound : (& rebound (__tl_dyn-array bool))]
-  [place : i64]) : i64
-  (let
-    [index : i64 0]
-    (when (array-ref rebound place) (return -1))
-    (while (< index (array-length state.referent-binders))
-      (when
-        (= (array-ref state.referent-binders index) place)
-        (return (array-ref state.parameter-loans index)))
-      (set! index (+ index 1)))
-    -1))
-
 (define (normalize-patch-reborrows!
   [state : (&mut state NormalizeState)]
   [bits : (& bits (__tl_dyn-array i64))]
@@ -16774,10 +16200,12 @@
         ;; (`(&mut a (Holder a))`) shares that region with what it holds,
         ;; which then joins the row.
         [fixed : i64
-          (normalize-fixed-parameter-loan
-            (& state)
-            (& rebound)
-            (array-ref state.reborrow-places index))]
+          (if (array-ref rebound (array-ref state.reborrow-places index))
+            -1
+            (normalize-i64-assoc
+              (& state.referent-binders)
+              (& state.parameter-loans)
+              (array-ref state.reborrow-places index)))]
         [parent : i64 fixed]
         [count : i64
           (if (>= fixed 0)
@@ -16796,8 +16224,9 @@
         (unless
           (and (= count 1) (< parent child))
           (return
-            (normalize-unit-unsupported
-              "ownership normalization: reborrow of a joined or later origin")))
+            (Err
+              (normalize-err-unsupported
+                "ownership normalization: reborrow of a joined or later origin"))))
         (set!
           (array-ref state.body.loans child).place
           (own.ownership-place-id-copy
@@ -16806,7 +16235,7 @@
           (array-ref state.body.loans child).origin
           (own.OwnershipLoanOrigin.Parent (normalize-loan-id (& state) parent)))
         (set! index (+ index 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; Per root: the root a reference made there by a borrow reaches its referent
 ;; through (`normalize-note-contents!`), or -1, also when borrows of several
@@ -17228,10 +16657,11 @@
                 (unless
                   (= cursor last)
                   (return
-                    (normalize-unit-structural
-                      "ownership normalization: unordered reference use")))))))
+                    (Err
+                      (normalize-err-structural
+                        "ownership normalization: unordered reference use"))))))))
         (set! block (+ block 1))))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 ;; The field name of owned box contents (`normalize-box-contents!`): no source
 ;; name, so a diagnostic names a place inside them by their box.
@@ -17437,18 +16867,6 @@
             (set! edge (+ edge 1))))))
     found))
 
-;; Whether `loan` is the shared reservation of a two-phase mutable borrow.
-(define (normalize-reservation? [state : (& state NormalizeState)] [loan : i64]) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index (array-length state.reservation-loans)))
-      (when
-        (= (array-ref state.reservation-loans index) loan)
-        (set! found true))
-      (set! index (+ index 1)))
-    found))
-
 ;; The access kind of the operation a loan failure was reported at, or -1.
 ;; `place` is the failing place: a transfer into it writes it.
 (define (normalize-access-kind
@@ -17470,17 +16888,17 @@
     [(own.OwnershipOperation.Consume _) 1]
     [(own.OwnershipOperation.Borrow loan)
       (cond
-        [(normalize-store-loan? state loan.index) 0]
+        [(normalize-i64-member? (& state.store-loans) loan.index) 0]
         [(or
             (own.ownership-loan-exclusive?
               (& (array-ref state.body.loans loan.index)))
-            (normalize-reservation? state loan.index))
+            (normalize-i64-member? (& state.reservation-loans) loan.index))
           2]
         [else 3])]
     ;; A store through a `&mut` reference reborrows its referent; the
     ;; reborrow is that store's assignment.
     [(own.OwnershipOperation.Reborrow loan)
-      (if (normalize-store-loan? state loan.index)
+      (if (normalize-i64-member? (& state.store-loans) loan.index)
         0
         2)]
     [(own.OwnershipOperation.Read _) 4]
@@ -17514,7 +16932,10 @@
     [stored : i64
       (if (< loan 0)
         -1
-        (normalize-store-element state loan))]
+        (normalize-i64-assoc-last
+          (& state.store-loans)
+          (& state.store-elements)
+          loan))]
     (if (>= stored 0)
       stored
       (normalize-literal-element-at state place source))))
@@ -17684,12 +17105,6 @@
     false))
 
 ;; The place a `Move` or `Consume` takes the value of, or -1.
-(define (normalize-moved-place [op : (& op own.OwnershipOperation)]) : i64
-  (match op
-    [(own.OwnershipOperation.Move source _) source.index]
-    [(own.OwnershipOperation.Consume place) place.index]
-    [_ -1]))
-
 ;; The diagnostic, and the source of the access it names (the failure is
 ;; reported there).
 (defenum NormalizeBorrowDiagnosticResult
@@ -17720,6 +17135,33 @@
         [_ (set! at -1)]))
     ended))
 
+(define (normalize-failure-at-instruction?
+  [body : (& body own.OwnershipBody)]
+  [failure : (& failure own.OwnershipFailure)]
+  [allow-end? : bool]) : bool
+  (and
+    (>= failure.block 0)
+    (< failure.block (array-length body.blocks))
+    (>= failure.instruction 0)
+    (let
+      [len : i64
+        (array-length (array-ref body.blocks failure.block).instructions)]
+      (if allow-end?
+        (<= failure.instruction len)
+        (< failure.instruction len)))))
+
+(define (normalize-failure-loan-ok?
+  [body : (& body own.OwnershipBody)]
+  [failure : (& failure own.OwnershipFailure)]) : bool
+  (and
+    (match (& failure.kind)
+      [(own.OwnershipFailureKind.Loan) true]
+      [_ false])
+    (>= failure.conflicting-loan 0)
+    (< failure.conflicting-loan (array-length body.loans))
+    (>= failure.block 0)
+    (< failure.block (array-length body.blocks))))
+
 (define (normalize-borrow-diagnostic
   [state : (& state NormalizeState)]
   [failure : (& failure own.OwnershipFailure)])
@@ -17729,18 +17171,9 @@
     [name : i64 -1]
     (unless
       (and
-        (match (& failure.kind)
-          [(own.OwnershipFailureKind.Loan) true]
-          [_ false])
+        (normalize-failure-loan-ok? body failure)
         (>= failure.place 0)
-        (>= failure.conflicting-loan 0)
-        (< failure.conflicting-loan (array-length body.loans))
-        (>= failure.block 0)
-        (< failure.block (array-length body.blocks))
-        (>= failure.instruction 0)
-        (<
-          failure.instruction
-          (array-length (array-ref body.blocks failure.block).instructions)))
+        (normalize-failure-at-instruction? body failure false))
       (return NormalizeBorrowDiagnosticResult.No))
     ;; An arena end's conflict (`normalize-authority-uses!`): the ended binder
     ;; and where the arena's lender was made.
@@ -17783,8 +17216,10 @@
               state
               (normalize-place-root
                 state
-                (normalize-moved-place
-                  (& (array-ref instructions move).operation))))))]
+                (match (& (array-ref instructions move).operation)
+                  [(own.OwnershipOperation.Move source _) source.index]
+                  [(own.OwnershipOperation.Consume place) place.index]
+                  [_ -1])))))]
       ;; The conflicting access, which an opaque-referent loan's issue only
       ;; precedes (`normalize-failure-access`).
       [at : i64
@@ -17827,7 +17262,7 @@
                 (normalize-failure-element state failure.place op source)]
               (when
                 (>= element 0)
-                (normalize-push! fields (normalize-element-field element)))
+                (normalize-push! fields (- -1000000 element)))
               fields)
             (if (>= effect 0)
               6
@@ -17984,14 +17419,7 @@
     [retired : i64 0]
     [found? : bool false]
     (unless
-      (and
-        (match (& failure.kind)
-          [(own.OwnershipFailureKind.Loan) true]
-          [_ false])
-        (>= failure.conflicting-loan 0)
-        (< failure.conflicting-loan (array-length body.loans))
-        (>= failure.block 0)
-        (< failure.block (array-length body.blocks)))
+      (normalize-failure-loan-ok? body failure)
       (return NormalizeEscapeResult.No))
     (while (and (not found?) (< retired state.retired-blocks.len))
       (when
@@ -18098,12 +17526,7 @@
           [_ false])
         (>= place 0)
         (< place (array-length body.places))
-        (>= block 0)
-        (< block (array-length body.blocks))
-        (>= instruction 0)
-        (<=
-          instruction
-          (array-length (array-ref body.blocks block).instructions)))
+        (normalize-failure-at-instruction? body failure true))
       (return NormalizeMoveDiagnosticResult.No))
     (set! name (normalize-binder-name state (normalize-place-root state place)))
     (when (< name 0) (return NormalizeMoveDiagnosticResult.No))
@@ -18274,7 +17697,7 @@
             (array-ref state.instruction-counts block)
             state.exit-holder)))
       (set! block (+ block 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-block-returns?
   [state : (& state NormalizeState)]
@@ -18308,9 +17731,9 @@
     [classes : (__tl_dyn-array i64) (__tl_make-array i64 locals)]
     [written : (__tl_dyn-array bool) (__tl_make-array bool locals)]
     [by-handle : (__tl_dyn-array i64)
-      (normalize-node-handle-table (& output.nodes))]
+      (normalize-handle-table (& output.nodes) false)]
     [by-binder : (__tl_dyn-array i64)
-      (normalize-binder-handle-table (& output.binders))]
+      (normalize-handle-table (& output.binders) true)]
     [all : bool false]
     [index : i64 0]
     [names : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -18443,56 +17866,38 @@
               [_ -1])]
           (when (>= source 0) (normalize-class-union! classes target source)))))))
 
-;; Node index by occurrence handle index (-1 where no node is retained).
-(define (normalize-node-handle-table
-  [nodes : (& nodes (__tl_dyn-array NormalizeNode))]) : (__tl_dyn-array i64)
-  (let
+;; Index table by `.handle.index` (-1 where absent); `first?` keeps the first
+;; matching entry, otherwise the last.
+(defmacro (normalize-handle-table [items : Expr] [first? : Expr]) : Expr
+  `(let
     [limit : i64 0]
     [index : i64 0]
-    (while (< index (array-length nodes))
+    (while (< index (array-length ,items))
       (when
-        (>= (array-ref nodes index).handle.index limit)
-        (set! limit (+ (array-ref nodes index).handle.index 1)))
+        (>= (array-ref ,items index).handle.index limit)
+        (set! limit (+ (array-ref ,items index).handle.index 1)))
       (set! index (+ index 1)))
     (let
-      [table : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-      (set! index 0)
-      (while (< index limit)
-        (set! (array-ref table index) -1)
-        (set! index (+ index 1)))
-      (set! index 0)
-      (while (< index (array-length nodes))
-        (when
-          (>= (array-ref nodes index).handle.index 0)
-          (set! (array-ref table (array-ref nodes index).handle.index) index))
-        (set! index (+ index 1)))
-      table)))
-
-;; First binder index by binder handle index (-1 where none).
-(define (normalize-binder-handle-table
-  [binders : (& binders (__tl_dyn-array NormalizeBinder))]) : (__tl_dyn-array
-    i64)
-  (let
-    [limit : i64 0]
-    [index : i64 0]
-    (while (< index (array-length binders))
-      (when
-        (>= (array-ref binders index).handle.index limit)
-        (set! limit (+ (array-ref binders index).handle.index 1)))
-      (set! index (+ index 1)))
-    (let
-      [table : (__tl_dyn-array i64) (__tl_make-array i64 limit)]
-      (set! index 0)
-      (while (< index limit)
-        (set! (array-ref table index) -1)
-        (set! index (+ index 1)))
-      ;; Backwards, so the first binder of an index is the one kept.
-      (set! index (array-length binders))
-      (while (> index 0)
-        (set! index (- index 1))
-        (when
-          (>= (array-ref binders index).handle.index 0)
-          (set! (array-ref table (array-ref binders index).handle.index) index)))
+      [table : (__tl_dyn-array i64) (normalize-filled-i64s limit -1)]
+      (if ,first?
+        (begin
+          (set! index (array-length ,items))
+          (while (> index 0)
+            (set! index (- index 1))
+            (when
+              (>= (array-ref ,items index).handle.index 0)
+              (set!
+                (array-ref table (array-ref ,items index).handle.index)
+                index))))
+        (begin
+          (set! index 0)
+          (while (< index (array-length ,items))
+            (when
+              (>= (array-ref ,items index).handle.index 0)
+              (set!
+                (array-ref table (array-ref ,items index).handle.index)
+                index))
+            (set! index (+ index 1)))))
       table)))
 
 ;; The root local of `node`'s operand `slot`, or -1.
@@ -18605,27 +18010,21 @@
   (Exhausted)
   (Gated (__tl_dyn-array OwnershipNormalizedArena)))
 
-(define (normalize-clone-i64-array [src : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
-    i64)
-  (let
-    [count : i64 (array-length src)]
-    [dst : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [index : i64 0]
-    (while (< index count)
-      (set! (array-ref dst index) (array-ref src index))
-      (set! index (+ index 1)))
-    dst))
+(defmacro (def-normalize-clone [fn-name : Expr] [elem-ty : Expr]) : Decls
+  `(define (,fn-name [src : (& (__tl_dyn-array ,elem-ty))]) : (__tl_dyn-array
+      ,elem-ty)
+    (let
+      [count : i64 (array-length src)]
+      [dst : (__tl_dyn-array ,elem-ty) (__tl_make-array ,elem-ty count)]
+      [index : i64 0]
+      (while (< index count)
+        (set! (array-ref dst index) (array-ref src index))
+        (set! index (+ index 1)))
+      dst)))
 
-(define (normalize-clone-bool-array [src : (& (__tl_dyn-array bool))]) : (__tl_dyn-array
-    bool)
-  (let
-    [count : i64 (array-length src)]
-    [dst : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [index : i64 0]
-    (while (< index count)
-      (set! (array-ref dst index) (array-ref src index))
-      (set! index (+ index 1)))
-    dst))
+(def-normalize-clone normalize-clone-i64-array i64)
+
+(def-normalize-clone normalize-clone-bool-array bool)
 
 ;; The ordinary notes, kept while the lane extends and splits them in place.
 (defstruct NormalizeLenderSaved
@@ -18722,16 +18121,11 @@
   [place : i64]) : unit
   (when
     (normalize-lender-admits? (& state) input place)
-    ;; Amortized growth (`normalize-record-use!`), not a copy per push.
-    (normalize-reserve-i64! state.use-blocks state.use-count)
-    (normalize-reserve-i64! state.use-indices state.use-count)
-    (normalize-reserve-i64! state.use-places state.use-count)
-    (set! (array-ref state.use-blocks state.use-count) block)
-    (set! (array-ref state.use-indices state.use-count) index)
-    (set!
-      (array-ref state.use-places state.use-count)
-      (normalize-place-root (& state) place))
-    (set! state.use-count (+ state.use-count 1))))
+    (normalize-use-append!
+      state
+      block
+      index
+      (normalize-place-root (& state) place))))
 
 (define (normalize-lender-flow!
   [state : (&mut state NormalizeState)]
@@ -18880,7 +18274,7 @@
               (and
                 (= kind 5)
                 (> (array-length state.arena-ends.cells) 0)
-                (not (normalize-lender-parameter-loan? (& state) first)))
+                (not (normalize-i64-member? (& state.parameter-loans) first)))
               (normalize-lender-use!
                 state
                 input
@@ -18904,7 +18298,7 @@
               loan
               (if (and
                 (= kind 5)
-                (not (normalize-lender-parameter-loan? (& state) first)))
+                (not (normalize-i64-member? (& state.parameter-loans) first)))
                 first
                 -1)))
           (set! index (+ index 1)))
@@ -18920,18 +18314,6 @@
               (normalize-lender-returned (& state) block at))
             (set! at (+ at 1)))))
       (set! block (+ block 1)))))
-
-;; Whether `loan` is a reference parameter's entry loan
-;; (`normalize-parameter-entry!`).
-(define (normalize-lender-parameter-loan?
-  [state : (& state NormalizeState)]
-  [loan : i64]) : bool
-  (let
-    [index : i64 0]
-    (while (< index (array-length state.parameter-loans))
-      (when (= (array-ref state.parameter-loans index) loan) (return true))
-      (set! index (+ index 1)))
-    false))
 
 ;; Block `block`'s returned operand `at`, -1 past the last (or no return).
 (define (normalize-lender-returned
@@ -18960,54 +18342,52 @@
 ;; the form's owner operand's lenders (K9: a call result tagged by its caller
 ;; is seeded the same way).
 (define (normalize-lender-sites!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [input : (& input OwnershipNormalizeArena)]
   [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
   [seeds : (&mut seeds (__tl_dyn-array i64))]
   [loans : (&mut loans (__tl_dyn-array i64))]
   [allocations : (&mut allocations NormalizeI64s)]) : NormalizeUnit
   (let
-    [count : i64 state.node-count]
+    [count : i64 w.state.node-count]
     ;; Per node: its retained parent and its scope's lender (-1 each).
     [parents : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [scopes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [index : i64 0]
-    (while (< index (array-length state.binders))
+    (while (< index (array-length w.state.binders))
       (when
         (and
-          (array-ref state.binders index).parameter?
-          (>= (array-ref state.binders index).lifetime 0))
-        (__tl_array-push! seeds (array-ref state.binders index).place)
+          (array-ref w.state.binders index).parameter?
+          (>= (array-ref w.state.binders index).lifetime 0))
+        (__tl_array-push! seeds (array-ref w.state.binders index).place)
         (__tl_array-push!
           loans
           (normalize-lender-mint!
             lenders
-            (& (array-ref state.binders index).handle)
+            (& (array-ref w.state.binders index).handle)
             -1
             2
-            (array-ref state.binders index).lifetime)))
+            (array-ref w.state.binders index).lifetime)))
       (set! index (+ index 1)))
     (set! index 0)
     (while (< index count)
       (set! (array-ref parents index) -1)
       (let
         [child : i64 0]
-        [result : i64 (array-ref state.nodes index).result-place]
+        [result : i64 (array-ref w.state.nodes index).result-place]
         [site : typed.TypedHandle
-          (typed.typed-handle-copy (& (array-ref state.nodes index).handle))]
-        (while (< child (array-length (array-ref state.nodes index).children))
+          (typed.typed-handle-copy (& (array-ref w.state.nodes index).handle))]
+        (while (< child (array-length (array-ref w.state.nodes index).children))
           (let
-            [at : i64 (normalize-lender-child (& state) index child)]
+            [at : i64 (normalize-lender-child (& w.state) index child)]
             (when
               (and (>= at 0) (< at index))
               (set! (array-ref parents at) index)))
           (set! child (+ child 1)))
         (set! (array-ref scopes index) -1)
         (match (typed.typed-occurrence-get!
-          store
-          lease
+          w.store
+          w.lease
           (typed.TypedOccurrenceId (typed.typed-handle-copy (& site))))
           [(typed.TypedNodeResult.Ok view)
             (match (& view.operation)
@@ -19017,8 +18397,8 @@
                   (normalize-lender-mint! lenders (& site) -1 1 region))]
               [(typed.TypedOperation.Call record)
                 (match (typed.typed-call-get!
-                  store
-                  lease
+                  w.store
+                  w.lease
                   (typed.TypedCallId (normalize-handle-copy record.handle)))
                   [(typed.TypedCallView.Ok call)
                     (when
@@ -19032,23 +18412,20 @@
                         loans
                         (normalize-lender-mint! lenders (& site) result 0 -1)))]
                   [(typed.TypedCallView.Err error)
-                    (return
-                      (NormalizeUnit.Err
-                        (box (OwnershipNormalizeFailure.Typed error))))])]
+                    (return (Err (normalize-err-typed error)))])]
               [_ unit])]
           [(typed.TypedNodeResult.Err error)
-            (return
-              (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Typed error))))]))
+            (return (Err (normalize-err-typed error)))]))
       (set! index (+ index 1)))
     (set! index 0)
     (while (< index count)
       (let
-        [result : i64 (array-ref state.nodes index).result-place]
-        [children : i64 (array-length (array-ref state.nodes index).children)]
+        [result : i64 (array-ref w.state.nodes index).result-place]
+        [children : i64 (array-length (array-ref w.state.nodes index).children)]
         ;; Bits: 1 operands into the result, 2 a store, 4 seeded by its
         ;; region, 8 take, 16 assign, 48 replace.
         [kind : i64
-          (match (& (array-ref state.nodes index).operation)
+          (match (& (array-ref w.state.nodes index).operation)
             [(NormalizeOperation.Call _ _ _ _ signature _)
               (if (< signature 0)
                 5
@@ -19084,39 +18461,39 @@
           (if (and
             (> (bit-and kind 4) 0)
             (>= result 0)
-            (>= (array-ref state.nodes index).typed 0)
-            (< (array-ref state.nodes index).typed (array-length input.heads)))
-            (array-ref input.heads (array-ref state.nodes index).typed)
+            (>= (array-ref w.state.nodes index).typed 0)
+            (< (array-ref w.state.nodes index).typed (array-length input.heads)))
+            (array-ref input.heads (array-ref w.state.nodes index).typed)
             -1)]
-        [first : i64 (normalize-lender-place (& state) index 0)]
-        [second : i64 (normalize-lender-place (& state) index 1)]
+        [first : i64 (normalize-lender-place (& w.state) index 0)]
+        [second : i64 (normalize-lender-place (& w.state) index 1)]
         [child : i64
-          (if (normalize-builtin-code? (& (array-ref state.nodes index)) 116)
+          (if (normalize-builtin-code? (& (array-ref w.state.nodes index)) 116)
             1
             0)]
         (when
           (and (> (bit-and kind 1) 0) (>= result 0))
           (while (< child children)
             (normalize-lender-flow!
-              state
+              w.state
               input
-              (normalize-lender-place (& state) index child)
+              (normalize-lender-place (& w.state) index child)
               result
               false)
             (set! child (+ child 1))))
         (when
           (and (> (bit-and kind 2) 0) (> children 1))
           (normalize-lender-store!
-            state
+            w.state
             input
             first
-            (normalize-lender-place (& state) index (- children 1))))
+            (normalize-lender-place (& w.state) index (- children 1))))
         (when
           (> (bit-and kind 16) 0)
-          (normalize-lender-flow! state input second first false))
+          (normalize-lender-flow! w.state input second first false))
         (when
           (> (bit-and kind 40) 0)
-          (normalize-lender-flow! state input first result false))
+          (normalize-lender-flow! w.state input first result false))
         (when
           (>= name 0)
           ;; Up the enclosing nodes: the innermost scope of the region and
@@ -19136,14 +18513,14 @@
               (when
                 (and
                   (< form 0)
-                  (normalize-builtin-code? (& (array-ref state.nodes at)) 116)
-                  (!= from (normalize-lender-child (& state) at 0)))
+                  (normalize-builtin-code? (& (array-ref w.state.nodes at)) 116)
+                  (!= from (normalize-lender-child (& w.state) at 0)))
                 (set! form at))
               (set! from at)
               (set! at (array-ref parents at)))
             (if (and (>= form 0) (or (< scope 0) (> scope form)))
               (let
-                [owner : i64 (normalize-lender-place (& state) form 0)]
+                [owner : i64 (normalize-lender-place (& w.state) form 0)]
                 (when
                   (>= owner 0)
                   (normalize-i64s-push! allocations owner)
@@ -19153,7 +18530,7 @@
                 (__tl_array-push! seeds result)
                 (__tl_array-push! loans (array-ref scopes scope)))))))
       (set! index (+ index 1)))
-    (NormalizeUnit.Ok unit)))
+    (Ok unit)))
 
 (define (normalize-lender-mint!
   [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
@@ -19207,101 +18584,103 @@
 ;; running out of it fails the body closed; otherwise (the test-build gate
 ;; check) its spending is undone and a failure leaves its lenders unknown.
 (define (normalize-lenders!
-  [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [w : (&mut w (NormalizeWalk s st l i))]
   [inputs : (__tl_dyn-array OwnershipNormalizeArena)]
   [return-type : i64]
   [shared? : bool]) : NormalizeLenderLane
   (let
-    [records : i64 state.records]
-    [work : i64 state.work]
-    [bytes : i64 state.bytes]
-    [flows : i64 state.flow-count]
-    [uses : i64 state.use-count]
+    [records : i64 w.state.records]
+    [work : i64 w.state.work]
+    [bytes : i64 w.state.bytes]
+    [flows : i64 w.state.flow-count]
+    [uses : i64 w.state.use-count]
     [saved : NormalizeLenderSaved
       (NormalizeLenderSaved
-        (normalize-clone-i64-array (& state.flow-from))
-        (normalize-clone-i64-array (& state.flow-to))
-        (normalize-clone-i64-array (& state.flow-from-place))
-        (normalize-clone-i64-array (& state.flow-to-place))
-        (normalize-clone-bool-array (& state.flow-outlives))
-        (normalize-clone-bool-array (& state.flow-contents))
-        (normalize-clone-i64-array (& state.use-blocks))
-        (normalize-clone-i64-array (& state.use-indices))
-        (normalize-clone-i64-array (& state.use-places))
-        (normalize-clone-i64-array (& state.origin-places))
-        (normalize-clone-i64-array (& state.origin-loans))
-        (normalize-clone-i64-array (& state.type-references)))]
+        (normalize-clone-i64-array (& w.state.flow-from))
+        (normalize-clone-i64-array (& w.state.flow-to))
+        (normalize-clone-i64-array (& w.state.flow-from-place))
+        (normalize-clone-i64-array (& w.state.flow-to-place))
+        (normalize-clone-bool-array (& w.state.flow-outlives))
+        (normalize-clone-bool-array (& w.state.flow-contents))
+        (normalize-clone-i64-array (& w.state.use-blocks))
+        (normalize-clone-i64-array (& w.state.use-indices))
+        (normalize-clone-i64-array (& w.state.use-places))
+        (normalize-clone-i64-array (& w.state.origin-places))
+        (normalize-clone-i64-array (& w.state.origin-loans))
+        (normalize-clone-i64-array (& w.state.type-references)))]
     [_inputs : unit
       (set!
-        state.variances.lenders
+        w.state.variances.lenders
         (OwnershipNormalizeLenderInput.Gated inputs))]
-    [solved : NormalizeLendersResult
-      (normalize-lenders-solve! state store lease return-type)]
-    (set! state.variances.lenders OwnershipNormalizeLenderInput.Clear)
-    (set! state.flow-from saved.from)
-    (set! state.flow-to saved.to)
-    (set! state.flow-from-place saved.from-place)
-    (set! state.flow-to-place saved.to-place)
-    (set! state.flow-outlives saved.outlives)
-    (set! state.flow-contents saved.contents)
-    (set! state.use-blocks saved.blocks)
-    (set! state.use-indices saved.indices)
-    (set! state.use-places saved.places)
-    (set! state.origin-places saved.origins)
-    (set! state.origin-loans saved.loans)
-    (set! state.type-references saved.kinds)
-    (set! state.flow-count flows)
-    (set! state.use-count uses)
-    (unless shared? (set! state.records records) (set! state.work work))
-    (set! state.bytes bytes)
+    [solved : NormalizeLendersResult (normalize-lenders-solve! w return-type)]
+    (set! w.state.variances.lenders OwnershipNormalizeLenderInput.Clear)
+    (set! w.state.flow-from saved.from)
+    (set! w.state.flow-to saved.to)
+    (set! w.state.flow-from-place saved.from-place)
+    (set! w.state.flow-to-place saved.to-place)
+    (set! w.state.flow-outlives saved.outlives)
+    (set! w.state.flow-contents saved.contents)
+    (set! w.state.use-blocks saved.blocks)
+    (set! w.state.use-indices saved.indices)
+    (set! w.state.use-places saved.places)
+    (set! w.state.origin-places saved.origins)
+    (set! w.state.origin-loans saved.loans)
+    (set! w.state.type-references saved.kinds)
+    (set! w.state.flow-count flows)
+    (set! w.state.use-count uses)
+    (unless shared? (set! w.state.records records) (set! w.state.work work))
+    (set! w.state.bytes bytes)
     (match solved
-      [(NormalizeLendersResult.Ok arena)
-        (NormalizeLenderLane.Ok
-          (OwnershipNormalizedLenders.Gated (__tl_make-array arena)))]
-      [(NormalizeLendersResult.Err failure)
+      [(Ok arena)
+        (Ok (OwnershipNormalizedLenders.Gated (__tl_make-array arena)))]
+      [(Err failure)
         (match (& (deref failure))
           [(OwnershipNormalizeFailure.Resource)
             (if shared?
-              (NormalizeLenderLane.Err failure)
-              (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))]
+              (Err failure)
+              (Ok OwnershipNormalizedLenders.Exhausted))]
           [_
-            (if (and shared? (> (array-length state.arena-loans.cells) 0))
-              (NormalizeLenderLane.Err failure)
-              (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))])])))
-
-(defenum NormalizeLenderLane
-  (Ok OwnershipNormalizedLenders)
-  (Err (Box OwnershipNormalizeFailure)))
-
-(defenum NormalizeLendersResult
-  (Ok OwnershipNormalizedArena)
-  (Err (Box OwnershipNormalizeFailure)))
+            (if (and shared? (> (array-length w.state.arena-loans.cells) 0))
+              (Err failure)
+              (Ok OwnershipNormalizedLenders.Exhausted))])])))
 
 ;; The lane's solve: sites and transport, the reassignment split (every
 ;; definition and redirect admitted), lender shapes and nodes (R2 bivariant
 ;; positions omitted, C3 arena allocations not views, C4 bare owners'
 ;; nameless nodes), lender edges with R4/C4, the seeded liveness closure,
 ;; per-place rows with the exit brand cleared, and per-use demand.
-(define (normalize-lenders-solve!
+(define (normalize-trim-uses!
   [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [uses : i64]) : unit
+  (set!
+    state.use-blocks
+    (normalize-trimmed-i64s
+      (replace! state.use-blocks (normalize-no-i64s))
+      uses))
+  (set!
+    state.use-indices
+    (normalize-trimmed-i64s
+      (replace! state.use-indices (normalize-no-i64s))
+      uses))
+  (set!
+    state.use-places
+    (normalize-trimmed-i64s
+      (replace! state.use-places (normalize-no-i64s))
+      uses)))
+
+(define (normalize-lenders-solve!
+  [w : (&mut w (NormalizeWalk s st l i))]
   [return-type : i64]) : NormalizeLendersResult
   (let
     [input : OwnershipNormalizeArena
-      (match (& state.variances.lenders)
+      (match (& w.state.variances.lenders)
         [(OwnershipNormalizeLenderInput.Gated inputs)
           (OwnershipNormalizeArena
             (normalize-clone-i64-array (& (array-ref inputs 0).records))
             (normalize-clone-i64-array (& (array-ref inputs 0).heads))
             (normalize-no-bools)
             (normalize-no-bools))]
-        [_
-          (return
-            (NormalizeLendersResult.Err
-              (box OwnershipNormalizeFailure.Resource)))])]
+        [_ (return (Err (normalize-err-resource)))])]
     [lenders : (__tl_dyn-array OwnershipArenaLender)
       (__tl_make-array OwnershipArenaLender 0)]
     [seeds : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -19310,9 +18689,7 @@
     [_sites : unit
       (try
         (normalize-lender-sites!
-          state
-          store
-          lease
+          w
           (& input)
           (&mut lenders)
           (&mut seeds)
@@ -19320,26 +18697,10 @@
           (&mut allocations)))]
     [loans : i64 (array-length lenders)]
     [words : i64 (shr (+ loans 63) 6)]
-    [_notes : unit (normalize-lender-cfg-notes! state (& input))]
-    [uses : i64 state.use-count]
+    [_notes : unit (normalize-lender-cfg-notes! w.state (& input))]
+    [uses : i64 w.state.use-count]
     ;; Exact use columns, as `normalize-trim!` leaves them for the split.
-    [_trim : unit
-      (begin
-        (set!
-          state.use-blocks
-          (normalize-trimmed-i64s
-            (replace! state.use-blocks (normalize-no-i64s))
-            uses))
-        (set!
-          state.use-indices
-          (normalize-trimmed-i64s
-            (replace! state.use-indices (normalize-no-i64s))
-            uses))
-        (set!
-          state.use-places
-          (normalize-trimmed-i64s
-            (replace! state.use-places (normalize-no-i64s))
-            uses)))]
+    [_trim : unit (normalize-trim-uses! w.state uses)]
     [alt-start : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
     [alt-count : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
     [alt-places : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -19347,7 +18708,7 @@
     (when
       (= loans 0)
       (return
-        (NormalizeLendersResult.Ok
+        (Ok
           (OwnershipNormalizedArena
             lenders
             0
@@ -19360,20 +18721,18 @@
             -1))))
     (let
       [rows : (__tl_dyn-array i64)
-        (__tl_make-array i64 (* state.place-count words))]
+        (__tl_make-array i64 (* w.state.place-count words))]
       [pointed : (__tl_dyn-array i64)
-        (__tl_make-array i64 (* state.place-count words))]
+        (__tl_make-array i64 (* w.state.place-count words))]
       [passed : i64 -1]
       [passed-lender : i64 -1]
       [demand : (__tl_dyn-array i64) (__tl_make-array i64 (* uses words))]
       [one : (__tl_dyn-array i64) (__tl_make-array i64 words)]
-      [keep : (__tl_dyn-array bool) (__tl_make-array bool state.place-count)]
+      [keep : (__tl_dyn-array bool) (__tl_make-array bool w.state.place-count)]
       [split? : bool false]
       (try
         (normalize-lender-rows!
-          state
-          store
-          lease
+          w
           (& input)
           (& seeds)
           (& seeded)
@@ -19389,25 +18748,25 @@
       ;; definitions' values. Where the unsplit lane gives neither the place
       ;; nor any value it is defined from a lender, that changes no row, so
       ;; only the other places are split, and the lane is solved again.
-      (while (< index state.place-count)
+      (while (< index w.state.place-count)
         (set!
           (array-ref keep index)
           (normalize-lender-row? (& rows) (& pointed) index words))
         (set! split? (or split? (array-ref keep index)))
         (set! index (+ index 1)))
       (set! index 0)
-      (while (< index (array-length state.body.blocks))
+      (while (< index (array-length w.state.body.blocks))
         (let
           [at : i64 0]
-          (while (< at (array-ref state.instruction-counts index))
+          (while (< at (array-ref w.state.instruction-counts index))
             (let
               [value : i64 -1]
               [target : i64
                 (normalize-whole-transfer-target
-                  (& state)
+                  (& w.state)
                   (&
                     (array-ref
-                      (array-ref state.body.blocks index).instructions
+                      (array-ref w.state.body.blocks index).instructions
                       at).operation)
                   (&mut value))]
               (when
@@ -19424,25 +18783,23 @@
         (let
           [kinds : (__tl_dyn-array i64)
             (replace!
-              state.type-references
-              (__tl_make-array i64 (array-length state.type-references)))]
+              w.state.type-references
+              (__tl_make-array i64 (array-length w.state.type-references)))]
           (set! index 0)
           (while (< index (array-length kinds))
-            (set! (array-ref state.type-references index) 1)
+            (set! (array-ref w.state.type-references index) 1)
             (set! index (+ index 1)))
           (try
             (normalize-split-reassigned!
-              state
+              w.state
               (& keep)
               (&mut alt-start)
               (&mut alt-count)
               (&mut alt-places)))
-          (set! state.type-references kinds))
+          (set! w.state.type-references kinds))
         (try
           (normalize-lender-rows!
-            state
-            store
-            lease
+            w
             (& input)
             (& seeds)
             (& seeded)
@@ -19456,11 +18813,11 @@
             (&mut passed-lender))))
       ;; An invalidated parameter's brand is discharged at its exit.
       (set! index 0)
-      (while (and (>= state.exit-holder 0) (< index loans))
+      (while (and (>= w.state.exit-holder 0) (< index loans))
         (when
           (= (array-ref lenders index).kind 2)
           (let
-            [slot : i64 (+ (* state.exit-holder words) (shr index 6))]
+            [slot : i64 (+ (* w.state.exit-holder words) (shr index 6))]
             (set!
               (array-ref rows slot)
               (bit-and
@@ -19470,9 +18827,9 @@
       (set! index 0)
       (while (< index uses)
         (when
-          (>= (array-ref state.use-places index) 0)
+          (>= (array-ref w.state.use-places index) 0)
           (normalize-use-loans!
-            (& state)
+            (& w.state)
             (& rows)
             words
             (& alt-start)
@@ -19488,14 +18845,14 @@
                 (array-ref one word))
               (set! word (+ word 1)))))
         (set! index (+ index 1)))
-      (NormalizeLendersResult.Ok
+      (Ok
         (OwnershipNormalizedArena
           lenders
           words
           rows
-          (normalize-clone-i64-array (& state.use-blocks))
-          (normalize-clone-i64-array (& state.use-indices))
-          (normalize-clone-i64-array (& state.use-places))
+          (normalize-clone-i64-array (& w.state.use-blocks))
+          (normalize-clone-i64-array (& w.state.use-indices))
+          (normalize-clone-i64-array (& w.state.use-places))
           demand
           passed
           passed-lender)))))
@@ -19579,10 +18936,10 @@
                       shapes
                       (array-ref shapes.call-shapes.items (+ start operand)))
                     lender))]
-              (when (>= passed 0) (return (NormalizeInt.Ok passed)))))
+              (when (>= passed 0) (return (Ok passed)))))
           (set! operand (+ operand 1))))
       (set! call (+ call 1)))
-    (NormalizeInt.Ok -1)))
+    (Ok -1)))
 
 ;; For call `call`, whose operand `operand` an `:invalidate` parameter of
 ;; lifetime `lifetime` takes: the first operand that holds one of that
@@ -19611,7 +18968,7 @@
     [under : (__tl_dyn-array i64) (normalize-no-i64s)]
     [solved? : bool false]
     [other : i64 0]
-    (when (< ended 0) (return (NormalizeInt.Ok -1)))
+    (when (< ended 0) (return (Ok -1)))
     (try (normalize-charge! state 0 (* operands words) 0))
     (while (< other operands)
       (let
@@ -19685,10 +19042,7 @@
                   formal
                   (& mine)
                   (& theirs))]
-              (when
-                (>= own 0)
-                (set! (deref lender) own)
-                (return (NormalizeInt.Ok place)))))
+              (when (>= own 0) (set! (deref lender) own) (return (Ok place)))))
           (when
             (and
               (!= other operand)
@@ -19705,9 +19059,9 @@
                 (array-ref shapes.call-shapes.items (+ start other))
                 (* ended words)))
             (set! (deref lender) held)
-            (return (NormalizeInt.Ok place)))))
+            (return (Ok place)))))
       (set! other (+ other 1)))
-    (NormalizeInt.Ok -1)))
+    (Ok -1)))
 
 ;; The position count of shape `shape`, 0 for none.
 (define (normalize-shape-len
@@ -19752,9 +19106,7 @@
     [count : i64 (- (normalize-shape-len shapes shape) skip)]
     [out : (__tl_dyn-array i64) (normalize-no-i64s)]
     [index : i64 0]
-    (when
-      (or (<= count 0) (> count normalize-self-limit))
-      (return (NormalizeWords.Ok out)))
+    (when (or (<= count 0) (> count normalize-self-limit)) (return (Ok out)))
     (try (normalize-charge! state count count 0))
     (if (normalize-shape-flat? shapes shape)
       (begin
@@ -19791,7 +19143,7 @@
               (array-ref out index)
               (array-ref edges.scratch-names.items index))
             (set! index (+ index 1))))))
-    (NormalizeWords.Ok out)))
+    (Ok out)))
 
 ;; The invalidated operand `place` of call `call` against its `:invalidate`
 ;; formal of shape `formal` (#10324): the first lender that the operand
@@ -19929,7 +19281,7 @@
               (set! (array-ref under to) 1)
               (set! changed? true)))
           (set! edge (+ edge 1)))))
-    (NormalizeWords.Ok under)))
+    (Ok under)))
 
 ;; Whether operand `place` of call `call`, passed to the formal of shape
 ;; `formal` (-1 the callee value of an indirect call), holds a lender of the
@@ -20093,9 +19445,7 @@
             (set! (array-ref owner node) (+ index 1))
             (set! node (+ node 1)))))
       (set! index (+ index 1)))
-    (when
-      (= (array-length owner) 0)
-      (return (NormalizeWords.Ok (normalize-no-i64s))))
+    (when (= (array-length owner) 0) (return (Ok (normalize-no-i64s))))
     (set! index 0)
     (while (< index edges.from.len)
       (let
@@ -20128,10 +19478,16 @@
 ;; The lane's per-place rows (`rows`, and `pointed` for referents) over the
 ;; current notes, solved with the lane's seeds as the origins; the notes'
 ;; own origins are kept.
-(define (normalize-lender-rows!
+(define (normalize-swap-origin-col!
   [state : (&mut state NormalizeState)]
-  [store : (&mut store typed.TypedStore)]
-  [lease : (& lease (typed.TypedBodyLease intern))]
+  [loans? : bool]
+  [next : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
+  (if loans?
+    (replace! state.origin-loans next)
+    (replace! state.origin-places next)))
+
+(define (normalize-lender-rows!
+  [w : (&mut w (NormalizeWalk s st l i))]
   [input : (& input OwnershipNormalizeArena)]
   [seeds : (& seeds (__tl_dyn-array i64))]
   [seeded : (& seeded (__tl_dyn-array i64))]
@@ -20146,16 +19502,16 @@
   (let
     [index : i64 0]
     [shapes : NormalizeShapes
-      (try (normalize-compute-shapes! (& state) store lease return-type true))]
-    [_charged : unit (try (normalize-shapes-charge! state (& shapes)))]
-    [nodes : NormalizeNodes (normalize-build-nodes (& state) (& shapes) true)]
+      (try (normalize-compute-shapes! w return-type true))]
+    [_charged : unit (try (normalize-shapes-charge! w.state (& shapes)))]
+    [nodes : NormalizeNodes (normalize-build-nodes (& w.state) (& shapes) true)]
     ;; C3: an arena allocation's Region head is no view in the lane. C4: a
     ;; bare arena owner (no lifetime position) has a nameless node.
     [_c3c4 : unit
-      (while (< index state.place-count)
+      (while (< index w.state.place-count)
         (let
           [shape : i64 (array-ref shapes.place-shapes index)]
-          [record : i64 (array-ref state.place-typed index)]
+          [record : i64 (array-ref w.state.place-typed index)]
           (when
             (and
               (>= shape 0)
@@ -20166,25 +19522,25 @@
           (when
             (and
               (<
-                (own.ownership-parent (& (array-ref state.body.places index)))
+                (own.ownership-parent (& (array-ref w.state.body.places index)))
                 0)
-              (< (array-ref state.region-roots index) 0)
+              (< (array-ref w.state.region-roots index) 0)
               (= (array-ref nodes.place-count index) 0)
-              (> (bit-and (normalize-lender-flag (& state) input index) 4) 0))
+              (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
             (set! (array-ref nodes.place-first index) nodes.keys.len)
             (set! (array-ref nodes.place-count index) 1)
             (normalize-node-add! (&mut nodes) index -1)))
         (set! index (+ index 1)))]
     [edges : NormalizeRegionEdges
       (normalize-region-edges
-        (& state)
+        (& w.state)
         (& shapes)
         (& nodes)
-        (- state.limits.work state.work)
-        (- state.limits.records state.records))]
+        (- w.state.limits.work w.state.work)
+        (- w.state.limits.records w.state.records))]
     [_extra : unit
       (normalize-lender-edges!
-        (& state)
+        (& w.state)
         input
         (& shapes)
         (& nodes)
@@ -20198,13 +19554,13 @@
           (let
             [owner : (__tl_dyn-array i64)
               (normalize-outer-nodes
-                (& state)
+                (& w.state)
                 (& shapes)
                 (& nodes)
                 (array-ref allocations.items index))]
             [result : (__tl_dyn-array i64)
               (normalize-outer-nodes
-                (& state)
+                (& w.state)
                 (& shapes)
                 (& nodes)
                 (array-ref allocations.items (+ index 1)))]
@@ -20225,45 +19581,61 @@
       (unless
         (and
           (not edges.exhausted)
-          (<= (+ nodes.keys.len state.place-count uses 1) (/ 16777216 words)))
-        (return (normalize-unit-resource)))]
+          (<= (+ nodes.keys.len w.state.place-count uses 1) (/ 16777216 words)))
+        (return (Err (normalize-err-resource))))]
     [_charge : unit
       (try
         (normalize-charge!
-          state
+          w.state
           edges.records
           (+
             edges.from.len
             edges.work
-            (* (+ nodes.keys.len state.place-count uses 1) words))
+            (* (+ nodes.keys.len w.state.place-count uses 1) words))
           0))]
     [places : (__tl_dyn-array i64)
-      (replace! state.origin-places (normalize-clone-i64-array seeds))]
+      (normalize-swap-origin-col!
+        w.state
+        false
+        (normalize-clone-i64-array seeds))]
     [loans : (__tl_dyn-array i64)
-      (replace! state.origin-loans (normalize-clone-i64-array seeded))]
+      (normalize-swap-origin-col!
+        w.state
+        true
+        (normalize-clone-i64-array seeded))]
     [bits : NormalizeWords
-      (normalize-region-loans! state (& shapes) (& nodes) (& edges) words true)]
+      (normalize-region-loans!
+        w.state
+        (& shapes)
+        (& nodes)
+        (& edges)
+        words
+        true)]
     [own-bits : NormalizeWords
-      (normalize-lender-own-bits! state (& shapes) (& nodes) (&mut edges) words)]
-    (set! state.origin-places places)
-    (set! state.origin-loans loans)
+      (normalize-lender-own-bits!
+        w.state
+        (& shapes)
+        (& nodes)
+        (&mut edges)
+        words)]
+    (set! w.state.origin-places places)
+    (set! w.state.origin-loans loans)
     (match bits
-      [(NormalizeWords.Ok bits)
+      [(Ok bits)
         (let
           [own-bits : (__tl_dyn-array i64)
             (match own-bits
-              [(NormalizeWords.Ok own-bits) own-bits]
-              [(NormalizeWords.Err failure)
-                (return (NormalizeUnit.Err failure))])]
+              [(Ok own-bits) own-bits]
+              [(Err failure) (return (Err failure))])]
           (set! index 0)
           (while (< index (array-length rows))
             (set! (array-ref rows index) 0)
             (set! (array-ref pointed index) 0)
             (set! index (+ index 1)))
           (set! index 0)
-          (while (< index state.place-count)
+          (while (< index w.state.place-count)
             (normalize-place-rows-or!
-              (& state)
+              (& w.state)
               (& shapes)
               (& nodes)
               (& bits)
@@ -20278,7 +19650,7 @@
             (deref passed)
             (try
               (normalize-lender-passed!
-                state
+                w.state
                 (& shapes)
                 (& nodes)
                 (& edges)
@@ -20287,8 +19659,8 @@
                 rows
                 words
                 passed-lender)))
-          (NormalizeUnit.Ok unit))]
-      [(NormalizeWords.Err failure) (NormalizeUnit.Err failure)])))
+          (Ok unit))]
+      [(Err failure) (NormalizeUnit.Err failure)])))
 
 ;; Lender-only edges: R4, a borrow of an arena root's interior (a scalar
 ;; read through an allocation) keeps the root's lenders while the reference
@@ -20502,9 +19874,7 @@
   [state : (&mut state NormalizeState)]
   [arena : (& arena OwnershipNormalizedArena)]) : NormalizeUnit
   (when (>= arena.passed 0) (return (normalize-passed-failure (& state) arena)))
-  (when
-    (= (array-length state.arena-loans.cells) 0)
-    (return (NormalizeUnit.Ok unit)))
+  (when (= (array-length state.arena-loans.cells) 0) (return (Ok unit)))
   (let
     [blocks : i64 state.block-count]
     [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
@@ -20546,8 +19916,9 @@
               (when
                 (and (< loan 0) (= (array-ref arena.lenders id).kind 1))
                 (return
-                  (normalize-unit-structural
-                    "ownership normalization: missing lexical authority")))
+                  (Err
+                    (normalize-err-structural
+                      "ownership normalization: missing lexical authority"))))
               (when
                 (and
                   (>= loan 0)
@@ -20571,7 +19942,7 @@
               id
               (normalize-next-loan (& arena.use-rows) row arena.words (+ id 1)))))
         (set! use (+ use 1)))
-      (when (= count 0) (return (NormalizeUnit.Ok unit)))
+      (when (= count 0) (return (Ok unit)))
       (set! block 0)
       (while (< block blocks)
         (let
@@ -20676,39 +20047,35 @@
               (array-ref offsets (array-ref state.use-blocks use))
               (array-ref state.use-indices use))))
         (set! use (+ use 1)))
-      (NormalizeUnit.Ok unit))))
+      (Ok unit))))
 
 ;; Test builds check the gate: a body whose typed store counts no lender site
 ;; mints no lender (`TypedStore.lender-sites`).
 (cfg
   test
   (define (normalize-lender-gate-check!
-    [state : (&mut state NormalizeState)]
-    [store : (&mut store typed.TypedStore)]
-    [lease : (& lease (typed.TypedBodyLease intern))]
+    [w : (&mut w (NormalizeWalk s st l i))]
     [return-type : i64]) : NormalizeUnit
     (match (normalize-lenders!
-      state
-      store
-      lease
+      w
       (__tl_make-array
         (OwnershipNormalizeArena
           (normalize-no-i64s)
           (normalize-no-i64s)
-          (__tl_make-array bool (array-length state.variances.covariant))
+          (__tl_make-array bool (array-length w.state.variances.covariant))
           (normalize-no-bools)))
       return-type
       false)
-      [(NormalizeLenderLane.Ok (OwnershipNormalizedLenders.Gated arenas))
+      [(Ok (OwnershipNormalizedLenders.Gated arenas))
         (if (and
           (> (array-length (array-ref arenas 0).lenders) 0)
-          (<= store.lender-sites 0))
+          (<= w.store.lender-sites 0))
           (NormalizeUnit.Err
             (box
               (OwnershipNormalizeFailure.Structural
                 "ownership normalization: an arena lender without a lender site")))
-          (NormalizeUnit.Ok unit))]
-      [_ (NormalizeUnit.Ok unit)])))
+          (Ok unit))]
+      [_ (Ok unit)])))
 
 ;; Test builds log each lane's lender kinds and, per use, its source line,
 ;; the lenders it demands, its coordinates and its place, for the arena lender
@@ -20819,125 +20186,6 @@
       (set! (array-ref normalize-lender-test-log 0) 0)
       out)))
 
-;; A compiler built with `--cfg arena-lender-dump` prints each lender lane
-;; with a lender to stderr (lenders by kind and typed site, per-place rows
-;; and per-use demand): a test aid that compares lanes across builds.
-(cfg
-  arena-lender-dump
-  (define (normalize-lender-dump
-    [body : (& body own.OwnershipBody)]
-    [arena : (& arena OwnershipNormalizedArena)]) : unit
-    (cfg
-      arena-lender-dump
-      (when
-        (> (array-length arena.lenders) 0)
-        (io.print-error "lenders ")
-        (io.print-error (string.int->string (cast body.id.owner : i64)))
-        (io.print-error " ")
-        (io.print-error (string.int->string (cast body.id.generation : i64)))
-        (io.print-error " ")
-        (io.print-error (string.int->string (array-length body.places)))
-        (io.print-error " ")
-        ;; The path's byte count: the body's path text is not at hand here.
-        (io.print-error "path-bytes=")
-        (io.print-error
-          (string.int->string (array-ref body.blocks 0).source.path.bytes))
-        (io.print-error ":")
-        (io.print-error
-          (string.int->string (array-ref body.blocks 0).source.line))
-        (io.print-error "\n")
-        (let
-          [index : i64 0]
-          (while (< index (array-length arena.lenders))
-            (io.print-error "L")
-            (normalize-lender-dump-one arena index)
-            (io.print-error " ")
-            (io.print-error
-              (string.int->string (array-ref arena.lenders index).region))
-            (io.print-error "\n")
-            (set! index (+ index 1)))
-          (set! index 0)
-          (while (< (* index arena.words) (array-length arena.rows))
-            (io.print-error "R ")
-            (io.print-error (string.int->string index))
-            (normalize-lender-dump-row
-              arena
-              (& arena.rows)
-              (* index arena.words))
-            (set! index (+ index 1)))
-          (set! index 0)
-          (while (< index (array-length arena.use-places))
-            (when
-              (>= (array-ref arena.use-places index) 0)
-              (io.print-error "U ")
-              (io.print-error
-                (string.int->string (array-ref arena.use-blocks index)))
-              (io.print-error " ")
-              (io.print-error
-                (string.int->string (array-ref arena.use-indices index)))
-              (io.print-error " ")
-              (io.print-error
-                (string.int->string (array-ref arena.use-places index)))
-              (normalize-lender-dump-row
-                arena
-                (& arena.use-rows)
-                (* index arena.words)))
-            (set! index (+ index 1))))))
-    unit))
-
-(cfg
-  arena-lender-dump
-  (define (normalize-lender-dump-one
-    [arena : (& arena OwnershipNormalizedArena)]
-    [loan : i64]) : unit
-    (cfg
-      arena-lender-dump
-      (begin
-        (io.print-error " ")
-        (io.print-error
-          (string.int->string (array-ref arena.lenders loan).kind))
-        (io.print-error ":")
-        (io.print-error
-          (string.int->string (array-ref arena.lenders loan).site.index))))
-    unit))
-
-(cfg
-  arena-lender-dump
-  (define (normalize-lender-dump-row
-    [arena : (& arena OwnershipNormalizedArena)]
-    [rows : (& rows (__tl_dyn-array i64))]
-    [row : i64]) : unit
-    (cfg
-      arena-lender-dump
-      (let
-        [loan : i64 0]
-        (while (< loan (array-length arena.lenders))
-          (when
-            (!=
-              (bit-and
-                (array-ref rows (+ row (/ loan 64)))
-                (shl 1 (bit-and loan 63)))
-              0)
-            (normalize-lender-dump-one arena loan))
-          (set! loan (+ loan 1)))
-        (io.print-error "\n")))
-    unit))
-
-;; A compiler built with `--cfg ownership-mir-dump` prints every normalized
-;; body's ownership graph to stderr before the core checks it (a debugging
-;; aid; other builds print nothing).
-(define (normalize-mir-dump [body : (& body own.OwnershipBody)]) : unit
-  (cfg
-    ownership-mir-dump
-    (match (ownership_dump.ownership-dump
-      body
-      (own.ownership-default-limits)
-      "<body>")
-      [(ownership_dump.OwnershipDumpResult.Ok text) (io.print-error text)]
-      [(ownership_dump.OwnershipDumpResult.Err _)
-        (io.print-error "ownership-mir-dump: the graph does not validate\n")]))
-  unit)
-
 ;; `products` gives the struct and tuple shapes by class key (see
 ;; `OwnershipNormalizeProduct`); a body without projections needs none.
 (define (ownership-normalize-with-products!
@@ -20960,8 +20208,102 @@
     variances
     writes
     limits)
-    [(NormalizeBodyResult.Ok body) (OwnershipNormalizeResult.Ok body)]
-    [(NormalizeBodyResult.Err err) (OwnershipNormalizeResult.Err (deref err))]))
+    [(Ok body) (OwnershipNormalizeResult.Ok body)]
+    [(Err err) (OwnershipNormalizeResult.Err (deref err))]))
+
+(define (ownership-normalize-walk!
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [root : typed.TypedOccurrenceId]
+  [return-type : typed.TypedTypeId]) : NormalizeLenderLane
+  (let
+    [w : (NormalizeWalk state store lease intern)
+      (NormalizeWalk state store lease)]
+    [_projected : unit (try (normalize-projected! (&mut w)))]
+    [result-type : i64 (try (normalize-type! (&mut w) return-type))]
+    [_result : unit (set! w.state.return-type result-type)]
+    [_parameters : unit (try (normalize-parameters! (&mut w)))]
+    [loans-entry : i64 (try (normalize-parameter-entry! w.state))]
+    [entry : i64 (try (normalize-brand-authorities! w.state loans-entry))]
+    [_globals : unit (try (normalize-global-places! (&mut w)))]
+    [value
+      : NormalizeValue
+      ;; The body's value is what it returns.
+      (try (normalize-in-context! (&mut w) root entry 0 false 4))]
+    [_issued : unit
+      (when
+        (normalize-deferred-pending? (& w.state))
+        (return
+          (Err
+            (normalize-err-unsupported
+              "ownership normalization: unissued referent loan"))))]
+    (unless
+      (or (= value.type 13) (= value.type result-type))
+      (return (Err (box (normalize-type-error)))))
+    (when
+      (>= value.block 0)
+      (let
+        [operands : (__tl_dyn-array own.OwnershipPlaceId)
+          (__tl_make-array own.OwnershipPlaceId 0)]
+        ;; The function's own obligations (`:invalidate` brands)
+        ;; end with its body, and so does the storage of its parameters
+        ;; and temporaries.
+        (when
+          (> w.state.owner-count 0)
+          (let
+            [header : NormalizeHeader (try (normalize-header! (&mut w) root))]
+            [source : own.OwnershipSource
+              (match (typed.typed-origin-get! w.store w.lease header.origin)
+                [(typed.TypedOriginView.Ok source)
+                  (try (normalize-source-copy! w.state source))]
+                [(typed.TypedOriginView.Err error)
+                  (return (Err (normalize-err-typed error)))])]
+            (try (normalize-exit-owners! w.state value.block 0 5 (& source)))))
+        (try (normalize-retire-function! w.state value.block))
+        (try (normalize-charge! w.state 2 2 0))
+        (normalize-i64s-push! (&mut w.state.return-places) value.place)
+        (__tl_array-push! operands (normalize-place-id (& w.state) value.place))
+        (try
+          (normalize-terminate!
+            w.state
+            value.block
+            (own.OwnershipTerminator.Return (own.OwnershipPlaceIds operands))))))
+    (try (normalize-route-temps-ok w.state))
+    (try (normalize-note-exit-referent-uses! w.state))
+    (normalize-trim! w.state)
+    (let
+      [lenders : OwnershipNormalizedLenders
+        (match (replace!
+          w.state.variances.lenders
+          OwnershipNormalizeLenderInput.Clear)
+          [(OwnershipNormalizeLenderInput.Clear)
+            (cfg
+              test
+              (try
+                (normalize-lender-gate-check! (&mut w) return-type.handle.index)))
+            OwnershipNormalizedLenders.Clear]
+          [(OwnershipNormalizeLenderInput.Gated inputs)
+            (try
+              (normalize-lenders! (&mut w) inputs return-type.handle.index true))])]
+      (cfg
+        test
+        (match (& lenders)
+          [(OwnershipNormalizedLenders.Gated arenas)
+            (normalize-lender-test-record! (& w.state) (& (array-ref arenas 0)))]
+          [_ unit]))
+      (match (& lenders)
+        [(OwnershipNormalizedLenders.Gated arenas)
+          (try (normalize-authority-uses! w.state (& (array-ref arenas 0))))]
+        [_ unit])
+      (let
+        [shapes : NormalizeShapes
+          (try
+            (normalize-compute-shapes! (&mut w) return-type.handle.index false))]
+        (try (normalize-shapes-charge! w.state (& shapes)))
+        (try (normalize-solve-origins! w.state (& shapes))))
+      (normalize-trim-instructions! w.state)
+      (Ok lenders))))
 
 (define (ownership-normalize-with-products-boxed!
   [store : (&mut store typed.TypedStore)]
@@ -20984,7 +20326,7 @@
       (<= limits.depth 4096)
       (>= limits.work 32)
       (>= limits.source-bytes 1))
-    (return (normalize-body-resource)))
+    (return (Err (normalize-err-resource))))
   (let
     [types : (__tl_dyn-array own.OwnershipType)
       (__tl_make-array own.OwnershipType normalize-first-value-type)]
@@ -21010,7 +20352,8 @@
       (set! type (+ type 1)))
     (let
       [state : NormalizeState
-        (NormalizeState
+        (normalize-ctor-rep
+          NormalizeState
           (own.OwnershipBody
             (typed.typed-body-copy (& lease.body))
             types
@@ -21021,377 +20364,147 @@
             (__tl_make-array own.OwnershipObligation 0)
             (__tl_make-array own.OwnershipBlock 0)
             (own.OwnershipBlockId (typed.typed-body-copy (& lease.body)) 0))
-          classes
-          (normalize-no-i64s)
+          (seq classes (normalize-no-i64s))
           (__tl_make-array i64 normalize-first-value-type)
           (__tl_make-array bool normalize-first-value-type)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          products
-          variances
-          writes
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
+          (rep 18 (normalize-no-i64s))
+          (seq products variances writes)
+          (rep 3 (normalize-no-i64s))
           (normalize-no-sources)
+          (rep 6 (normalize-no-i64s))
+          (seq (normalize-no-sources) (normalize-no-bools) keys)
           (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-sources)
-          (normalize-no-bools)
-          keys
-          (normalize-no-i64s)
-          -1
-          -1
-          -1
-          false
-          -1
-          false
-          false
-          -1
-          (normalize-no-i64s)
-          -1
+          (rep 3 -1)
+          (seq false -1)
+          (rep 2 false)
+          (seq -1 (normalize-no-i64s) -1)
           (__tl_make-array typed.TypedBinderId 0)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
+          (rep 3 (normalize-no-i64s))
           0
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
+          (rep 3 (normalize-no-i64s))
           (normalize-no-sources)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
+          (rep 2 (normalize-no-i64s))
           0
-          (__tl_make-array i64 occurrences)
-          (__tl_make-array i64 occurrences)
+          (rep 2 (__tl_make-array i64 occurrences))
           (__tl_make-array NormalizeNode 0)
-          (__tl_make-array NormalizeBinder 0)
-          limits
-          24
-          24
+          (seq (__tl_make-array NormalizeBinder 0) limits)
+          (rep 2 24)
           0
+          (rep 3 -1)
+          (rep 2 0)
+          (seq (normalize-no-i64s) 0 (normalize-no-i64s))
+          (rep 6 0)
           -1
-          -1
-          -1
-          0
-          0
-          (normalize-no-i64s)
-          0
-          (normalize-no-i64s)
-          0
-          0
-          0
-          0
-          0
-          0
-          -1
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-i64s)
-          (normalize-i64s)
-          (normalize-i64s)
-          (normalize-i64s)
-          (normalize-i64s)
-          (normalize-bools)
-          (normalize-i64s)
-          -1
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-bools)
-          (normalize-no-bools)
-          (normalize-no-bools)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          0
-          0
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
+          (rep 11 (normalize-no-i64s))
+          (rep 5 (normalize-i64s))
+          (seq (normalize-bools) (normalize-i64s) -1)
+          (rep 2 (normalize-no-i64s))
+          (rep 3 (normalize-no-bools))
+          (rep 5 (normalize-no-i64s))
+          (rep 2 0)
+          (rep 7 (normalize-no-i64s))
           (normalize-no-sources)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-deferred-receivers)
+          (rep 6 (normalize-no-i64s))
+          (__tl_make-array NormalizeDeferredReceiver 0)
           0
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (NormalizeTable (normalize-no-i64s))
-          (NormalizeTable (normalize-no-i64s))
-          (NormalizeTable (normalize-no-i64s))
+          (rep 7 (normalize-no-i64s))
+          (rep 3 (NormalizeTable (normalize-no-i64s)))
           normalize-first-value-type
-          0
-          0
+          (rep 2 0)
           occurrences
           (__tl_make-array typed.TypedHandle 0)
           (__tl_make-array NormalizePlaceStep 0)
-          (normalize-no-i64s)
-          0
-          (normalize-i64s)
-          (normalize-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (normalize-no-i64s)
-          (NormalizeTable (normalize-no-i64s))
-          (NormalizeTable (normalize-no-i64s)))]
-      [_projected : unit (try (normalize-projected! (&mut state) store lease))]
-      [result-type : i64
-        (try (normalize-type! (&mut state) store lease return-type))]
-      [_result : unit (set! state.return-type result-type)]
-      [_parameters : unit
-        (try (normalize-parameters! (&mut state) store lease))]
-      [loans-entry : i64 (try (normalize-parameter-entry! (&mut state)))]
-      [entry : i64
-        (try (normalize-brand-authorities! (&mut state) loans-entry))]
-      [_globals : unit
-        (try (normalize-global-places! (&mut state) store lease))]
-      [value
-        : NormalizeValue
-        ;; The body's value is what it returns.
+          (seq (normalize-no-i64s) 0)
+          (rep 2 (normalize-i64s))
+          (rep 11 (normalize-no-i64s))
+          (rep 2 (NormalizeTable (normalize-no-i64s))))]
+      [lenders : OwnershipNormalizedLenders
         (try
-          (normalize-walk-in-context! (&mut state) store lease root entry 0 4))]
-      [_issued : unit
-        (when
-          (normalize-deferred-pending? (& state))
-          (return
-            (normalize-body-unsupported
-              "ownership normalization: unissued referent loan")))]
-      (unless
-        (or (= value.type 13) (= value.type result-type))
-        (return (NormalizeBodyResult.Err (box (normalize-type-error)))))
-      (when
-        (>= value.block 0)
-        (let
-          [operands : (__tl_dyn-array own.OwnershipPlaceId)
-            (normalize-no-place-ids)]
-          ;; The function's own obligations (`:invalidate` brands)
-          ;; end with its body, and so does the storage of its parameters
-          ;; and temporaries.
-          (when
-            (> state.owner-count 0)
-            (let
-              [header : NormalizeHeader
-                (try (normalize-header! (&mut state) store lease root))]
-              [source : own.OwnershipSource
-                (match (typed.typed-origin-get! store lease header.origin)
-                  [(typed.TypedOriginView.Ok source)
-                    (try (normalize-source-copy! (&mut state) source))]
-                  [(typed.TypedOriginView.Err error)
-                    (return (normalize-body-typed error))])]
+          (ownership-normalize-walk! (&mut state) store lease root return-type))]
+      [result-type : i64 state.return-type]
+      (match (own.ownership-check (& state.body) state.limits.core)
+        [(own.OwnershipResult.Ok)
+          (let
+            [_charged : unit
               (try
-                (normalize-exit-owners! (&mut state) value.block 0 5 (& source)))))
-          (try (normalize-retire-function! (&mut state) value.block))
-          (try (normalize-charge! (&mut state) 2 2 0))
-          (normalize-i64s-push! (&mut state.return-places) value.place)
-          (normalize-push-place-id!
-            (&mut operands)
-            (normalize-place-id (& state) value.place))
-          (try
-            (normalize-terminate!
-              (&mut state)
-              value.block
-              (own.OwnershipTerminator.Return (own.OwnershipPlaceIds operands))))))
-      (try (normalize-route-temps-ok (&mut state)))
-      (try (normalize-note-exit-referent-uses! (&mut state)))
-      (normalize-trim! (&mut state))
-      (let
-        [lenders : OwnershipNormalizedLenders
-          (match (replace!
-            state.variances.lenders
-            OwnershipNormalizeLenderInput.Clear)
-            [(OwnershipNormalizeLenderInput.Clear)
-              (cfg
-                test
-                (try
-                  (normalize-lender-gate-check!
-                    (&mut state)
-                    store
-                    lease
-                    return-type.handle.index)))
-              OwnershipNormalizedLenders.Clear]
-            [(OwnershipNormalizeLenderInput.Gated inputs)
-              (match (normalize-lenders!
-                (&mut state)
-                store
-                lease
-                inputs
-                return-type.handle.index
-                true)
-                [(NormalizeLenderLane.Ok lenders) lenders]
-                [(NormalizeLenderLane.Err failure)
-                  (return (NormalizeBodyResult.Err failure))])])]
-        (cfg
-          arena-lender-dump
-          (match (& lenders)
-            [(OwnershipNormalizedLenders.Gated arenas)
-              (normalize-lender-dump (& state.body) (& (array-ref arenas 0)))]
-            [_ unit]))
-        (cfg
-          test
-          (match (& lenders)
-            [(OwnershipNormalizedLenders.Gated arenas)
-              (normalize-lender-test-record! (& state) (& (array-ref arenas 0)))]
-            [_ unit]))
-        (match (& lenders)
-          [(OwnershipNormalizedLenders.Gated arenas)
-            (try
-              (normalize-authority-uses! (&mut state) (& (array-ref arenas 0))))]
-          [_ unit])
-        (let
-          [shapes : NormalizeShapes
-            (match (normalize-compute-shapes!
-              (& state)
-              store
-              lease
-              return-type.handle.index
-              false)
-              [(NormalizeShapesResult.Ok shapes) shapes]
-              [(NormalizeShapesResult.Err failure)
-                (return (NormalizeBodyResult.Err failure))])]
-          (try (normalize-shapes-charge! (&mut state) (& shapes)))
-          (try (normalize-solve-origins! (&mut state) (& shapes))))
-        (normalize-trim-instructions! (&mut state))
-        (normalize-mir-dump (& state.body))
-        (match (own.ownership-check (& state.body) state.limits.core)
-          [(own.OwnershipResult.Ok)
-            (let
-              [_charged : unit
-                (try
-                  (normalize-charge!
-                    (&mut state)
-                    0
-                    (+
-                      (normalize-deferred-work (& state))
-                      (* state.binder-count (array-length state.body.loans)))
-                    0))]
-              [deferred : OwnershipNormalizeDeferred
-                (match (normalize-deferred-effects (& state) state.limits.core)
-                  [(NormalizeDeferredEffectsResult.Ok value) value]
-                  [(NormalizeDeferredEffectsResult.Err failure)
-                    (return (NormalizeBodyResult.Err failure))])]
-              [borrowed-globals : (__tl_dyn-array i64)
-                (normalize-borrowed-globals (& state))]
-              [mutable-views : (__tl_dyn-array i64)
-                (normalize-mutable-views (& state))]
-              [storage-ends : (__tl_dyn-array i64)
-                (__tl_make-array i64 state.retired-blocks.len)]
-              [ended : i64 0]
-              (while (< ended state.retired-blocks.len)
-                (set!
-                  (array-ref storage-ends ended)
+                (normalize-charge!
+                  (&mut state)
+                  0
                   (+
-                    (* (array-ref state.retired-blocks.items ended) 4294967296)
-                    (array-ref state.retired-indices.items ended)))
-                (set! ended (+ ended 1)))
-              (NormalizeBodyResult.Ok
-                (OwnershipNormalizedBody
-                  state.body
-                  state.nodes
-                  state.binders
-                  root
-                  result-type
-                  state.records
-                  state.work
-                  state.bytes
-                  deferred
-                  borrowed-globals
-                  mutable-views
-                  storage-ends
-                  lenders)))]
-          ;; The core's own bounds and unsupported shapes are this route's
-          ;; limits, not the program's: such a body is unsupported here.
-          [(own.OwnershipResult.Err failure)
-            (NormalizeBodyResult.Err
-              (box
-                (match (normalize-core-limit (& failure))
-                  [(NormalizeCoreLimit.Resource)
-                    (return (normalize-body-resource))]
-                  [(NormalizeCoreLimit.Unsupported)
-                    (return
-                      (normalize-body-unsupported
-                        "ownership normalization: core unsupported shape"))]
-                  [(NormalizeCoreLimit.No)
-                    (match (normalize-escape-diagnostic (& state) (& failure))
-                      [(NormalizeEscapeResult.Some diagnostic)
-                        (return
-                          (NormalizeBodyResult.Err
-                            (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
-                      [(NormalizeEscapeResult.No) unit])
-                    (match (normalize-obligation-diagnostic
-                      (& state)
-                      (& failure))
-                      [(NormalizeObligationDiagnosticResult.Some diagnostic)
-                        (return
-                          (NormalizeBodyResult.Err
-                            (box
-                              (OwnershipNormalizeFailure.Obligation diagnostic))))]
-                      [(NormalizeObligationDiagnosticResult.No) unit])
-                    (match (normalize-move-diagnostic (& state) (& failure))
-                      [(NormalizeMoveDiagnosticResult.Some diagnostic)
-                        (OwnershipNormalizeFailure.Moved failure diagnostic)]
-                      [(NormalizeMoveDiagnosticResult.No)
-                        (match (normalize-borrow-diagnostic
-                          (& state)
-                          (& failure))
-                          [(NormalizeBorrowDiagnosticResult.Some
-                              diagnostic
-                              source)
-                            (let
-                              [located : own.OwnershipFailure failure]
-                              (set! located.source source)
-                              (OwnershipNormalizeFailure.Borrowed
-                                located
-                                diagnostic))]
-                          [(NormalizeBorrowDiagnosticResult.No)
-                            (OwnershipNormalizeFailure.Core failure)])])])))])))))
+                    (normalize-deferred-work (& state))
+                    (* state.binder-count (array-length state.body.loans)))
+                  0))]
+            [deferred : OwnershipNormalizeDeferred
+              (try (normalize-deferred-effects (& state) state.limits.core))]
+            [borrowed-globals : (__tl_dyn-array i64)
+              (normalize-borrowed-globals (& state))]
+            [mutable-views : (__tl_dyn-array i64)
+              (normalize-mutable-views (& state))]
+            [storage-ends : (__tl_dyn-array i64)
+              (__tl_make-array i64 state.retired-blocks.len)]
+            [ended : i64 0]
+            (while (< ended state.retired-blocks.len)
+              (set!
+                (array-ref storage-ends ended)
+                (+
+                  (* (array-ref state.retired-blocks.items ended) 4294967296)
+                  (array-ref state.retired-indices.items ended)))
+              (set! ended (+ ended 1)))
+            (Ok
+              (OwnershipNormalizedBody
+                state.body
+                state.nodes
+                state.binders
+                root
+                result-type
+                state.records
+                state.work
+                state.bytes
+                deferred
+                borrowed-globals
+                mutable-views
+                storage-ends
+                lenders)))]
+        ;; The core's own bounds and unsupported shapes are this route's
+        ;; limits, not the program's: such a body is unsupported here.
+        [(own.OwnershipResult.Err failure)
+          (Err
+            (box
+              (match (& failure.kind)
+                [(own.OwnershipFailureKind.Resource)
+                  (return (Err (normalize-err-resource)))]
+                [(own.OwnershipFailureKind.Unsupported)
+                  (return
+                    (Err
+                      (normalize-err-unsupported
+                        "ownership normalization: core unsupported shape")))]
+                [_
+                  (match (normalize-escape-diagnostic (& state) (& failure))
+                    [(NormalizeEscapeResult.Some diagnostic)
+                      (return
+                        (Err
+                          (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
+                    [(NormalizeEscapeResult.No) unit])
+                  (match (normalize-obligation-diagnostic (& state) (& failure))
+                    [(NormalizeObligationDiagnosticResult.Some diagnostic)
+                      (return
+                        (Err
+                          (box
+                            (OwnershipNormalizeFailure.Obligation diagnostic))))]
+                    [(NormalizeObligationDiagnosticResult.No) unit])
+                  (match (normalize-move-diagnostic (& state) (& failure))
+                    [(NormalizeMoveDiagnosticResult.Some diagnostic)
+                      (OwnershipNormalizeFailure.Moved failure diagnostic)]
+                    [(NormalizeMoveDiagnosticResult.No)
+                      (match (normalize-borrow-diagnostic (& state) (& failure))
+                        [(NormalizeBorrowDiagnosticResult.Some
+                            diagnostic
+                            source)
+                          (let
+                            [located : own.OwnershipFailure failure]
+                            (set! located.source source)
+                            (OwnershipNormalizeFailure.Borrowed
+                              located
+                              diagnostic))]
+                        [(NormalizeBorrowDiagnosticResult.No)
+                          (OwnershipNormalizeFailure.Core failure)])])])))]))))

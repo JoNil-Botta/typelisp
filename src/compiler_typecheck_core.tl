@@ -59579,6 +59579,12 @@
       (match (& value)
         [(or (F64 _) (F32 _)) true]
         [_ false])]
+    [f32-finite? : bool
+      (match (& value)
+        [(or (F64 n) (F32 n))
+          (cfloat.compiler-float-f64-finite?
+            (cfloat.compiler-float-round-f32-as-f64 n))]
+        [_ true])]
     [actual
       (try
         (match value
@@ -59631,7 +59637,12 @@
               (tc-type-eq
                 (tc-type-strip-region (ast.clone-ast-type (& want)))
                 (F32)))
-            (ResultTcType.Ok want)]
+            (if f32-finite?
+              (ResultTcType.Ok want)
+              (ResultTcType.Err
+                (str_cat.str-cat
+                  (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
+                  "comptime: non-finite f32 result is not supported")))]
           [(tc-type-compatible?
               (ast.clone-ast-type (& want))
               (ast.clone-ast-type (& actual)))

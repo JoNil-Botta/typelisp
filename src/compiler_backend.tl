@@ -27814,21 +27814,19 @@ tl_shared_object_init:
             (match (be_facts.compiler-backend-index-signature index name)
               [(Some _ _) true]
               [(No) false])))
-        (string.eq
-          (be_operand.compiler-backend-call-symbol-index name plan index)
-          be_operand.compiler-backend-raw-thread-init-symbol))
+        (be_operand.compiler-backend-shared-object-forbidden-thread-symbol?
+          (& (be_operand.compiler-backend-call-symbol-index name plan index))))
       (and
         (!= (bit-and kinds be_state.compiler-backend-reference-data) 0)
-        (string.eq
-          (be_operand.compiler-backend-global-symbol-index index name)
-          be_operand.compiler-backend-raw-thread-init-symbol))
+        (be_operand.compiler-backend-shared-object-forbidden-thread-symbol?
+          (& (be_operand.compiler-backend-global-symbol-index index name))))
       (and
         (!= (bit-and kinds be_state.compiler-backend-reference-address) 0)
-        (string.eq
-          (be_operand.compiler-backend-function-or-global-addr-symbol
-            index
-            name)
-          be_operand.compiler-backend-raw-thread-init-symbol)))))
+        (be_operand.compiler-backend-shared-object-forbidden-thread-symbol?
+          (&
+            (be_operand.compiler-backend-function-or-global-addr-symbol
+              index
+              name)))))))
 
 (define (compiler-backend-references-raw-thread-init?
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -27837,12 +27835,19 @@ tl_shared_object_init:
   [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
   [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
   (when
-    (compiler-backend-uses-raw-thread-init?
-      cbi.compiler-builtin-id-tl-thread-init
-      plan
-      index
-      runtime-index
-      collections)
+    (or
+      (compiler-backend-uses-raw-thread-init?
+        cbi.compiler-builtin-id-tl-thread-init
+        plan
+        index
+        runtime-index
+        collections)
+      (compiler-backend-uses-raw-thread-init?
+        cbi.compiler-builtin-id-tl-linux-clone
+        plan
+        index
+        runtime-index
+        collections))
     (return true))
   ;; The builtin can be called directly or reached through an extern's
   ;; logical, source, or linker identity.

@@ -4,7 +4,7 @@ Thanks for your interest! This is a learning project — all contributions welco
 
 ## Development Setup
 
-1. Clone the repo: `git clone https://github.com/JoNil-Botta/typelisp`
+1. Clone the repo: `git clone https://github.com/JoNil/typelisp`
 2. Fetch the published self-hosted stage0 compiler: `scripts/fetch-stage0.sh`
    (or `powershell -ep Bypass -f scripts\fetch-stage0.ps1` on Windows). It
    installs as `target/stage0/typelisp` (Linux) or `target/stage0/typelisp.exe`
@@ -199,7 +199,7 @@ executing it; pass its IDs as a comma-separated list to
 `scripts/ci-verify.sh --gates <ids>`. Hosted CI supplies the full table.
 
 Hosted Linux CI runs `scripts/ci-affected.sh --self-test` on every PR as the
-`stage2-public-tool-affected-map` gate, which needs no compiler. When changing
+`ci-affected-selector-self-test` gate, which needs no compiler or bootstrap. When changing
 primary inventories, the map or catalog, gate commands, nested owning scripts
 or translators, update the map and run this audit locally as well.
 
@@ -223,8 +223,8 @@ on a shared development host.
 
 ## Picking Work
 
-- Check [open issues](https://github.com/JoNil-Botta/typelisp/issues)
-- Issues labeled [`good-first-issue`](https://github.com/JoNil-Botta/typelisp/labels/good-first-issue) are great starting points
+- Check [open issues](https://github.com/JoNil/typelisp/issues)
+- Issues labeled [`good-first-issue`](https://github.com/JoNil/typelisp/labels/good-first-issue) are great starting points
 - Comment on an issue before starting so we don't duplicate effort
 
 ## PR Process

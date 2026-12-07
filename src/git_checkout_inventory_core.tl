@@ -27,10 +27,12 @@
   (entries (__tl_dyn-array GitInventoryEntry)))
 
 (defenum ResultGitCheckoutInventory
+  (:must-use)
   (Ok GitCheckoutInventory)
   (Err String))
 
 (defenum ResultGitInventoryBytes
+  (:must-use)
   (Ok String)
   (Err String))
 

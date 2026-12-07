@@ -1,0 +1,62 @@
+# Safety corpus cases: adversarial red-team of the dynamic side of first-class arenas (#7063, #7861): owners reached through several paths, nested in-arena/with-escape/with-scratch/with-arena, phases, destroys, cleanup owners, dyn-array growth and segment growth. Run-exit cases enable tl_arena_poison_enable so freed storage reads back wrong.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_arena_vec_grow_in_escape_reject|check-fail|tests/safety/adversarial_arena_vec_grow_in_escape_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
+adversarial_arena_vec_grow_in_scratch_reject|check-fail|tests/safety/adversarial_arena_vec_grow_in_scratch_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
+adversarial_arena_vec_grow_in_phase_rewind_reject|check-fail|tests/safety/adversarial_arena_vec_grow_in_phase_rewind_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
+adversarial_arena_vec_grow_in_arena_destroy_reject|check-fail|tests/safety/adversarial_arena_vec_grow_in_arena_destroy_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
+adversarial_arena_vec_grow_callee_in_with_arena_reject|check-fail|tests/safety/adversarial_arena_vec_grow_callee_in_with_arena_reject.tl|-|cannot call `fill` here: it allocates in the active arena
+adversarial_arena_vec_grow_closure_in_escape_reject|check-fail|tests/safety/adversarial_arena_vec_grow_closure_in_escape_reject.tl|-|cannot call `<indirect call/lambda>` here: it allocates in
+adversarial_arena_vec_grow_holder_field_in_with_arena_reject|check-fail|tests/safety/adversarial_arena_vec_grow_holder_field_in_with_arena_reject.tl|-|cannot call `fill` here: it allocates in the active arena
+adversarial_arena_vec_grow_same_arena_after_phase_reject|check-fail|tests/safety/adversarial_arena_vec_grow_same_arena_after_phase_reject.tl|-|cannot call `push-ref!` here: it allocates in the active
+adversarial_arena_destroy_outer_in_nested_in_arena_reject|check-fail|tests/safety/adversarial_arena_destroy_outer_in_nested_in_arena_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_destroy_outer_in_escape_reject|check-fail|tests/safety/adversarial_arena_destroy_outer_in_escape_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_destroy_outer_in_scratch_reject|check-fail|tests/safety/adversarial_arena_destroy_outer_in_scratch_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_destroy_outer_in_with_arena_reject|check-fail|tests/safety/adversarial_arena_destroy_outer_in_with_arena_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_rewind_outer_in_nested_in_arena_reject|check-fail|tests/safety/adversarial_arena_rewind_outer_in_nested_in_arena_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
+adversarial_arena_rewind_outer_in_escape_reject|check-fail|tests/safety/adversarial_arena_rewind_outer_in_escape_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
+adversarial_arena_rewind_outer_in_scratch_reject|check-fail|tests/safety/adversarial_arena_rewind_outer_in_scratch_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
+adversarial_arena_rewind_outer_in_with_arena_reject|check-fail|tests/safety/adversarial_arena_rewind_outer_in_with_arena_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
+adversarial_arena_invalidate_outer_in_escape_reject|check-fail|tests/safety/adversarial_arena_invalidate_outer_in_escape_reject.tl|-|an :invalidate call cannot run inside the arena it destroys
+adversarial_arena_with_cleanup_destroy_in_in_arena_reject|check-fail|tests/safety/adversarial_arena_with_cleanup_destroy_in_in_arena_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_closure_destroy_captured_owner_reject|check-fail|tests/safety/adversarial_arena_closure_destroy_captured_owner_reject.tl|-|arena.destroy-safe! cannot end an arena reached through `s`
+adversarial_arena_with_owner_phase_rewind_in_body_reject|check-fail|tests/safety/adversarial_arena_with_owner_phase_rewind_in_body_reject.tl|-|arena.rewind-safe! cannot invalidate `s` while `with`
+adversarial_arena_with_owner_destroy_in_body_reject|check-fail|tests/safety/adversarial_arena_with_owner_destroy_in_body_reject.tl|-|arena.destroy-safe! cannot invalidate `s` while `with`
+adversarial_arena_with_cleanup_destroy_before_owner_cleanup_reject|check-fail|tests/safety/adversarial_arena_with_cleanup_destroy_before_owner_cleanup_reject.tl|-|arena.destroy-safe! cannot invalidate `a` while `with`
+adversarial_arena_owner_moved_local_destroy_reject|check-fail|tests/safety/adversarial_arena_owner_moved_local_destroy_reject.tl|-|use of moved value `t`
+adversarial_arena_owner_moved_into_holder_destroy_reject|check-fail|tests/safety/adversarial_arena_owner_moved_into_holder_destroy_reject.tl|-|use of moved value `t`
+adversarial_arena_owner_brand_erased_by_call_destroy_reject|check-fail|tests/safety/adversarial_arena_owner_brand_erased_by_call_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
+adversarial_arena_bare_holder_field_destroy_reject|check-fail|tests/safety/adversarial_arena_bare_holder_field_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
+adversarial_arena_in_arena_selected_target_destroy_reject|check-fail|tests/safety/adversarial_arena_in_arena_selected_target_destroy_reject.tl|-|use of moved value `t`
+adversarial_arena_escape_destroy_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_destroy_own_target_reject.tl|-|arena `s` ends here while a value allocated in it is used
+adversarial_arena_escape_invalidate_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_invalidate_own_target_reject.tl|-|arena `s` ends here while a value allocated in it is used
+adversarial_arena_current_handle_destroy_reject|check-fail|tests/safety/adversarial_arena_current_handle_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
+adversarial_arena_escape_reference_result_reject|check-fail|tests/safety/adversarial_arena_escape_reference_result_reject.tl|-|with-escape clone-out of (& k str): result cannot contain a
+adversarial_arena_spawn_in_escape_reject|check-fail|tests/safety/adversarial_arena_spawn_in_escape_reject.tl|-|thread.spawn-string cannot spawn from scoped arena; closure
+adversarial_arena_with_owner_reassigned_in_escape_reject|check-fail|tests/safety/adversarial_arena_with_owner_reassigned_in_escape_reject.tl|-|cannot store region-tagged value into assignment; region
+adversarial_arena_in_arena_with_arena_keeps_earlier_ok|run-exit|tests/safety/adversarial_arena_in_arena_with_arena_keeps_earlier_ok.tl|42|-
+adversarial_arena_nested_in_arena_same_target_ok|run-exit|tests/safety/adversarial_arena_nested_in_arena_same_target_ok.tl|42|-
+adversarial_arena_escape_other_arena_inside_in_arena_ok|run-exit|tests/safety/adversarial_arena_escape_other_arena_inside_in_arena_ok.tl|42|-
+adversarial_arena_with_arena_inner_value_used_inside_ok|run-exit|tests/safety/adversarial_arena_with_arena_inner_value_used_inside_ok.tl|42|-
+adversarial_arena_with_arena_over_other_arena_ok|run-exit|tests/safety/adversarial_arena_with_arena_over_other_arena_ok.tl|42|-
+adversarial_arena_scratch_inner_in_arena_ok|run-exit|tests/safety/adversarial_arena_scratch_inner_in_arena_ok.tl|42|-
+adversarial_arena_vec_grow_in_own_arena_ok|run-exit|tests/safety/adversarial_arena_vec_grow_in_own_arena_ok.tl|42|-
+adversarial_arena_escape_result_from_in_arena_ok|run-exit|tests/safety/adversarial_arena_escape_result_from_in_arena_ok.tl|42|-
+adversarial_arena_phase_after_escape_rewind_ok|run-exit|tests/safety/adversarial_arena_phase_after_escape_rewind_ok.tl|42|-
+adversarial_arena_with_owner_inside_escape_ok|run-exit|tests/safety/adversarial_arena_with_owner_inside_escape_ok.tl|42|-
+adversarial_arena_with_owner_survives_escape_ok|run-exit|tests/safety/adversarial_arena_with_owner_survives_escape_ok.tl|42|-
+adversarial_arena_with_owner_then_phase_rewind_ok|run-exit|tests/safety/adversarial_arena_with_owner_then_phase_rewind_ok.tl|42|-
+adversarial_arena_with_nested_owner_before_destroy_ok|run-exit|tests/safety/adversarial_arena_with_nested_owner_before_destroy_ok.tl|42|-
+adversarial_arena_with_cleanup_after_in_arena_return_ok|run-exit|tests/safety/adversarial_arena_with_cleanup_after_in_arena_return_ok.tl|42|-
+adversarial_arena_spawn_vec_atomic_destroy_after_join_ok|run-exit|tests/safety/adversarial_arena_spawn_vec_atomic_destroy_after_join_ok.tl|42|-
+adversarial_arena_scratch_body_store_other_arena_ok|run-exit|tests/safety/adversarial_arena_scratch_body_store_other_arena_ok.tl|42|-
+adversarial_arena_escape_body_store_other_arena_ok|run-exit|tests/safety/adversarial_arena_escape_body_store_other_arena_ok.tl|42|-
+adversarial_arena_escape_body_reads_own_arena_ok|run-exit|tests/safety/adversarial_arena_escape_body_reads_own_arena_ok.tl|42|-
+adversarial_arena_escape_rewind_across_segments_ok|run-exit|tests/safety/adversarial_arena_escape_rewind_across_segments_ok.tl|42|-
+adversarial_arena_with_arena_reset_across_segments_ok|run-exit|tests/safety/adversarial_arena_with_arena_reset_across_segments_ok.tl|42|-
+adversarial_arena_nested_phases_across_segments_ok|run-exit|tests/safety/adversarial_arena_nested_phases_across_segments_ok.tl|42|-
+adversarial_arena_escape_clone_nested_vectors_ok|run-exit|tests/safety/adversarial_arena_escape_clone_nested_vectors_ok.tl|42|-
+adversarial_arena_scratch_clone_enum_payload_ok|run-exit|tests/safety/adversarial_arena_scratch_clone_enum_payload_ok.tl|42|-
+adversarial_arena_callee_with_arena_in_arena_param_ok|run-exit|tests/safety/adversarial_arena_callee_with_arena_in_arena_param_ok.tl|42|-
+adversarial_arena_phase_after_callee_result_ok|run-exit|tests/safety/adversarial_arena_phase_after_callee_result_ok.tl|42|-
+adversarial_arena_scratch_rewind_outer_phase_ok|run-exit|tests/safety/adversarial_arena_scratch_rewind_outer_phase_ok.tl|42|-

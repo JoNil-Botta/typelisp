@@ -3487,6 +3487,7 @@ call	function:stdlib.net.ip/ipv6-from-bytes	function:stdlib.byte_buf/bytes-ref
 call	function:stdlib.net.ip/ipv6-from-bytes	function:stdlib.net.ip/invalid-byte-length-offset
 call	function:stdlib.net.ip/ipv6-from-segments	function:stdlib.net.ip/ipv6
 call	function:stdlib.net.ip/ipv6-hash	function:stdlib.hash/combine
+call	function:stdlib.net.ip/ipv6-segment	function:stdlib.byte_buf/check-range
 call	function:stdlib.net.ip/ipv6-to-string	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.net.ip/ipv6-to-string	function:stdlib.net.ip/ipv6-segment
 call	function:stdlib.net.ip/parse-ip	function:stdlib.net.ip/parse-ipv4
@@ -7225,39 +7226,39 @@ decl	function:stdlib.net.http_types/validate-field-line	function	stdlib/net/http
 decl	function:stdlib.net.http_types/validate-field-line-parts	function	stdlib/net/http_types.tl	713	3	ordinary	-	-	-
 decl	function:stdlib.net.http_types/validate-field-parts	function	stdlib/net/http_types.tl	596	3	ordinary	-	-	-
 decl	function:stdlib.net.http_types/validate-typed-field	function	stdlib/net/http_types.tl	687	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/decimal-digit	function	stdlib/net/ip.tl	323	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/hex-digit	function	stdlib/net/ip.tl	329	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/decimal-digit	function	stdlib/net/ip.tl	324	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/hex-digit	function	stdlib/net/ip.tl	330	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/invalid-byte-length-offset	function	stdlib/net/ip.tl	143	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-compare	function	stdlib/net/ip.tl	281	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-eq?	function	stdlib/net/ip.tl	243	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-compare	function	stdlib/net/ip.tl	282	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-eq?	function	stdlib/net/ip.tl	244	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ip-from-bytes	function	stdlib/net/ip.tl	178	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-hash	function	stdlib/net/ip.tl	317	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ip-to-string	function	stdlib/net/ip.tl	711	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-hash	function	stdlib/net/ip.tl	318	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ip-to-string	function	stdlib/net/ip.tl	712	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4	function	stdlib/net/ip.tl	90	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-compare	function	stdlib/net/ip.tl	255	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-eq?	function	stdlib/net/ip.tl	219	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-compare	function	stdlib/net/ip.tl	256	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-eq?	function	stdlib/net/ip.tl	220	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-from-bytes	function	stdlib/net/ip.tl	149	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-hash	function	stdlib/net/ip.tl	293	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-hash	function	stdlib/net/ip.tl	294	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-max-text-bytes	function	stdlib/net/ip.tl	82	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv4-octet	function	stdlib/net/ip.tl	199	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-octets	function	stdlib/net/ip.tl	211	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv4-to-string	function	stdlib/net/ip.tl	565	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-octets	function	stdlib/net/ip.tl	212	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv4-to-string	function	stdlib/net/ip.tl	566	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6	function	stdlib/net/ip.tl	110	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-compare	function	stdlib/net/ip.tl	268	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-eq?	function	stdlib/net/ip.tl	231	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-compare	function	stdlib/net/ip.tl	269	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-eq?	function	stdlib/net/ip.tl	232	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-from-bytes	function	stdlib/net/ip.tl	163	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-from-segments	function	stdlib/net/ip.tl	131	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-hash	function	stdlib/net/ip.tl	305	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-hash	function	stdlib/net/ip.tl	306	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/ipv6-max-text-bytes	function	stdlib/net/ip.tl	86	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-octets	function	stdlib/net/ip.tl	215	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-segment	function	stdlib/net/ip.tl	203	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/ipv6-to-string	function	stdlib/net/ip.tl	632	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ip	function	stdlib/net/ip.tl	546	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv4	function	stdlib/net/ip.tl	379	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv4-range	function	stdlib/net/ip.tl	337	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv6	function	stdlib/net/ip.tl	485	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/parse-ipv6-part	function	stdlib/net/ip.tl	405	3	ordinary	-	-	-
-decl	function:stdlib.net.ip/range-has-dot?	function	stdlib/net/ip.tl	389	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-octets	function	stdlib/net/ip.tl	216	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-segment	function	stdlib/net/ip.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.net.ip/ipv6-to-string	function	stdlib/net/ip.tl	633	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ip	function	stdlib/net/ip.tl	547	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv4	function	stdlib/net/ip.tl	380	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv4-range	function	stdlib/net/ip.tl	338	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv6	function	stdlib/net/ip.tl	486	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/parse-ipv6-part	function	stdlib/net/ip.tl	406	3	ordinary	-	-	-
+decl	function:stdlib.net.ip/range-has-dot?	function	stdlib/net/ip.tl	390	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/segment-high-byte	function	stdlib/net/ip.tl	94	3	ordinary	-	-	-
 decl	function:stdlib.net.ip/segment-low-byte	function	stdlib/net/ip.tl	98	3	ordinary	-	-	-
 decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1447	3	ordinary	-	-	-
@@ -13622,6 +13623,7 @@ operation	function:stdlib.net.ip/ipv6-hash	surface:while
 operation	function:stdlib.net.ip/ipv6-segment	surface:*
 operation	function:stdlib.net.ip/ipv6-segment	surface:+
 operation	function:stdlib.net.ip/ipv6-segment	surface:array-ref
+operation	function:stdlib.net.ip/ipv6-segment	surface:begin
 operation	function:stdlib.net.ip/ipv6-segment	surface:cast
 operation	function:stdlib.net.ip/ipv6-segment	surface:shl
 operation	function:stdlib.net.ip/ipv6-to-string	surface:!=
@@ -35469,8 +35471,13 @@ reaches-operation	function:stdlib.net.ip/ipv6-hash	surface:shr
 reaches-operation	function:stdlib.net.ip/ipv6-hash	surface:while
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:*
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:+
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:-
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:<
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:>
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:array-ref
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:begin
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:cast
+reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:if
 reaches-operation	function:stdlib.net.ip/ipv6-segment	surface:shl
 reaches-operation	function:stdlib.net.ip/ipv6-to-string	surface:!=
 reaches-operation	function:stdlib.net.ip/ipv6-to-string	surface:*

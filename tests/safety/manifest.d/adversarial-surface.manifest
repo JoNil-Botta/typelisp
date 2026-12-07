@@ -1,0 +1,82 @@
+# Safety corpus cases: adversarial red-team of the safe surface outside the
+# borrow checker: opaque fields, private intrinsics, macro hygiene, CTFE,
+# integer and bounds traps, and optimizer value semantics (#7063, #7069).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_surface_opaque_project_field_macro|check-fail|tests/safety/adversarial_surface_opaque_project_field_macro.tl|-|cannot access a private field
+adversarial_surface_opaque_project_field_name_macro|check-fail|tests/safety/adversarial_surface_opaque_project_field_name_macro.tl|-|cannot access a private field
+adversarial_surface_opaque_project_set_field_macro|check-fail|tests/safety/adversarial_surface_opaque_project_set_field_macro.tl|-|cannot access a private field
+adversarial_surface_opaque_project_set_field_name_macro|check-fail|tests/safety/adversarial_surface_opaque_project_set_field_name_macro.tl|-|cannot access a private field
+adversarial_surface_opaque_user_macro_struct_get|check-fail|tests/safety/adversarial_surface_opaque_user_macro_struct_get.tl|-|cannot access a private field
+adversarial_surface_opaque_private_struct_get|check-fail|tests/safety/adversarial_surface_opaque_private_struct_get.tl|-|cannot access a private field
+adversarial_surface_opaque_fields_pattern_public_only|check-fail|tests/safety/adversarial_surface_opaque_fields_pattern_public_only.tl|-|cannot match
+adversarial_surface_opaque_ctor_function_value|check-fail|tests/safety/adversarial_surface_opaque_ctor_function_value.tl|-|cannot construct
+adversarial_surface_opaque_zeroed_array|check-fail|tests/safety/adversarial_surface_opaque_zeroed_array.tl|-|cannot initialize
+adversarial_surface_opaque_set_through_mut_ref|check-fail|tests/safety/adversarial_surface_opaque_set_through_mut_ref.tl|-|cannot access a private field
+adversarial_surface_opaque_replace_field|check-fail|tests/safety/adversarial_surface_opaque_replace_field.tl|-|cannot access a private field
+adversarial_surface_opaque_positional_pattern|check-fail|tests/safety/adversarial_surface_opaque_positional_pattern.tl|-|cannot match
+adversarial_surface_opaque_reflect_field_name|check-fail|tests/safety/adversarial_surface_opaque_reflect_field_name.tl|-|cannot reflect an opaque field
+adversarial_surface_opaque_size_of_sealed|check-fail|tests/safety/adversarial_surface_opaque_size_of_sealed.tl|-|size-of cannot reach the representation
+adversarial_surface_opaque_lambda_by_value_param|check-fail|tests/safety/adversarial_surface_opaque_lambda_by_value_param.tl|-|cannot hold by value
+adversarial_surface_opaque_tuple_holds_sealed|check-fail|tests/safety/adversarial_surface_opaque_tuple_holds_sealed.tl|-|cannot hold by value
+adversarial_surface_opaque_with_cleanup_projection|check-fail|tests/safety/adversarial_surface_opaque_with_cleanup_projection.tl|-|cannot access a private field
+adversarial_surface_opaque_struct_equality|check-fail|tests/safety/adversarial_surface_opaque_struct_equality.tl|-|cannot compare the representation
+adversarial_surface_opaque_array_element_projection|check-fail|tests/safety/adversarial_surface_opaque_array_element_projection.tl|-|cannot access a private field
+adversarial_surface_opaque_ptr_read_sealed|check-fail|tests/safety/adversarial_surface_opaque_ptr_read_sealed.tl|-|cannot read through a pointer to the opaque type
+adversarial_surface_opaque_enum_variant_match|check-fail|tests/safety/adversarial_surface_opaque_enum_variant_match.tl|-|cannot match the opaque type
+adversarial_surface_opaque_decls_macro_by_value|check-fail|tests/safety/adversarial_surface_opaque_decls_macro_by_value.tl|-|cannot hold by value
+adversarial_surface_opaque_decls_macro_projection|check-fail|tests/safety/adversarial_surface_opaque_decls_macro_projection.tl|-|cannot access a private field
+adversarial_surface_opaque_family_macro_ok|run-exit|tests/safety/adversarial_surface_opaque_family_macro_ok.tl|99|-
+adversarial_surface_opaque_public_field_ok|run-exit|tests/safety/adversarial_surface_opaque_public_field_ok.tl|99|-
+adversarial_surface_intrinsic_string_ref_trap|run-trap|tests/safety/adversarial_surface_intrinsic_string_ref_trap.tl|134|array index out of bounds
+adversarial_surface_intrinsic_dyn_ref_trap|run-trap|tests/safety/adversarial_surface_intrinsic_dyn_ref_trap.tl|134|array index out of bounds
+adversarial_surface_intrinsic_make_array_negative_trap|run-trap|tests/safety/adversarial_surface_intrinsic_make_array_negative_trap.tl|134|array index out of bounds
+adversarial_surface_intrinsic_make_array_huge_trap|run-trap|tests/safety/adversarial_surface_intrinsic_make_array_huge_trap.tl|134|array index out of bounds
+adversarial_surface_intrinsic_array_data_reject|check-fail|tests/safety/adversarial_surface_intrinsic_array_data_reject.tl|-|error[E0209]
+adversarial_surface_shl_count_runtime_trap|run-trap|tests/safety/adversarial_surface_shl_count_runtime_trap.tl|129|shift count out of range
+adversarial_surface_shr_negative_count_trap|run-trap|tests/safety/adversarial_surface_shr_negative_count_trap.tl|129|shift count out of range
+adversarial_surface_shl_i8_width_trap|run-trap|tests/safety/adversarial_surface_shl_i8_width_trap.tl|129|shift count out of range
+adversarial_surface_shl_u8_count_trap|run-trap|tests/safety/adversarial_surface_shl_u8_count_trap.tl|129|shift count out of range
+adversarial_surface_shl_u64_huge_count_trap|run-trap|tests/safety/adversarial_surface_shl_u64_huge_count_trap.tl|129|shift count out of range
+adversarial_surface_shl_i8_constant_trap|run-trap|tests/safety/adversarial_surface_shl_i8_constant_trap.tl|129|shift count out of range
+adversarial_surface_shl_dead_result_trap|run-trap|tests/safety/adversarial_surface_shl_dead_result_trap.tl|129|shift count out of range
+adversarial_surface_shl_loop_trap|run-trap|tests/safety/adversarial_surface_shl_loop_trap.tl|129|shift count out of range
+adversarial_surface_div_i8_min_neg1_trap|run-trap|tests/safety/adversarial_surface_div_i8_min_neg1_trap.tl|135|integer division or remainder error
+adversarial_surface_rem_i16_min_neg1_trap|run-trap|tests/safety/adversarial_surface_rem_i16_min_neg1_trap.tl|135|integer division or remainder error
+adversarial_surface_div_i8_constant_trap|run-trap|tests/safety/adversarial_surface_div_i8_constant_trap.tl|135|integer division or remainder error
+adversarial_surface_div_u8_zero_trap|run-trap|tests/safety/adversarial_surface_div_u8_zero_trap.tl|135|integer division or remainder error
+adversarial_surface_div_dead_result_trap|run-trap|tests/safety/adversarial_surface_div_dead_result_trap.tl|135|integer division or remainder error
+adversarial_surface_int_defined_results_ok|run-exit|tests/safety/adversarial_surface_int_defined_results_ok.tl|0|-
+adversarial_surface_alias_value_semantics_ok|run-exit|tests/safety/adversarial_surface_alias_value_semantics_ok.tl|0|-
+adversarial_surface_index_negative_i32_trap|run-trap|tests/safety/adversarial_surface_index_negative_i32_trap.tl|134|array index out of bounds
+adversarial_surface_index_huge_u64_trap|run-trap|tests/safety/adversarial_surface_index_huge_u64_trap.tl|134|array index out of bounds
+adversarial_surface_index_wrapped_add_trap|run-trap|tests/safety/adversarial_surface_index_wrapped_add_trap.tl|134|array index out of bounds
+adversarial_surface_slice_view_overflow_trap|run-trap|tests/safety/adversarial_surface_slice_view_overflow_trap.tl|134|array index out of bounds
+adversarial_surface_slice_view_negative_len_trap|run-trap|tests/safety/adversarial_surface_slice_view_negative_len_trap.tl|134|array index out of bounds
+adversarial_surface_slice_view_past_end_trap|run-trap|tests/safety/adversarial_surface_slice_view_past_end_trap.tl|134|array index out of bounds
+adversarial_surface_subview_beyond_parent_trap|run-trap|tests/safety/adversarial_surface_subview_beyond_parent_trap.tl|134|array index out of bounds
+adversarial_surface_view_index_in_parent_trap|run-trap|tests/safety/adversarial_surface_view_index_in_parent_trap.tl|134|array index out of bounds
+adversarial_surface_mut_view_write_trap|run-trap|tests/safety/adversarial_surface_mut_view_write_trap.tl|134|array index out of bounds
+adversarial_surface_substring_overflow_trap|run-trap|tests/safety/adversarial_surface_substring_overflow_trap.tl|134|array index out of bounds
+adversarial_surface_string_view_index_trap|run-trap|tests/safety/adversarial_surface_string_view_index_trap.tl|134|array index out of bounds
+adversarial_surface_split_at_negative_trap|run-trap|tests/safety/adversarial_surface_split_at_negative_trap.tl|134|array index out of bounds
+adversarial_surface_loop_inclusive_bound_trap|run-trap|tests/safety/adversarial_surface_loop_inclusive_bound_trap.tl|134|array index out of bounds
+adversarial_surface_loop_i8_index_wrap_trap|run-trap|tests/safety/adversarial_surface_loop_i8_index_wrap_trap.tl|134|array index out of bounds
+adversarial_surface_dyn_alloc_wrap_trap|run-trap|tests/safety/adversarial_surface_dyn_alloc_wrap_trap.tl|134|array index out of bounds
+adversarial_surface_dyn_alloc_struct_wrap_trap|run-trap|tests/safety/adversarial_surface_dyn_alloc_struct_wrap_trap.tl|134|array index out of bounds
+adversarial_surface_range_huge_end_trap|run-trap|tests/safety/adversarial_surface_range_huge_end_trap.tl|134|array index out of bounds
+adversarial_surface_bounds_defined_ok|run-exit|tests/safety/adversarial_surface_bounds_defined_ok.tl|0|-
+adversarial_surface_spmd_shift_trap|run-trap|tests/safety/adversarial_surface_spmd_shift_trap.tl|129|shift count out of range
+adversarial_surface_spmd_defined_ok|run-exit|tests/safety/adversarial_surface_spmd_defined_ok.tl|0|-
+adversarial_surface_macro_unsafe_splice_reject|check-fail|tests/safety/adversarial_surface_macro_unsafe_splice_reject.tl|-|ptr-addr-of requires unsafe context
+adversarial_surface_macro_nested_unsafe_splice_reject|check-fail|tests/safety/adversarial_surface_macro_nested_unsafe_splice_reject.tl|-|ptr-addr-of requires unsafe context
+adversarial_surface_macro_unsafe_spliced_offset_reject|check-fail|tests/safety/adversarial_surface_macro_unsafe_spliced_offset_reject.tl|-|ptr-offset requires unsafe context
+adversarial_surface_macro_named_unsafe_reject|check-fail|tests/safety/adversarial_surface_macro_named_unsafe_reject.tl|-|ptr-read requires unsafe context
+adversarial_surface_macro_built_unsafe_call_reject|check-fail|tests/safety/adversarial_surface_macro_built_unsafe_call_reject.tl|-|unbound name unsafe
+adversarial_surface_ctfe_infinite_loop_reject|check-fail|tests/safety/adversarial_surface_ctfe_infinite_loop_reject.tl|-|error[E0507]
+adversarial_surface_ctfe_io_reject|check-fail|tests/safety/adversarial_surface_ctfe_io_reject.tl|-|error[E0506]
+adversarial_surface_ctfe_extern_reject|check-fail|tests/safety/adversarial_surface_ctfe_extern_reject.tl|-|error[E0506]
+adversarial_surface_ctfe_unsafe_reject|check-fail|tests/safety/adversarial_surface_ctfe_unsafe_reject.tl|-|error[E0506]
+adversarial_surface_ctfe_div_zero_reject|check-fail|tests/safety/adversarial_surface_ctfe_div_zero_reject.tl|-|division by zero in comptime
+adversarial_surface_macro_invalid_array_length_reject|check-fail|tests/safety/adversarial_surface_macro_invalid_array_length_reject.tl|-|error[E0218]
+adversarial_surface_macro_hygiene_ok|run-exit|tests/safety/adversarial_surface_macro_hygiene_ok.tl|0|-

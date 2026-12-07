@@ -512,16 +512,17 @@ Description:
     diagnostics keep their compiler codes.
 
 Setup in an empty directory (shell):
-    printf '%s\\n' ';# ```tl
-    ;# (define (bad) : i64 true)
+    printf '%s\\n' ';# ```tl expect-error
+    ;# (define (answer) : i64 42)
     ;# ```' > example.tl
 
 Minimal failing example:
     typelisp doc --test example.tl
 
 Fix:
-    Correct the fence or example. For intentionally rejected or runnable
-    examples, use the fence options that describe the expected result.
+    Correct the fence or example. Here the fence declares `expect-error` for
+    an example that type-checks; drop the option, or use the fence options
+    that describe the expected result.
 
 Corrected example:
     printf '%s\\n' ';# ```tl

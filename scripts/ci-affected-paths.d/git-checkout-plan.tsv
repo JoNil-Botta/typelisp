@@ -1,5 +1,5 @@
 path	required	advisory	reason
-src/git_checkout_plan_core.tl	stage2-native-integration-corpus-opt-levels	@compiler	Pure checkout traversal and immutable planner accessors on both native hosts.
+src/git_checkout_plan_core.tl	stage2-native-integration-corpus-opt-levels,stage2-ssh-ipc-git-must-use	@compiler	Pure checkout traversal and immutable planner accessors on both native hosts.
 src/git_checkout_plan_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Verified graph, bounds and inventory fixtures on both native hosts.
 tests/integration/git_checkout_plan_smoke.tl	stage2-native-integration-corpus-opt-levels	@corpus	Native checkout planner fixture driver.
 tests/integration/manifest.d/git-checkout-plan.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Selects planner fixtures at every supported test optimization level.

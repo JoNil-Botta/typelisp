@@ -181,7 +181,9 @@
       [buffer : byte_buf.ByteBuf (zero-buf 8)]
       (if close-first
         (begin
-          (local_ipc.close! (&mut connection))
+          (let
+            [_close-status (local_ipc.close! (&mut connection))]
+            unit)
           unit)
         unit)
       (local_ipc.read-wait!

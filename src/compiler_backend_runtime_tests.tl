@@ -27,6 +27,7 @@
         (!= global-id cbi.compiler-builtin-id-c-fn-check)
         (!= global-id cbi.compiler-builtin-id-tl-c-fn-null-abort)
         (!= global-id cbi.compiler-builtin-id-tl-thread-local-word-addr)
+        (!= global-id cbi.compiler-builtin-id-tl-linux-clone)
         (cbi.compiler-builtin-backend-runtime-core-id? global-id)
         (cbi.compiler-builtin-backend-tl-alloc-id? global-id)
         (string.eq (ci.intern-str global-id) "tl_alloc_global"))
@@ -393,6 +394,21 @@
           (& linux-min-functions)
           "tl_thread_init:\n    movq $4096, %rsi\n    xorq %rdi, %rdi\n    movq $3, %rdx\n    movq $0x22, %r10\n    movq $-1, %r8\n    xorq %r9, %r9\n    movq $9, %rax\n    syscall")
         "Linux thread initialization mmap passes fd -1")
+      (test.assert-true
+        (and
+          (compiler-backend-runtime-test-contains?
+            (& linux-min-functions)
+            ".globl tl_linux_clone")
+          (compiler-backend-runtime-test-contains?
+            (& linux-min-functions)
+            "tl_linux_clone:\n    cmpq $48, %rsi\n    jb .L_tl_linux_clone_einval\n    testq %rcx, %rcx\n    jz .L_tl_linux_clone_einval\n    andq $-16, %rsi\n    subq $32, %rsi\n    movq 0(%rcx), %r8\n    movq 8(%rcx), %r9\n    movq %r8, 0(%rsi)\n    movq %r9, 8(%rsi)\n    movq %rdx, 16(%rsi)\n    movq %rdx, %r10\n    xorq %rdx, %rdx\n    xorq %r8, %r8\n    movq $56, %rax\n    syscall\n    testq %rax, %rax\n    jnz .L_tl_linux_clone_parent\n    xorq %rbp, %rbp\n    pop %rax\n    pop %rdi\n    pop %rsi\n    addq $8, %rsp\n    call *%rax\n    movq %rax, %rdi\n    movq $60, %rax\n    syscall\n    ud2\n.L_tl_linux_clone_einval:\n    movq $-22, %rax\n.L_tl_linux_clone_parent:\n    ret\n    .size tl_linux_clone, . - tl_linux_clone"))
+        "minimal Linux functions emit the register-only tl_linux_clone trampoline")
+      (test.assert-true
+        (not
+          (compiler-backend-runtime-test-contains?
+            (& windows-min-functions)
+            "tl_linux_clone"))
+        "Windows runtime omits Linux clone trampoline")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& windows-min-functions)

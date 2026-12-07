@@ -22,15 +22,18 @@
   (dictionary-stream i64))
 
 (defenum ResultCompilerEmbeddedStdlibTlciFrames
+  (:must-use)
   (Err String)
   (Ok CompilerEmbeddedStdlibTlciFrames))
 
 (defenum ResultCompilerEmbeddedStdlibTlciFramesImages
+  (:must-use)
   (Err String)
   (Ok (__tl_dyn-array (__tl_dyn-array u8))))
 
 ;; One group's expanded bytes, starting at its first frame.
 (defenum ResultCompilerEmbeddedStdlibTlciFramesGroup
+  (:must-use)
   (Err String)
   (Ok (__tl_dyn-array u8)))
 

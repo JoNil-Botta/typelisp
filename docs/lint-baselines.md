@@ -70,6 +70,6 @@ TYPELISP_LINT_BASELINE_GENERATE=1 TYPELISP_LINT_WORKERS=2 scripts/check-tl-lint.
 
 Generation lints each chunk twice, for the host and for the other CI target (Windows on Linux, Linux on Windows), and unions the two artifacts, so a Linux regeneration keeps the debt in Windows `cfg` declarations. Each host matches its own rows and reports the other host's rows as `stale`; the lint gates fail only on `new` or `ambiguous-or-unbaselineable` findings, so these never fail a gate.
 
-Never regenerate to admit a new finding. Fix it or add a narrow `;; lint-allow: <rule-id>` with a reason instead. `scripts/lint-migrate-boolean.sh` applies the `noncanonical-boolean-expression` rewrites from saved flat lint output to selected paths.
+Never regenerate to admit a new finding. Fix it or add a narrow `;; lint-allow: <rule-id>` with a reason instead. `scripts/lint-apply-fixes.sh` applies the machine-applicable fixes from saved `lint --message-format json` output to selected paths.
 
 A source whose typecheck fails is tolerated as with `--check`: its syntax findings are still generated and matched, but its semantic findings (such as `unused-must-use-value`) are absent. Such files are never silent. Each one is listed as a `semantic-skipped <path>` report line (a progress event in JSON mode), and the summary counts them as `semantic-skipped=N`.

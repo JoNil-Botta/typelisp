@@ -1,0 +1,3 @@
+group	linux-letters-st-1	fcc2f50761ef3dc14f37e9dc6d41cbd639e11237e59dbf09f94c8ac9549e31c2	73d6f340fdb636c603a42bc93c6091dd212538787e2caaa6e9de5cb2abad6d5c
+group	windows-letters-st-1	048c96ad39ff102c1ef993a50a4f2dd3fa54ef15b699f42c8dd96a9d22934854	54b93db1695faeef2efec87c5f529fa9891750bfd7d35328c5863dea15ec3f1e
+module	stdlib/sync.tl	53	55	53	55

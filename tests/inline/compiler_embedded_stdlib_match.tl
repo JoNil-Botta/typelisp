@@ -375,6 +375,27 @@
                     "\n"
                     (string.copy form))))))]))))
 
+;; Whether the source-view header packed from `src` records `src`'s own
+;; fingerprint, which the --stdlib-root override probe trusts in place of
+;; decoding and blanking the module.
+(define (fingerprint-recorded? [src : (& src str)]) : bool
+  (let
+    [recorded : String
+      (ces.compiler-embedded-stdlib-header-fingerprint
+        (& (ces.compiler-embedded-stdlib-source-views src)))]
+    (and
+      (> (string.string-length (& recorded)) 0)
+      (string.eq
+        (& recorded)
+        (& (ces.compiler-embedded-stdlib-source-fingerprint src))))))
+
+;; Whether `left` and `right` fingerprint differently.
+(define (fingerprints-differ? [left : (& left str)] [right : (& right str)]) : bool
+  (not
+    (string.eq
+      (& (ces.compiler-embedded-stdlib-source-fingerprint left))
+      (& (ces.compiler-embedded-stdlib-source-fingerprint right)))))
+
 (define (stdlib-module-names) : String
   (fs.read-dir "stdlib"))
 
@@ -408,6 +429,12 @@
                 (test.assert-true
                   (module-agrees? (string.copy text))
                   (str_cat.str-cat "stdlib/" (string.copy name) " disagrees"))
+                (test.assert-true
+                  (fingerprint-recorded? (& text))
+                  (str_cat.str-cat
+                    "stdlib/"
+                    (string.copy name)
+                    " header misrecords its fingerprint"))
                 (test.assert-true
                   (module-dropped-exact? text)
                   (str_cat.str-cat
@@ -508,3 +535,39 @@
   (test.assert-true
     (module-dropped-exact? "(test t (check 1)")
     "dropped case 6"))
+
+(test
+  embedded-stdlib-fingerprint-cases
+  ;; Same-length edits in the word body, the overlapping tail, a swapped pair
+  ;; of words and paired top-bit flips must all change the fingerprint.
+  (test.assert-true
+    (fingerprints-differ?
+      "(define (f) : i64 1)\n(define (g) : i64 2)\n"
+      "(define (f) : i64 1)\n(define (g) : i64 3)\n")
+    "fingerprint case 0")
+  (test.assert-true
+    (fingerprints-differ? "abcdefgh12345678" "12345678abcdefgh")
+    "fingerprint case 1")
+  (test.assert-true
+    (fingerprints-differ? "abcdefghX" "abcdefghY")
+    "fingerprint case 2")
+  (test.assert-true (fingerprints-differ? "abc" "abd") "fingerprint case 3")
+  (test.assert-true (fingerprints-differ? "" "\n") "fingerprint case 4")
+  (test.assert-true
+    (fingerprints-differ? "aaaaaaaZaaaaaaaZ" "aaaaaaazaaaaaaaz")
+    "fingerprint case 5")
+  (test.assert-true (fingerprint-recorded? "") "fingerprint case 6")
+  (test.assert-true
+    (fingerprint-recorded? ";; Why.\n(define a 1)\n(test t (check a))\n")
+    "fingerprint case 7")
+  (test.assert-true
+    (fingerprint-recorded? "(test t (check 1)")
+    "fingerprint case 8")
+  ;; A header without a fingerprint, as a seed built before it, records none.
+  (test.assert-true
+    (string.eq
+      (&
+        (ces.compiler-embedded-stdlib-header-fingerprint
+          ";;!tl-embedded-views:3\nabc"))
+      "")
+    "fingerprint case 9"))

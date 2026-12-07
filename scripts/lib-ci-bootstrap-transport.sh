@@ -412,21 +412,31 @@ ci_bootstrap_transport_fetch_once() {
     case "$_cbtfo_id" in
         '' | *[!0-9]*) return 1 ;;
     esac
-    if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$_cbtfo_id/zip" > "$1/set.zip" 2> "$1/download.stderr"; then
-        echo "[ci-verify] sibling bootstrap set $_cbtfo_name download failed; bootstrapping here"
-        tail -n 5 "$1/download.stderr" >&2
+    if ! ci_bootstrap_transport_download "$_cbtfo_id" "$1" "$_cbtfo_name"; then
+        echo "[ci-verify] sibling bootstrap set $_cbtfo_name not consumed; bootstrapping here"
         return 2
     fi
-    if command -v unzip > /dev/null 2>&1; then
-        unzip -q -o "$1/set.zip" -d "$1" 2> "$1/unzip.stderr"
-    else
-        "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$(cygpath -w "$1/set.zip")" -C "$(cygpath -w "$1")" 2> "$1/unzip.stderr"
-    fi || {
-        echo "[ci-verify] sibling bootstrap set $_cbtfo_name did not extract; bootstrapping here"
-        tail -n 5 "$1/unzip.stderr" >&2
-        return 2
-    }
     echo "[ci-verify] consuming sibling bootstrap set $_cbtfo_name (artifact $_cbtfo_id)"
+}
+
+# ci_bootstrap_transport_download ARTIFACT_ID OUT NAME
+#   Download one run artifact's zip and extract it into OUT; fails on a
+#   download or extract error, with its stderr tail.
+ci_bootstrap_transport_download() {
+    if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2/set.zip" 2> "$2/download.stderr"; then
+        echo "[ci-bootstrap-transport] bootstrap set $3 download failed" >&2
+        tail -n 5 "$2/download.stderr" >&2
+        return 1
+    fi
+    if command -v unzip > /dev/null 2>&1; then
+        unzip -q -o "$2/set.zip" -d "$2" 2> "$2/unzip.stderr"
+    else
+        "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$(cygpath -w "$2/set.zip")" -C "$(cygpath -w "$2")" 2> "$2/unzip.stderr"
+    fi || {
+        echo "[ci-bootstrap-transport] bootstrap set $3 did not extract" >&2
+        tail -n 5 "$2/unzip.stderr" >&2
+        return 1
+    }
 }
 
 # Download the sibling's set of this run attempt into OUT. On an initial miss,

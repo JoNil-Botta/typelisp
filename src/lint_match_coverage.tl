@@ -1,4 +1,4 @@
-;;; covered-match-arm: an opt-in semantic lint that reports a match arm the
+;;; covered-match-arm: a default-on semantic lint that reports a match arm the
 ;;; earlier arms together already cover, such as `_` after every variant or an
 ;;; arm whose values several earlier arms split between them.
 ;;;

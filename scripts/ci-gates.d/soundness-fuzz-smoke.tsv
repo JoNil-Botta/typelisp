@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-soundness-fuzz-smoke	640	all	soundness fuzz smoke	bootstrap-compiler	stage2	1024	-	tools/soundness-fuzz/run.sh --cases 16 --seed-start 1 --jobs 4 --out-dir target/exp/soundness-fuzz-smoke	linux-2	windows-2	compiler,stdlib,corpus	Generates seeded valid/invalid ownership programs and checks the compiler verdicts and run results.
+soundness-fuzz-smoke	640	all	soundness fuzz smoke	bootstrap-compiler	stage2	1024	-	scripts/run-soundness-fuzz.sh --cases 16 --seed-start 219 --jobs 4 --out-dir target/exp/soundness-fuzz-smoke	linux-2	windows-2	compiler,stdlib,corpus	Generates seeded valid/invalid ownership programs and checks the compiler verdicts and run results.

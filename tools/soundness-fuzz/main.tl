@@ -1134,6 +1134,14 @@
     [(= class 18) "use-after-cleanup-transfer"]
     [else "use-after-tuple-destructure"]))
 
+;; The error code the first diagnostic of the invalid twin must carry.
+(define (violation-code [class : i64]) : String
+  (cond
+    [(or (= class 5) (= class 13)) "E0205"]
+    [(or (= class 1) (= class 2) (= class 7) (= class 14)) "E0207"]
+    [(or (= class 6) (= class 9) (= class 10)) "E0211"]
+    [else "E0208"]))
+
 (define (wrap-name [wrap : i64]) : String
   (cond
     [(= wrap 0) "plain"]
@@ -1175,7 +1183,7 @@
           post)]
       [(= class 2)
         (if (and (= variant 1) (= sc.shape 2))
-          "(let [vm (&mut o.inner)] [vr (& o.inner.bx)] (set! vm.tag 3) (set! acc (mix acc (peek vr))))"
+          "(set! o.inner (Inner 2 (box 1))) (let [vm (&mut o.inner)] [vr (& o.inner.bx)] (set! vm.tag 3) (set! acc (mix acc (peek vr))))"
           (str_cat.str-cat
             pre
             "(let [vm (&mut "
@@ -1303,6 +1311,12 @@
   (when
     (and (= sc.shape 0) (or (= g.viol-class 2) (= g.viol-class 8)))
     (set! g.viol-class 1))
+  ;; Shape 0 has no `Inner`, so `violation-snippet` emits the tuple-destructure
+  ;; snippet for class 12; label it as that class.
+  (when (and (= sc.shape 0) (= g.viol-class 12)) (set! g.viol-class 19))
+  ;; A closure captures its whole root by value, so a capture inside the
+  ;; `while` wrapper is also a loop-carried move (E0211): a second violation.
+  (when (and (= g.viol-class 16) (= g.viol-wrap 3)) (set! g.viol-wrap 0))
   (let
     [class : i64 g.viol-class]
     [wrap : i64 g.viol-wrap]
@@ -1497,7 +1511,8 @@
   (io.write-file (& path) (byte_buf.str-as-bytes text)))
 
 ;; Writes seed_<n>.tl, seed_<n>_bad.tl and one manifest row per seed:
-;; seed, violation class, wrapper, expected out, expected hits.
+;; seed, violation class, wrapper, expected error code, expected out,
+;; expected hits.
 (define (run-batch [seed-start : i64] [count : i64] [out-dir : String]) : i64
   (let
     [manifest : text_buf.TextBuf (text_buf.empty)]
@@ -1521,6 +1536,8 @@
             (violation-name g.viol-class)
             "\t"
             (wrap-name g.viol-wrap)
+            "\t"
+            (violation-code g.viol-class)
             "\t"
             expect
             "\n")))

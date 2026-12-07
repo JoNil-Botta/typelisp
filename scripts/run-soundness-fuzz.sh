@@ -1,16 +1,16 @@
 #!/usr/bin/env sh
 set -eu
 
-# run.sh - driver for the self-hosted typed soundness generator
+# run-soundness-fuzz.sh - driver for the self-hosted typed soundness generator
 # (tools/soundness-fuzz/main.tl). Every seed yields a valid program and an
 # invalid twin with one injected ownership/borrow/cleanup violation.
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-SCRIPT_PATH="$ROOT/tools/soundness-fuzz/$(basename -- "$0")"
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+SCRIPT_PATH="$ROOT/scripts/$(basename -- "$0")"
 
 usage() {
     cat >&2 <<'EOF'
-usage: tools/soundness-fuzz/run.sh [options]
+usage: scripts/run-soundness-fuzz.sh [options]
 
 Options:
   --cases N          Number of seeds (default: 100)
@@ -22,8 +22,10 @@ Options:
   -h, --help         Show this help
 
 Oracles per seed:
-  invalid twin  `check` rejects with exit 1 and an error[E....] diagnostic,
-                never a crash, and `build` agrees with `check`.
+  invalid twin  `check` rejects with exit 1, never a crash; its first
+                diagnostic carries the class's expected error code (else
+                reject-wrong-reason) and points at the injected line (else the
+                non-fatal reject-wrong-span); `build` agrees with `check`.
   valid program `check` accepts, `compile --verify-ir` is clean at opt 0 and 2,
                 and the program run at --opt-level 0/1/2/s exits 0 with the
                 generator model's exact stdout (arena poisoning is enabled).
@@ -48,7 +50,9 @@ if [ "${1:-}" = "--_worker" ]; then
     SEED=$5
     CLASS=$6
     WRAP=$7
-    EXPECT="$8 $9"
+    WANT_CODE=$8
+    shift 8
+    EXPECT="$1 $2"
     EXE=
     case $(uname -s) in MINGW* | MSYS* | CYGWIN*) EXE=.exe ;; esac
 
@@ -68,6 +72,13 @@ if [ "${1:-}" = "--_worker" ]; then
     "$COMPILER" check "$BAD" --stdlib-root "$STDLIB_ROOT" \
         >"$WORK/bad-check.out" 2>"$WORK/bad-check.err" || bad_rc=$?
     bad_code=$(grep -o 'error\[E[0-9]*\]' "$WORK/bad-check.err" | head -n 1 | sed 's/^error\[\(E[0-9]*\)\]$/\1/')
+    # The twin is the valid program plus one injected line; the first error
+    # must point at that line.
+    bad_line=$(awk 'NR == FNR { a[NR] = $0; next } $0 != a[FNR] { print FNR; exit }' "$GOOD" "$BAD")
+    good_lines=$(wc -l < "$GOOD")
+    bad_lines=$(wc -l < "$BAD")
+    err_line=$(sed -n '/^error\[E[0-9]*\]/,$p' "$WORK/bad-check.err" | grep -m 1 '^ *--> ' |
+        sed -n 's/.*:\([0-9][0-9]*\):[0-9][0-9]*$/\1/p')
     if crashed "$bad_rc"; then
         bad_verdict="invalid-check-crash:rc=$bad_rc"
     elif [ "$bad_rc" -eq 0 ]; then
@@ -76,6 +87,10 @@ if [ "${1:-}" = "--_worker" ]; then
         bad_verdict="invalid-check-rc:rc=$bad_rc"
     elif [ -z "$bad_code" ]; then
         bad_verdict=invalid-no-diagnostic
+    elif [ "$bad_lines" -ne $((good_lines + 1)) ] || [ -z "$bad_line" ]; then
+        bad_verdict="twin-not-one-line:good=$good_lines,bad=$bad_lines"
+    elif [ "$bad_code" != "$WANT_CODE" ]; then
+        bad_verdict="reject-wrong-reason:want=$WANT_CODE@$bad_line,got=$bad_code@${err_line:-none}"
     else
         bbuild_rc=0
         "$COMPILER" build "$BAD" --opt-level 0 --stdlib-root "$STDLIB_ROOT" \
@@ -84,6 +99,11 @@ if [ "${1:-}" = "--_worker" ]; then
             bad_verdict="invalid-build-crash:rc=$bbuild_rc"
         elif [ "$bbuild_rc" -ne 1 ]; then
             bad_verdict="invalid-check-build-mismatch:build=$bbuild_rc"
+        elif [ "$err_line" != "$bad_line" ]; then
+            # Right code, wrong primary span: non-fatal, reported separately.
+            # Known source: E0205 field stores point at the enclosing `let`
+            # (JoNil/typelisp#10955).
+            bad_verdict="reject-wrong-span:want=@$bad_line,got=@${err_line:-none}"
         fi
     fi
 
@@ -135,7 +155,8 @@ if [ "${1:-}" = "--_worker" ]; then
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$SEED" "$good_verdict" "$bad_verdict" "$CLASS" "$WRAP" "${bad_code:-}" > "$RES"
-    if [ "$good_verdict" != pass ] || [ "$bad_verdict" != rejected ]; then
+    case $bad_verdict in rejected | reject-wrong-span:*) bad_ok=1 ;; *) bad_ok=0 ;; esac
+    if [ "$good_verdict" != pass ] || [ "$bad_ok" -eq 0 ]; then
         mkdir -p "$OUT_DIR/failures/seed_$SEED"
         cp "$GOOD" "$BAD" "$WORK"/*.err "$OUT_DIR/failures/seed_$SEED/" 2>/dev/null || true
     fi
@@ -199,7 +220,7 @@ GEN_BIN="$OUT_DIR/soundness-fuzz-gen$EXE"
     --stdlib-root "$ROOT/stdlib" -o "$GEN_BIN"
 "$GEN_BIN" --batch "$SEED_START" "$CASES" "$OUT_DIR/cases"
 
-xargs -P "$JOBS" -n 5 sh "$SCRIPT_PATH" --_worker \
+xargs -P "$JOBS" -n 6 sh "$SCRIPT_PATH" --_worker \
     "$COMPILER" "$ROOT/stdlib" "$OUT_DIR" "$KEEP" \
     < "$OUT_DIR/cases/manifest.tsv"
 
@@ -212,15 +233,20 @@ if [ "$KEEP" -eq 1 ]; then
     echo "soundness-fuzz: cases and work files in $OUT_DIR"
 fi
 
-awk -F '\t' -v elapsed="$ELAPSED" -v compiler="$COMPILER" -v out_dir="$OUT_DIR" '
+awk -F '\t' -v cases="$CASES" -v elapsed="$ELAPSED" -v compiler="$COMPILER" -v out_dir="$OUT_DIR" '
 {
     total++
     if ($2 == "pass") pass++
     else if ($2 ~ /^VALID-REJECTED/) rejected++
     else vfail++
+    wrong_span = ($3 ~ /^reject-wrong-span:/)
     if ($3 == "rejected") { caught++; codes[$4 " " $6]++ }
+    else if (wrong_span) {
+        spans++
+        if (spans <= 30) span_samples[spans] = "seed=" $1 " " $3 " class=" $4 " wrap=" $5
+    }
     else ifail++
-    if ($2 != "pass" || $3 != "rejected") {
+    if ($2 != "pass" || ($3 != "rejected" && !wrong_span)) {
         bad++
         if (bad <= 30) samples[bad] = "seed=" $1 " valid=" $2 " invalid=" $3 " class=" $4 " wrap=" $5
     }
@@ -231,7 +257,18 @@ END {
     printf "soundness-fuzz: seeds=%d programs=%d\n", total, 2 * total
     printf "soundness-fuzz: valid accepted=%d (%.2f%%) pass=%d rejected=%d other-fail=%d\n",
         accepted, (total > 0 ? 100.0 * accepted / total : 0), pass, rejected, vfail
-    printf "soundness-fuzz: invalid rejected=%d other=%d\n", caught, ifail
+    printf "soundness-fuzz: invalid rejected=%d wrong-span=%d other=%d\n", caught, spans, ifail
+    if (spans > 0) {
+        # Non-fatal: right error code, primary span off the injected line
+        # (see JoNil/typelisp#10955).
+        printf "soundness-fuzz: reject-wrong-span seeds (non-fatal):\n"
+        limit = spans < 30 ? spans : 30
+        for (i = 1; i <= limit; i++) printf "  - %s\n", span_samples[i]
+    }
+    if (total != cases) {
+        printf "soundness-fuzz: FAIL: %d result rows for %d cases\n", total, cases
+        exit 1
+    }
     if (bad > 0) {
         printf "soundness-fuzz: failing seeds (repros in %s/failures/):\n", out_dir
         limit = bad < 30 ? bad : 30

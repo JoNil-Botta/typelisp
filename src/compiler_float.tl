@@ -180,54 +180,22 @@
       (= (compiler-float-f32-bits (cast rounded : f32)) want)]
     [_ false]))
 
-(define (compiler-finite-cast-signed-min [ty : (& ast.AstType)]) : f64
-  (match ty
-    [(I64) -9223372036854775808.0]
-    [(I32) -2147483648.0]
-    [(I16) -32768.0]
-    [(I8) -128.0]
-    [_ 0.0]))
-
-(define (compiler-finite-cast-signed-max-exclusive [ty : (& ast.AstType)]) : f64
-  (match ty
-    [(I64) 9223372036854775808.0]
-    [(I32) 2147483648.0]
-    [(I16) 32768.0]
-    [(I8) 128.0]
-    [_ 0.0]))
-
-(define (compiler-finite-cast-unsigned-max-exclusive [ty : (& ast.AstType)]) : f64
-  (match ty
-    [(U64) 18446744073709551616.0]
-    [(U32) 4294967296.0]
-    [(U16) 65536.0]
-    [(or (U8) (Char)) 256.0]
-    [_ 0.0]))
-
-(define (compiler-finite-cast-signed-target? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (I64) (I32) (I16) (I8)) true]
-    [_ false]))
-
-(define (compiler-finite-cast-unsigned-target? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (U64) (U32) (U16) (U8) (Char)) true]
-    [_ false]))
-
 (define (compiler-finite-cast-float-in-target-range?
   [value : f64]
   [to-ty : (& ast.AstType)]) : bool
-  (cond
-    [(not (compiler-float-f64-finite? value)) false]
-    [(compiler-finite-cast-signed-target? to-ty)
-      (and
-        (>= value (compiler-finite-cast-signed-min to-ty))
-        (< value (compiler-finite-cast-signed-max-exclusive to-ty)))]
-    [(compiler-finite-cast-unsigned-target? to-ty)
-      (and
-        (>= value 0.0)
-        (< value (compiler-finite-cast-unsigned-max-exclusive to-ty)))]
-    [else false]))
+  (if (not (compiler-float-f64-finite? value))
+    false
+    (match to-ty
+      [(I64)
+        (and (>= value -9223372036854775808.0) (< value 9223372036854775808.0))]
+      [(I32) (and (>= value -2147483648.0) (< value 2147483648.0))]
+      [(I16) (and (>= value -32768.0) (< value 32768.0))]
+      [(I8) (and (>= value -128.0) (< value 128.0))]
+      [(U64) (and (>= value 0.0) (< value 18446744073709551616.0))]
+      [(U32) (and (>= value 0.0) (< value 4294967296.0))]
+      [(U16) (and (>= value 0.0) (< value 65536.0))]
+      [(or (U8) (Char)) (and (>= value 0.0) (< value 256.0))]
+      [_ false])))
 
 (define (compiler-finite-cast-float-to-int-result
   [value : f64]

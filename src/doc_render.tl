@@ -75,10 +75,6 @@
   (match module
     [(Module _ docs) docs]))
 
-(define (doc-render-code [c : char])
-  (:cold) : i64
-  (cast c : i64))
-
 (define (doc-render-alpha? [c : char])
   (:cold) : bool
   (or (and (>= c 'A') (<= c 'Z')) (and (>= c 'a') (<= c 'z'))))
@@ -104,23 +100,18 @@
 (define (doc-render-anchor-field [text : (& text str)])
   (:cold) : String
   (let
-    [n : i64 (string.string-length text)]
-    [out : String ""]
-    (for [i (iterator.range 0 n)]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [i (iterator.range 0 (string.string-length text))]
       (let
         [c : char (string.string-ref text i)]
         (if (doc-render-anchor-char? c)
-          (set! out (str_cat.str-cat out (string.substring text i 1)))
+          (text_buf.append! out (string.substring text i 1))
           (let
-            [code : i64 (doc-render-code c)]
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                "_"
-                (doc-render-hex-digit (/ code 16))
-                (doc-render-hex-digit (% code 16))))))))
-    out))
+            [code : i64 (cast c : i64)]
+            (text_buf.append! out "_")
+            (text_buf.append! out (doc-render-hex-digit (/ code 16)))
+            (text_buf.append! out (doc-render-hex-digit (% code 16)))))))
+    (text_buf.render out)))
 
 (define (doc-render-anchor [name : (& name str)])
   (:cold) : String
@@ -179,31 +170,28 @@
             (str_cat.str-cat base "." (doc-render-anchor-field signature))]
           [_ base]))]))
 
-(define (doc-render-escape-one [text : (& text str)] [idx : i64])
-  (:cold) : String
-  (let
-    [c : char (string.string-ref text idx)]
-    (cond
-      [(= c '&') "&amp;"]
-      [(= c '<') "&lt;"]
-      [(= c '>') "&gt;"]
-      [(= c '\\') "\\\\"]
-      [(= c '`') "\\`"]
-      [(= c '[') "\\["]
-      [(= c ']') "\\]"]
-      [(= c '*') "\\*"]
-      [(= c '_') "\\_"]
-      [(= c '#') "\\#"]
-      [(= c '|') "\\|"]
-      [else (string.substring text idx 1)])))
-
 (define (doc-render-escape-markdown [text : (& str)])
   (:cold) : String
   (let
-    [n : i64 (string.string-length text)]
     [out : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range 0 n)]
-      (text_buf.append! out (doc-render-escape-one text i)))
+    (for [i (iterator.range 0 (string.string-length text))]
+      (let
+        [c : char (string.string-ref text i)]
+        (text_buf.append!
+          out
+          (cond
+            [(= c '&') "&amp;"]
+            [(= c '<') "&lt;"]
+            [(= c '>') "&gt;"]
+            [(= c '\\') "\\\\"]
+            [(= c '`') "\\`"]
+            [(= c '[') "\\["]
+            [(= c ']') "\\]"]
+            [(= c '*') "\\*"]
+            [(= c '_') "\\_"]
+            [(= c '#') "\\#"]
+            [(= c '|') "\\|"]
+            [else (string.substring text i 1)]))))
     (text_buf.render out)))
 
 (define (doc-render-code-block [source : String])

@@ -458,15 +458,21 @@ group_over_budget() {
 }
 expect_failure 'coverage group linux-budget allocation budget exceeded after observe' group_over_budget
 [ ! -e "$w/coverage-budget/linux-budget.rc" ] || die 'coverage group over budget left a result marker'
-# The merged log is charged against the per-group budget times the group count.
+# Every group stays within its 3-byte budget, but the merged log and then
+# the census are charged against the mean budget times the group count.
+printf 'audit-cost\tcoverage\t1\t1\t1\t1\n' > "$w/coverage-sample"
 charge_two_groups() {
-    coverage_group_budget=2
+    coverage_group_budget=3
+    coverage_group_mean_budget=2
     check_coverage_allocation "$w/coverage-costs" 2
+    cost_log=$w/coverage-census-costs
+    for census in "$@"; do record_measure coverage "$w/coverage-sample" 0; done
 }
-printf 'observe\t1\t3\t1\t1\ngraph\t1\t1\t1\t1\n' > "$w/coverage-costs"
-(charge_two_groups)
-printf 'policy\t1\t1\t1\t1\n' >> "$w/coverage-costs"
-expect_failure 'production coverage allocation cap exceeded: 5 bytes for 2 groups' charge_two_groups
+printf 'observe\t1\t3\t1\t1\n' > "$w/coverage-costs"
+(charge_two_groups 1)
+expect_failure 'production coverage allocation cap exceeded after coverage: 5 bytes' charge_two_groups 1 2
+printf 'observe\t1\t2\t1\t1\n' >> "$w/coverage-costs"
+expect_failure 'production coverage allocation cap exceeded for 2 groups: 5 bytes' charge_two_groups
 
 # A one-expression begin in a typed main visits six forms. Each extra integer
 # adds exactly one visit. Both files are complete programs.

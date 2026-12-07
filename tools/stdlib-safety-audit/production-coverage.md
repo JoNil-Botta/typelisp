@@ -60,8 +60,10 @@ Each group (a baseline observe, or one batch or the template program on one
 target) has a 768 MiB allocation budget, checked in its worker. The largest
 measured group allocates 602 MiB on Linux, and hosted Windows allocates
 about 1.3% more. The budget also covers one observer at its 640 MiB process
-cap plus the graph and policy processes. The merged cost log must stay within
-the budget times the group count. A single combined import program exceeded
+cap plus the graph and policy processes. The merged cost log, and then the
+census coverage process, must stay within a mean budget of 400 MiB per group
+times the group count. The 80 groups allocate 26.03 GB locally and 25.48 to
+25.82 GB on hosted CI, a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
 the observer's existing work cap on both targets.
 
 ## Remaining #7463 requirements

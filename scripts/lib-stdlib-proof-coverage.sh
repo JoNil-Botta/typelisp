@@ -44,14 +44,18 @@ write_coverage_batches() {
 # covers one observer at its 640 MiB process cap plus graph and policy.
 coverage_group_budget=$((768 * 1024 * 1024))
 
-# The aggregate cap scales with the group count. Charge the merged cost
-# log, in planned order, before the census coverage tool runs.
+# The aggregate cap scales with the group count, at a mean budget per
+# group. The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on
+# hosted Linux and Windows, a mean of 310 MiB. 400 MiB leaves 29% headroom.
+# Charge every merged group row, then the census coverage tool, against it.
+coverage_group_mean_budget=$((400 * 1024 * 1024))
 check_coverage_allocation() {
     total_allocated=$(awk -F '\t' '{ total += $3 } END { printf "%.0f", total }' "$1") ||
         die 'cannot total production coverage allocation'
-    allocation_limit=$((coverage_group_budget * $2))
+    allocation_cap='production coverage allocation cap'
+    allocation_limit=$((coverage_group_mean_budget * $2))
     [ "$total_allocated" -le "$allocation_limit" ] ||
-        die "production coverage allocation cap exceeded: $total_allocated bytes for $2 groups"
+        die "$allocation_cap exceeded for $2 groups: $total_allocated bytes"
 }
 
 # Run claimed groups. A worker leaves its outputs, cost rows and finally
@@ -117,8 +121,7 @@ check_production_coverage() (
             printf '%s-%s|%s|%s|%s\n' "$platform" "$seed" "$platform" "$input" "$flag" >> "$pool/tasks"
         done
     done
-    groups=0
-    while IFS= read -r task; do groups=$((groups + 1)); done < "$pool/tasks"
+    groups=$(($(wc -l < "$pool/tasks")))
     run_parallel_workers coverage_worker "$groups" "$pool" || die 'production coverage worker failed'
     : > "$cost_log"
     : > "$coverage/declarations"

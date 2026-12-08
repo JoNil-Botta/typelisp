@@ -41,10 +41,10 @@
   0)
 
 (define (doc-site-repo-blob-root) : String
-  "https://github.com/JoNil-Botta/typelisp/blob/")
+  "https://github.com/JoNil/typelisp/blob/")
 
 (define (doc-site-repo-tree-root) : String
-  "https://github.com/JoNil-Botta/typelisp/tree/")
+  "https://github.com/JoNil/typelisp/tree/")
 
 (define (doc-site-package-identity) : String
   "typelisp@0.1.0")

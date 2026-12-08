@@ -4,9 +4,9 @@ Capture the open queue with authenticated `gh` and `jq`, filter only the
 issues, and pipe the combined document into the chooser:
 
 ```sh
-prs=$(gh pr list --repo JoNil-Botta/typelisp --state open --limit 1000 \
+prs=$(gh pr list --repo JoNil/typelisp --state open --limit 1000 \
   --json number,title,body,headRefName,baseRefName,isDraft,labels,statusCheckRollup) &&
-issues=$(gh issue list --repo JoNil-Botta/typelisp --state open --limit 10000 \
+issues=$(gh issue list --repo JoNil/typelisp --state open --limit 10000 \
   --json number,title,labels) &&
 printf '{"prs":%s,"issues":%s}' "$prs" "$issues" |
   jq '.issues |= map(select(any(.labels[]; .name=="ready-for-implementation" or .name=="needs-research")))' |

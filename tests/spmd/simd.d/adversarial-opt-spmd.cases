@@ -1,0 +1,57 @@
+# #7063 optimizer red-team controls for SPMD forms: every case below must give the same exit
+# status in scalar, AVX2 and AVX-512 code at --opt-level 0/1/2, with no pollution of the lanes
+# or tails it was written to guard.
+
+target -
+opt -
+
+# A foreach storing (cast i : u8) over an odd 3..597 range wraps every lane and leaves the tails untouched.
+case adversarial_opt_spmd_index_cast_u8-run
+source tests/spmd/adversarial_opt_spmd_index_cast_u8.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 137
+in stderr
+empty
+
+# An i32 spmd-reduce sum wraps and is exact for every start offset (all tail shapes).
+case adversarial_opt_spmd_reduce_i32_wrap_tails-run
+source tests/spmd/adversarial_opt_spmd_reduce_i32_wrap_tails.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 42
+in stderr
+empty
+
+# An i64 spmd-reduce max with a varying seed is exact for every prefix and suffix range.
+case adversarial_opt_spmd_reduce_max_offsets-run
+source tests/spmd/adversarial_opt_spmd_reduce_max_offsets.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 242
+in stderr
+empty
+
+# An i16 spmd-scan and spmd-compact over shrinking ranges are exact for every head and tail.
+case adversarial_opt_spmd_scan_compact_tails-run
+source tests/spmd/adversarial_opt_spmd_scan_compact_tails.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 180
+in stderr
+empty
+
+# spmd-reduce max and sum stay exact with four more dyn-arrays live across them.
+case adversarial_opt_spmd_reduce_live_arrays-run
+source tests/spmd/adversarial_opt_spmd_reduce_live_arrays.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 182
+in stderr
+empty
+

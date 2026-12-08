@@ -11,12 +11,12 @@ the runtime stage0 auto-download, the `.vsix` is fully self-contained.
 
 ```sh
 # With the GitHub CLI:
-gh release download stage0-latest -R JoNil-Botta/typelisp -p typelisp.vsix
+gh release download stage0-latest -R JoNil/typelisp -p typelisp.vsix
 code --install-extension typelisp.vsix --force
 
 # Or with curl:
 curl -fsSL -o typelisp.vsix \
-  https://github.com/JoNil-Botta/typelisp/releases/download/stage0-latest/typelisp.vsix
+  https://github.com/JoNil/typelisp/releases/download/stage0-latest/typelisp.vsix
 code --install-extension typelisp.vsix --force
 ```
 
@@ -92,7 +92,7 @@ compiler on startup and keeps it current:
   from GitHub releases (default `true`). Ignored when `typelisp.executablePath`
   is set.
 - `typelisp.stage0.repo`: GitHub `owner/name` to download stage0 from (default
-  `JoNil-Botta/typelisp`).
+  `JoNil/typelisp`).
 - `typelisp.stage0.releaseTag`: release tag to track (default `stage0-latest`,
   the mutable release republished on every push to `main`).
 - `typelisp.stdlibRoots`: extra roots passed to `typelisp lsp` as repeated

@@ -74,7 +74,7 @@ check_policy() {
             if (($2 in host_target) && $4 + 0 < host_target[$2]) fail("target may not decrease")
             if ($3 + 0 < $4 + 0) fail("ceiling " $3 " is below the target " $4)
             if ($5 !~ /^#[0-9]+$/) fail("change_ref must name an issue or PR")
-            if ($6 !~ /^https:\/\/github.com\/JoNil-Botta\/typelisp\/(actions\/runs|issues|pull)\//) {
+            if ($6 !~ /^https:\/\/github\.com\/(JoNil|JoNil-Botta)\/typelisp\/(actions\/runs|issues|pull)\//) {
                 fail("evidence_url must link measured project evidence")
             }
             if (!($2 in ceiling)) {
@@ -208,7 +208,7 @@ self_test() {
     esac
     TMPDIR=$work
     export TMPDIR
-    evidence='https://github.com/JoNil-Botta/typelisp/issues/8277'
+    evidence='https://github.com/JoNil/typelisp/issues/8277'
     linux_row="ceiling	linux	16000000	15000000	#8277	$evidence"
     windows_row="ceiling	windows	18000000	15000000	#8277	$evidence"
 
@@ -270,6 +270,13 @@ self_test() {
     expect_policy_failure first-raise "$work/first-raise.tsv"
     write_policy_fixture "$work/host.tsv" "$linux_row"
     expect_policy_failure host "$work/host.tsv"
+    write_policy_fixture "$work/old-slug.tsv" "$linux_row" \
+        "ceiling	windows	18000000	15000000	#8277	https://github.com/JoNil-Botta/typelisp/pull/8277"
+    TYPELISP_STAGE0_SIZE_POLICY="$work/old-slug.tsv" "$0" --check-policy
+    write_policy_fixture "$work/foreign.tsv" "$linux_row" \
+        "ceiling	windows	18000000	15000000	#8277	https://github.com/other/typelisp/pull/1"
+    expect_policy_failure foreign "$work/foreign.tsv"
+    grep -F 'evidence_url must link measured project evidence' "$work/foreign.out" >/dev/null
 
     # The comparison, on windows so the fixture bytes are measured unstripped.
     head -c 17500000 /dev/zero > "$work/under.exe"

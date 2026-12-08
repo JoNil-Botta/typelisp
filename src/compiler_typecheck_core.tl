@@ -2447,17 +2447,15 @@
         : (MutPtr TcTypeEnvScopedCarrier))
       carrier)))
 
-(define (tc-type-env-scoped-bool-cache-read [address : i64]) : TcTypeEnvScopedBoolCache
-  (unsafe
-    (ptr-read (int->ptr (cast address : u64) : (Ptr TcTypeEnvScopedBoolCache)))))
+(defmacro (tc-type-env-scoped-bool-cache-read [address : Expr]) : Expr
+  `(unsafe
+    (ptr-read (int->ptr (cast ,address : u64) : (Ptr TcTypeEnvScopedBoolCache)))))
 
-(define (tc-type-env-scoped-bool-cache-write!
-  [address : i64]
-  [value : TcTypeEnvScopedBoolCache]) : unit
-  (unsafe
+(defmacro (tc-type-env-scoped-bool-cache-write! [address : Expr] [value : Expr]) : Expr
+  `(unsafe
     (ptr-write!
-      (int->ptr (cast address : u64) : (MutPtr TcTypeEnvScopedBoolCache))
-      value)))
+      (int->ptr (cast ,address : u64) : (MutPtr TcTypeEnvScopedBoolCache))
+      ,value)))
 
 (define (tc-job-state-opaque-program? [state : TcJobState]) : bool
   (!= (bit-and (tc-job-state-field state opaque-program i64) 1) 0))
@@ -5790,7 +5788,7 @@
                     ctx
                     env
                     field
-                    (& (ownership.ownership-source-copy (& source)))
+                    (& source)
                     (if place?
                       (tc-infer-selected-place-id
                         ctx
@@ -7390,7 +7388,7 @@
     (match (tc-selected-publish
       (ResultTcType.Ok (tc-global-shared-view ty))
       typed.TypedSyntax.Generated
-      (& (ownership.ownership-source-copy (& source)))
+      (& source)
       (typed.TypedOperation.Primitive typed.TypedPrimitive.PtrAddrOf)
       (tc-selected-no-occurrences)
       sink)
@@ -9667,7 +9665,7 @@
                         true
                         body-id
                         (& expected)
-                        (& (ownership.ownership-source-copy (& walk.source)))
+                        (& walk.source)
                         (match rows
                           [(TcSelectedMatchRows.Exit _) false]
                           [_ true])
@@ -10057,7 +10055,12 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (tc-selected-strip-arena-tags-ref ctx env (& ty)))
+  (match (tc-resolve-type-ref ctx (& ty))
+    [(ast.AstType.Region region inner)
+      (if (tc-selected-arena-region? env region)
+        (tc-selected-strip-arena-tags ctx env (ast.ty-node-get inner))
+        ty)]
+    [_ ty]))
 
 ;; A region-tagged view of an enum (a value read through a reference): matched
 ;; in place like a shared borrow of it, its bindings are views too.
@@ -10890,7 +10893,7 @@
         (tc-selected-publish-flow
           (ResultTcType.Ok merged)
           (owned_view.compiler-owned-reference-shared-view (& walk.syntax))
-          (& (ownership.ownership-source-copy (& walk.source)))
+          (& walk.source)
           (typed.TypedOperation.Match borrowed?)
           children
           sink))]))
@@ -12839,12 +12842,7 @@
               [id : i64 arg-id]
               [source : ownership.OwnershipSource
                 (ownership.ownership-source-copy (& source))]
-              (match (tc-infer-selected-place-id
-                ctx
-                env
-                id
-                (& (ownership.ownership-source-copy (& source)))
-                sink)
+              (match (tc-infer-selected-place-id ctx env id (& source) sink)
                 [(TcSelectedPlaceResult.Err message next)
                   (TcSelectedResult.Err message next)]
                 [(TcSelectedPlaceResult.Ok ty place next)
@@ -12858,7 +12856,7 @@
                         place-id
                         indices
                         typed.TypedSyntax.Generated
-                        (& (ownership.ownership-source-copy (& source)))
+                        (& source)
                         next)
                         [(TcSelectedResult.Err message after)
                           (TcSelectedResult.Err message after)]
@@ -12885,7 +12883,7 @@
               env
               arg-id
               ast.AstMaybeType.No
-              (& (ownership.ownership-source-copy (& source)))
+              (& source)
               true
               sink))
             [(TcSelectedResult.Err message next)
@@ -13555,7 +13553,7 @@
                   ctx
                   (tc-global-shared-view operand-ty)
                   value
-                  (& (ownership.ownership-source-copy (& source)))
+                  (& source)
                   store
                   lease
                   bindings)
@@ -13765,7 +13763,7 @@
           typed.TypedCallKind.Construct
           signature
           typed.TypedSyntax.Generated
-          (& (ownership.ownership-source-copy (& source)))
+          (& source)
           operands
           true
           (TcSelectedSink.Capture store lease bindings))
@@ -14836,7 +14834,7 @@
           (& capture-types)
           (typed.typed-arena-regions-copy (& store))
           lease
-          (& (ownership.ownership-source-copy source))))]))
+          source))]))
 
 ;; The capture list a lambda's body is checked over, and that check's result.
 (defenum TcSelectedLambdaSettled
@@ -17566,14 +17564,10 @@
                             ctx
                             env
                             arg-id
-                            (& (ownership.ownership-source-copy (& source)))
+                            (& source)
                             sink)]
                         (match (if mutable?
-                          (tc-selected-view-receiver
-                            ctx
-                            env
-                            (& (ownership.ownership-source-copy (& source)))
-                            place)
+                          (tc-selected-view-receiver ctx env (& source) place)
                           place)
                           [(TcSelectedPlaceResult.Err message next)
                             (TcSelectedResult.Err message next)]
@@ -18298,7 +18292,7 @@
                       (ast.ty-node-get
                         (ast.ast-node-pool-reader-type-push (& ty)))
                       value
-                      (& (ownership.ownership-source-copy (& source)))
+                      (& source)
                       store
                       lease
                       bindings)
@@ -21297,9 +21291,7 @@
                                         [(Nil) fn-ty]
                                         [_ (tc-lifetime-subst-type subst fn-ty)]))
                                     syntax
-                                    (&
-                                      (ownership.ownership-source-copy
-                                        (& source)))
+                                    (& source)
                                     (if indirect?
                                       (tc-selected-with-callee
                                         children
@@ -22228,7 +22220,7 @@
       base
       place
       typed.TypedProjectionKind.Deref
-      (& (ownership.ownership-source-copy source))
+      source
       sink)
     (TcSelectedPlaceResult.Ok (ast.clone-ast-type base) place sink)))
 
@@ -22583,7 +22575,7 @@
     receiver-id
     (tc-selected-no-occurrences)
     true
-    (& (ownership.ownership-source-copy source))
+    source
     sink)
     [(TcSelectedArgsResult.Err message next)
       (TcSelectedArgsResult.Err message next)]
@@ -23539,7 +23531,7 @@
                               (tc-selected-temporary-place!
                                 ty
                                 value
-                                (& (ownership.ownership-source-copy source))
+                                source
                                 store
                                 lease
                                 bindings)]
@@ -23589,7 +23581,7 @@
           (tc-selected-place-box
             ctx
             TcMaybeTypeEnv.No
-            (& (ownership.ownership-source-copy source))
+            source
             (tc-selected-temporary-place!
               published
               value
@@ -23877,7 +23869,7 @@
                 (tc-selected-place-box
                   ctx
                   (TcMaybeTypeEnv.Some env)
-                  (& (ownership.ownership-source-copy (& source)))
+                  (& source)
                   (if place?
                     (tc-infer-selected-place-id
                       ctx
@@ -24169,7 +24161,7 @@
                         (tc-selected-view-receiver
                           ctx
                           env
-                          (& (ownership.ownership-source-copy (& source)))
+                          (& source)
                           (tc-infer-selected-place-id
                             ctx
                             env
@@ -35319,7 +35311,7 @@
                 (tc-selected-publish
                   (ResultTcType.Ok ast.AstType.Unit)
                   typed.TypedSyntax.Generated
-                  (& (ownership.ownership-source-copy (& source)))
+                  (& source)
                   (typed.TypedOperation.Literal ast.AstLiteral.Unit)
                   (tc-selected-no-occurrences)
                   sink)]
@@ -35351,7 +35343,7 @@
                   (match (tc-selected-publish
                     (ResultTcType.Ok (ast.clone-ast-type (& exit-ty)))
                     syntax
-                    (& (ownership.ownership-source-copy (& source)))
+                    (& source)
                     operation
                     (tc-selected-no-occurrences)
                     next)
@@ -36336,7 +36328,7 @@
       (match (tc-selected-publish
         (ResultTcType.Ok ast.AstType.Unit)
         typed.TypedSyntax.Generated
-        (& (ownership.ownership-source-copy source))
+        source
         typed.TypedOperation.Sequence
         (let
           [items : (__tl_dyn-array typed.TypedOccurrenceId)
@@ -36351,7 +36343,7 @@
           (match (tc-selected-publish
             (ResultTcType.Ok ast.AstType.Unit)
             typed.TypedSyntax.Generated
-            (& (ownership.ownership-source-copy source))
+            source
             (typed.TypedOperation.Literal ast.AstLiteral.Unit)
             (tc-selected-no-occurrences)
             next)
@@ -36559,7 +36551,7 @@
                         ast.AstType.Unit
                         -1
                         typed.TypedSyntax.Generated
-                        (& (ownership.ownership-source-copy (& source)))
+                        (& source)
                         (tc-selected-no-selected)
                         (tc-selected-occurrences2
                           (TcSelectedOccurrence.Selected inner-init)
@@ -36806,7 +36798,7 @@
           (match (tc-selected-publish
             (ResultTcType.Ok ast.AstType.Unit)
             typed.TypedSyntax.Generated
-            (& (ownership.ownership-source-copy source))
+            source
             typed.TypedOperation.Sequence
             iteration-ids
             (TcSelectedSink.Capture store lease bindings))
@@ -36835,7 +36827,7 @@
                         (tc-selected-publish
                           (ResultTcType.Ok (tc-global-shared-view ty))
                           typed.TypedSyntax.Generated
-                          (& (ownership.ownership-source-copy source))
+                          source
                           (typed.TypedOperation.Primitive
                             (typed.TypedPrimitive.Builtin result-code 0))
                           (tc-selected-no-occurrences)
@@ -38552,15 +38544,20 @@
                   (TcPersistentLookupProbe 1 head (tc-chain-ref-slot ref) ref))
                 (return (TcPersistentLookupProbe 0 head -1 -1))))
             (let
-              [cache : TcTypeEnvCache
-                (tc-type-env-cache-at
-                  (tc-type-env-cache-ptr store-handle node-addr))]
-              [ids : tc_i64_i64_map.Map cache.ids]
+              [cache-ptr : (Ptr TcTypeEnvCache)
+                (tc-type-env-cache-ptr store-handle node-addr)]
+              [ids : tc_i64_i64_map.Map
+                (unsafe
+                  (deref cache-ptr).ids)]
               [index : i64 (tc_i64_i64_map.get-value-or (& ids) lookup-id -1)]
               (if (>= index 0)
                 (return (TcPersistentLookupProbe 2 head index node-addr))
-                (if cache.partial
-                  (set! head cache.below)
+                (if (unsafe
+                  (deref cache-ptr).partial)
+                  (set!
+                    head
+                    (unsafe
+                      (deref cache-ptr).below))
                   (return (TcPersistentLookupProbe 0 head -1 -1)))))))
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
@@ -38587,51 +38584,43 @@
             (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
             "typecheck: unbound name "
             (tc-env-key-display (tc-type-env-structural-session env) display-id)))))
-    (let
-      [found-ty : ast.AstType
-        (cond
-          [(= probe.kind 1)
-            (let
-              [cache : TcTypeEnvCache
-                (tc-chain-ref-cache store-handle probe.aux)]
-              (tc-global-array-element-shared-view cache.values probe.slot))]
-          [(= probe.kind 2)
-            (let
-              [cache : TcTypeEnvCache
-                (tc-type-env-cache-at
-                  (tc-type-env-cache-ptr store-handle probe.aux))]
-              (tc-global-array-element-shared-view cache.values probe.slot))]
-          [else
-            (tc-type-env-binding-type-at
-              (tc-type-env-binding-ptr store-handle probe.aux))])]
-      [found-unsafe : bool
-        (if (not want-unsafe?)
-          false
-          (cond
-            [(= probe.kind 1)
-              (let
-                [cache : TcTypeEnvCache
-                  (tc-chain-ref-cache store-handle probe.aux)]
-                (= (array-ref cache.unsafe-flags probe.slot) 1))]
-            [(= probe.kind 2)
-              (let
-                [cache : TcTypeEnvCache
-                  (tc-type-env-cache-at
-                    (tc-type-env-cache-ptr store-handle probe.aux))]
-                (= (array-ref cache.unsafe-flags probe.slot) 1))]
-            [else
-              (let
-                [binding-ptr : (Ptr TcTypeEnvBinding)
-                  (tc-type-env-binding-ptr store-handle probe.aux)]
-                (tc-binding-unsafe-marker-head-id?
-                  (TcTypeEnv
-                    store-handle
-                    (tc-type-env-binding-parent-at binding-ptr)
-                    env.abi-pad)
-                  lookup-id))]))]
-      (tc-semantic-observe-persistent-reference! env probe.head)
-      (tc-poison-observation-note! (tc-global-shared-view found-ty))
-      (Ok found-ty found-unsafe))))
+    (if (or (= probe.kind 1) (= probe.kind 2))
+      (let
+        [cache-ptr : (Ptr TcTypeEnvCache)
+          (tc-type-env-cache-ptr
+            store-handle
+            (if (= probe.kind 1)
+              (tc-chain-ref-addr probe.aux)
+              probe.aux))]
+        [found-ty : ast.AstType
+          (unsafe
+            (tc-global-array-element-shared-view
+              (deref cache-ptr).values
+              probe.slot))]
+        [found-unsafe : bool
+          (if want-unsafe?
+            (unsafe
+              (= (array-ref (deref cache-ptr).unsafe-flags probe.slot) 1))
+            false)]
+        (tc-semantic-observe-persistent-reference! env probe.head)
+        (tc-poison-observation-note! (tc-global-shared-view found-ty))
+        (Ok found-ty found-unsafe))
+      (let
+        [binding-ptr : (Ptr TcTypeEnvBinding)
+          (tc-type-env-binding-ptr store-handle probe.aux)]
+        [found-ty : ast.AstType (tc-type-env-binding-type-at binding-ptr)]
+        [found-unsafe : bool
+          (if want-unsafe?
+            (tc-binding-unsafe-marker-head-id?
+              (TcTypeEnv
+                store-handle
+                (tc-type-env-binding-parent-at binding-ptr)
+                env.abi-pad)
+              lookup-id)
+            false)]
+        (tc-semantic-observe-persistent-reference! env probe.head)
+        (tc-poison-observation-note! (tc-global-shared-view found-ty))
+        (Ok found-ty found-unsafe)))))
 
 (define (tc-lookup-persistent-key-id
   [env : TcTypeEnv]
@@ -41866,7 +41855,9 @@
     (ast.clone-ast-type ty)))
 
 (define (tc-type-without-regions [ty : ast.AstType]) : ast.AstType
-  (tc-type-without-regions-ref (& ty)))
+  (if (tc-type-contains-region-tag-ref? (& ty))
+    (tc-type-without-regions-ref (& ty))
+    ty))
 
 (define (tc-type-list-without-regions [types : ast.AstTypeList]) : ast.AstTypeList
   (if (tc-type-list-contains-region-tag-ref? (& types))
@@ -47762,19 +47753,77 @@
     [(or (CFunc _ _) (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _)
          (Box _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Region _ _)
          (Invalidate _ _))
-      (tc-resolve-type-composite ctx (ast.clone-ast-type ty))]
-    [(or (VarArgs _ _) (Var _))
+      (let
+        [needs-resolution : bool
+          (tc-type-needs-resolution-for-reader-context? ctx ty)]
+        (cfg
+          compile-profile
+          (compiler-tc-resolution-profile-note-input ty needs-resolution))
+        (if needs-resolution
+          (tc-resolve-type-rebuild-ref ctx ty)
+          (match ty
+            [(or (Func _ _) (Tuple _)) (ast.clone-ast-type ty)]
+            [(CFunc sig mode) (ast.AstType.CFunc sig mode)]
+            [(Array elem len) (ast.AstType.Array elem len)]
+            [(DynArray elem) (ast.AstType.DynArray elem)]
+            [(Slice elem) (ast.AstType.Slice elem)]
+            [(Box elem) (ast.AstType.Box elem)]
+            [(Ptr elem) (ast.AstType.Ptr elem)]
+            [(MutPtr elem) (ast.AstType.MutPtr elem)]
+            [(Ref life elem) (ast.AstType.Ref life elem)]
+            [(MutRef life elem) (ast.AstType.MutRef life elem)]
+            [(Region life elem) (ast.AstType.Region life elem)]
+            [(Invalidate life elem) (ast.AstType.Invalidate life elem)]
+            [_ (ast.clone-ast-type ty)])))]
+    [(Var name)
       (begin
         (cfg
           compile-profile
           (compiler-tc-resolution-profile-note-input ty true))
-        (tc-resolve-type-rebuild ctx (ast.clone-ast-type ty)))]
+        (tc-resolve-checked-nominal ctx name))]
+    [(VarArgs name lifetimes)
+      (begin
+        (cfg
+          compile-profile
+          (compiler-tc-resolution-profile-note-input ty true))
+        (let
+          [name-text : String
+            (tc-hygiene-name-text-id-for-session
+              (tc-context-structural-session ctx)
+              name)]
+          (tc-resolve-type-name-with-args
+            ctx
+            name-text
+            name
+            (tc-lifetime-list-copy-ref lifetimes))))]
     [_
       (begin
         (cfg
           compile-profile
           (compiler-tc-resolution-profile-note-input ty false))
-        (ast.clone-ast-type ty))]))
+        (match ty
+          [(I64) ast.AstType.I64]
+          [(I32) ast.AstType.I32]
+          [(I16) ast.AstType.I16]
+          [(I8) ast.AstType.I8]
+          [(U64) ast.AstType.U64]
+          [(U32) ast.AstType.U32]
+          [(U16) ast.AstType.U16]
+          [(U8) ast.AstType.U8]
+          [(F64) ast.AstType.F64]
+          [(F32) ast.AstType.F32]
+          [(Bool) ast.AstType.Bool]
+          [(Char) ast.AstType.Char]
+          [(String) ast.AstType.String]
+          [(Str) ast.AstType.Str]
+          [(Bytes) ast.AstType.Bytes]
+          [(Unit) ast.AstType.Unit]
+          [(Never) ast.AstType.Never]
+          [(Expr) ast.AstType.Expr]
+          [(ExprList) ast.AstType.ExprList]
+          [(Enum name) (ast.AstType.Enum name)]
+          [(Struct name) (ast.AstType.Struct name)]
+          [_ (ast.clone-ast-type ty)]))]))
 
 (define (tc-resolve-type [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
   ;; Concrete leaves return directly from this match. Keep that hot path free
@@ -47798,10 +47847,12 @@
           (compiler-tc-resolution-profile-note-input ty false))
         ty)]))
 
-(define (tc-resolve-type-rebuild [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
+(define (tc-resolve-type-rebuild-ref
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : ast.AstType
   ;; The caller has proved this value contains an unresolved Var/VarArgs. Reuse
   ;; the public resolver for children so concrete subtrees remain shared.
-  (match (& ty)
+  (match ty
     [(Func args ret)
       (ast.ast-ty-func
         (tc-resolve-type-list ctx (tc-type-list-copy-ref args))
@@ -47812,7 +47863,7 @@
     [(or (CFunc elem _) (Array elem _) (DynArray elem) (Slice elem) (Box elem)
          (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
          (Invalidate _ elem))
-      (tc-type-rebuild-1 (& ty) (tc-resolve-type ctx (ast.ty-node-get elem)))]
+      (tc-type-rebuild-1 ty (tc-resolve-type ctx (ast.ty-node-get elem)))]
     [(VarArgs name lifetimes)
       (let
         [name-text : String
@@ -47825,7 +47876,10 @@
           name
           (tc-lifetime-list-copy-ref lifetimes)))]
     [(Var name) (tc-resolve-checked-nominal ctx name)]
-    [_ ty]))
+    [_ (ast.clone-ast-type ty)]))
+
+(define (tc-resolve-type-rebuild [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
+  (tc-resolve-type-rebuild-ref ctx (& ty)))
 
 ;; The tables contain no deletions and grow past half load, so a probe
 ;; always reaches the matching key or an empty bucket.
@@ -49040,11 +49094,10 @@
       [allowed : bool true]
       (while (and allowed (not (tc-name-id-list-empty? cursor)))
         (if (let
-          [params : ast.AstLifetimeList (ast.clone-ast-lifetime-list params)]
           [name : i64 (tc-name-id-list-head cursor)]
           (or
             (string.eq (tc-env-key-name-text name) "program")
-            (tc-lifetime-list-contains-at? (& params) name 0)))
+            (tc-lifetime-list-contains-at? params name 0)))
           unit
           (set! allowed false))
         (set! cursor (tc-name-id-list-rest cursor)))
@@ -70134,7 +70187,7 @@
                   ty
                   (tc-type-env-scoped-runtime-lookup-index env name)
                   typed.TypedSyntax.Generated
-                  (& (ownership.ownership-source-copy source))
+                  source
                   next))])])]))
 
 ;; A generated literal operand.

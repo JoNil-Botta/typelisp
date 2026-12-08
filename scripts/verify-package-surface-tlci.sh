@@ -147,6 +147,9 @@ write_failure_source() {
         fuel)
             invocation='(right.fuel-failure bool)'
             ;;
+        loop)
+            invocation='(right.loop-failure bool)'
+            ;;
         *) fail "unknown dependency failure fixture: $case_name" ;;
     esac
     cat > "$output" <<EOF
@@ -165,6 +168,19 @@ primary_location() {
     sed -n 's/^  --> //p' "$1" | head -n 1 | sed 's/^.*\(:[0-9][0-9]*:[0-9][0-9]*\)$/\1/'
 }
 
+# Bound each failure build, so a comptime loop that stops charging fuel fails
+# this gate instead of hanging it (#11045). Same helper as
+# scripts/run-diff-fuzzer.sh; MSYS2 ships coreutils `timeout` too.
+FAILURE_BUILD_SECONDS=300
+
+run_with_timeout() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${FAILURE_BUILD_SECONDS}s" "$@"
+    else
+        "$@"
+    fi
+}
+
 run_failure_pair() {
     case_name=$1
     expected=$2
@@ -177,7 +193,7 @@ run_failure_pair() {
     unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
     rm -rf "$CONSUMER/target"
     set +e
-    "$COMPILER" build --release \
+    run_with_timeout "$COMPILER" build --release \
         --manifest-path "$CONSUMER/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" \
         --backend-mode scalar \
@@ -185,6 +201,8 @@ run_failure_pair() {
         2> "$WORKDIR/failure-$case_name-native.err"
     native_status=$?
     set -e
+    [ "$native_status" -ne 124 ] ||
+        fail "$case_name native route timed out after ${FAILURE_BUILD_SECONDS}s"
     [ "$native_status" -ne 0 ] || fail "$case_name native route did not fail"
     assert_catalog_state "$case_name native" \
         "$WORKDIR/failure-$case_name-native.err" 0 3
@@ -198,7 +216,7 @@ run_failure_pair() {
     export TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE
     rm -rf "$CONSUMER/target"
     set +e
-    "$COMPILER" build --release \
+    run_with_timeout "$COMPILER" build --release \
         --manifest-path "$CONSUMER/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" \
         --backend-mode scalar \
@@ -206,6 +224,8 @@ run_failure_pair() {
         2> "$WORKDIR/failure-$case_name-source.err"
     source_status=$?
     set -e
+    [ "$source_status" -ne 124 ] ||
+        fail "$case_name source route timed out after ${FAILURE_BUILD_SECONDS}s"
     [ "$source_status" -ne 0 ] || fail "$case_name source route did not fail"
     assert_catalog_state "$case_name source" \
         "$WORKDIR/failure-$case_name-source.err" 3 0
@@ -433,6 +453,19 @@ EOF
           (comptime.pattern-list-bindings "fuel" 100001)]
         `0)]))
 
+;; A transformer loop that never ends. The native route charges comptime fuel
+;; on every iteration, so it stops with the same fuel diagnostic as the source
+;; route instead of hanging the compiler (#11045).
+(defmacro (loop-failure [T : type]) : Expr
+  (match (type-kind T)
+    ["i64" `0]
+    [_
+      (let
+        [n : i64 0]
+        (while true
+          (set! n (+ n 1)))
+        `0)]))
+
 (define (same [value : i64]) : i64
   (+ value 21))
 
@@ -596,6 +629,8 @@ EOF
     run_failure_pair authored "surface-right authored diagnostic" E0505 :19:8
     echo "[package-surface-tlci] dependency fuel diagnostic differential"
     run_failure_pair fuel "compile-time evaluation limit exceeded" E0507 :27:11
+    echo "[package-surface-tlci] dependency endless loop fuel differential"
+    run_failure_pair loop "compile-time evaluation limit exceeded" E0507 :40:22
 
     echo "[package-surface-tlci] interleaved source + TLI dependency hydration"
     cat > "$CONSUMER/src/main.tl" <<'EOF'

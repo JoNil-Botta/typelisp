@@ -4,8 +4,8 @@
 # re-reads the owner module as the payload projection the sysroot was built
 # from, and its expansion calls the owner's archive symbol, so the program
 # builds and runs with the checkout stdlib root, the embedded stdlib alone and
-# without the prebuilt stdlib. A macro source that really changed is still
-# rejected as stale.
+# without the prebuilt stdlib; `json.Json` is one such T (#10494). A macro
+# source that really changed is still rejected as stale.
 do none
 target -
 opt -
@@ -14,19 +14,23 @@ case prebuilt-vector-macro-reuse
 file reuse.tl
 (import stdlib.asn1_der as der)
 (import stdlib.byte_buf)
+(import stdlib.json)
 (import stdlib.pem)
 (import stdlib.vector)
 (import stdlib.x509)
 (import (vector.vector pem.Block core) as blocks)
 (import (vector.vector x509.Certificate core) as certificates)
 (import (vector.vector x509.Extension core) as extensions)
+(import (vector.vector json.Json core) as values)
 
 (define (main) : i64
   (let
     [v : blocks.Vec (blocks.with-capacity 0)]
     [exts : extensions.Vec (extensions.with-capacity 0)]
     [certs : certificates.Vec (certificates.with-capacity 0)]
+    [jsons : values.Vec (values.with-capacity 1)]
     (blocks.push! v (pem.Block (byte_buf.new) (der.Range 0 0)))
+    (values.push! jsons (JsonBool true))
     (extensions.push!
       exts
       (x509.Extension (der.Range 0 0) false (der.Range 0 0) (der.Range 0 0) 0))
@@ -34,7 +38,8 @@ file reuse.tl
       [(CertificateOk certificate) (certificates.push! certs certificate)]
       [(CertificateErr _) unit])
     (+
-      40
+      39
+      (values.len (& jsons))
       (blocks.len (& v))
       (extensions.len (& exts))
       (certificates.len (& certs)))))

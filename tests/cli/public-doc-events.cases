@@ -282,3 +282,117 @@ step package-doc-test
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" doc --test --message-format json > "{{dir}}/doctested"
 exit 0
 sh jq -e -s '([.[] | select(.kind == "command-status")] | length == 1) and .[-1].command == "doc" and .[-1].exit_code == 0 and any(.[]; .kind == "doctest-result" and .passed and (.path | endswith("src/main.tl")))' "{{dir}}/doctested" >/dev/null
+
+# Package sites document each direct dependency from the graph and exact
+# path/Git pins that build resolves. A site directory is named by the exact
+# identity, so the two "util" packages never share one, and the fixed Git
+# commit makes every expected path identical on Linux and Windows.
+case doc-package-dependency-sites
+file app/typelisp.pkg
+(package
+  (name "docs_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (util "vendor/util")
+    (util2 "vendor/other-util")
+    (same "vendor/util")
+    (bare "vendor/bare")
+    (remote (github "a/r" (rev "8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f")))))
+end-file
+file app/src/main.tl
+;# Root package docs.
+;: The util module.
+(import util.src.lib as util)
+;: The util answer.
+(import util.src.lib.answer as answer)
+;: The other util module.
+(import util2.src.lib as other)
+;: The util module through a second alias.
+(import same.src.lib as same)
+;: The fetched module.
+(import remote.src.lib as remote)
+;: An undocumented dependency.
+(import bare.src.lib as bare)
+;: A declaration without docs in a dependency.
+(import bare.src.lib.hidden as hidden)
+;: A declaration the dependency lacks.
+(import util.src.lib.missing as missing)
+(define (main) : i64 0)
+end-file
+file app/vendor/util/typelisp.pkg
+(package (name "util") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/vendor/util/src/lib.tl
+;# Util docs.
+;: The util answer.
+(define answer : i64 42)
+end-file
+file app/vendor/other-util/typelisp.pkg
+(package (name "util") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/vendor/other-util/src/lib.tl
+;# Other util docs.
+;: Another answer.
+(define answer : i64 7)
+end-file
+file app/vendor/bare/typelisp.pkg
+(package (name "bare") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/vendor/bare/src/lib.tl
+(define hidden : i64 1)
+end-file
+file repo/typelisp.pkg
+(package (name "remote_lib") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file repo/src/lib.tl
+;# Remote docs.
+;: The remote answer.
+(define remote-answer : i64 5)
+end-file
+file -x gitconfig
+[url "{{native-dir}}/repo"]
+    insteadOf = https://github.com/a/r.git
+end-file
+sh git -C "{{dir}}/repo" init -q && git -C "{{dir}}/repo" -c core.autocrlf=false add . && env GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z git -C "{{dir}}/repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh test "$(git -C "{{dir}}/repo" rev-parse HEAD)" = 8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f
+step first-run-without-lock
+exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/first"
+exit 0
+test -s "{{dir}}/app/typelisp.lock"
+sh test "$(ls "{{dir}}/app/target/doc/deps" | tr '\n' ' ')" = "bare-0.1.0-b1ea7e1b33a76c24 remote_lib-0.1.0-6c82501e734f6c35 util-0.1.0-beafa9c4a73e1cd8 util-0.1.0-fc316917a5040621 "
+sh grep -qF '<meta name="typelisp-package-identity" content="util@0.1.0 path:vendor/util">' "{{dir}}/app/target/doc/deps/util-0.1.0-fc316917a5040621/index.html"
+sh grep -qF '<meta name="typelisp-package-identity" content="util@0.1.0 path:vendor/other-util">' "{{dir}}/app/target/doc/deps/util-0.1.0-beafa9c4a73e1cd8/index.html"
+sh grep -qF '<meta name="typelisp-package-identity" content="remote_lib@0.1.0 git:https://github.com/a/r.git#8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f">' "{{dir}}/app/target/doc/deps/remote_lib-0.1.0-6c82501e734f6c35/index.html"
+sh grep -qF 'No documented declarations.' "{{dir}}/app/target/doc/deps/bare-0.1.0-b1ea7e1b33a76c24/index.html"
+sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl"><code>util.src.lib</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl.define.answer"><code>util.src.lib.answer</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/util-0.1.0-beafa9c4a73e1cd8/index.html#tl-src_2flib_2etl"><code>util2.src.lib</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl"><code>same.src.lib</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/remote_lib-0.1.0-6c82501e734f6c35/index.html#tl-src_2flib_2etl"><code>remote.src.lib</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl"><code>util.src.lib.missing</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/bare-0.1.0-b1ea7e1b33a76c24/index.html#tl-src_2flib_2etl"><code>bare.src.lib.hidden</code>' "{{dir}}/app/target/doc/index.html"
+sh ! grep -qF 'data-unresolved-external' "{{dir}}/app/target/doc/index.html"
+sh grep -qF '{"alias":"same","packageIdentity":"util@0.1.0 path:vendor/util","href":"deps/util-0.1.0-fc316917a5040621/index.html"}' "{{dir}}/app/target/doc/typelisp-docs-search-index.js"
+sh grep -qF '{"alias":"remote","packageIdentity":"remote_lib@0.1.0 git:https://github.com/a/r.git#8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f","href":"deps/remote_lib-0.1.0-6c82501e734f6c35/index.html"}' "{{dir}}/app/target/doc/typelisp-docs-search-index.js"
+sh cp -r "{{dir}}/app/target/doc" "{{dir}}/first-site"
+step offline-lock-replay
+sh mv "{{dir}}/repo" "{{dir}}/repo.offline"
+exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/replay"
+exit 0
+sh diff -r "{{dir}}/first-site" "{{dir}}/app/target/doc"
+step no-deps
+sh mkdir "{{dir}}/root-only" && cp -r "{{dir}}/app/src" "{{dir}}/app/vendor" "{{dir}}/app/typelisp.pkg" "{{dir}}/root-only/"
+exec "{{compiler}}" doc --no-deps --manifest-path "{{dir}}/root-only/typelisp.pkg" > "{{dir}}/root-only.out"
+exit 0
+test ! -e "{{dir}}/root-only/target/doc/deps"
+test ! -e "{{dir}}/root-only/typelisp.lock"
+sh ! grep -qF 'href="deps/' "{{dir}}/root-only/target/doc/index.html"
+sh test "$(grep -o 'data-unresolved-external="remote.src.lib"' "{{dir}}/root-only/target/doc/index.html" | wc -l)" -eq 1
+sh grep -qF 'data-unresolved-external="bare.src.lib.hidden"' "{{dir}}/root-only/target/doc/index.html"
+step foreign-dependency-site
+sh printf 'foreign\n' > "{{dir}}/app/target/doc/deps/bare-0.1.0-b1ea7e1b33a76c24/index.html" && rm "{{dir}}/app/target/doc/index.html"
+exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains another package identity than 'bare@0.1.0 path:vendor/bare'
+test ! -e "{{dir}}/app/target/doc/index.html"

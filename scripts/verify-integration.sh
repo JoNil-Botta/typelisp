@@ -423,6 +423,7 @@ awk -F '\t' -v manifest="$COMBINED_MANIFEST" '
         }
         close(manifest)
     }
+    { sub(/\r$/, "") }
     /^#/ || $0 == "" { next }
     NF != 2 || $2 !~ /^[0-9]+$/ {
         print "FAIL: malformed Windows runner weight row in " FILENAME ": " $0 > "/dev/stderr"

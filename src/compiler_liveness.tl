@@ -86,6 +86,8 @@
 (defstruct CompilerLiveIndexVec
   (items (__tl_dyn-array i64)))
 
+;; Legacy dense per-instruction liveness vector (zero production callers;
+;; retained only for `compiler_backend_tests.tl` / differential test fixtures).
 (defstruct CompilerLiveInstrSetVec
   (items (__tl_dyn-array CompilerLiveI64Set)))
 
@@ -128,6 +130,11 @@
 (defenum CompilerFunctionLiveness
   ;; label -> block index, and the blocks.
   (Liveness live_label_map.Map (__tl_dyn-array CompilerLiveBlock)))
+
+(define (compiler-live-function-empty) : CompilerFunctionLiveness
+  (Liveness
+    (live_label_map.with-capacity 0)
+    (__tl_make-array CompilerLiveBlock 0)))
 
 (defenum CompilerLiveMaybeBlock
   (No)
@@ -2025,6 +2032,8 @@
     (for [i (iterator.range 0 (array-length items))]
       (compiler-live-worklist-enqueue! pending (array-ref items i)))))
 
+;; Legacy dense per-instruction live-after filler (zero production callers;
+;; retained only for test fixtures).
 (define (compiler-live-instr-seq-fill-after!
   [instrs : ir.CompilerIrInstrSeq]
   [live-out : CompilerLiveI64Set]
@@ -2826,6 +2835,8 @@
 (define (compiler-live-block-live-out [block : CompilerLiveBlock]) : CompilerLiveI64Set
   block.live-out)
 
+;; Legacy dense per-block live-after API (zero production callers; retained
+;; only for test fixtures).
 (define (compiler-live-block-instr-after [block : CompilerLiveBlock]) : CompilerLiveInstrSetVec
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count block.ir-instrs)]
@@ -2860,8 +2871,25 @@
   (match (compiler-live-function-find-block liveness label)
     [(Some block)
       (let
-        [block-instr-after (compiler-live-block-instr-after block)]
-        (compiler-live-instr-set-vec-nth block-instr-after index))]
+        [count : i64 (ir.compiler-ir-instr-seq-count (& block.ir-instrs))]
+        (if (or (< index 0) (>= index count))
+          (compiler-live-set-empty)
+          (let
+            [pos : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+            [out : (__tl_dyn-array CompilerLiveI64Set)
+              (__tl_make-array CompilerLiveI64Set 1)]
+            [words : (__tl_dyn-array i64)
+              (__tl_make-array i64 block.word-count)]
+            (set! (array-ref pos 0) index)
+            (compiler-live-instr-seq-fill-after-at!
+              (& block.ir-instrs)
+              (& block.live-out)
+              (& pos)
+              1
+              (&mut out)
+              (&mut words)
+              block.edge-precise?)
+            (clone-compiler-live-i64-set (& (array-ref out 0))))))]
     [(No) (compiler-live-set-empty)]))
 
 ;; Dense-array path for liveness analysis.

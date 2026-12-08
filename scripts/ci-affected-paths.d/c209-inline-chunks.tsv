@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-inline-tests.sh	stage2-inline-typelisp-tests	-	Inline test chunk planning, OOM split rerun and accounting, with its self-tests.
+scripts/inline-test-weights.d/*	stage2-inline-typelisp-tests	-	Measured weights the inline test planner packs heavy chunks by.

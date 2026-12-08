@@ -286,14 +286,24 @@
       [allow-bare? (doc-info-after-name bare-kind src next)]
       [else (No)])))
 
+;; Where the symbol operand of an `import` form whose head ends at `idx`
+;; starts, or -1 when the operand is not a symbol.
+(define (doc-import-operand-start [src : (& src str)] [idx : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [operand : i64 (doc-decl-next-token src idx n)]
+    (if (doc-decl-symbol-start? src operand n)
+      operand
+      -1)))
+
 ;; Publish written aliases of source imports. A bare dotted operand cannot
 ;; distinguish a default module alias from an imported item without resolution.
 (define (doc-info-after-import [src : (& src str)] [idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
     [n : i64 (string.string-length src)]
-    [operand : i64 (doc-decl-next-token src idx n)]
-    (when (not (doc-decl-symbol-start? src operand n)) (return No))
+    [operand : i64 (doc-import-operand-start src idx n)]
+    (when (< operand 0) (return No))
     (let
       [as-start : i64
         (doc-decl-next-token src (lexer.scan-symbol-end src operand n) n)]
@@ -312,13 +322,13 @@
     [n : i64 (string.string-length src)]
     [head : i64 (doc-decl-next-token src (+ (doc-decl-next-token src 0 n) 1) n)]
     [operand : i64
-      (doc-decl-next-token src (lexer.scan-symbol-end src head n) n)]
-    (if (doc-decl-symbol-start? src operand n)
+      (doc-import-operand-start src (lexer.scan-symbol-end src head n) n)]
+    (if (< operand 0)
+      ""
       (string.substring
         src
         operand
-        (- (lexer.scan-symbol-end src operand n) operand))
-      "")))
+        (- (lexer.scan-symbol-end src operand n) operand)))))
 
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo

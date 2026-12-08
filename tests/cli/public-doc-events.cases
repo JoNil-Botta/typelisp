@@ -314,6 +314,8 @@ file app/src/main.tl
 (import remote.src.lib as remote)
 ;: An undocumented dependency.
 (import bare.src.lib as bare)
+;: A declaration without docs in a dependency.
+(import bare.src.lib.hidden as hidden)
 ;: A declaration the dependency lacks.
 (import util.src.lib.missing as missing)
 (define (main) : i64 0)
@@ -368,7 +370,10 @@ sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl
 sh grep -qF 'href="deps/util-0.1.0-beafa9c4a73e1cd8/index.html#tl-src_2flib_2etl"><code>util2.src.lib</code>' "{{dir}}/app/target/doc/index.html"
 sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl"><code>same.src.lib</code>' "{{dir}}/app/target/doc/index.html"
 sh grep -qF 'href="deps/remote_lib-0.1.0-6c82501e734f6c35/index.html#tl-src_2flib_2etl"><code>remote.src.lib</code>' "{{dir}}/app/target/doc/index.html"
-sh grep -qF 'data-unresolved-external="util.src.lib.missing"' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/util-0.1.0-fc316917a5040621/index.html#tl-src_2flib_2etl"><code>util.src.lib.missing</code>' "{{dir}}/app/target/doc/index.html"
+sh grep -qF 'href="deps/bare-0.1.0-b1ea7e1b33a76c24/index.html#tl-src_2flib_2etl"><code>bare.src.lib.hidden</code>' "{{dir}}/app/target/doc/index.html"
+sh ! grep -qF 'data-unresolved-external' "{{dir}}/app/target/doc/index.html"
+sh grep -qF '{"alias":"same","packageIdentity":"util@0.1.0 path:vendor/util","href":"deps/util-0.1.0-fc316917a5040621/index.html"}' "{{dir}}/app/target/doc/typelisp-docs-search-index.js"
 sh grep -qF '{"alias":"remote","packageIdentity":"remote_lib@0.1.0 git:https://github.com/a/r.git#8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f","href":"deps/remote_lib-0.1.0-6c82501e734f6c35/index.html"}' "{{dir}}/app/target/doc/typelisp-docs-search-index.js"
 sh cp -r "{{dir}}/app/target/doc" "{{dir}}/first-site"
 step offline-lock-replay
@@ -384,6 +389,7 @@ test ! -e "{{dir}}/root-only/target/doc/deps"
 test ! -e "{{dir}}/root-only/typelisp.lock"
 sh ! grep -qF 'href="deps/' "{{dir}}/root-only/target/doc/index.html"
 sh test "$(grep -o 'data-unresolved-external="remote.src.lib"' "{{dir}}/root-only/target/doc/index.html" | wc -l)" -eq 1
+sh grep -qF 'data-unresolved-external="bare.src.lib.hidden"' "{{dir}}/root-only/target/doc/index.html"
 step foreign-dependency-site
 sh printf 'foreign\n' > "{{dir}}/app/target/doc/deps/bare-0.1.0-b1ea7e1b33a76c24/index.html" && rm "{{dir}}/app/target/doc/index.html"
 exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg"

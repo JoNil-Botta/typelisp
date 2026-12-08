@@ -11,6 +11,7 @@
 (import doc_extract)
 (import (vector.vector doc_extract.DocItem core) as doc_item_vec)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
+(import (vector.vector String) as doc_alias_vec)
 (import stdlib.byte_buf_core as byte_buf)
 (import stdlib.string)
 (import source_text_core as source_text)
@@ -618,10 +619,10 @@
           (text_buf.append! out "</ul>\n")
           (text_buf.render out))])))
 
-;: A dependency site that root-package imports link to, keyed by the import
-;: alias. An empty `href` marks a dependency whose site was not generated.
+;: A dependency site that root-package imports link to, keyed by every import
+;: alias of its package. An empty `href` marks a site that was not generated.
 (defstruct DocDepSite
-  (alias String)
+  (aliases doc_alias_vec.Vec)
   ;; Exact package identity; empty when the dependency was not resolved.
   (identity String)
   (href String)
@@ -630,6 +631,16 @@
 (define (doc-html-no-dep-sites)
   (:cold) : (__tl_dyn-array DocDepSite)
   (__tl_make-array DocDepSite 0))
+
+(define (doc-html-dep-site-alias?
+  [site : (& site DocDepSite)]
+  [alias : (& alias str)])
+  (:cold) : bool
+  (for [i (iterator.range 0 (doc_alias_vec.len (& site.aliases)))]
+    (when
+      (string.eq (& (doc_alias_vec.get (& site.aliases) i "")) alias)
+      (return true)))
+  false)
 
 (define (doc-html-dep-module-anchor
   [modules : (& modules doc_module_vec.Vec)]
@@ -661,11 +672,13 @@
                           (match kind
                             [(or (GeneratedImport) (ImportAlias)) false]
                             [_ true]))
-                        (return (doc_render.doc-render-item-anchor path item)))]))]))]))
+                        (return (doc_render.doc-render-item-anchor path item)))]))])
+            (return (doc_render.doc-render-anchor path)))]))
     ""))
 
 ;; The canonical anchor of `target` (a module path, or a module path and a
-;; declaration name) inside a dependency site, or "" when it names neither.
+;; declaration name) inside a dependency site: the module's anchor when the
+;; declaration has none, and "" when it names no documented module.
 (define (doc-html-dep-anchor
   [modules : (& modules doc_module_vec.Vec)]
   [target : (& target str)])
@@ -687,8 +700,8 @@
             (+ last-dot 1)
             (- (string.string-length target) (+ last-dot 1))))))))
 
-;; Imports through a dependency alias link to that dependency's site; ones whose
-;; site or declaration is absent say so instead of linking anywhere else.
+;; Imports through a dependency alias link to the closest anchor in that
+;; dependency's site, or its index; only a missing site is unresolved.
 (define (doc-html-import-target
   [sites : (& sites (__tl_dyn-array DocDepSite))]
   [signature : (& signature str)])
@@ -702,7 +715,7 @@
         (string.substring (& operand) 0 dot))]
     (for [site sites]
       (when
-        (string.eq (& site.alias) (& alias))
+        (doc-html-dep-site-alias? site (& alias))
         (let
           [href : String
             (cond
@@ -719,7 +732,7 @@
                           (+ dot 1)
                           (- (string.string-length (& operand)) (+ dot 1)))))]
                   (if (= (string.string-length (& anchor)) 0)
-                    ""
+                    (string.copy (& site.href))
                     (string.concat3-borrowed (& site.href) "#" (& anchor))))])]
           (return
             (str_cat.str-cat

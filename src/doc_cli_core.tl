@@ -44,7 +44,6 @@
 (import compiler_intern as ci)
 (import package_source_core)
 (import package_cache_core)
-(import package_cache_inventory)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as doc_path_map)
 (import stdlib.string)
@@ -80,7 +79,7 @@
     DocMaybeString
     DocViewer
     bool
-    cli_option.CompilerInvocationPaths))
+    cli_option.CliCompileOptions))
 
 (defenum ResultDocDefaultCliConfig
   (Ok DocDefaultCliConfig)
@@ -713,48 +712,6 @@
     [_ (build_cli_core.build-package-print-failure failure)])
   1)
 
-(define (doc-cache-metadata-field
-  [text : (& text str)]
-  [prefix : (& prefix str)])
-  (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [start : i64 0]
-    (while (< start n)
-      (let
-        [newline : i64 (string.index-of-byte text start (cast '\n' : u8))]
-        [end : i64
-          (if (< newline 0)
-            n
-            newline)]
-        (when
-          (string.is-string-prefix-at text prefix start)
-          (let
-            [from : i64 (+ start (string.string-length prefix))]
-            (return (string.substring text from (- end from)))))
-        (set! start (+ end 1))))
-    ""))
-
-;; The exact Git pin of a fetched checkout: the url and commit its cache entry
-;; records, which must hash to the entry the resolver chose.
-(define (doc-git-pin-source [checkout : (& checkout str)])
-  (:cold) : DocMaybeString
-  (match (package_cache_core.package-cache-read-proof-file
-    checkout
-    (& package_cache_inventory.package-cache-metadata-name))
-    [(Err _) (No)]
-    [(Ok metadata)
-      (let
-        [key : package_cache_core.PackageCacheKey
-          (package_cache_core.PackageCacheKey
-            (doc-cache-metadata-field (& metadata) "url=")
-            (doc-cache-metadata-field (& metadata) "commit="))]
-        (if (string.eq
-          (package_cache_core.package-cache-entry-component (& key))
-          (fs.basename checkout))
-          (Some (str_cat.str-cat "git:" key.url "#" key.commit))
-          (No)))]))
-
 (defstruct DocDepSites
   (sites (__tl_dyn-array doc_html.DocDepSite))
   (files (__tl_dyn-array DocSiteFiles)))
@@ -763,10 +720,91 @@
   (Ok DocDepSites)
   (Err i64))
 
+;; Renders the site of one dependency graph node, reached by `aliases`;
+;; `declared` is the first declaration that names the node.
+(define (doc-push-dep-site!
+  [out : (&mut DocDepSites)]
+  [node : build_cli_core.BuildPackageGraphNode]
+  [declared : compiler_load.CompilerPkgDep]
+  [aliases : doc_svec.Vec]
+  [output-dir : (& str)])
+  (:cold) : i64
+  (let
+    [dep-dir : String
+      (compiler_load.compiler-load-dirname (& node.manifest-path))]
+    [identity : String
+      (doc_local_site.doc-local-site-dependency-identity
+        (& node.manifest.name)
+        (& node.manifest.version)
+        (&
+          (match node.provenance
+            [(Local) (string.concat3-borrowed "path:" (& declared.path) "")]
+            [(Fetched _ checkout _)
+              (match (package_cache_core.package-cache-observed-key
+                (& checkout)
+                (& (fs.basename checkout)))
+                [(Ok key) (str_cat.str-cat "git:" key.url "#" key.commit)]
+                [(Err reason)
+                  (return
+                    (doc-fail
+                      (&
+                        (str_cat.str-cat
+                          "doc: dependency '"
+                          declared.alias
+                          "' Git checkout: "
+                          reason
+                          "\n"))
+                      1))])])))]
+    [site-dir : String
+      (doc_local_site.doc-local-site-dependency-dir
+        (& node.manifest.name)
+        (& node.manifest.version)
+        (& identity))]
+    (match (doc-site-files
+      (fs.path-join output-dir (& site-dir))
+      (& node.manifest-path)
+      (& dep-dir)
+      (&
+        (match (package_source_core.package-source-scan-manifest-for
+          "doc"
+          (& node.manifest-path)
+          (& dep-dir)
+          (& node.manifest.entry))
+          [(Ok sources) sources]
+          [(Err message) (return (doc-fail (& message) 1))]))
+      (& node.manifest)
+      identity
+      (& (doc_html.doc-html-no-dep-sites)))
+      [(Ok files modules)
+        (for [j (iterator.range 0 (array-length out.files))]
+          (when
+            (string.eq (& (array-ref out.files j).dir) (& files.dir))
+            (return
+              (doc-fail
+                (&
+                  (str_cat.str-cat
+                    "doc: dependency sites for '"
+                    (string.copy (& (array-ref out.files j).identity))
+                    "' and '"
+                    files.identity
+                    "' share one directory\n"))
+                1))))
+        (__tl_array-push!
+          out.sites
+          (doc_html.DocDepSite
+            aliases
+            (string.copy (& files.identity))
+            (str_cat.str-cat site-dir "/index.html" "")
+            modules))
+        (__tl_array-push! out.files files)
+        0]
+      [(Err status) status])))
+
 ;; Dependency sites from the dependency graph and exact pins that build
-;; resolves, one per graph node, keyed for import links by every alias.
+;; resolves for the selected target: one per graph node, reached by every
+;; alias that names that node.
 (define (doc-package-dep-sites
-  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [cli-options : cli_option.CliCompileOptions]
   [source-set : (& source-set package_source_core.PackageSourceSet)]
   [no-deps? : bool]
   [output-dir : (& str)])
@@ -776,11 +814,16 @@
       (build_cli_core.build-package-normalize-manifest-path
         (string.copy (& source-set.manifest-path)))]
     [root-dir : String (compiler_load.compiler-load-dirname (& manifest-path))]
+    [config : compiler_load.ResolvedCompilerConfig
+      (compiler_load.compiler-pkg-resolve-root-config
+        (& source-set.manifest.settings)
+        (& source-set.manifest-dir)
+        (& cli-options))]
     [declared : compiler_load.CompilerPkgDeps
       (build_run_core.source-tool-package-deps-view
         (& source-set.manifest.deps)
         (package_dep_core.PackageDepContext.NormalContext)
-        (target_cfg.compiler-target-cfg-host))]
+        (target_cfg.clone-compiler-target-cfg (& config.values.target)))]
     [count : i64 (compiler_load.compiler-pkg-deps-count (& declared))]
     [out : DocDepSites
       (DocDepSites
@@ -789,38 +832,42 @@
     (when
       no-deps?
       (for [i (iterator.range 0 count)]
-        (__tl_array-push!
-          out.sites
-          (doc_html.DocDepSite
-            (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) i).alias
-            ""
-            ""
-            (doc_module_vec.new))))
+        (let
+          [aliases : doc_svec.Vec (doc_svec.new)]
+          (doc_svec.push-ref!
+            (&mut aliases)
+            (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) i).alias)
+          (__tl_array-push!
+            out.sites
+            (doc_html.DocDepSite aliases "" "" (doc_module_vec.new)))))
       (return (Ok out)))
+    (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& source-set.manifest-path)
+        (& config.values))
+      (return (Err 1)))
     (let
       [resolved : compiler_load.CompilerPkgManifest
         (match (build_cli_core.build-package-resolve-manifest-deps
-          paths
+          (&mut cli-options.paths)
           (string.copy (& manifest-path))
           (& source-set.manifest)
           (build_cli_core.BuildPackageLockPolicy.Default)
           (package_dep_core.PackageDepContext.NormalContext)
-          (target_cfg.compiler-target-cfg-host))
+          (target_cfg.clone-compiler-target-cfg (& config.values.target)))
           [(Ok value) value]
           [(Err failure) (return (Err (doc-report-build-failure failure)))])]
       [graph : build_cli_core.BuildPackageGraph
         (match (build_cli_core.build-package-dependency-graph
-          paths
+          (& cli-options.paths)
           (string.copy (& manifest-path))
           (& declared)
           (& resolved.deps))
           [(Ok value) value]
           [(Err failure) (return (Err (doc-report-build-failure failure)))])]
-      [node-paths : doc_svec.Vec (doc_svec.new)]
+      [nodes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       (for [i (iterator.range 0 count)]
         (let
-          [declared-dep : compiler_load.CompilerPkgDep
-            (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) i)]
           [dep-manifest-path : String
             (build_cli_core.build-package-dep-manifest-path
               (& root-dir)
@@ -849,108 +896,46 @@
                   (&
                     (str_cat.str-cat
                       "doc: dependency '"
-                      declared-dep.alias
+                      (compiler_load.compiler-pkg-dep-list-at
+                        (& declared.ordered)
+                        i).alias
                       "' is missing from the resolved package graph\n"))
                   1))))
-          (let
-            [node : build_cli_core.BuildPackageGraphNode
-              (build_cli_core.build-package-graph-node-vec-at
-                (& graph.order)
-                node-index)]
-            [dep-dir : String
-              (compiler_load.compiler-load-dirname (& node.manifest-path))]
-            [seen : i64 -1]
-            (for [j (iterator.range 0 (doc_svec.len (& node-paths)))]
-              (when
-                (string.eq
-                  (& (doc_svec.get (& node-paths) j ""))
-                  (& node.manifest-path))
-                (set! seen j)))
+          (__tl_array-push! nodes node-index)))
+      (for [i (iterator.range 0 count)]
+        (let
+          [node-index : i64 (array-ref nodes i)]
+          [first : i64 count]
+          [aliases : doc_svec.Vec (doc_svec.new)]
+          (for [k (iterator.range 0 count)]
+            (when
+              (= (array-ref nodes k) node-index)
+              (when (< k first) (set! first k))
+              (doc_svec.push-ref!
+                (&mut aliases)
+                (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) k).alias)))
+          (when
+            (= first i)
             (let
-              [identity : String
-                (if (>= seen 0)
-                  (string.copy (& (array-ref out.files seen).identity))
-                  (doc_local_site.doc-local-site-dependency-identity
-                    (& node.manifest.name)
-                    (& node.manifest.version)
-                    (&
-                      (match node.provenance
-                        [(Local)
-                          (string.concat3-borrowed
-                            "path:"
-                            (& declared-dep.path)
-                            "")]
-                        [(Fetched _ checkout _)
-                          (match (doc-git-pin-source (& checkout))
-                            [(Some source) source]
-                            [(No)
-                              (return
-                                (Err
-                                  (doc-fail
-                                    (&
-                                      (str_cat.str-cat
-                                        "doc: dependency '"
-                                        declared-dep.alias
-                                        "' checkout does not match its locked Git pin\n"))
-                                    1)))])]))))]
-              [site-dir : String
-                (doc_local_site.doc-local-site-dependency-dir
-                  (& node.manifest.name)
-                  (& node.manifest.version)
-                  (& identity))]
-              [rendered
-                (match (doc-site-files
-                  (fs.path-join output-dir (& site-dir))
-                  (& node.manifest-path)
-                  (& dep-dir)
-                  (&
-                    (match (package_source_core.package-source-scan-manifest-for
-                      "doc"
-                      (& node.manifest-path)
-                      (& dep-dir)
-                      (& node.manifest.entry))
-                      [(Ok sources) sources]
-                      [(Err message) (return (Err (doc-fail (& message) 1)))]))
-                  (& node.manifest)
-                  identity
-                  (& (doc_html.doc-html-no-dep-sites)))
-                  [(Ok files modules)
-                    (__tl_array-push!
-                      out.sites
-                      (doc_html.DocDepSite
-                        declared-dep.alias
-                        (string.copy (& files.identity))
-                        (str_cat.str-cat site-dir "/index.html" "")
-                        modules))
-                    files]
-                  [(Err status) (return (Err status))])]
-              (when
-                (< seen 0)
-                (for [files (& out.files)]
-                  (when
-                    (string.eq (& files.dir) (& rendered.dir))
-                    (return
-                      (Err
-                        (doc-fail
-                          (&
-                            (str_cat.str-cat
-                              "doc: dependency sites for '"
-                              files.identity
-                              "' and '"
-                              rendered.identity
-                              "' share one directory\n"))
-                          1)))))
-                (doc_svec.push-ref!
-                  (&mut node-paths)
-                  (string.copy (& node.manifest-path)))
-                (__tl_array-push! out.files rendered))))))
+              [status : i64
+                (doc-push-dep-site!
+                  (&mut out)
+                  (build_cli_core.build-package-graph-node-vec-at
+                    (& graph.order)
+                    node-index)
+                  (compiler_load.compiler-pkg-dep-list-at
+                    (& declared.ordered)
+                    i)
+                  aliases
+                  output-dir)]
+              (unless (= status 0) (return (Err status)))))))
       (Ok out))))
 
 (define (doc-generate-package-local-site
   [source-set : (& source-set package_source_core.PackageSourceSet)]
   [viewer : DocViewer]
   [has-manifest : bool]
-  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [cli-options : cli_option.CliCompileOptions]
   [no-deps? : bool])
   (:cold) : i64
   (let
@@ -966,9 +951,13 @@
         (& relative-index-path)
         (& source-set.manifest-dir)
         has-manifest
-        (& paths.cwd))]
+        (& cli-options.paths.cwd))]
     [deps : DocDepSites
-      (match (doc-package-dep-sites paths source-set no-deps? (& output-dir))
+      (match (doc-package-dep-sites
+        cli-options
+        source-set
+        no-deps?
+        (& output-dir))
         [(Ok value) value]
         [(Err status) (return status)])]
     [root : DocSiteFiles
@@ -1023,7 +1012,7 @@
   [has-manifest : bool]
   [output-path : DocMaybeString]
   [viewer : DocViewer]
-  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [cli-options : cli_option.CliCompileOptions]
   [no-deps? : bool])
   (:cold) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
@@ -1050,7 +1039,7 @@
             source-set
             viewer
             has-manifest
-            paths
+            cli-options
             no-deps?)])]))
 
 (define (doc-generate-html-file [input-path : String] [output-path : String])
@@ -1491,7 +1480,7 @@
   [open? : bool]
   [no-deps? : bool]
   [stdlib-roots : doc_svec.Vec]
-  [paths : cli_option.CompilerInvocationPaths])
+  [options : cli_option.CliCompileOptions])
   (:cold) : ResultDocDefaultCliConfig
   (cond
     [(not (doc_svec.is-empty? (& input-paths)))
@@ -1502,7 +1491,8 @@
           (Err "doc: --open is only valid for package local HTML site output")]
         [no-deps?
           (Err "doc: --no-deps is only valid for package documentation")]
-        [else (Ok (Explicit input-paths output-path stdlib-roots paths))])]
+        [else
+          (Ok (Explicit input-paths output-path stdlib-roots options.paths))])]
     [else
       (match output-path
         [(Some out)
@@ -1515,16 +1505,16 @@
                 (Some out)
                 NoOpen
                 no-deps?
-                paths)))]
+                options)))]
         [(No)
           (Ok
             (Package
               manifest-path
               has-manifest
               (No)
-              (doc-capture-viewer open? (& paths.cwd))
+              (doc-capture-viewer open? (& options.paths.cwd))
               no-deps?
-              paths))])]))
+              options))])]))
 
 (define (doc-default-config-from [base : i64] [count : i64])
   (:cold) : ResultDocDefaultCliConfig
@@ -1581,7 +1571,7 @@
           open?
           no-deps?
           config.stdlib-bindings
-          options.paths)))))
+          options)))))
 
 (define (doc-invalid-args)
   (:cold) : i64
@@ -1774,15 +1764,21 @@
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& paths))
             (doc-run-explicit-default input-paths output-path stdlib-roots))]
-        [(Package manifest-path has-manifest output-path viewer no-deps? paths)
+        [(Package
+            manifest-path
+            has-manifest
+            output-path
+            viewer
+            no-deps?
+            options)
           (compiler_load.compiler-command-session-finish
-            (compiler_load.compiler-command-session-enter (& paths))
+            (compiler_load.compiler-command-session-enter (& options.paths))
             (doc-generate-package
               manifest-path
               has-manifest
               output-path
               viewer
-              (&mut paths)
+              options
               no-deps?))])]
     [(Err message)
       (events.report-error

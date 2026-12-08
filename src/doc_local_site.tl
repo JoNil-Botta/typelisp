@@ -14,6 +14,7 @@
 (import doc_render)
 (import doc_site_search_asset as search_asset)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
+(import (vector.vector String) as doc_alias_vec)
 
 (define (doc-local-site-package-identity
   [package-name : (& str)]
@@ -54,20 +55,22 @@
     [out : text_buf.TextBuf (text_buf.empty)]
     [first? : bool true]
     (for [site sites]
-      (unless first? (text_buf.append! out ","))
-      (set! first? false)
-      (text_buf.append!
-        out
-        (str_cat.str-cat
-          "{\"alias\":"
-          (doc_html.doc-html-json-string (& site.alias))
-          ",\"packageIdentity\":"
-          (doc_html.doc-html-json-string (& site.identity))
-          ",\"href\":"
-          (if (= (string.string-length (& site.href)) 0)
-            "null"
-            (doc_html.doc-html-json-string (& site.href)))
-          "}")))
+      (for [i (iterator.range 0 (doc_alias_vec.len (& site.aliases)))]
+        (unless first? (text_buf.append! out ","))
+        (set! first? false)
+        (text_buf.append!
+          out
+          (str_cat.str-cat
+            "{\"alias\":"
+            (doc_html.doc-html-json-string
+              (& (doc_alias_vec.get (& site.aliases) i "")))
+            ",\"packageIdentity\":"
+            (doc_html.doc-html-json-string (& site.identity))
+            ",\"href\":"
+            (if (= (string.string-length (& site.href)) 0)
+              "null"
+              (doc_html.doc-html-json-string (& site.href)))
+            "}"))))
     (text_buf.render out)))
 
 (define (doc-local-site-dependency-nav
@@ -80,27 +83,30 @@
       out
       "<nav class=\"tl-doc-module-nav\" aria-label=\"Dependencies\">\n<h2>Dependencies</h2>\n<ul>\n")
     (for [site sites]
-      (let
-        [alias : String (doc_html.doc-html-escape (& site.alias))]
-        (text_buf.append!
-          out
-          (str_cat.str-cat
-            "<li data-dependency-alias=\""
-            (string.copy (& alias))
-            "\" data-package-identity=\""
-            (doc_html.doc-html-escape (& site.identity))
-            "\">"
-            (if (= (string.string-length (& site.href)) 0)
-              (str_cat.str-cat "<code>" alias "</code> (site not generated)")
-              (str_cat.str-cat
-                "<a href=\""
-                (doc_html.doc-html-escape (& site.href))
-                "\"><code>"
-                alias
-                "</code></a> <code>"
-                (doc_html.doc-html-escape (& site.identity))
-                "</code>"))
-            "</li>\n"))))
+      (for [i (iterator.range 0 (doc_alias_vec.len (& site.aliases)))]
+        (let
+          [alias : String
+            (doc_html.doc-html-escape
+              (& (doc_alias_vec.get (& site.aliases) i "")))]
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              "<li data-dependency-alias=\""
+              (string.copy (& alias))
+              "\" data-package-identity=\""
+              (doc_html.doc-html-escape (& site.identity))
+              "\">"
+              (if (= (string.string-length (& site.href)) 0)
+                (str_cat.str-cat "<code>" alias "</code> (site not generated)")
+                (str_cat.str-cat
+                  "<a href=\""
+                  (doc_html.doc-html-escape (& site.href))
+                  "\"><code>"
+                  alias
+                  "</code></a> <code>"
+                  (doc_html.doc-html-escape (& site.identity))
+                  "</code>"))
+              "</li>\n")))))
     (text_buf.append! out "</ul>\n</nav>\n")
     (text_buf.render out)))
 

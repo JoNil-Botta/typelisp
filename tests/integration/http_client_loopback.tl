@@ -6,6 +6,8 @@
 (import stdlib.atomic)
 (import stdlib.byte_buf)
 (cfg (not windows) (import stdlib.fs))
+(cfg windows (import stdlib.msvc))
+(cfg windows (import stdlib.process))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
@@ -38,8 +40,9 @@
 ;; 7: close-after handshake (1 once the server closed that connection)
 ;; 8: origin B IPv4 port
 ;; 9: requests that carried a sensitive field to origin B
+;; 10: client port of the connection closed after /close-after
 (define control : atomic.AtomicI64Buffer
-  (atomic.i64-buffer 10))
+  (atomic.i64-buffer 11))
 
 (define (stop-server?) : bool
   (!= (atomic.atomic-i64-load (& control) 2) 0))
@@ -218,7 +221,8 @@
   (buf byte_buf.ByteBuf)
   (mode i64)
   (origin-b? bool)
-  (close-flag? bool))
+  (close-flag? bool)
+  (peer-port i64))
 
 (defstruct ServerTable
   (conns (__tl_dyn-array ServerConn))
@@ -418,9 +422,13 @@
               (mux-push! mux conn)
               (let
                 [flag? : bool conn.close-flag?]
+                [peer-port : i64 conn.peer-port]
                 (cleanup-server-conn conn)
                 (atomic.atomic-i64-add! (& control) 5 1)
-                (when flag? (atomic.atomic-i64-store! (& control) 7 1))))))))))
+                (when
+                  flag?
+                  (atomic.atomic-i64-store! (& control) 10 peer-port)
+                  (atomic.atomic-i64-store! (& control) 7 1))))))))))
 
 (define (accept-into-mux!
   [listener : (&mut net.TcpListener)]
@@ -435,9 +443,17 @@
         deadline)]
     [limits (net.NetLimits (net.Deadline eff) stop-server? 64)]
     (match (net.tcp-listener-accept! listener limits)
-      [(AcceptOk socket _)
+      [(AcceptOk socket peer)
         (atomic.atomic-i64-add! (& control) 4 1)
-        (mux-push! mux (ServerConn socket (byte_buf.new) 0 origin-b? false))]
+        (mux-push!
+          mux
+          (ServerConn
+            socket
+            (byte_buf.new)
+            0
+            origin-b?
+            false
+            (net.socket-addr-port peer)))]
       [(AcceptError e)
         (match e.kind
           [(or (TimedOut) (Canceled) (WouldBlock)) unit]
@@ -767,6 +783,147 @@
   windows
   (define (open-fds) : i64
     0))
+
+;; The server's close() returning does not mean the client's socket has the
+;; FIN: under load, loopback delivery can lag. A reused connection whose FIN
+;; arrives after the idle probe takes the request bytes, and the pool replays
+;; only before any request byte. Wait for the client side of the closed
+;; connection to reach CLOSE_WAIT in the host's TCP table instead.
+(define (hex4 [n : i64]) : String
+  (let
+    [out (byte_buf.new)]
+    (for [shift (array 12 8 4 0)]
+      (let
+        [d : i64 (bit-and (shr n shift) 15)]
+        (set!
+          out
+          (byte_buf.push
+            out
+            (cast
+              (if (< d 10)
+                (+ 48 d)
+                (+ 55 d))
+              : u8)))))
+    (byte_buf.to-string out)))
+
+;; Whether a line of `table` has `local`, `remote` and `state` as its second,
+;; third and fourth whitespace-separated fields.
+(define (table-has-row?
+  [table : (& str)]
+  [local : (& str)]
+  [remote : (& str)]
+  [state : (& str)]) : bool
+  (let
+    [n (string-length table)]
+    [i : i64 0]
+    [field : i64 0]
+    [matched : i64 0]
+    [token (byte_buf.new)]
+    (while (<= i n)
+      (let
+        [c : i64
+          (if (< i n)
+            (cast (string-ref table i) : i64)
+            10)]
+        (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+          (begin
+            (when
+              (> (byte_buf.len (& token)) 0)
+              (let
+                [text (byte_buf.to-string token)]
+                (cond
+                  [(and (= field 1) (string.eq (& text) local))
+                    (set! matched (+ matched 1))]
+                  [(and (= field 2) (string.eq (& text) remote))
+                    (set! matched (+ matched 1))]
+                  [(and (= field 3) (string.eq (& text) state))
+                    (set! matched (+ matched 1))]
+                  [else unit])
+                (set! field (+ field 1)))
+              (set! token (byte_buf.new)))
+            (when
+              (= c 10)
+              (when (= matched 3) (return true))
+              (set! field 0)
+              (set! matched 0)))
+          (set! token (byte_buf.push token (cast c : u8))))
+        (set! i (+ i 1))))
+    false))
+
+(cfg
+  (not windows)
+  (define (read-proc-file [path : (& str)]) : String
+    ;; procfs reports size 0, so read in chunks until EOF.
+    (match (io.file-open path (io.OpenRead))
+      [(io.ErrIoFile _) ""]
+      [(io.OkIoFile handle)
+        (let
+          [out (byte_buf.new)]
+          [rounds : i64 0]
+          (while (< rounds 256)
+            (match (io.file-read-chunk handle 65536)
+              [(io.ErrIoRead _) (set! rounds 256)]
+              [(io.OkIoRead read)
+                (let
+                  [eof? read.eof]
+                  [bytes (io.file-read-bytes read)]
+                  (set!
+                    out
+                    (byte_buf.append-bytes out (byte_buf.as-bytes (& bytes))))
+                  (if eof?
+                    (set! rounds 256)
+                    (set! rounds (+ rounds 1))))]))
+          (match (io.file-close handle)
+            [_ unit])
+          (byte_buf.to-string out))])))
+
+(cfg
+  (not windows)
+  (define (client-close-wait? [client-port : i64] [server-port : i64]) : bool
+    (let
+      [table (read-proc-file "/proc/net/tcp")]
+      (table-has-row?
+        (& table)
+        (& (str_cat.str-cat "0100007F:" (hex4 client-port)))
+        (& (str_cat.str-cat "0100007F:" (hex4 server-port)))
+        "08"))))
+
+(cfg
+  windows
+  (define (client-close-wait? [client-port : i64] [server-port : i64]) : bool
+    (match (msvc.find-on-path "netstat.exe")
+      [(msvc.MsvcNoString) false]
+      [(msvc.MsvcSomeString path)
+        (let
+          [cmd (process.command path (process.args-single "-an"))]
+          (set! cmd (process.command-with-arg cmd "-p"))
+          (set! cmd (process.command-with-arg cmd "TCP"))
+          (match (process.output cmd)
+            [(process.ErrProcessOutput _) false]
+            [(process.OkProcessOutput out)
+              (table-has-row?
+                (& out.stdout)
+                (&
+                  (str_cat.str-cat
+                    "127.0.0.1:"
+                    (string.int->string client-port)))
+                (&
+                  (str_cat.str-cat
+                    "127.0.0.1:"
+                    (string.int->string server-port)))
+                "CLOSE_WAIT")]))])))
+
+;; Poll the host TCP table until the client socket has the server's FIN.
+(define (await-client-close-wait
+  [client-port : i64]
+  [server-port : i64]
+  [timeout-ms : i64]) : bool
+  (let
+    [end (+ (sockets.now-ms 0) timeout-ms)]
+    (while (< (sockets.now-ms 0) end)
+      (when (client-close-wait? client-port server-port) (return true))
+      (sleep-ms 5))
+    false))
 
 ;; Configuration failures and request/body mismatches stop before any I/O.
 (define (check-validation [state : (&mut resolver.Resolver)] [base : (& str)]) : unit
@@ -1223,7 +1380,12 @@
     (expect
       (= (atomic.atomic-i64-load (& control) 7) 1)
       "server closed idle connection")
-    (sleep-ms 10)
+    (expect
+      (await-client-close-wait
+        (atomic.atomic-i64-load (& control) 10)
+        (atomic.atomic-i64-load (& control) 0)
+        5000)
+      "client socket received the server's FIN")
     (let
       [acc1 (accepts)]
       [i

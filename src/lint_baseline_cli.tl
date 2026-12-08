@@ -532,6 +532,30 @@
       (witness! (&mut file.witnesses) (& candidate) (string.copy (& slot))))
     (hints.insert-ref! (&mut file.sites) slot candidate)))
 
+(define (item-position [item : (& lint_policy.LintPolicyResolvedFinding)]) : i64
+  (+
+    (* (cast item.finding.span.start-line : i64) 2147483648)
+    (cast item.finding.span.start-col : i64)))
+
+;: The census identity of one composed item of a file whose sites are noted,
+;: or "" when it has none.
+(define (item-key
+  [file : (& File)]
+  [item : (& lint_policy.LintPolicyResolvedFinding)]) : String
+  (let
+    [candidate
+      (match (hints.get-borrowed
+        (& file.sites)
+        (& (finding-site (& item.finding))))
+        [(LookupFound value) value]
+        [_ ""])]
+    (match (hints.get-borrowed (& file.witnesses) (& candidate))
+      [(LookupFound witness)
+        (if (string.eq (& witness) "")
+          ""
+          candidate)]
+      [_ candidate])))
+
 (define (collect!
   [address : i64]
   [file : (& File)]
@@ -545,21 +569,8 @@
         (ptr-read (ptr-cast run : (Ptr Run))))]
     [slot (finding-site (& item.finding))]
     [rank (lint_result.lint-result-level-rank item)]
-    [position
-      (+
-        (* (cast item.finding.span.start-line : i64) 2147483648)
-        (cast item.finding.span.start-col : i64))]
-    [candidate
-      (match (hints.get-borrowed (& file.sites) (& slot))
-        [(LookupFound value) value]
-        [_ ""])]
-    [key
-      (match (hints.get-borrowed (& file.witnesses) (& candidate))
-        [(LookupFound witness)
-          (if (string.eq (& witness) "")
-            ""
-            candidate)]
-        [_ candidate])]
+    [position (item-position item)]
+    [key (item-key file item)]
     (when
       (string.eq (& key) "")
       (cli.cli-tool-write-report
@@ -733,6 +744,70 @@
     (semantic! (&mut state) snapshot fact resolutions candidates)
     (unsafe
       (set! (deref ptr).semantic state.semantic))))
+
+;: The findings of one composed file result that are not recorded debt of the
+;: loaded baseline. Rows are consumed in source order per identity, as
+;: `evaluate` consumes them; a forbidden finding is never debt.
+(define (unrecorded
+  [address : i64]
+  [file : (&mut File)]
+  [items : (& lint_result.LintResult)]) : lint_core.LintFindings
+  (let
+    [state
+      (unsafe
+        (ptr-read
+          (ptr-cast (int->ptr (cast address : u64) : (MutPtr Run)) : (Ptr Run))))]
+    [keys (strings.new)]
+    [out (lint_core.lint-findings-empty)]
+    (for [i (iterator.range 0 items.len)]
+      (note-site! file (& (array-ref items.items i).finding)))
+    (for [i (iterator.range 0 items.len)]
+      (strings.push-ref!
+        (&mut keys)
+        (item-key file (& (array-ref items.items i)))))
+    (for [i (iterator.range 0 items.len)]
+      (let
+        [rank
+          (lint_result.lint-result-level-rank (& (array-ref items.items i)))]
+        [at (item-position (& (array-ref items.items i)))]
+        [earlier : i64 0]
+        [recorded : i64 0]
+        (when
+          (and
+            (> rank 0)
+            (< rank 3)
+            (not (string.eq (& (array-ref keys.slots i)) "")))
+          (for [j (iterator.range 0 items.len)]
+            (when
+              (and
+                (>
+                  (lint_result.lint-result-level-rank
+                    (& (array-ref items.items j)))
+                  0)
+                (string.eq
+                  (& (array-ref keys.slots i))
+                  (& (array-ref keys.slots j)))
+                (or
+                  (< (item-position (& (array-ref items.items j))) at)
+                  (and
+                    (= (item-position (& (array-ref items.items j))) at)
+                    (< j i))))
+              (+= earlier 1)))
+          (for [j (iterator.range 0 state.old.len)]
+            (when
+              (string.eq
+                (& (array-ref keys.slots i))
+                (& (array-ref state.old.slots j)))
+              (+= recorded 1))))
+        (unless
+          (< earlier recorded)
+          (set!
+            out
+            (lint_core.lint-findings-add
+              (lint_core.clone-lint-finding
+                (& (array-ref items.items i).finding))
+              out)))))
+    out))
 
 ;: Record every enabled finding of one composed file result in the run census
 ;: under its canonical baseline identity. Site witnesses span the whole file,

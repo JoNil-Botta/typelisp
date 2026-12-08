@@ -950,7 +950,7 @@ end
         cfg-bin-decls)]
     [ordinary-mode-index : i64
       (lint_driver.selfhost-lint-dead-decls-index-of
-        (owned_view.compiler-owned-shared-view cfg-bin-decls)
+        (& cfg-bin-decls)
         "ordinary-mode-helper")]
     [platform-cfg-source : String
       (selfhost-lint-package-dead-platform-cfg-source)]
@@ -970,7 +970,7 @@ end
         platform-windows-decls)]
     [platform-windows-storage-index : i64
       (lint_driver.selfhost-lint-dead-decls-index-of
-        (owned_view.compiler-owned-shared-view platform-windows-decls)
+        (& platform-windows-decls)
         "profile-clock-storage")]
     [qualified-import-decls : lint_driver.SelfhostLintDeadDecls
       (selfhost-lint-package-dead-qualified-import-fixture-decls)]

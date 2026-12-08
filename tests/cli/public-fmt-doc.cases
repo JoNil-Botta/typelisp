@@ -585,3 +585,74 @@ run doc --load "{{dir}}/cold_doc.tl" "{{dir}}/cold_doc.md"
 stderr empty
 in file {{dir}}/cold_doc.md
 contains (define (report) (:cold) : i64 ...)
+
+# #8319: every distinct concrete import form contributing to a generated module
+# is kept, in first-seen order, and paired with its target by the owning module.
+case doc-generated-import-forms
+file sort_doc.tl
+;# Vector and sort extension contribute to one generated module.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import stdlib.sort)
+;# (import (stdlib.vector.vector i64) as ivec)
+;# (import (stdlib.sort.vec i64) as isort)
+;# (import (vector.vector i64) as ivec2)
+;# (define (main) : i64 0)
+;# ```
+(define (main) : i64 0)
+end-file
+file owner_a.tl
+(module owner_a)
+(import stdlib.vector)
+(import (vector.vector i64) as v)
+(define (a-len [xs : (& xs v.Vec)]) : i64 (v.len xs))
+end-file
+file owner_b.tl
+(module owner_b)
+(import stdlib.vector)
+(import (vector.vector u8) as v)
+(define (b-len [xs : (& xs v.Vec)]) : i64 (v.len xs))
+end-file
+file owner_c.tl
+(module owner_c)
+(import stdlib.vector)
+(import (vector.vector i64) as v)
+(define (c-len [xs : (& xs v.Vec)]) : i64 (v.len xs))
+end-file
+file owner_main.tl
+(import owner_a)
+(import owner_b)
+(import owner_c)
+(define (main) : i64 0)
+end-file
+file plain_doc.tl
+;# No macro imports.
+;# ```typelisp
+;# (import stdlib.string)
+;# (define (main) : i64 0)
+;# ```
+(import stdlib.string)
+(define (main) : i64 0)
+end-file
+step doc-generated-vector-and-sort-forms
+run doc --load "{{dir}}/sort_doc.tl" "{{dir}}/sort_doc.md"
+stderr empty
+in file {{dir}}/sort_doc.md
+contains ## stdlib.vector.generated.i64
+contains <a id="tl-stdlib_2evector_2egenerated_2ei64.define-function.sort_21"></a>
+order <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28stdlib_2evector_2evector_20i64_29_20as_20ivec_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28stdlib_2esort_2evec_20i64_29_20as_20isort_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20ivec2_29"></a>
+test "$(grep -c 'generated_2ei64[.]generated-module-import[.]import[.]_28import_20_28stdlib_2esort_2evec_20i64_29_20as_20isort_29"' "{{dir}}/sort_doc.md")" = "$(grep -cx '## stdlib[.]vector[.]generated[.]i64' "{{dir}}/sort_doc.md")"
+test "$(grep -c 'generated_2ei64[.]generated-module-import[.]import[.]_28import_20_28stdlib_2evector_2evector_20i64_29_20as_20ivec_29"' "{{dir}}/sort_doc.md")" = "$(grep -cx '## stdlib[.]vector[.]generated[.]i64' "{{dir}}/sort_doc.md")"
+step doc-generated-import-owner-pairing
+run doc --load "{{dir}}/owner_main.tl" "{{dir}}/owner_main.md"
+stderr empty
+in file {{dir}}/owner_main.md
+contains <a id="tl-stdlib_2evector_2egenerated_2eu8.generated-module-import.import._28import_20_28vector_2evector_20u8_29_20as_20v_29"></a>
+not-contains <a id="tl-stdlib_2evector_2egenerated_2eu8.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20v_29"></a>
+not-contains <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20u8_29_20as_20v_29"></a>
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20v_29"></a>
+step doc-generated-import-none-without-macro
+run doc --load "{{dir}}/plain_doc.tl" "{{dir}}/plain_doc.md"
+stderr empty
+in file {{dir}}/plain_doc.md
+not-contains generated-module-import

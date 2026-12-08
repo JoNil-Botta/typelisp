@@ -556,8 +556,8 @@
   [storage-words : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   ;; Record the addressed object's extent for the sweep's precise leaq poison.
-  ;; A forwarded AddrOf emits no leaq here but materialises the same slot at
-  ;; its use, so the extent applies to that later leaq too.
+  ;; A forwarded or rematerialised AddrOf emits no leaq/spill here and
+  ;; materialises the same slot at each use, so the extent applies there too.
   (let
     [_extent : unit
       (compiler-backend-note-addr-of-extent!
@@ -2197,7 +2197,7 @@
 
 (define (compiler-backend-remap-group-vars
   [groups : compiler_liveness.CompilerLiveI64Set]
-  [remap : (__tl_dyn-array i64)]) : compiler_liveness.CompilerLiveI64Set
+  [remap : (& (__tl_dyn-array i64))]) : compiler_liveness.CompilerLiveI64Set
   (let
     [out : compiler_liveness.CompilerLiveI64Set
       (compiler_liveness.compiler-live-set-empty)]
@@ -3766,13 +3766,16 @@
 
 ;; Retain globally unique recipes for nonadjacent and cross-block uses. Most
 ;; functions need no such proof, so defer the complete definition walk until
-;; the local pass leaves a candidate unproven.
-(define (compiler-backend-addr-of-forwarding-enable!
+;; the local pass leaves a candidate unproven. Explicit spilled AddrOf remat
+;; targets from slot coloring (`remat-addr-of-src`, indexed by remapped var id)
+;; are merged directly so regalloc and backend share one authoritative set.
+(define (compiler-backend-addr-of-forwarding-enable-with-remat!
   [backend-state : be_state.CompilerBackendState]
   [vars : i64]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [use-counts : (& (__tl_dyn-array i64))]) : unit
+  [use-counts : (& (__tl_dyn-array i64))]
+  [remat-addr-of-src : (& (__tl_dyn-array i64))]) : unit
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [probe : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -3784,33 +3787,45 @@
         (&mut probe)
         vars
         true)]
+    (when
+      (and (> (array-length items) 0) unproven)
+      (let
+        [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        (compiler_regalloc.compiler-reg-param-count-defs! params (&mut defs))
+        (compiler_regalloc.compiler-reg-count-block-defs! blocks (&mut defs))
+        (for [v (iterator.range 0 vars)]
+          (when
+            (and (= (array-ref items v) -1) (!= (array-ref defs v) 1))
+            (set! (array-ref items v) -2))))
+      (let
+        [_global : bool
+          (compiler-backend-addr-of-forwarding-record-blocks!
+            (&mut items)
+            use-counts
+            blocks
+            (&mut probe)
+            vars
+            false)]
+        unit))
+    (let
+      [remat-len : i64 (array-length remat-addr-of-src)]
+      [limit : i64
+        (if (< remat-len vars)
+          remat-len
+          vars)]
+      (for [dst (iterator.range 0 limit)]
+        (let
+          [src : i64 (array-ref remat-addr-of-src dst)]
+          (when
+            (and (>= src 0) (< src vars))
+            (when
+              (= (array-length items) 0)
+              (set! items (__tl_make-array i64 vars))
+              (compiler-backend-addr-of-forwarding-fill! (&mut items) 0))
+            (set! (array-ref items dst) src)))))
     (if (= (array-length items) 0)
       (compiler-backend-addr-of-forwarding-disable! backend-state)
       (begin
-        (when
-          unproven
-          (let
-            [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            (compiler_regalloc.compiler-reg-param-count-defs!
-              params
-              (&mut defs))
-            (compiler_regalloc.compiler-reg-count-block-defs!
-              blocks
-              (&mut defs))
-            (for [v (iterator.range 0 vars)]
-              (when
-                (and (= (array-ref items v) -1) (not (= (array-ref defs v) 1)))
-                (set! (array-ref items v) -2))))
-          (let
-            [_global : bool
-              (compiler-backend-addr-of-forwarding-record-blocks!
-                (&mut items)
-                use-counts
-                blocks
-                (&mut probe)
-                vars
-                false)]
-            unit))
         (be_state.compiler-backend-function-state-set-i64-array!
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-function-i64-array-addr-of-forwarding-src
@@ -3819,6 +3834,20 @@
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
           true)))))
+
+(define (compiler-backend-addr-of-forwarding-enable!
+  [backend-state : be_state.CompilerBackendState]
+  [vars : i64]
+  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& (__tl_dyn-array i64))]) : unit
+  (compiler-backend-addr-of-forwarding-enable-with-remat!
+    backend-state
+    vars
+    params
+    blocks
+    use-counts
+    (& compiler-backend-empty-i64-array)))
 
 (define (compiler-backend-addr-of-forwarding-disable!
   [backend-state : be_state.CompilerBackendState]) : unit
@@ -15110,66 +15139,6 @@
           (& dst)
           ty)))))
 
-(define (compiler-backend-direct-stack-param-note-use!
-  [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [var : i64]
-  [remaining : i64]) : i64
-  (when
-    (and
-      (>= var 0)
-      (< var (array-length offsets))
-      (> (array-ref offsets var) 0))
-    (let
-      [next : i64 (+ (array-ref refs var) 1)]
-      (set! (array-ref refs var) next)
-      (when (> next 16) (set! (array-ref offsets var) 0) (-= remaining 1))))
-  remaining)
-
-(define (compiler-backend-direct-stack-param-count-uses!
-  [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]
-  [remaining : i64]) : i64
-  (let
-    [ids : (__tl_dyn-array i64) (compiler_liveness.compiler-live-instr-ids)]
-    [id-count : i64 (compiler_liveness.compiler-live-instr-use-ids! instr)]
-    (if (< id-count 0)
-      (let
-        [uses : compiler_liveness.CompilerLiveI64Set
-          (compiler_liveness.compiler-live-instr-uses instr)]
-        [word-count : i64
-          (compiler_liveness.compiler-live-set-word-count (& uses))]
-        [word-bits : i64 (compiler_liveness.compiler-live-set-word-bits)]
-        (for [w (iterator.range 0 word-count)]
-          (let
-            [bits : i64
-              (compiler_liveness.compiler-live-set-word-at-bounded (& uses) w)]
-            [base : i64 (* w word-bits)]
-            (while (!= bits 0)
-              (let
-                [bit : i64
-                  (compiler_regalloc.compiler-reg-low-bit-index32 bits)]
-                (set!
-                  remaining
-                  (compiler-backend-direct-stack-param-note-use!
-                    offsets
-                    refs
-                    (+ base bit)
-                    remaining))
-                (when (<= remaining 0) (return 0))
-                (set! bits (bit-and bits (- bits 1))))))))
-      (for [index (iterator.range 0 id-count)]
-        (set!
-          remaining
-          (compiler-backend-direct-stack-param-note-use!
-            offsets
-            refs
-            (array-ref ids index)
-            remaining))
-        (when (<= remaining 0) (return 0))))
-    remaining))
-
 (define (compiler-backend-direct-stack-param-filter-instr!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -15181,8 +15150,6 @@
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [tail-pass? : bool]
   [remaining : i64]) : i64
   (when
@@ -15215,12 +15182,7 @@
         (set! (array-ref offsets src) 0)
         (-= remaining 1))]
     [_ unit])
-  (compiler-backend-direct-stack-param-filter-dst!
-    instr
-    offsets
-    refs
-    count-hot?
-    remaining))
+  (compiler-backend-direct-stack-param-filter-dst! instr offsets remaining))
 
 ;; The tail pass's view of one direct TailCall. A call that may write its
 ;; incoming stack-argument area and really retires this frame (no frame
@@ -15396,8 +15358,6 @@
 (define (compiler-backend-direct-stack-param-filter-dst!
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [remaining : i64]) : i64
   (let
     [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
@@ -15420,13 +15380,7 @@
             [_ false])))
       (set! (array-ref offsets dst) 0)
       (-= remaining 1)))
-  (if (and count-hot? (> remaining 0))
-    (compiler-backend-direct-stack-param-count-uses!
-      offsets
-      refs
-      instr
-      remaining)
-    remaining))
+  remaining)
 
 (define (compiler-backend-direct-stack-param-filter-instrs!
   [type-segment-bases : i64]
@@ -15439,8 +15393,6 @@
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [refs : (&mut refs (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [tail-pass? : bool]
   [remaining : i64]) : i64
   (let
@@ -15459,8 +15411,6 @@
           fn-group-vars
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
           offsets
-          refs
-          count-hot?
           tail-pass?
           remaining))
       (when (<= remaining 0) (return 0))))
@@ -15468,10 +15418,9 @@
 
 ;; Filter candidate direct-home incoming stack parameters against the function
 ;; body in two passes. The main pass drops a parameter that is `AddrOf`'d or
-;; that an instruction/Phi writes, every candidate when the body has a
-;; TailCallIndirect, and in large frames (`count-hot?`) any candidate with >16
-;; body uses so it keeps a disp8 local slot. The tail pass then drops the
-;; candidates a stack-arg-writing direct TailCall would overwrite
+;; that an instruction/Phi writes, and every candidate when the body has a
+;; TailCallIndirect. The tail pass then drops the candidates a
+;; stack-arg-writing direct TailCall would overwrite
 ;; (compiler-backend-direct-stack-param-tail-clobbers!); it runs second
 ;; because its in-place test relies on the survivors being read-only.
 (define (compiler-backend-direct-stack-param-filter-blocks!
@@ -15482,14 +15431,9 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [count-hot? : bool]
   [remaining : i64]) : i64
   (let
     [frame-may-escape-state : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [refs : (__tl_dyn-array i64)
-      (if count-hot?
-        (__tl_make-array i64 (array-length offsets))
-        (__tl_make-array i64 0))]
     (match blocks
       [(Array seq)
         (for [pass (iterator.range 0 2)]
@@ -15512,8 +15456,6 @@
                     fn-group-vars
                     (& instrs)
                     offsets
-                    (&mut refs)
-                    count-hot?
                     (= pass 1)
                     remaining))
                 (when (<= remaining 0) (return 0))])))]))
@@ -15756,7 +15698,6 @@
               blocks
               fn-group-vars
               (&mut offsets)
-              (> vars 16)
               candidate-count)]
           (when (<= remaining 0) (return (__tl_make-array i64 0)))
           (for [v (iterator.range 0 (array-length parents))]
@@ -15787,7 +15728,7 @@
       assignments
       (match coloring
         [(None) assignments]
-        [(Remap remap _ _ _)
+        [(Remap remap _ _ _ _)
           (let
             [out : compiler_regalloc.CompilerRegAssignmentTable assignments]
             (for [v (iterator.range 0 n)]
@@ -24416,7 +24357,7 @@
   [emit-vars : i64]) : compiler_regalloc.CompilerRegAssignmentTable
   (match coloring
     [(None) (compiler_regalloc.compiler-reg-plan-assignments plan)]
-    [(Remap remap _ group-off0 group-off1)
+    [(Remap remap _ group-off0 group-off1 _)
       (compiler_regalloc.compiler-reg-color-rebuild-assignments
         remap
         group-off0
@@ -25027,16 +24968,18 @@
             ;; the real rewritten var count so scratch ids cannot grow the
             ;; frame merely by numbering temporary register intervals.
             [(None) rewritten-vars]
-            [(Remap _ slots _ _) slots])]
-        ;; Wide stack ranges can place remapped ids beyond the original plan.
-        ;; Register-only ids can remain beyond the compacted frame. Every
-        ;; final-IR side table must contain both domains.
+            [(Remap _ slots _ _ _) slots])]
+        ;; Wide stack ranges and high non-slot ids (remat AddrOf, direct stack
+        ;; params, register groups) can place remapped ids beyond the original
+        ;; plan. Every final-IR side table must contain all domains.
         [emit-vars : i64
-          (compiler_regalloc.compiler-reg-max scratch-vars slot-vars)]
+          (compiler_regalloc.compiler-reg-coloring-var-count
+            (& coloring)
+            scratch-vars)]
         [emit-spans : compiler_ir_types.CompilerSourceSpans
           (match (& coloring)
             [(None) coloring-spans]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (if (>
                 (compiler_liveness.compiler-live-set-word-count
                   source-span-pinned-vars)
@@ -25115,7 +25058,7 @@
         [colored-blocks : compiler_ir_types.CompilerIrBlockList
           (match (& coloring)
             [(None) rewritten-blocks]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-blocks
                 remap
                 (& rewritten-blocks))])]
@@ -25196,7 +25139,7 @@
         [emit-params : compiler_ir_types.CompilerIrParamSeq
           (match (& coloring)
             [(None) params]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-params remap (& params))])]
         ;; RG-1: the registers the FINAL body can name (see
         ;; compiler-backend-plan-body-reg-mask). Computed on the emitted IR and
@@ -25280,16 +25223,20 @@
         [types : compiler_regalloc.CompilerRegVarTypes
           (match (& coloring)
             [(None) plan-types]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-color-rebuild-types
                 remap
                 emit-vars
                 plan-types)])]
         [emit-group-vars : compiler_liveness.CompilerLiveI64Set
-          (match coloring
+          (match (& coloring)
             [(None) fn-group-vars]
-            [(Remap remap _ _ _)
+            [(Remap remap _ _ _ _)
               (compiler-backend-remap-group-vars fn-group-vars remap)])]
+        [remat-addr-of-src : (__tl_dyn-array i64)
+          (match coloring
+            [(None) (__tl_make-array i64 0)]
+            [(Remap _ _ _ _ remat-src) remat-src])]
         [addressable-group-vars : compiler_liveness.CompilerLiveI64Set
           (if (> (compiler_liveness.compiler-live-set-count emit-group-vars) 0)
             (be_calls.compiler-backend-addressable-group-vars-blocks
@@ -25751,12 +25698,13 @@
                     backend-state)]
                 [else "    .tl_dwarf_home\n"])]
             [_addr-forward : unit
-              (compiler-backend-addr-of-forwarding-enable!
+              (compiler-backend-addr-of-forwarding-enable-with-remat!
                 program-index.backend-state
                 emit-vars
                 (& emit-params)
-                emit-blocks-list
-                use-counts)]
+                (& emit-blocks-list)
+                (& use-counts)
+                (& remat-addr-of-src))]
             [_fuse-need : unit
               (compiler-backend-fuse-need-enable!
                 program-index.backend-state
@@ -30052,6 +30000,13 @@ tl_shared_object_init:
         target
         emit-entry
         (& functions))]
+    [_nocapture-summary : unit
+      (if (and
+        (not debug?)
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          program-index.backend-state))
+        (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))
+        (compiler_regalloc.compiler-reg-nocapture-clear!))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
     [strings : be_state.BackendStringSeq collections.strings.items]
     [str-descs : be_state.BackendStringSeq collections.str-descs.items]

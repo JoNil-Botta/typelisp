@@ -6,6 +6,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as windows_coff_svec)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_object_coff as coff)
 (import compiler_profile_state as profile_state)
 (import compiler_driver_core)
 (import compiler_lower)
@@ -15,6 +16,7 @@
 (import compiler_ir_types)
 (import compiler_diagnostic)
 (import sym_i64_env)
+(cfg test (import stdlib.test))
 
 (defenum ResultCompilerWindowsBatchArtifact
   (:must-use)
@@ -23,6 +25,23 @@
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
+
+;; A COFF serializer Err is fatal: it keeps its message and never selects
+;; Assembly.
+(define (compiler-windows-batch-coff-artifact
+  [input-path : String]
+  [assembled : coff.ResultCompilerObjectCoff]
+  [advisories : compiler_diagnostic.CompilerAdvisoryList]) : ResultCompilerWindowsBatchArtifact
+  (match assembled
+    [(Ok object) (CoffObject object advisories)]
+    [(Err message)
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-object-assembly
+            input-path
+            "COFF"
+            message))
+        advisories)]))
 
 (define (compiler-windows-batch-backend-diagnostic
   [input-path : String]
@@ -110,16 +129,10 @@
               typecheck-state
               "assemble.coff-object"
               lower-state)
-            (match assembled
-              [(Ok object) (CoffObject object advisories)]
-              [(Err message)
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-object-assembly
-                      input-path
-                      "COFF"
-                      message))
-                  advisories)])))])))
+            (compiler-windows-batch-coff-artifact
+              input-path
+              assembled
+              advisories)))])))
 
 (define (compiler-windows-batch-emit-lowered
   [backend-state : be_state.CompilerBackendState]
@@ -334,3 +347,38 @@
           cfgs
           emit-entry)
         force-assembly))))
+
+(cfg
+  test
+  (test
+    compiler-windows-batch-coff-serializer-err-is-fatal
+    (let
+      [forced : coff.ResultCompilerObjectCoff
+        (Err "COFF object exceeds the output size limit")]
+      (match (compiler-windows-batch-coff-artifact
+        "input.tl"
+        forced
+        (compiler_diagnostic.compiler-advisory-list-empty))
+        [(Err diag _)
+          (let
+            [notes
+              (compiler_diagnostic.compiler-diagnostic-notes
+                (& (__tl-box-place diag)))]
+            (test.assert-owned-string-eq
+              (compiler_diagnostic.compiler-diagnostic-code-or-empty
+                (& (__tl-box-place diag)))
+              "E0730"
+              "object assembly code")
+            (test.assert-i64-eq
+              (compiler_diagnostic.compiler-diagnostic-note-list-count
+                (& notes))
+              1
+              "one note")
+            (test.assert-owned-string-eq
+              (compiler_diagnostic.compiler-diagnostic-note-list-get
+                (& notes)
+                0)
+              "COFF object exceeds the output size limit"
+              "original serializer message"))]
+        [(CoffObject _ _) (test.assert-true false "Err selected an object")]
+        [(Assembly _ _ _) (test.assert-true false "Err fell back to assembly")]))))

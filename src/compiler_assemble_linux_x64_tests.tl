@@ -238,7 +238,8 @@
     "projection mismatch keeps its message"))
 
 (test
-  linux-elf-section-size-limit-is-fatal
+  linux-assembler-section-size-limit-is-fatal
+  ;; The assembler's layout rejects the section before the ELF serializer runs.
   (test.assert-owned-string-eq
     (elf-render-error (asm.assemble-linux-x64 ".data\n.zero 1073741825\n"))
     "section exceeds size limit"

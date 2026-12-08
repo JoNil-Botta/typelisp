@@ -426,9 +426,9 @@ ret
       "projection mismatch keeps its message")))
 
 (test
-  windows-coff-output-size-limit-is-fatal
+  windows-assembler-output-size-limit-is-fatal
   ;; Each section is below the per-section limit; together they exceed the
-  ;; configured object limit, which is checked before any section is rendered.
+  ;; object limit, which the assembler checks before the COFF serializer runs.
   (test.assert-owned-string-eq
     (coff-render-error
       (asm.assemble-windows-x64

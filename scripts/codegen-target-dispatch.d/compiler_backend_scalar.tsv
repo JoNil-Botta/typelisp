@@ -1,0 +1,6 @@
+# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
+# file	scope	boundary	category	token-regex	count	rationale
+src/compiler_backend_scalar.tl	compiler-backend-emit-restore-callee-regs	adapter	abi	[(]Windows[)]	1	Win64 branch of the callee restore reads the Win64 callee-saved XMM count.
+src/compiler_backend_scalar.tl	compiler-backend-emit-save-win64-xmm-callee-regs-fpo-at	adapter	abi	[(]Windows[)]	2	Win64-only XMM callee-save adapter reads the Win64 ABI table directly.
+src/compiler_backend_scalar.tl	compiler-backend-emit-win64-xmm-callee-regs-at	adapter	abi	[(]Windows[)]	2	Win64-only XMM callee-save adapter reads the Win64 ABI table directly.
+src/compiler_backend_scalar.tl	compiler-backend-windows-framed-save-splice	adapter	abi	[(]Windows[)]	2	Win64-only framed save splice reads the Win64 ABI table directly.

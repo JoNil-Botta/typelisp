@@ -1401,6 +1401,47 @@ contains (cfg test (import stdlib.test))
 contains (test
 contains answer-is-42
 
+# Fixes #10981. `typelisp new` opens the destination parent through the
+# extended-length wide path, so a project root past MAX_PATH scaffolds the
+# same tree as a shallow root.
+case selfhost-cli-scaffold-windows-deep-root
+hosts windows
+file deep-scaffold.sh
+set -eu
+compiler=$1
+base=$(pwd -W)
+deep="$base/deep"
+# Count UTF-16 code units in the absolute Windows path before adding ASCII.
+printf %s "$deep" > deep.utf8
+iconv -f UTF-8 -t UTF-16LE deep.utf8 > deep.utf16
+units=$(wc -c < deep.utf16)
+units=$((units / 2))
+while [ "$units" -le 300 ]; do
+    deep="$deep/scaffold-root"
+    units=$((units + 14))
+done
+mkdir -p shallow "$deep"
+for kind in bin lib; do
+    flag=
+    [ "$kind" = lib ] && flag=--lib
+    for root in "$base/shallow" "$deep"; do
+        "$compiler" new $flag "$root/deep_$kind" > "$root/$kind.out"
+        grep -F "scaffold: created" "$root/$kind.out"
+        # A second run over the existing project refuses the same way.
+        status=0
+        "$compiler" new $flag "$root/deep_$kind" > "$root/$kind.again" 2> "$root/$kind.err" || status=$?
+        test "$status" -eq 1
+        grep -F "scaffold: destination is not empty: " "$root/$kind.err"
+    done
+    test -f "$deep/deep_$kind/typelisp.pkg"
+    diff -r "$base/shallow/deep_$kind" "$deep/deep_$kind"
+    cmp "$base/shallow/$kind.out" "$deep/$kind.out"
+done
+end-file
+cwd {{dir}}
+exec bash deep-scaffold.sh "{{compiler}}"
+exit 0
+
 case selfhost-cli-run
 file main.tl
 (import stdlib.io)

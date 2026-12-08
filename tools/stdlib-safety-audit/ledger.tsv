@@ -2135,10 +2135,6 @@ evidence	extern:stdlib.fs/fs-win-create-directory	abi-callback	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	memory-validity	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	resource-state	-	-
 evidence	extern:stdlib.fs/fs-win-create-directory	untrusted-input	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	abi-callback	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	lifetime-ownership	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	memory-validity	-	-
-evidence	extern:stdlib.fs/fs-win-create-file	resource-state	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	abi-callback	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	memory-validity	-	-
 evidence	extern:stdlib.fs/fs-win-delete-file	resource-state	-	-
@@ -7912,7 +7908,6 @@ proof	extern:stdlib.format_writer_core/format-writer-registry-abort	safe-wrapper
 proof	extern:stdlib.fs/fs-win-are-file-apis-ansi	safe-wrapper	blocked	Query the calling process's current file API mode.	Use the result to select the same ANSI or OEM code page for sizing and conversion.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-close-handle	unsafe-public-api	blocked	The handle is owned.	Check CloseHandle's BOOL return. Cleanup can fail after the namespace operation succeeded.	Own the specific live handle with no outstanding use after release.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-create-directory	unsafe-public-api	blocked	The parent directory is accessible.	CreateDirectoryW reports BOOL failure. Last error must be sampled before any other Win32 call.	The terminated UTF-16 path from io.windows-extended-path is readable and the security descriptor is null or valid.	JoNil-Botta/typelisp#7468
-proof	extern:stdlib.fs/fs-win-create-file	unsafe-public-api	blocked	Access and disposition match the requested open.	CreateFileA returns INVALID_HANDLE_VALUE on failure. A successful owned handle requires one close.	Pass a terminated A-API path, compatible access and share flags, disposition, attributes and valid optional arguments.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-delete-file	unsafe-public-api	blocked	File deletion by name is intended.	DeleteFileW's BOOL status is per attempt. Retrying by name can observe a different object.	The caller provides a readable, terminated UTF-16 extended-length file path.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-find-close	unsafe-public-api	blocked	The search handle came from the matching FindFirst operation.	Finish the directory search and return the native BOOL. A file handle has a different release API.	Own this enumeration cursor and finish consuming the final record before releasing it.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-find-first-file	unsafe-public-api	blocked	Terminated UTF-16 extended-length search pattern and complete writable WIN32_FIND_DATAW are supplied.	On success, return an enumeration handle and the first record. INVALID_HANDLE_VALUE requires error classification before decoding.	Keep the pattern and output storage valid and pair the search handle with FindClose.	JoNil-Botta/typelisp#7468

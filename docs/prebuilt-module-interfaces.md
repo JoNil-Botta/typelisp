@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `7` and there is no compatibility reader, so a newer
+  `schema_version` is `8` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v7 wire format
+## `.tli` v8 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `7` |
+| `[4..8]` | `schema_version: u32` | `8` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -155,6 +155,7 @@ u8  cfg_fingerprint_sha256[32]
 u32 module_flags
 list<import> list<s:global_init> list<type> list<fn>
 list<value> list<macro> list<dispatch>
+list<t:Func> arena_call_types list<list<u32>> arena_call_sets
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
@@ -224,7 +225,11 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    bit11 `COLD`, bit12 `SPMD_SCALAR` for the ordinary active-lane call
    described in SPEC 5.15, bit13 `SPMD_LANE_SAFE` for an ordinary runtime
    TypeLisp definition with scalar lane parameters and result, a lane-safe
-   call graph and an empty global write list). The producer checks the same
+   call graph and an empty global write list, bit14 `ARENA_CALLS_ANY` when
+   the arena-store graph reaches the whole callable union, bit15
+   `ARENA_CALLBACK` when the function's value escapes in its module, so a
+   consumer makes it a callback of its parameter types' arena-store bucket
+   as a source reference does). The producer checks the same
    transitive body property as a source consumer. A caller can use a
    lane-safe callee as part of its own proof. `SPMD_SCALAR` additionally
    requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs
@@ -232,6 +237,9 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    The remaining summary fields are
    `u64 arena_arg_store_mask` (params 0..63),
    `list<u32> arena_arg_store_extra` (params >= 64),
+   `u32 arena_call_set` (`0` when the function reaches no arena-store call
+   bucket by type, always under `ARENA_CALLS_ANY`; `k > 0` names row
+   `k - 1` of the record's `arena_call_sets`),
    `list<(s:global_symbol, u8 write_flags)> global_writes` (from
    `TcGlobalCallEffects.graph`),
    `i64 call_memory` (`-1` when absent, otherwise packed optimizer call-memory
@@ -248,6 +256,16 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    `arena_arg_store_*` records which of the function's own parameters it calls
    inside an arena scope, as described in
    [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681).
+   A call through a function value of known parameter types reaches only the
+   arena-store bucket of those types, the callbacks of that signature. The
+   consumer recomputes each `arena_call_types` bucket from its own resolution
+   of the types, so a prebuilt summary reaches what a source check reaches
+   ([#10956](https://github.com/JoNil-Botta/typelisp/issues/10956)).
+   The record lists each distinct `(-> params unit)` call signature of a
+   bucket that one of its summaries reaches once, in `arena_call_types`, and
+   each distinct set of those signatures once, as a row of `arena_call_types`
+   indices in `arena_call_sets`; summaries that reach the same buckets share
+   a row. A summary or row naming a missing row or type fails decoding.
 e) `values` (`TliValueDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `t:value_type`, `u32 flags` (bit0 `COMPTIME`, bit1 `IS_UNSAFE`, bit2
    `HAS_GLOBAL_INIT`, bit3 `HAS_CONST_VALUE`), `u8 is_extern`,
@@ -274,7 +292,8 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    with the same encoding as a function's. A dispatch call runs one of its
    variants, so the summary is their join: `PURE` and `NEVER` only when every
    variant has them, every other effect, arena-argument store and global
-   write when any variant has it. A dispatch summary never carries a compact
+   write when any variant has it. `ARENA_CALLBACK` is the dispatch's own: set
+   when the dispatch's value escapes, never joined from a variant. A dispatch summary never carries a compact
    body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,
    `call_memory` is `-1`, and the inline-IR slice and digest are zero. O2
    external summaries cover a dispatch's archive symbol like a function's.

@@ -1835,10 +1835,9 @@ reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:__tl_floa
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:bit-and
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:cast
 reaches-operation	function:stdlib.io/float-f64-bits	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:!=
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:bit-and
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:cast
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:<=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:>=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:if
 reaches-operation	function:stdlib.io/float-f64-from-bits	surface:__tl_float_from_bits
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:=
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:__tl_float_to_bits
@@ -5487,10 +5486,9 @@ reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:__tl_floa
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:bit-and
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:cast
 reaches-operation	function:stdlib.io/float-f64-bits	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:!=
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:bit-and
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:cast
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:<=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:>=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:if
 reaches-operation	function:stdlib.io/float-f64-from-bits	surface:__tl_float_from_bits
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:=
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:__tl_float_to_bits

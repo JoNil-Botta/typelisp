@@ -387,8 +387,13 @@ Existing failure coverage for the cleanup and worker paths:
 | Backup cleanup after a successful commit (success only) | `build-package-commit-rollback-recovery` (`build-package-commit-success-cleanup-test-ok?`) |
 | Worker start failure drains started children (#7585) | `build-package-worker-start-error-drains-started-child` |
 | Lock stage and replace faults | `src/tests/package_lock_smoke.tl`: `package-lock-atomic-transaction`; `tests/cli/selfhost-build-run.cases`: `package-graph-github-lock-fault-before-stage`, `-during-stage`, `-before-replace` |
-| Source-tool temp cleanup (success only) | `src/test_cli_core_tests.tl`: `test-cli-combined-dispatch-and-process-isolation`, `test-cli-combined-failure-and-load-error-fallback` |
+| Source-tool temp removal failure, after success and after a failure | `src/build_run_core_tests.tl`: `source-tool-temp-cleanup-keeps-first-error` |
 
-Gaps: no test injects a failed backup removal after a successful commit, a
-failed source-tool temp removal (`source-tool-clean-temp` returns `unit` and
-drops its unmarked `ResultIoUnit` removals), or a failed worker wait.
+`source-tool-clean-temp` attempts every removal (assembly, object, PDB,
+binary, directory) and returns the first failure as `SourceToolCommandStatus`.
+`source-tool-temp-cleanup-status` reports it and fails a command that
+succeeded; a command that failed keeps its status. Callers whose primary
+failure is already known bind the cleanup result to `_cleanup`.
+
+Gaps: no test injects a failed backup removal after a successful commit or a
+failed worker wait.

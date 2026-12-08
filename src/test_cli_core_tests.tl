@@ -34,6 +34,12 @@
 (define (tltest-write-text [path : (& path str)] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
+;; The fixture sources share the temp dir, so remove every entry in it.
+(define (tltest-clean-temp-files! [files : build_run_core.SourceToolTempFiles]) : unit
+  (unless
+    (tltest.tltest-stage-clean-files (& files))
+    (io.panic "test: fixture temp cleanup failed")))
+
 (define (tltest-eq-id) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-eq)
@@ -2353,7 +2359,7 @@
                 (tltest-combined-run-index target (& files.bin) 0 0 "")
                 (tltest-combined-run-index target (& files.bin) 1 0 "")
                 (tltest-combined-run-index target (& files.bin) 99 2 ""))]
-            (build_run_core.source-tool-clean-temp-files files true)
+            (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])
     (io.panic "test: --combined dispatch/isolation self-test failed")))
@@ -2417,7 +2423,7 @@
                 (= compile-status 0)
                 (tltest-combined-run-index target (& files.bin) 0 0 "")
                 (tltest-combined-run-index target (& files.bin) 1 1 "boom"))]
-            (build_run_core.source-tool-clean-temp-files files true)
+            (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             (let
               [bad-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
@@ -2432,7 +2438,7 @@
                     target))]
               [bad-status : i64
                 (tltest.tltest-entry-finish bad-entry bad-result)]
-              (build_run_core.source-tool-clean-temp-files bad-files true)
+              (tltest-clean-temp-files! bad-files)
               (driver.compiler-driver-reset-file-state!)
               (and run-ok (= bad-status 1)))))])
     (io.panic "test: --combined failure/fallback self-test failed")))
@@ -2512,8 +2518,8 @@
                     0
                     1
                     "must fail"))]
-              (build_run_core.source-tool-clean-temp-files single-files true)
-              (build_run_core.source-tool-clean-temp-files files true)
+              (tltest-clean-temp-files! single-files)
+              (tltest-clean-temp-files! files)
               (driver.compiler-driver-reset-file-state!)
               (and (= compile-status 1) single-fails?))))])
     (io.panic
@@ -2579,7 +2585,25 @@
                 (= (array-ref file-counts 1) 1)
                 (tltest-combined-run-index target (& files.bin) 0 0 "")
                 (tltest-combined-run-index target (& files.bin) 1 0 ""))]
-            (build_run_core.source-tool-clean-temp-files files true)
+            ;; A failure here leaves the temp dir non-empty, and the next
+            ;; cleanup reports it.
+            (let
+              [fixture-src : String
+                (build_run_core.source-tool-fs-path-join (& dir) "src")]
+              (fs.try-remove-file-if-exists
+                (&
+                  (build_run_core.source-tool-fs-path-join
+                    (& fixture-src)
+                    "foo.tl")))
+              (fs.try-remove-file-if-exists
+                (&
+                  (build_run_core.source-tool-fs-path-join
+                    (& inline-dir)
+                    "foo.tl")))
+              (fs.try-remove-dir-if-exists (& inline-dir))
+              (fs.try-remove-dir-if-exists (& tests-dir))
+              (fs.try-remove-dir-if-exists (& fixture-src)))
+            (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])
     (io.panic
@@ -2659,7 +2683,7 @@
                     (& dir)))
                 (= alias-status 1)
                 (= exact-status 1))]
-            (build_run_core.source-tool-clean-temp-files files true)
+            (tltest-clean-temp-files! files)
             (driver.compiler-driver-reset-file-state!)
             ok))])
     (io.panic "test: --combined duplicate batch path fallback failed")))

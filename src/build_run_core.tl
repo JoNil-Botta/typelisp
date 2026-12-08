@@ -1594,24 +1594,81 @@
         (Err
           "TYPELISP_WINDOWS_LIB must resolve to llvm-ar(.exe) or MSVC lib(.exe); deterministic Windows archives require llvm-ar --format=coff rcsD or lib.exe /Brepro")])))
 
+(define (source-tool-clean-temp-step
+  [first : SourceToolCommandStatus]
+  [path : (& path str)]
+  [removed : io.ResultIoUnit])
+  (:cold) : SourceToolCommandStatus
+  (match first
+    [(Err message) (Err message)]
+    [(Ok)
+      (match removed
+        [(OkIoUnit) (Ok)]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "failed to remove temporary path '"
+              (string.copy path)
+              "': "
+              (io.error-message error)))])]))
+
+;; Attempt every removal in order and keep the first failure.
 (define (source-tool-clean-temp
   [temp-dir : String]
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
   [remove-bin : bool])
-  (:cold) : unit
-  (source-tool-try-remove-file-if-exists asm-path)
-  (source-tool-try-remove-file-if-exists obj-path)
-  ;; A Windows debug link writes its PDB beside the image.
-  (if remove-bin
-    (begin
-      (source-tool-try-remove-file-if-exists
-        (source-tool-pdb-path (& bin-path)))
-      (source-tool-try-remove-file-if-exists bin-path))
-    io.OkIoUnit)
-  (source-tool-try-remove-dir-if-exists temp-dir)
-  unit)
+  (:cold) : SourceToolCommandStatus
+  (let
+    [status : SourceToolCommandStatus
+      (source-tool-clean-temp-step
+        (Ok)
+        (& asm-path)
+        (source-tool-try-remove-file-if-exists asm-path))]
+    (set!
+      status
+      (source-tool-clean-temp-step
+        status
+        (& obj-path)
+        (source-tool-try-remove-file-if-exists obj-path)))
+    ;; A Windows debug link writes its PDB beside the image.
+    (when
+      remove-bin
+      (let
+        [pdb : String (source-tool-pdb-path (& bin-path))]
+        (set!
+          status
+          (source-tool-clean-temp-step
+            status
+            (& pdb)
+            (source-tool-try-remove-file-if-exists pdb)))
+        (set!
+          status
+          (source-tool-clean-temp-step
+            status
+            (& bin-path)
+            (source-tool-try-remove-file-if-exists bin-path)))))
+    (source-tool-clean-temp-step
+      status
+      (& temp-dir)
+      (source-tool-try-remove-dir-if-exists temp-dir))))
+
+;; The exit status after temporary cleanup. A cleanup failure after success is
+;; reported and fails the command; after a failure, the command's status wins.
+(define (source-tool-temp-cleanup-status
+  [status : i64]
+  [cleanup : SourceToolCommandStatus])
+  (:cold) : i64
+  (match cleanup
+    [(Ok) status]
+    [(Err message)
+      (if (= status 0)
+        (begin
+          (events.report-error message)
+          1)
+        ;; First error wins: the cleanup failure is secondary.
+        status)]))
 
 (define (source-tool-assemble-text
   [target : be_state.CompilerBackendTarget]
@@ -2406,7 +2463,7 @@
 (define (source-tool-clean-temp-files
   [files : SourceToolTempFiles]
   [remove-bin : bool])
-  (:cold) : unit
+  (:cold) : SourceToolCommandStatus
   (source-tool-clean-temp files.dir files.asm files.obj files.bin remove-bin))
 
 ;; Emit the final assembly for the target assembler.
@@ -2753,11 +2810,12 @@
                     (events.write-report
                       (& (str_cat.str-cat "Built " destination "\n"))))
                   0])])])]
-    (source-tool-clean-temp-files files false)
+    [cleanup : SourceToolCommandStatus
+      (source-tool-clean-temp-files files false)]
     (match link-dir
       [(Private dir) (source-tool-remove-private-link-dir (& dir))]
       [_ unit])
-    status))
+    (source-tool-temp-cleanup-status status cleanup)))
 
 (define (source-tool-build-source
   [source : String]
@@ -2850,8 +2908,9 @@
               ": "
               (process.error-message error)))
           1])]
-    (source-tool-clean-temp-files files true)
-    status))
+    (source-tool-temp-cleanup-status
+      status
+      (source-tool-clean-temp-files files true))))
 
 (define (source-tool-run-source
   [source : String]

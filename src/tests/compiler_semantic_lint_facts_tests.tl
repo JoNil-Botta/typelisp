@@ -844,6 +844,133 @@
       semantic-facts-test-coverage-shape-ok
       "the scrutinee enum and its payload enum list their declared variants")))
 
+;; The reborrow facts of the last reborrow check, one per argument span (a
+;; borrow checked more than once records a fact per check): how many spans
+;; were recorded, how many are redundant, and how many borrow from a `&mut`
+;; source.
+(define semantic-facts-test-reborrow-count : i64
+  0)
+(define semantic-facts-test-reborrow-redundant : i64
+  0)
+(define semantic-facts-test-reborrow-mutable : i64
+  0)
+
+(define (semantic-facts-test-reborrow-consumer
+  [_context : i64]
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
+  (let
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [index
+      (iterator.range 0 (facts.compiler-semantic-facts-reborrow-count snapshot))]
+      (let
+        [fact : facts.CompilerSemanticReborrowFact
+          (facts.compiler-semantic-facts-reborrow-at snapshot index)]
+        [position : i64
+          (+
+            (* (cast fact.span.start-line : i64) 1048576)
+            (cast fact.span.start-col : i64))]
+        [repeated : bool false]
+        (for [prior (iterator.range 0 (array-length seen))]
+          (when (= (array-ref seen prior) position) (set! repeated true)))
+        (when
+          (not repeated)
+          (__tl_array-push! seen position)
+          (set!
+            semantic-facts-test-reborrow-count
+            (+ semantic-facts-test-reborrow-count 1))
+          (when
+            fact.redundant
+            (set!
+              semantic-facts-test-reborrow-redundant
+              (+ semantic-facts-test-reborrow-redundant 1)))
+          (when
+            fact.source-mutable
+            (set!
+              semantic-facts-test-reborrow-mutable
+              (+ semantic-facts-test-reborrow-mutable 1))))))))
+
+;; Check `source` in the lint's mode with every position of `lines` listed as
+;; a call start, or none.
+(define (semantic-facts-test-reborrow-source
+  [source : String]
+  [lines : (& lines (__tl_dyn-array i64))]) : bool
+  (set! semantic-facts-test-reborrow-count 0)
+  (set! semantic-facts-test-reborrow-redundant 0)
+  (set! semantic-facts-test-reborrow-mutable 0)
+  (let
+    [owner : arena.Arena (arena.make)]
+    [_next-job : unit (check.compiler-check-reset-interns!)]
+    [positions : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [_fill : unit
+      (for [line-index (iterator.range 0 (array-length lines))]
+        (for [column (iterator.range 0 64)]
+          (__tl_array-push!
+            positions
+            (+ (* (array-ref lines line-index) 1048576) column))))]
+    [result : check.ResultCompilerCheck
+      (facts.compiler-check-semantic-request
+        (facts.CompilerSemanticCheckRequest
+          (check.CompilerSemanticCheckInput.Source
+            "semantic_facts_reborrow_test.tl"
+            source)
+          (roots.new)
+          (check.compiler-check-language-cfgs)
+          (tc.tc-serial-job-state)
+          ;; The request borrows the facts arena destroyed after it.
+          (unsafe
+            (arena.from-raw-handle (arena.raw-handle owner)))
+          false
+          ;; The lint's mode: must-use-only plus the call positions.
+          true
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          positions
+          0
+          semantic-facts-test-reborrow-consumer))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (match result
+      [(check.ResultCompilerCheck.Ok _ _) true]
+      [(check.ResultCompilerCheck.Err _ _) false])))
+
+(test
+  semantic-facts-call-reborrows-are-opt-in
+  (let
+    [source : String
+      "(defstruct H (v i64))
+(define (get [h : (& H)]) : i64 h.v)
+(define (shared [h : (& a H)] [o : H]) : i64
+  (+ (get (& h)) (get (& o))))
+(define (bump [x : (&mut i64)]) : unit (set! (deref x) (+ (deref x) 1)))
+(define (mutable [r : (&mut a i64)]) : unit
+  (bump (&mut r)))"]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [lines : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (__tl_array-push! lines 4)
+    (__tl_array-push! lines 7)
+    (test.assert-true
+      (semantic-facts-test-reborrow-source (string.copy (& source)) (& none))
+      "must-use-only check")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-count
+      0
+      "no reborrow is recorded without positions")
+    (test.assert-true
+      (semantic-facts-test-reborrow-source source (& lines))
+      "reborrow check")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-count
+      3
+      "each borrowed name argument of a listed call records its span")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-redundant
+      2
+      "re-borrows of `&` and `&mut` references are redundant; the owned borrow is needed")
+    (test.assert-i64-eq
+      semantic-facts-test-reborrow-mutable
+      1
+      "only the `&mut` re-borrow has a mutable source")))
+
 (test
   semantic-facts-exact-macro-argument-and-synthetic-expansion
   (test.assert-true

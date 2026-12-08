@@ -4010,13 +4010,13 @@
   [items : lint_svec.Vec]
   [index : i64]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
-  (if (>= index (lint_svec.len (& root-sources)))
+  (if (>= index (lint_svec.len root-sources))
     (Ok items)
     (let
       [next-sources
         (try
           (selfhost-lint-package-dead-root-file-closure-sources
-            (lint_svec.get (& root-sources) index "")
+            (lint_svec.get root-sources index "")
             source-set
             root-sources
             stdlib-roots

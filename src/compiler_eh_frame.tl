@@ -157,25 +157,30 @@
   (rows (__tl_dyn-array CompilerEhFrameRow)))
 
 (defenum ResultCompilerEhFrameImage
+  (:must-use)
   (Err CompilerEhFrameError)
   (Ok CompilerEhFrameImage))
 
 (defenum ResultCompilerEhFrameOutput
+  (:must-use)
   (Err CompilerEhFrameError)
   (Ok CompilerEhFrameOutput))
 
 ;; An empty selection has no header: the linker publishes neither
 ;; .eh_frame_hdr nor PT_GNU_EH_FRAME.
 (defenum ResultCompilerEhFrameHeaderBytes
+  (:must-use)
   (Err CompilerEhFrameError)
   (NoHeader)
   (Ok (__tl_dyn-array u8)))
 
 (defenum ResultCompilerEhFrameHeader
+  (:must-use)
   (Err CompilerEhFrameError)
   (Ok CompilerEhFrameHeader))
 
 (defenum ResultCompilerEhFrameRows
+  (:must-use)
   (Err CompilerEhFrameError)
   (Ok (__tl_dyn-array CompilerEhFrameRow)))
 
@@ -768,6 +773,7 @@
   (program-start i64))
 
 (defenum ResultCompilerEhFrameCieParse
+  (:must-use)
   (Err CompilerEhFrameError)
   (Ok CompilerEhFrameCieParse))
 

@@ -105,6 +105,36 @@ Exclusions:
 - The `AstMaybe*`, `CompilerParseMaybe*` and `compiler_symbols`
   `Compiler*Maybe*` lookup and state enums report presence.
 
+## Object, unwind and machine-check serializers (#7605)
+
+Mark 19 declarations at `dc553b0d6b`. Each carries an `Err` from object
+serialization, unwind-table encoding or decoding, or instruction encoding
+checks, so a discard could pass on an incomplete or invalid artifact. A
+serializer `Err` stays fatal and is never read as permission to fall back to
+assembly. The assembly serializer `ResultCompilerObjectAsm` and the COFF
+layout carrier `ResultCompilerObjectCoffLayout` named in #7605 no longer
+exist.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_object_elf` | 2 | `ResultCompilerObjectElf`, `ResultElfSectionHeader` | Preserve ELF serialization and section projection errors. |
+| `compiler_object_coff` | 1 | `ResultCompilerObjectCoff` | Preserve COFF serialization errors. |
+| `compiler_object_archive` | 3 | `ResultObject`, `ResultMember`, `ResultExport` | Preserve object assembly, archive member and export inventory limit errors. |
+| `compiler_eh_frame` | 6 | every `ResultCompilerEhFrame*` declaration | Preserve `.eh_frame` encoding, decoding and header errors. `NoHeader` is a handled outcome, not permission to discard. |
+| `compiler_sframe_v3` | 6 | every `ResultCompilerSframeV3*` declaration | Preserve SFrame encoding, decoding, planning and row lookup errors. |
+| `compiler_machine_x64` | 1 | `MachineCheck` | Preserve an instruction encoding rejection. |
+
+Exclusions:
+
+- `CompilerSframeV3Rule` is an unwind rule value; `Unavailable` is a rule,
+  not a failure.
+- The `CompilerObjectSection*` and `CompilerObjectDataRecord` enums,
+  `MachineWidth` and `MachineInstr` describe sections, records and
+  instructions.
+- The two Windows exclusions named in #7605,
+  `CompilerWindowsCoffLinkability` and `CompilerWindowsBatchSideAssembly`, no
+  longer exist.
+
 ## Verification
 
 The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an

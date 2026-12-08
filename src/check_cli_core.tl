@@ -224,6 +224,10 @@
             (compiler_driver_core.compiler-driver-append-advisories
               (& advisories)
               (text_buf.empty))]
+          ;; The inline-test phase must not see this check's interns: it
+          ;; re-expands the same generated modules, and names resolved
+          ;; against this phase's ids go unbound. Its cfgs are interned below.
+          (compiler_check_core.compiler-check-reset-interns!)
           (match (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
             (string.copy (& input-path))
             (svec.clone-vec (& options.stdlib-bindings))

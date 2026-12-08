@@ -244,9 +244,11 @@ comments are discarded:
   `defstruct`.
 - `;#` and `;:` are the only public documentation comment syntaxes.
 - `;` and `;;` are ordinary comments and are not public documentation.
-- A documentation line is a line whose first characters after any spaces and
-  tabs are `;#` or `;:`. Lines end at LF or CRLF, and the line break is not
-  part of the line. The text after the marker, minus one leading space, is
+- A documentation line is a line outside any top-level form whose first
+  characters after any spaces and tabs are `;#` or `;:`. Lines inside a
+  top-level form, including its comments and string literals, belong to that
+  form and are never documentation lines. Lines end at LF, CRLF, or a lone CR,
+  and the line break is not part of the line. The text after the marker, minus one leading space, is
   that line of documentation. A marker after code on the same line is an
   ordinary trailing comment.
 - Successive `;:` lines collect into one pending item doc block, one

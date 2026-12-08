@@ -1153,6 +1153,8 @@
   (effect-flags i64)
   (arena-arg-store-mask i64)
   (arena-arg-store-extra (__tl_dyn-array i64))
+  ;; The facts' `arena-call-sets` slot of the summary's call set, else -1.
+  (arena-call-set i64)
   (global-writes (__tl_dyn-array TliHydratedGlobalWrite))
   (link-symbol-id i64)
   (call-memory i64)
@@ -1202,6 +1204,7 @@
 (import (vector.vector TliHydratedMacroEntry core) as macro_vec)
 (import (vector.vector TliHydratedTypeLayout core) as layout_vec)
 (import (vector.vector (__tl_dyn-array i64) core) as archive_symbols_vec)
+(import (vector.vector tli.TliType core) as call_type_vec)
 
 (defstruct TliHydratedFacts
   (owner-arena i64)
@@ -1222,7 +1225,14 @@
   (macros macro_vec.Vec)
   (cleanup-link-symbols tli_i64_map.Map)
   (type-layout-slots tli_i64_map.Map)
-  (type-layouts layout_vec.Vec))
+  (type-layouts layout_vec.Vec)
+  ;; Every projected record's `arena-call-types`, and its `arena-call-sets`
+  ;; with indices into them. A checker hydrates the types where it reads them:
+  ;; type ids belong to the type pool installed at that point.
+  (arena-call-types call_type_vec.Vec)
+  (arena-call-sets archive_symbols_vec.Vec)
+  ;; The `arena-call-sets` slot of row 0 of the record being projected.
+  (arena-call-set-base i64))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1242,7 +1252,10 @@
     (macro_vec.new)
     (tli_i64_map.with-capacity 4)
     (tli_i64_map.with-capacity 128)
-    (layout_vec.new)))
+    (layout_vec.new)
+    (call_type_vec.new)
+    (archive_symbols_vec.new)
+    0))
 
 (define (tli-hydrated-facts-fn-summary-slot-by-link
   [facts : (& TliHydratedFacts)]
@@ -1271,6 +1284,16 @@
   [facts : (& facts TliHydratedFacts)]
   [slot : i64]) : (& facts TliHydratedFnSummaryRow)
   (& (array-ref facts.fn-summaries.slots slot)))
+
+(define (tli-hydrated-facts-arena-call-set
+  [facts : (& facts TliHydratedFacts)]
+  [slot : i64]) : (& facts (__tl_dyn-array i64))
+  (& (array-ref facts.arena-call-sets.slots slot)))
+
+(define (tli-hydrated-facts-arena-call-type
+  [facts : (& facts TliHydratedFacts)]
+  [index : i64]) : (& facts tli.TliType)
+  (& (array-ref facts.arena-call-types.slots index)))
 
 (define (tli-hydrated-fn-summary-arena-arg-store?
   [row : (& TliHydratedFnSummaryRow)]
@@ -2334,6 +2357,7 @@
         (&mut facts.fn-summaries)
         (tli-hydrate-summary-row
           summary
+          facts.arena-call-set-base
           archive-sym-id
           is-extern
           program-shadowed
@@ -2442,6 +2466,7 @@
 ;; names the row whose compact body O2 / SPMD hydration decodes on demand.
 (define (tli-hydrate-summary-row
   [summary : (& tli.TliFnSummary)]
+  [call-set-base : i64]
   [link-symbol-id : i64]
   [is-extern : bool]
   [program-shadowed : bool]
@@ -2467,6 +2492,9 @@
       summary.effect-flags
       summary.arena-arg-store-mask
       extra-copy
+      (if (< summary.arena-call-set 0)
+        -1
+        (+ call-set-base summary.arena-call-set))
       w-copy
       link-symbol-id
       summary.call-memory
@@ -2837,6 +2865,29 @@
       (string.substring path plen (- len plen))
       (string.copy path))))
 
+;; Append the record's arena call types and sets to the facts, set indices
+;; rebased onto the facts' types, and note where its sets begin.
+(define (tli-hydrate-record-call-sets!
+  [facts : (&mut TliHydratedFacts)]
+  [record : (& record tli.TliModuleRecord)]) : unit
+  (let
+    [type-base : i64 (call_type_vec.len (& facts.arena-call-types))]
+    (set!
+      facts.arena-call-set-base
+      (archive_symbols_vec.len (& facts.arena-call-sets)))
+    (for [i (iterator.range 0 (array-length record.arena-call-types))]
+      (call_type_vec.push-ref!
+        (&mut facts.arena-call-types)
+        (tli.tli-clone-type (& (array-ref record.arena-call-types i)))))
+    (for [i (iterator.range 0 (array-length record.arena-call-sets))]
+      (let
+        [set (& (array-ref record.arena-call-sets i))]
+        [out : (__tl_dyn-array i64)
+          (__tl_make-array i64 (array-length (deref set)))]
+        (for [k (iterator.range 0 (array-length out))]
+          (set! (array-ref out k) (+ type-base (array-ref (deref set) k))))
+        (archive_symbols_vec.push-ref! (&mut facts.arena-call-sets) out)))))
+
 (define (tli-hydrate-project-record-with-context!
   [facts : (&mut TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
@@ -2876,7 +2927,8 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
-      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id slot-index))
+      (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id slot-index)
+      (tli-hydrate-record-call-sets! facts record))
     (tli-hydrate-push-decl!
       decls
       paths

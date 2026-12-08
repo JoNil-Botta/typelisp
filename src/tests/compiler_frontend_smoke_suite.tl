@@ -19,7 +19,6 @@
 (import compiler_embedded_stdlib as embedded_stdlib)
 (import doc_test_tests as doc_tests)
 (import compiler_builtin_ids as cbi)
-(import compiler_owned_view as owned_view)
 
 (define (compiler-ctfe-source-parity-value-eq?
   [a : compiler_ctfe.CompilerCtfeValue]
@@ -285,7 +284,7 @@
     [bindings : ast.AstExprBindingClauseList
       (ast.ast-expr-binding-clause-list-new)]
     [binding-value : compiler_ctfe.CompilerCtfeValue
-      (ExprBindingClause (owned_view.compiler-owned-shared-view binding))]
+      (ExprBindingClause (ast.clone-ast-expr-binding-clause (& binding)))]
     [unused : compiler_ctfe.CompilerCtfeValue (Unit)]
     [zero : compiler_ctfe.CompilerCtfeValue (I64 0)]
     [out-of-range : compiler_ctfe.CompilerCtfeValue (I64 99)]

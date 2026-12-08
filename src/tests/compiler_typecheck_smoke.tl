@@ -1913,16 +1913,18 @@
 (define (main) : i64 (shared-helper 2))")
 
 (define (compiler-typecheck-smoke-prefix-cache-root-paths
-  [root : String]
-  [entry-path : String]) : ast.AstDeclPathList
+  [root : (& str)]
+  [entry-path : (& str)]) : ast.AstDeclPathList
   (ast.ast-decl-root-path-cons
-    (load.compiler-load-join-root-path root "tc_prefix_shared.tl")
-    (ast.ast-decl-root-path-cons entry-path (ast.ast-decl-path-list-new))))
+    (load.compiler-load-join-root-path (string.copy root) "tc_prefix_shared.tl")
+    (ast.ast-decl-root-path-cons
+      (string.copy entry-path)
+      (ast.ast-decl-path-list-new))))
 
-(define (compiler-typecheck-smoke-prefix-cache-roots [root : String]) : svec.Vec
+(define (compiler-typecheck-smoke-prefix-cache-roots [root : (& str)]) : svec.Vec
   (let
     [roots : svec.Vec (svec.new)]
-    (svec.push-ref! (&mut roots) root)
+    (svec.push-ref! (&mut roots) (string.copy root))
     roots))
 
 (define (compiler-typecheck-smoke-prefix-cache-state-isolation-ok?) : bool
@@ -2015,7 +2017,7 @@
           isolated)))))
 
 (define (compiler-typecheck-smoke-paths-contain?
-  [paths : ast.AstDeclPathList]
+  [paths : (& ast.AstDeclPathList)]
   [needle : String]) : bool
   (match (ast.ast-decl-path-list-step paths)
     [(Nil) false]
@@ -2024,20 +2026,23 @@
         (load.compiler-load-string-contains?
           (load.compiler-load-normalize-path path)
           needle)
-        (compiler-typecheck-smoke-paths-contain? rest needle))]))
+        (compiler-typecheck-smoke-paths-contain? (& rest) needle))]))
 
 (define (compiler-typecheck-smoke-prefix-cache-check-cfg
   [src : String]
-  [entry-path : String]
+  [entry-path : (& str)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]) : bool
-  (match (parser.parse-ast-source-diagnostic-with-cfg entry-path (& src) cfgs)
+  (match (parser.parse-ast-source-diagnostic-with-cfg
+    (string.copy entry-path)
+    (& src)
+    cfgs)
     [(Ok program)
       (match (tc_api.typecheck-compiler-program-with-paths-cache
         program
         paths
-        (tc_core.tc-global-shared-view stdlib-roots)
+        (svec.clone-vec (& stdlib-roots))
         cfgs
         (tc_api.compiler-typecheck-prefix-cache-scope
           "typecheck-prefix-smoke"
@@ -2054,18 +2059,16 @@
     [entry-a : String "target/tc_prefix_root_entry_a.tl"]
     [entry-b : String "target/tc_prefix_root_entry_b.tl"]
     [roots-a : svec.Vec
-      (compiler-typecheck-smoke-prefix-cache-roots
-        (tc_core.tc-global-shared-view root-a))]
+      (compiler-typecheck-smoke-prefix-cache-roots (& root-a))]
     [roots-b : svec.Vec
-      (compiler-typecheck-smoke-prefix-cache-roots
-        (tc_core.tc-global-shared-view root-b))]
+      (compiler-typecheck-smoke-prefix-cache-roots (& root-b))]
     [ok : bool true]
     (load.compiler-load-session-cache-enable!)
     (tc_core.tc-prefix-snapshot-cache-clear!)
     (if (compiler-typecheck-smoke-prefix-cache-check-cfg
       (tc_tests.compiler-typecheck-prefix-cache-source-a)
-      (tc_core.tc-global-shared-view entry-a)
-      (compiler-typecheck-smoke-prefix-cache-root-paths root-a entry-a)
+      (& entry-a)
+      (compiler-typecheck-smoke-prefix-cache-root-paths (& root-a) (& entry-a))
       roots-a
       (parser.compiler-cfg-empty))
       unit
@@ -2073,11 +2076,9 @@
     (tc_core.compiler-typecheck-reset-file-state!)
     (if (compiler-typecheck-smoke-prefix-cache-check-cfg
       (tc_tests.compiler-typecheck-prefix-cache-source-b)
-      (tc_core.tc-global-shared-view entry-b)
-      (compiler-typecheck-smoke-prefix-cache-root-paths
-        (tc_core.tc-global-shared-view root-b)
-        entry-b)
-      (tc_core.tc-global-shared-view roots-b)
+      (& entry-b)
+      (compiler-typecheck-smoke-prefix-cache-root-paths (& root-b) (& entry-b))
+      (svec.clone-vec (& roots-b))
       (parser.compiler-cfg-empty))
       unit
       (set! ok false))
@@ -2092,7 +2093,7 @@
       (tc_tests.compiler-typecheck-prefix-cache-source-b)
       "target/tc_prefix_root_entry_c.tl"
       (compiler-typecheck-smoke-prefix-cache-root-paths
-        root-b
+        (& root-b)
         "target/tc_prefix_root_entry_c.tl")
       roots-b
       (parser.compiler-cfg-empty))
@@ -2111,30 +2112,28 @@
     [root : String "target/tc_prefix_cfg_root"]
     [entry-empty : String "target/tc_prefix_cfg_entry_empty.tl"]
     [entry-feature : String "target/tc_prefix_cfg_entry_feature.tl"]
-    [roots : svec.Vec
-      (compiler-typecheck-smoke-prefix-cache-roots
-        (tc_core.tc-global-shared-view root))]
+    [roots : svec.Vec (compiler-typecheck-smoke-prefix-cache-roots (& root))]
     [ok : bool true]
     (load.compiler-load-session-cache-enable!)
     (tc_core.tc-prefix-snapshot-cache-clear!)
     (if (compiler-typecheck-smoke-prefix-cache-check-cfg
       (compiler-typecheck-smoke-prefix-cache-cfg-source)
-      (tc_core.tc-global-shared-view entry-empty)
+      (& entry-empty)
       (compiler-typecheck-smoke-prefix-cache-root-paths
-        (tc_core.tc-global-shared-view root)
-        entry-empty)
-      (tc_core.tc-global-shared-view roots)
+        (& root)
+        (& entry-empty))
+      (svec.clone-vec (& roots))
       (parser.compiler-cfg-empty))
       unit
       (set! ok false))
     (tc_core.compiler-typecheck-reset-file-state!)
     (if (compiler-typecheck-smoke-prefix-cache-check-cfg
       (compiler-typecheck-smoke-prefix-cache-cfg-source)
-      (tc_core.tc-global-shared-view entry-feature)
+      (& entry-feature)
       (compiler-typecheck-smoke-prefix-cache-root-paths
-        (tc_core.tc-global-shared-view root)
-        entry-feature)
-      (tc_core.tc-global-shared-view roots)
+        (& root)
+        (& entry-feature))
+      (svec.clone-vec (& roots))
       (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "feature"))
       unit
       (set! ok false))
@@ -2149,7 +2148,7 @@
       (compiler-typecheck-smoke-prefix-cache-cfg-source)
       "target/tc_prefix_cfg_entry_feature_b.tl"
       (compiler-typecheck-smoke-prefix-cache-root-paths
-        root
+        (& root)
         "target/tc_prefix_cfg_entry_feature_b.tl")
       roots
       (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "feature"))
@@ -2165,32 +2164,32 @@
 
 (define (compiler-typecheck-smoke-prefix-cache-loaded-check
   [loaded : load.ResultCompilerLoadWithPaths]
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : bool
   (match loaded
     [(Ok decls paths _ _)
       (match (tc_api.typecheck-compiler-program-with-paths-cache
         (ast.ast-program decls)
         paths
-        (tc_core.tc-global-shared-view stdlib-roots)
+        (svec.clone-vec stdlib-roots)
         cfgs
         (tc_api.compiler-typecheck-prefix-cache-scope
           "typecheck-prefix-smoke"
-          stdlib-roots
+          (svec.clone-vec stdlib-roots)
           cfgs))
         [(Ok _) true]
         [(Err _) false])]
     [(Err _) false]))
 
 (define (compiler-typecheck-smoke-prefix-cache-file-check
-  [entry-path : String]
-  [stdlib-roots : svec.Vec]
+  [entry-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : bool
   (compiler-typecheck-smoke-prefix-cache-loaded-check
     (load.compiler-load-file-with-paths-and-roots-cfg
-      (& entry-path)
+      entry-path
       (sym_i64_env.sym-i64-empty)
-      (& stdlib-roots)
+      stdlib-roots
       cfgs)
     stdlib-roots
     cfgs))
@@ -2220,7 +2219,10 @@
     (tc_api.compiler-typecheck-reset-load-session!)
     (let
       [ok : bool
-        (compiler-typecheck-smoke-prefix-cache-file-check entry roots cfgs)]
+        (compiler-typecheck-smoke-prefix-cache-file-check
+          (& entry)
+          (& roots)
+          cfgs)]
       (tc_api.compiler-typecheck-reset-load-session!)
       ok)))
 
@@ -2264,14 +2266,14 @@
           cfgs)]
       (if (compiler-typecheck-smoke-prefix-cache-loaded-check
         loaded-a
-        (tc_core.tc-global-shared-view roots)
+        (& roots)
         cfgs)
         unit
         (set! ok false))
       (tc_core.compiler-typecheck-reset-file-state!)
       (if (compiler-typecheck-smoke-prefix-cache-loaded-check
         loaded-b
-        roots
+        (& roots)
         cfgs)
         unit
         (set! ok false))
@@ -2322,14 +2324,14 @@
           cfgs)]
       (if (compiler-typecheck-smoke-prefix-cache-loaded-check
         loaded-a
-        (tc_core.tc-global-shared-view roots)
+        (& roots)
         cfgs)
         unit
         (set! ok false))
       (tc_core.compiler-typecheck-reset-file-state!)
       (if (compiler-typecheck-smoke-prefix-cache-loaded-check
         loaded-b
-        roots
+        (& roots)
         cfgs)
         unit
         (set! ok false)))
@@ -2378,15 +2380,15 @@
   (+ (tc_4004_root_provider.root-score) (tc_4004_named_provider.named-score)))")
     (tc_api.compiler-typecheck-reset-load-session!)
     (if (compiler-typecheck-smoke-prefix-cache-file-check
-      root-then-named
-      (tc_core.tc-global-shared-view roots)
+      (& root-then-named)
+      (& roots)
       cfgs)
       unit
       (set! ok false))
     (tc_api.compiler-typecheck-reset-load-session!)
     (if (compiler-typecheck-smoke-prefix-cache-file-check
-      named-then-root
-      roots
+      (& named-then-root)
+      (& roots)
       cfgs)
       unit
       (set! ok false))
@@ -2420,9 +2422,9 @@
         (ast.ast-node-pool-context-shared-view (& installed-pools))
         (Bool))]
     [installed-expr-id : i64
-      (ast.ast-node-pool-context-expr-push
-        (ast.ast-node-pool-context-shared-view (& installed-pools))
-        (Literal (Bool false)))]
+      (ast.ast-node-pool-context-expr-push-borrowed
+        (& installed-pools)
+        (& (Literal (Bool false))))]
     (unsafe
       (ast.ast-node-pool-context-install!
         (ast.ast-node-pool-context-shared-view (& installed-pools))))
@@ -2441,22 +2443,10 @@
       [ok : bool
         (and
           (= result-id installed-expr-id)
-          (=
-            (ast.ast-node-pool-context-expr-len
-              (ast.ast-node-pool-context-shared-view (& source-pools)))
-            1)
-          (=
-            (ast.ast-node-pool-context-type-len
-              (ast.ast-node-pool-context-shared-view (& source-pools)))
-            1)
-          (=
-            (ast.ast-node-pool-context-expr-len
-              (ast.ast-node-pool-context-shared-view (& installed-pools)))
-            1)
-          (=
-            (ast.ast-node-pool-context-type-len
-              (ast.ast-node-pool-context-shared-view (& installed-pools)))
-            1)
+          (= (ast.ast-node-pool-context-expr-len source-pools) 1)
+          (= (ast.ast-node-pool-context-type-len source-pools) 1)
+          (= (ast.ast-node-pool-context-expr-len installed-pools) 1)
+          (= (ast.ast-node-pool-context-type-len installed-pools) 1)
           (match (ast.ast-node-pool-context-expr-get (& source-pools) result-id)
             [(TypeLiteral source-type-id)
               (and
@@ -2546,8 +2536,7 @@
           (ast.ast-node-pool-context-shared-view (& owned-pools))
           (ast.ast-node-pool-context-type-get (& owned-pools) owned-parent))]
       [foreign-installed-count : i64
-        (ast.ast-node-pool-context-type-len
-          (ast.ast-node-pool-context-shared-view (& installed-pools)))]
+        (ast.ast-node-pool-context-type-len installed-pools)]
       [installed-var : i64
         (ast.ast-node-pool-context-type-push
           (ast.ast-node-pool-context-shared-view (& installed-pools))
@@ -2577,15 +2566,9 @@
             (ast.ty-node-pool-generation-value)
             installed-generation-after-prime)
           (= foreign-installed-count 2)
-          (=
-            (ast.ast-node-pool-context-type-len
-              (ast.ast-node-pool-context-shared-view (& installed-pools)))
-            5)
+          (= (ast.ast-node-pool-context-type-len installed-pools) 5)
           (= (ast.ty-node-pool-len) 5)
-          (=
-            (ast.ast-node-pool-context-type-len
-              (ast.ast-node-pool-context-shared-view (& owned-pools)))
-            3)
+          (= (ast.ast-node-pool-context-type-len owned-pools) 3)
           (match resolved
             [(Array resolved-child count)
               (and
@@ -2634,7 +2617,7 @@
 
 ;; A load failure keeps its dependency primary and one actionable import site.
 (define (compiler-typecheck-smoke-generated-import-location-ok?
-  [diag : diagnostic.CompilerDiagnostic]
+  [diag : (& diagnostic.CompilerDiagnostic)]
   [dependency-path : String]
   [request-path : String]
   [request-line : i64]
@@ -2718,7 +2701,7 @@
         (match (tc_api.typecheck-compiler-program-with-paths-cache
           (ast.ast-program decls)
           paths
-          (tc_core.tc-global-shared-view roots)
+          (svec.clone-vec (& roots))
           cfgs
           (tc_api.compiler-typecheck-prefix-cache-scope
             "typecheck-generated-import-call-site"
@@ -2742,7 +2725,7 @@
                         "compiler-load: ambiguous import alias 'dep' between 'tc_generated_import_left' and 'tc_generated_import_right'; use distinct aliases or qualified access"
                         "compiler-load: module 'tc_generated_import_left' has no selected item 'missing'"))))
                 (compiler-typecheck-smoke-generated-import-location-ok?
-                  first
+                  (& first)
                   "target/tc_generated_import_missing_dependency.tl"
                   entry
                   6
@@ -2763,8 +2746,8 @@
 
 (define (compiler-typecheck-smoke-generated-import-state-run
   [state : load.CompilerLoadSessionState]
-  [generated-import : ast.AstDecl]
-  [missing-import : ast.AstDecl]
+  [generated-import : (& ast.AstDecl)]
+  [missing-import : (& ast.AstDecl)]
   [pools : ast.AstNodePoolContext]) : CompilerTypecheckGeneratedImportStateSnapshot
   (let
     [entry : String "target/tc_state_entry.tl"]
@@ -2775,13 +2758,13 @@
     [empty-seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
     (match (core_tests.macro-materialize-generated-import
       state
-      (tc_core.tc-global-shared-view generated-import)
-      (tc_core.tc-global-shared-view entry)
+      generated-import
+      (& entry)
       owner-id
       ""
       cbi.compiler-builtin-id-fix-empty
       empty-seen
-      (tc_core.tc-global-shared-view roots)
+      (& roots)
       cfgs
       pools)
       [(Ok _ _ first-seen)
@@ -2790,43 +2773,42 @@
         ;; intentionally irrelevant to both traversals.
         (match (core_tests.macro-materialize-generated-import
           state
-          (tc_core.tc-global-shared-view generated-import)
-          (tc_core.tc-global-shared-view entry)
+          generated-import
+          (& entry)
           owner-id
           ""
           cbi.compiler-builtin-id-fix-empty
           empty-seen
-          (tc_core.tc-global-shared-view roots)
+          (& roots)
           cfgs
           pools)
           [(Ok _ _ _)
             (match (core_tests.macro-materialize-generated-import
               state
               generated-import
-              (tc_core.tc-global-shared-view entry)
+              (& entry)
               owner-id
               ""
               cbi.compiler-builtin-id-fix-empty
               empty-seen
-              (tc_core.tc-global-shared-view roots)
+              (& roots)
               cfgs
               pools)
               [(Ok _ _ _)
                 (match (core_tests.macro-materialize-generated-import
                   state
                   missing-import
-                  entry
+                  (& entry)
                   owner-id
                   ""
                   cbi.compiler-builtin-id-fix-empty
                   first-seen
-                  roots
+                  (& roots)
                   cfgs
                   pools)
                   [(Err diag)
                     (if (compiler-typecheck-smoke-generated-import-location-ok?
-                      (diagnostic.compiler-diagnostic-box-shared-view
-                        (tc_core.tc-global-shared-view diag))
+                      (__tl-box-place diag)
                       "target/tc_state_missing.tl"
                       "target/tc_state_entry.tl"
                       1
@@ -2901,15 +2883,15 @@
     [baseline : CompilerTypecheckGeneratedImportStateSnapshot
       (compiler-typecheck-smoke-generated-import-state-run
         baseline-state
-        (tc_core.tc-global-shared-view generated-import)
-        (tc_core.tc-global-shared-view missing-import)
+        (& generated-import)
+        (& missing-import)
         pools)]
     [_select-b : unit (load.compiler-load-session-state-use! state-b)]
     [interleaved : CompilerTypecheckGeneratedImportStateSnapshot
       (compiler-typecheck-smoke-generated-import-state-run
         state-a
-        generated-import
-        missing-import
+        (& generated-import)
+        (& missing-import)
         pools)]
     (load.compiler-load-session-state-use! previous-state)
     (cond
@@ -3058,7 +3040,7 @@
               job-state-a
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
-              (tc_core.tc-global-shared-view roots)
+              (svec.clone-vec (& roots))
               cfgs
               "typecheck-generated-import-state-threading"
               pools
@@ -3153,23 +3135,17 @@
   (let
     [base : String "target/tc_moduleless_stdlib"]
     [stdlib-root : String
-      (load.compiler-load-join-root-path
-        (tc_core.tc-global-shared-view base)
-        "stdlib")]
+      (load.compiler-load-join-root-path (string.copy (& base)) "stdlib")]
     [dep : String
       (load.compiler-load-join-root-path
-        (tc_core.tc-global-shared-view stdlib-root)
+        (string.copy (& stdlib-root))
         "some_name.tl")]
     [entry : String
-      (load.compiler-load-join-root-path
-        (tc_core.tc-global-shared-view base)
-        "entry.tl")]
+      (load.compiler-load-join-root-path (string.copy (& base)) "entry.tl")]
     [roots : svec.Vec
       (let
         [items : svec.Vec (svec.new)]
-        (svec.push-ref!
-          (&mut items)
-          (tc_core.tc-global-shared-view stdlib-root))
+        (svec.push-ref! (&mut items) (string.copy (& stdlib-root)))
         items)]
     [cfgs : sym_i64_env.SymI64Env (parser.compiler-cfg-empty)]
     (load.compiler-load-test-mkdir (& base))
@@ -3180,19 +3156,15 @@
       "(import stdlib.some_name)
 (define (main) : i64 some_name.value)")
     (tc_api.compiler-typecheck-reset-load-session!)
-    (compiler-typecheck-smoke-prefix-cache-file-check entry roots cfgs)))
+    (compiler-typecheck-smoke-prefix-cache-file-check (& entry) (& roots) cfgs)))
 
 (define (compiler-typecheck-smoke-specialized-import-path-ok?) : bool
   (let
     [dir : String "target/tc_specialized_import_path"]
     [dep : String
-      (load.compiler-load-join-root-path
-        (tc_core.tc-global-shared-view dir)
-        "dep.tl")]
+      (load.compiler-load-join-root-path (string.copy (& dir)) "dep.tl")]
     [entry : String
-      (load.compiler-load-join-root-path
-        (tc_core.tc-global-shared-view dir)
-        "entry.tl")]
+      (load.compiler-load-join-root-path (string.copy (& dir)) "entry.tl")]
     [roots : svec.Vec (svec.new)]
     [cfgs : sym_i64_env.SymI64Env (parser.compiler-cfg-empty)]
     (load.compiler-load-test-mkdir (& dir))
@@ -3211,7 +3183,7 @@
         (match (tc_api.typecheck-compiler-program-with-paths-cache
           (ast.ast-program decls)
           paths
-          (tc_core.tc-global-shared-view roots)
+          (svec.clone-vec (& roots))
           cfgs
           (tc_api.compiler-typecheck-prefix-cache-scope
             "typecheck-specialized-import-path-smoke"
@@ -3331,8 +3303,8 @@
     (let
       [serial-ok : bool
         (compiler-typecheck-smoke-prefix-cache-file-check
-          (tc_core.tc-global-shared-view entry)
-          (tc_core.tc-global-shared-view roots)
+          (& entry)
+          (& roots)
           cfgs)]
       [_reset : unit (tc_api.compiler-typecheck-reset-load-session!)]
       [state-ok : bool
@@ -3506,7 +3478,7 @@
       (load.compiler-load-parse-context-name-id
         (load.compiler-load-canonical-module-id-from-path path))]
     (match (parser.parse-ast-source-diagnostic
-      (tc_core.tc-global-shared-view path)
+      (string.copy (& path))
       (& source))
       [(Ok program)
         (match (load.compiler-load-surface-summary-build
@@ -3736,7 +3708,7 @@
   (match program
     [(Program decls-box)
       (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
+        [decls : ast.AstDeclList (deref decls-box)]
         [index : i64 0]
         [found : i64 -1]
         (while (and (< found 0) (< index decls.len))
@@ -4400,7 +4372,7 @@
                 (load_tests.compiler-load-lazy-import-skip-count)]
               [result-materialized : bool
                 (compiler-typecheck-smoke-paths-contain?
-                  (tc_core.tc-global-shared-view paths)
+                  (& paths)
                   "stdlib/result.tl")]
               (match (tc_api.typecheck-compiler-program-with-paths-checked
                 (ast.ast-program decls)
@@ -4570,7 +4542,7 @@
         (ast.ast-decl-root-path-cons
           "support.tl"
           (ast.ast-decl-root-path-cons
-            (tc_core.tc-global-shared-view path)
+            (string.copy (& path))
             (ast.ast-decl-path-list-new))))
         [(Err diag)
           (let
@@ -5008,7 +4980,7 @@
               (match expanded
                 [(Program decls-box)
                   (compiler-typecheck-smoke-generated-decl-has-no-semantic-origin?
-                    (ast.ast-decl-list-box-shared-view decls-box))])]
+                    (deref decls-box))])]
             [(Err _) false])]
         [(Err _) false])]
     (tc_core.compiler-typecheck-reset-file-state!)

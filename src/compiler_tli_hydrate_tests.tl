@@ -57,6 +57,8 @@
       (__tl_make-array tli.TliValueDecl 0)
       (__tl_make-array tli.TliMacroHandle 0)
       (__tl_make-array tli.TliDispatchDecl 0)
+      (__tl_make-array tli.TliType 0)
+      (__tl_make-array (__tl_dyn-array i64) 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -527,6 +529,7 @@
         0
         (bit-or (shl 1 63) 1)
         (__tl_make-array 64 80)
+        -1
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         0
         -1
@@ -680,6 +683,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -1442,6 +1446,7 @@
           tli.tli-fn-spmd-inlineable
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -1464,6 +1469,8 @@
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1657,6 +1664,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -1680,6 +1688,8 @@
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -1894,6 +1904,7 @@
             0
             0
             (__tl_make-array i64 0)
+            -1
             (__tl_make-array tli.TliGlobalWrite 0)
             -1
             (cast 0 : u8)
@@ -1924,6 +1935,7 @@
             0
             0
             (__tl_make-array i64 0)
+            -1
             (__tl_make-array tli.TliGlobalWrite 0)
             -1
             (cast 0 : u8)

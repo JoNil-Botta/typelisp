@@ -412,3 +412,71 @@
         (read-with (bytes-of "INPUT(a)") (script.LinkerScriptLimits 0 1 1 1)))
       "error InvalidLimits 0:0"
       "invalid limits")))
+
+(define (label-of [size : i64]) : String
+  (let
+    [out : bytes.ByteBufBuilder (bytes.byte-buf-builder-new)]
+    (for [index (iterator.range 0 size)]
+      (bytes.byte-buf-builder-push (&mut out) (cast 120 : u8)))
+    (bytes.byte-buf-builder-to-string (& out))))
+
+(define (read-labeled
+  [label : String]
+  [text : String]
+  [limits : script.LinkerScriptLimits]) : String
+  (let
+    [data : (__tl_dyn-array u8) (bytes-of text)]
+    (render (script.read-linker-script label (& data) (& limits)))))
+
+(define (scan
+  [source : (& s str)]
+  [data : (& d (__tl_dyn-array u8))]
+  [limits : (& l script.LinkerScriptLimits)]) : script.ResultTokens
+  (let
+    [request : (script.ScriptTokenRequest s d l)
+      (script.ScriptTokenRequest source data limits false)]
+    (script.tokenize (& request))))
+
+;; `max-bytes` bounds the source label every positioned diagnostic copies.
+(test
+  linker-script-source-label-limit
+  (let
+    [label-limit : String
+      "error TooLarge 0:0 | linker-script source label exceeds max-bytes"]
+    (expect
+      (read-labeled
+        "abcdefgh"
+        "INPUT(a)"
+        (script.LinkerScriptLimits 8 100 100 4))
+      "1:1 INPUT[1:7 a]"
+      "a label at the byte limit")
+    (assert
+      (contains?
+        (read-labeled "abcdefgh" "@" (script.LinkerScriptLimits 8 100 100 4))
+        " | abcdefgh:1:1: ")
+      "a label at the byte limit keeps its provenance")
+    (expect
+      (read-labeled
+        "abcdefghi"
+        "INPUT(a)"
+        (script.LinkerScriptLimits 8 100 100 4))
+      (string.copy label-limit)
+      "a label one byte over the limit")
+    (expect
+      (read-labeled (label-of 100000) "@" (script.LinkerScriptLimits 4 4 4 1))
+      (string.copy label-limit)
+      "a 100,000-byte label with one malformed byte")
+    (expect
+      (read-labeled (label-of 100000) "@" (script.LinkerScriptLimits 0 4 4 1))
+      "error InvalidLimits 0:0 | every linker-script limit must be positive"
+      "invalid limits with an oversized label")
+    (match (scan
+      (& (label-of 5))
+      (& (bytes-of "@"))
+      (& (script.LinkerScriptLimits 4 4 4 1)))
+      [(Ok _) (assert false "the shared scanner accepted an over-limit label")]
+      [(Err error)
+        (expect
+          (string.copy error.message)
+          "linker-script source label exceeds max-bytes"
+          "the shared scanner bounds its label")])))

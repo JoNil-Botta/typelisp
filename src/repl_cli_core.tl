@@ -754,8 +754,9 @@
             (let
               [options : cli_option.CliCompileOptions
                 (cli_option.cli-compile-options)]
+              ;; The run owns its own temp dir; this one holds only the source.
               [status : i64
-                (build_run_core.source-tool-run-source-in-temp
+                (build_run_core.source-tool-run-source
                   (owned_view.compiler-owned-shared-view source-path)
                   (build_run_core.source-tool-backend-target options.target)
                   options.stdlib-roots
@@ -764,8 +765,7 @@
                   options.opt-level
                   (Scalar)
                   (build_run_core.source-tool-link-inputs-empty)
-                  options.debug
-                  (owned_view.compiler-owned-shared-view temp-dir))]
+                  options.debug)]
               [file-result : io.ResultIoUnit
                 (repl-try-remove-file-if-exists source-path)]
               [dir-result : io.ResultIoUnit
@@ -1259,18 +1259,13 @@
         (Exit))
       (let
         [line-read : io.StdinRead (io.stdin-read-line)]
+        [line-eof? : bool (io.stdin-read-eof? (& line-read))]
         [line : String
           (repl-normalize-input-line
-            (byte_buf.to-string
-              (io.stdin-read-buffer
-                (owned_view.compiler-owned-shared-view line-read))))]
+            (byte_buf.to-string (io.stdin-read-buffer line-read)))]
         (cond
           [(and (not pending?) (string.eq line ".exit")) (Exit)]
-          [(and
-              pending?
-              (string.eq line "")
-              (not (io.stdin-read-eof? line-read)))
-            (Idle)]
+          [(and pending? (string.eq line "") (not line-eof?)) (Idle)]
           [else (repl-handle-line session-source pending line)])))))
 
 (define (repl-read-line-scoped

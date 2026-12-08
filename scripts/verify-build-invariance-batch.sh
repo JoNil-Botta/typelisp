@@ -532,6 +532,43 @@ reject bounded_pool_claim "$POOL"
 reject bounded_pool_finish "$POOL" full-a 0
 BOUNDED_POOL_LOCK_SECONDS=60
 rm -f -- "${POOL:?}/lock"
+# A worker that died holding the lock can never release it: waiters fail at
+# once and name it instead of waiting out the timeout.
+sh -c 'exit 0' &
+lock_dead_pid=$!
+wait "$lock_dead_pid" || :
+printf '%s worker 9 (pid %s) finishing full-a\n' "$lock_dead_pid" "$lock_dead_pid" > "$POOL/lock"
+lock_started=$(date +%s)
+reject bounded_pool_finish "$POOL" full-a 0
+reject bounded_pool_claim "$POOL"
+test $(($(date +%s) - lock_started)) -le 5
+grep -q "pool lock holder exited without releasing it: worker 9 (pid $lock_dead_pid) finishing full-a" "$WORKDIR/stderr"
+# A worker never waits on a lock that already names itself.
+printf '%s worker 7 (pid %s) claiming a job\n' "$$" "$$" > "$POOL/lock"
+reject bounded_pool_lock "$POOL" "$$" "worker 7 (pid $$) finishing full-a"
+grep -q "pool lock is already held by this worker: worker 7 (pid $$) claiming a job" "$WORKDIR/stderr"
+# A live holder that never releases fails after the timeout in wall-clock
+# time, naming it, even when every poll is slow, as forks are on MSYS2.
+sleep 30 &
+lock_live_pid=$!
+printf '%s worker 8 (pid %s) claiming a job\n' "$lock_live_pid" "$lock_live_pid" > "$POOL/lock"
+LOCK_SLOW_SHIM="$WORKDIR/lock-slow-bin"
+mkdir -p "$LOCK_SLOW_SHIM"
+printf '#!/usr/bin/env sh\nexec %s 1\n' "$(command -v sleep)" > "$LOCK_SLOW_SHIM/sleep"
+chmod +x "$LOCK_SLOW_SHIM/sleep"
+lock_saved_path=$PATH
+PATH="$LOCK_SLOW_SHIM:$PATH"
+BOUNDED_POOL_LOCK_SECONDS=2
+lock_started=$(date +%s)
+reject bounded_pool_claim "$POOL"
+lock_elapsed=$(($(date +%s) - lock_started))
+BOUNDED_POOL_LOCK_SECONDS=60
+PATH=$lock_saved_path
+test "$lock_elapsed" -le 6
+grep -q "pool lock was not released within 2s: held by worker 8 (pid $lock_live_pid) claiming a job" "$WORKDIR/stderr"
+kill "$lock_live_pid"
+wait "$lock_live_pid" || :
+rm -f -- "${POOL:?}/lock"
 
 # Malformed, duplicate, empty and over-budget queues never start a pool.
 for bad_queue in 'job' 'job|' 'job|0' 'job|08' 'job|4096|extra' '../job|4096' \
@@ -609,6 +646,7 @@ POOL_FAIL_JOB=job4
 bounded_pool_start "$POOL" 2 2>> "$WORKDIR/workers.log"
 reject bounded_pool_wait_for "$POOL" job23
 reject bounded_pool_join "$POOL"
+grep -q 'pool worker pid [0-9]* exited with status 7$' "$WORKDIR/stderr"
 POOL_FAIL_JOB=
 test "$(cat "$POOL/results/job4")" -eq 7
 grep -q 'job job4 fails' "$WORKDIR/workers.log"
@@ -632,6 +670,47 @@ POOL_KILL_JOB=
 test -f "$POOL/running/job2"
 test ! -e "$POOL/results/job2"
 reject bounded_pool_require_complete "$POOL"
+
+# A worker killed while it holds the pool lock, here inside its finish of job3,
+# can never release it. The other worker and the join fail within seconds and
+# name the dead worker and its job, instead of each waiting out the lock
+# timeout twice. SIGTERM runs bash's exit trap, which releases the lock;
+# SIGKILL leaves it to the waiters' liveness check.
+REAL_MV=$(command -v mv)
+POOL_DIE_SHIM="$WORKDIR/pool-die-bin"
+mkdir -p "$POOL_DIE_SHIM"
+for pool_die_signal in KILL TERM; do
+    cat > "$POOL_DIE_SHIM/mv" <<EOF
+#!/usr/bin/env sh
+case "\$2" in
+    */results/job3)
+        if mkdir "$WORKDIR/pool-die-$pool_die_signal" 2>/dev/null; then
+            kill -$pool_die_signal "\$PPID"
+            exit 1
+        fi
+        ;;
+esac
+exec "$REAL_MV" "\$@"
+EOF
+    chmod +x "$POOL_DIE_SHIM/mv"
+    rm -rf -- "${WORKDIR:?}/ran"
+    mkdir "$WORKDIR/ran"
+    bounded_pool_init "$POOL" 12288 "$QUEUE"
+    pool_saved_path=$PATH
+    PATH="$POOL_DIE_SHIM:$PATH"
+    pool_started=$(date +%s)
+    bounded_pool_start "$POOL" 2 2> "$WORKDIR/pool-die.log"
+    PATH=$pool_saved_path
+    reject bounded_pool_join "$POOL"
+    test $(($(date +%s) - pool_started)) -le 20
+    test -d "$WORKDIR/pool-die-$pool_die_signal"
+    grep -q 'pool worker pid [0-9]* exited with status' "$WORKDIR/stderr"
+    grep -E -q 'worker [12] \(pid [0-9]+\) finishing job3' "$WORKDIR/pool-die.log"
+    grep -q -e 'pool lock holder exited without releasing it' \
+        -e 'while holding the pool lock' "$WORKDIR/pool-die.log"
+    test ! -e "$WORKDIR/ran/job23"
+    reject bounded_pool_require_complete "$POOL"
+done
 
 # The caller's own failure stops the pool: running jobs finish, none starts.
 rm -rf -- "${WORKDIR:?}/ran"

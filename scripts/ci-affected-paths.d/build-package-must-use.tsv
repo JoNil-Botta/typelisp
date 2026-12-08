@@ -1,0 +1,6 @@
+path	required	advisory	reason
+tests/cli/build-package-must-use.cases	stage2-build-package-must-use	@corpus	Build, source-tool, package lock and package cache result cases.
+src/package_dep_core.tl	stage2-build-package-must-use	@compiler	Contains marked package must-use results.
+src/package_lock_core.tl	stage2-build-package-must-use	@compiler	Contains marked package must-use results.
+src/package_profile_core.tl	stage2-build-package-must-use	@compiler	Contains marked package must-use results.
+src/package_source_core.tl	stage2-build-package-must-use	@compiler	Contains marked package must-use results.

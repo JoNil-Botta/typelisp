@@ -1,0 +1,684 @@
+shared	linux
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-table-ready?
+call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-table-init!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-bool-set!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-i64-set!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-current
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-make
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-set
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-runtime-alloc
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-bool-set!
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-i64-set!
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
+call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-table-ready?
+decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	14	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	11	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	17	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	8	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	311	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	182	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	117	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	123	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	132	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	140	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	81	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	63	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	149	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	105	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	111	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	93	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	69	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	99	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	176	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	75	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	219	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	207	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-valid-handle?	function	stdlib/io_core.tl	329	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	171	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	47	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	35	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	159	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	20	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	55	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	51	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	39	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	163	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	31	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	167	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	43	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	26	1	ordinary	-	-	-
+extern-link	extern:stdlib.io_core/io-arena-current	tl_arena_current
+extern-link	extern:stdlib.io_core/io-arena-make	tl_arena_make
+extern-link	extern:stdlib.io_core/io-arena-set	tl_arena_set
+extern-link	extern:stdlib.io_core/io-runtime-alloc	tl_alloc
+operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+operation	function:stdlib.io_core/io-file-acquire!	surface:=
+operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+operation	function:stdlib.io_core/io-file-acquire!	surface:if
+operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-acquire!	surface:return
+operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+operation	function:stdlib.io_core/io-file-acquire!	surface:while
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:while
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-bool-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-bool-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-handle-clear!	surface:unsafe
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-i64-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-i64-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-modes-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
+operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
+operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-table-init!	surface:+
+operation	function:stdlib.io_core/io-file-table-init!	surface:<
+operation	function:stdlib.io_core/io-file-table-init!	surface:=
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
+operation	function:stdlib.io_core/io-file-table-init!	surface:begin
+operation	function:stdlib.io_core/io-file-table-init!	surface:if
+operation	function:stdlib.io_core/io-file-table-init!	surface:not
+operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-table-init!	surface:return
+operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
+operation	function:stdlib.io_core/io-file-table-init!	surface:while
+operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
+operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
+operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
+operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
+operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
+operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
+operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+operation	value:stdlib.io_core/io-file-ticket	surface:cast
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:<
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:not
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-modes-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:+
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:<
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:not
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
+reaches-operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-ticket	surface:cast
+scc	extern:stdlib.io_core/io-arena-current	extern:stdlib.io_core/io-arena-current
+scc	extern:stdlib.io_core/io-arena-make	extern:stdlib.io_core/io-arena-make
+scc	extern:stdlib.io_core/io-arena-set	extern:stdlib.io_core/io-arena-set
+scc	extern:stdlib.io_core/io-runtime-alloc	extern:stdlib.io_core/io-runtime-alloc
+scc	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-acquire!
+scc	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-alloc-handle!
+scc	function:stdlib.io_core/io-file-bool-ref	function:stdlib.io_core/io-file-bool-ref
+scc	function:stdlib.io_core/io-file-bool-set!	function:stdlib.io_core/io-file-bool-set!
+scc	function:stdlib.io_core/io-file-byte-buf-ref	function:stdlib.io_core/io-file-byte-buf-ref
+scc	function:stdlib.io_core/io-file-byte-buf-set!	function:stdlib.io_core/io-file-byte-buf-set!
+scc	function:stdlib.io_core/io-file-eofs-ptr	function:stdlib.io_core/io-file-eofs-ptr
+scc	function:stdlib.io_core/io-file-fds-ptr	function:stdlib.io_core/io-file-fds-ptr
+scc	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-handle-clear!
+scc	function:stdlib.io_core/io-file-i64-ref	function:stdlib.io_core/io-file-i64-ref
+scc	function:stdlib.io_core/io-file-i64-set!	function:stdlib.io_core/io-file-i64-set!
+scc	function:stdlib.io_core/io-file-last-bytes-ptr	function:stdlib.io_core/io-file-last-bytes-ptr
+scc	function:stdlib.io_core/io-file-last-ready-ptr	function:stdlib.io_core/io-file-last-ready-ptr
+scc	function:stdlib.io_core/io-file-modes-ptr	function:stdlib.io_core/io-file-modes-ptr
+scc	function:stdlib.io_core/io-file-ptr-addr	function:stdlib.io_core/io-file-ptr-addr
+scc	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-set-state!
+scc	function:stdlib.io_core/io-file-states-ptr	function:stdlib.io_core/io-file-states-ptr
+scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-init!
+scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
+scc	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-valid-handle?
+scc	value:stdlib.io_core/io-file-busy	value:stdlib.io_core/io-file-busy
+scc	value:stdlib.io_core/io-file-eofs-addr	value:stdlib.io_core/io-file-eofs-addr
+scc	value:stdlib.io_core/io-file-fds-addr	value:stdlib.io_core/io-file-fds-addr
+scc	value:stdlib.io_core/io-file-free	value:stdlib.io_core/io-file-free
+scc	value:stdlib.io_core/io-file-handle-cap	value:stdlib.io_core/io-file-handle-cap
+scc	value:stdlib.io_core/io-file-last-bytes-addr	value:stdlib.io_core/io-file-last-bytes-addr
+scc	value:stdlib.io_core/io-file-last-ready-addr	value:stdlib.io_core/io-file-last-ready-addr
+scc	value:stdlib.io_core/io-file-modes-addr	value:stdlib.io_core/io-file-modes-addr
+scc	value:stdlib.io_core/io-file-open	value:stdlib.io_core/io-file-open
+scc	value:stdlib.io_core/io-file-publication	value:stdlib.io_core/io-file-publication
+scc	value:stdlib.io_core/io-file-reserved	value:stdlib.io_core/io-file-reserved
+scc	value:stdlib.io_core/io-file-states-addr	value:stdlib.io_core/io-file-states-addr
+scc	value:stdlib.io_core/io-file-ticket	value:stdlib.io_core/io-file-ticket
+unsafe-declaration-path	function:stdlib.io_core/io-file-acquire!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-alloc-handle!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-bool-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-bool-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-eofs-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-fds-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-handle-clear!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-i64-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-i64-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-last-bytes-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-last-ready-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-modes-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-ptr-addr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-valid-handle?	present
+shared	windows
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-table-ready?
+call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-table-init!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-bool-set!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-i64-set!
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-current
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-make
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-set
+call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-runtime-alloc
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-bool-set!
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-i64-set!
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
+call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-table-ready?
+decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	14	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	11	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	17	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	8	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	311	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	182	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	117	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	123	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	132	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	140	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	81	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	63	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	149	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	105	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	111	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	93	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	69	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	99	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	176	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	75	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	219	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	207	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-valid-handle?	function	stdlib/io_core.tl	329	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	171	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	47	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	35	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	159	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	20	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	55	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	51	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	39	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	163	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	31	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	167	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	43	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	26	1	ordinary	-	-	-
+extern-link	extern:stdlib.io_core/io-arena-current	tl_arena_current
+extern-link	extern:stdlib.io_core/io-arena-make	tl_arena_make
+extern-link	extern:stdlib.io_core/io-arena-set	tl_arena_set
+extern-link	extern:stdlib.io_core/io-runtime-alloc	tl_alloc
+operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+operation	function:stdlib.io_core/io-file-acquire!	surface:=
+operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+operation	function:stdlib.io_core/io-file-acquire!	surface:if
+operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-acquire!	surface:return
+operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+operation	function:stdlib.io_core/io-file-acquire!	surface:while
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:while
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-bool-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-bool-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-handle-clear!	surface:unsafe
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-read
+operation	function:stdlib.io_core/io-file-i64-ref	surface:unsafe
+operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-write!
+operation	function:stdlib.io_core/io-file-i64-set!	surface:unsafe
+operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-modes-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
+operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
+operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
+operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
+operation	function:stdlib.io_core/io-file-table-init!	surface:+
+operation	function:stdlib.io_core/io-file-table-init!	surface:<
+operation	function:stdlib.io_core/io-file-table-init!	surface:=
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
+operation	function:stdlib.io_core/io-file-table-init!	surface:begin
+operation	function:stdlib.io_core/io-file-table-init!	surface:if
+operation	function:stdlib.io_core/io-file-table-init!	surface:not
+operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-table-init!	surface:return
+operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
+operation	function:stdlib.io_core/io-file-table-init!	surface:while
+operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
+operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
+operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
+operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
+operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
+operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
+operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+operation	value:stdlib.io_core/io-file-ticket	surface:cast
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:<
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:not
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-bool-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-bool-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-byte-buf-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-read
+reaches-operation	function:stdlib.io_core/io-file-i64-ref	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-i64-set!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-last-bytes-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-last-ready-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-modes-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:+
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:<
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:not
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
+reaches-operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-ticket	surface:cast
+scc	extern:stdlib.io_core/io-arena-current	extern:stdlib.io_core/io-arena-current
+scc	extern:stdlib.io_core/io-arena-make	extern:stdlib.io_core/io-arena-make
+scc	extern:stdlib.io_core/io-arena-set	extern:stdlib.io_core/io-arena-set
+scc	extern:stdlib.io_core/io-runtime-alloc	extern:stdlib.io_core/io-runtime-alloc
+scc	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-acquire!
+scc	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-alloc-handle!
+scc	function:stdlib.io_core/io-file-bool-ref	function:stdlib.io_core/io-file-bool-ref
+scc	function:stdlib.io_core/io-file-bool-set!	function:stdlib.io_core/io-file-bool-set!
+scc	function:stdlib.io_core/io-file-byte-buf-ref	function:stdlib.io_core/io-file-byte-buf-ref
+scc	function:stdlib.io_core/io-file-byte-buf-set!	function:stdlib.io_core/io-file-byte-buf-set!
+scc	function:stdlib.io_core/io-file-eofs-ptr	function:stdlib.io_core/io-file-eofs-ptr
+scc	function:stdlib.io_core/io-file-fds-ptr	function:stdlib.io_core/io-file-fds-ptr
+scc	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-handle-clear!
+scc	function:stdlib.io_core/io-file-i64-ref	function:stdlib.io_core/io-file-i64-ref
+scc	function:stdlib.io_core/io-file-i64-set!	function:stdlib.io_core/io-file-i64-set!
+scc	function:stdlib.io_core/io-file-last-bytes-ptr	function:stdlib.io_core/io-file-last-bytes-ptr
+scc	function:stdlib.io_core/io-file-last-ready-ptr	function:stdlib.io_core/io-file-last-ready-ptr
+scc	function:stdlib.io_core/io-file-modes-ptr	function:stdlib.io_core/io-file-modes-ptr
+scc	function:stdlib.io_core/io-file-ptr-addr	function:stdlib.io_core/io-file-ptr-addr
+scc	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-set-state!
+scc	function:stdlib.io_core/io-file-states-ptr	function:stdlib.io_core/io-file-states-ptr
+scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-init!
+scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
+scc	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-valid-handle?
+scc	value:stdlib.io_core/io-file-busy	value:stdlib.io_core/io-file-busy
+scc	value:stdlib.io_core/io-file-eofs-addr	value:stdlib.io_core/io-file-eofs-addr
+scc	value:stdlib.io_core/io-file-fds-addr	value:stdlib.io_core/io-file-fds-addr
+scc	value:stdlib.io_core/io-file-free	value:stdlib.io_core/io-file-free
+scc	value:stdlib.io_core/io-file-handle-cap	value:stdlib.io_core/io-file-handle-cap
+scc	value:stdlib.io_core/io-file-last-bytes-addr	value:stdlib.io_core/io-file-last-bytes-addr
+scc	value:stdlib.io_core/io-file-last-ready-addr	value:stdlib.io_core/io-file-last-ready-addr
+scc	value:stdlib.io_core/io-file-modes-addr	value:stdlib.io_core/io-file-modes-addr
+scc	value:stdlib.io_core/io-file-open	value:stdlib.io_core/io-file-open
+scc	value:stdlib.io_core/io-file-publication	value:stdlib.io_core/io-file-publication
+scc	value:stdlib.io_core/io-file-reserved	value:stdlib.io_core/io-file-reserved
+scc	value:stdlib.io_core/io-file-states-addr	value:stdlib.io_core/io-file-states-addr
+scc	value:stdlib.io_core/io-file-ticket	value:stdlib.io_core/io-file-ticket
+unsafe-declaration-path	function:stdlib.io_core/io-file-acquire!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-alloc-handle!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-bool-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-bool-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-eofs-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-fds-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-handle-clear!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-i64-ref	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-i64-set!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-last-bytes-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-last-ready-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-modes-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-ptr-addr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-valid-handle?	present

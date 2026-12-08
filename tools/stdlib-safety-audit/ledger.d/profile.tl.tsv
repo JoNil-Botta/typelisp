@@ -1,0 +1,966 @@
+shared	linux
+call	function:stdlib.profile/alloc-live	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/alloc-peak	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/alloc-reset-peak	extern:stdlib.profile/alloc-reset-peak-hook
+call	function:stdlib.profile/alloc-total	extern:stdlib.profile/alloc-total-hook
+call	function:stdlib.profile/now-ms	function:stdlib.profile/linux-now-ms
+call	function:stdlib.profile/now-ticks	function:stdlib.profile/linux-now-ticks
+call	function:stdlib.profile/test-assert	function:stdlib.profile/test-fail
+call	function:stdlib.profile/ticks-per-second	function:stdlib.profile/linux-ticks-per-second
+decl	extern:stdlib.profile/alloc-live-hook	extern	stdlib/profile.tl	18	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-peak-hook	extern	stdlib/profile.tl	21	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-reset-peak-hook	extern	stdlib/profile.tl	24	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-total-hook	extern	stdlib/profile.tl	15	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-live	function	stdlib/profile.tl	185	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-peak	function	stdlib/profile.tl	189	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-reset-peak	function	stdlib/profile.tl	193	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-total	function	stdlib/profile.tl	181	1	ordinary	-	-	-
+decl	function:stdlib.profile/linux-now-ms	function	stdlib/profile.tl	105	3	ordinary	-	-	-
+decl	function:stdlib.profile/linux-now-ticks	function	stdlib/profile.tl	83	3	ordinary	-	-	-
+decl	function:stdlib.profile/linux-ticks-per-second	function	stdlib/profile.tl	99	3	ordinary	-	-	-
+decl	function:stdlib.profile/now-ms	function	stdlib/profile.tl	168	1	ordinary	-	-	-
+decl	function:stdlib.profile/now-ticks	function	stdlib/profile.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-allocation	function	stdlib/profile.tl	210	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-assert	function	stdlib/profile.tl	204	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-fail	function	stdlib/profile.tl	199	1	ordinary	-	-	-
+decl	function:stdlib.profile/ticks-per-second	function	stdlib/profile.tl	177	1	ordinary	-	-	-
+extern-link	extern:stdlib.profile/alloc-live-hook	tl_profile_alloc_live
+extern-link	extern:stdlib.profile/alloc-peak-hook	tl_profile_alloc_peak
+extern-link	extern:stdlib.profile/alloc-reset-peak-hook	tl_profile_alloc_reset_peak
+extern-link	extern:stdlib.profile/alloc-total-hook	tl_profile_alloc_total
+operation	function:stdlib.profile/alloc-reset-peak	surface:begin
+operation	function:stdlib.profile/linux-now-ms	surface:*
+operation	function:stdlib.profile/linux-now-ms	surface:+
+operation	function:stdlib.profile/linux-now-ms	surface:/
+operation	function:stdlib.profile/linux-now-ms	surface:<
+operation	function:stdlib.profile/linux-now-ms	surface:array
+operation	function:stdlib.profile/linux-now-ms	surface:array-ref
+operation	function:stdlib.profile/linux-now-ms	surface:cast
+operation	function:stdlib.profile/linux-now-ms	surface:if
+operation	function:stdlib.profile/linux-now-ms	surface:ptr->int
+operation	function:stdlib.profile/linux-now-ms	surface:ptr-addr-of
+operation	function:stdlib.profile/linux-now-ms	surface:ptr-cast
+operation	function:stdlib.profile/linux-now-ms	surface:syscall
+operation	function:stdlib.profile/linux-now-ms	surface:unsafe
+operation	function:stdlib.profile/linux-now-ticks	surface:*
+operation	function:stdlib.profile/linux-now-ticks	surface:+
+operation	function:stdlib.profile/linux-now-ticks	surface:<
+operation	function:stdlib.profile/linux-now-ticks	surface:array
+operation	function:stdlib.profile/linux-now-ticks	surface:array-ref
+operation	function:stdlib.profile/linux-now-ticks	surface:cast
+operation	function:stdlib.profile/linux-now-ticks	surface:if
+operation	function:stdlib.profile/linux-now-ticks	surface:ptr->int
+operation	function:stdlib.profile/linux-now-ticks	surface:ptr-addr-of
+operation	function:stdlib.profile/linux-now-ticks	surface:ptr-cast
+operation	function:stdlib.profile/linux-now-ticks	surface:syscall
+operation	function:stdlib.profile/linux-now-ticks	surface:unsafe
+operation	function:stdlib.profile/test-allocation	surface:__tl_array-set!
+operation	function:stdlib.profile/test-allocation	surface:__tl_make-array
+operation	function:stdlib.profile/test-allocation	surface:begin
+operation	function:stdlib.profile/test-assert	surface:if
+operation	function:stdlib.profile/test-fail	surface:/
+operation	function:stdlib.profile/test-fail	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:begin
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:*
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:+
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:/
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:<
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:array
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:array-ref
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:cast
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:if
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:ptr->int
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:ptr-cast
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:syscall
+reaches-operation	function:stdlib.profile/linux-now-ms	surface:unsafe
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:*
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:+
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:<
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:array
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:array-ref
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:cast
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:if
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:ptr->int
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:ptr-cast
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:syscall
+reaches-operation	function:stdlib.profile/linux-now-ticks	surface:unsafe
+reaches-operation	function:stdlib.profile/now-ms	surface:*
+reaches-operation	function:stdlib.profile/now-ms	surface:+
+reaches-operation	function:stdlib.profile/now-ms	surface:/
+reaches-operation	function:stdlib.profile/now-ms	surface:<
+reaches-operation	function:stdlib.profile/now-ms	surface:array
+reaches-operation	function:stdlib.profile/now-ms	surface:array-ref
+reaches-operation	function:stdlib.profile/now-ms	surface:cast
+reaches-operation	function:stdlib.profile/now-ms	surface:if
+reaches-operation	function:stdlib.profile/now-ms	surface:ptr->int
+reaches-operation	function:stdlib.profile/now-ms	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/now-ms	surface:ptr-cast
+reaches-operation	function:stdlib.profile/now-ms	surface:syscall
+reaches-operation	function:stdlib.profile/now-ms	surface:unsafe
+reaches-operation	function:stdlib.profile/now-ticks	surface:*
+reaches-operation	function:stdlib.profile/now-ticks	surface:+
+reaches-operation	function:stdlib.profile/now-ticks	surface:<
+reaches-operation	function:stdlib.profile/now-ticks	surface:array
+reaches-operation	function:stdlib.profile/now-ticks	surface:array-ref
+reaches-operation	function:stdlib.profile/now-ticks	surface:cast
+reaches-operation	function:stdlib.profile/now-ticks	surface:if
+reaches-operation	function:stdlib.profile/now-ticks	surface:ptr->int
+reaches-operation	function:stdlib.profile/now-ticks	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/now-ticks	surface:ptr-cast
+reaches-operation	function:stdlib.profile/now-ticks	surface:syscall
+reaches-operation	function:stdlib.profile/now-ticks	surface:unsafe
+reaches-operation	function:stdlib.profile/test-allocation	surface:__tl_array-set!
+reaches-operation	function:stdlib.profile/test-allocation	surface:__tl_make-array
+reaches-operation	function:stdlib.profile/test-allocation	surface:begin
+reaches-operation	function:stdlib.profile/test-assert	surface:/
+reaches-operation	function:stdlib.profile/test-assert	surface:begin
+reaches-operation	function:stdlib.profile/test-assert	surface:if
+reaches-operation	function:stdlib.profile/test-fail	surface:/
+reaches-operation	function:stdlib.profile/test-fail	surface:begin
+scc	extern:stdlib.profile/alloc-live-hook	extern:stdlib.profile/alloc-live-hook
+scc	extern:stdlib.profile/alloc-peak-hook	extern:stdlib.profile/alloc-peak-hook
+scc	extern:stdlib.profile/alloc-reset-peak-hook	extern:stdlib.profile/alloc-reset-peak-hook
+scc	extern:stdlib.profile/alloc-total-hook	extern:stdlib.profile/alloc-total-hook
+scc	function:stdlib.profile/alloc-live	function:stdlib.profile/alloc-live
+scc	function:stdlib.profile/alloc-peak	function:stdlib.profile/alloc-peak
+scc	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/alloc-reset-peak
+scc	function:stdlib.profile/alloc-total	function:stdlib.profile/alloc-total
+scc	function:stdlib.profile/linux-now-ms	function:stdlib.profile/linux-now-ms
+scc	function:stdlib.profile/linux-now-ticks	function:stdlib.profile/linux-now-ticks
+scc	function:stdlib.profile/linux-ticks-per-second	function:stdlib.profile/linux-ticks-per-second
+scc	function:stdlib.profile/now-ms	function:stdlib.profile/now-ms
+scc	function:stdlib.profile/now-ticks	function:stdlib.profile/now-ticks
+scc	function:stdlib.profile/test-allocation	function:stdlib.profile/test-allocation
+scc	function:stdlib.profile/test-assert	function:stdlib.profile/test-assert
+scc	function:stdlib.profile/test-fail	function:stdlib.profile/test-fail
+scc	function:stdlib.profile/ticks-per-second	function:stdlib.profile/ticks-per-second
+shared	windows
+call	function:stdlib.profile/alloc-live	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/alloc-peak	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/alloc-reset-peak	extern:stdlib.profile/alloc-reset-peak-hook
+call	function:stdlib.profile/alloc-total	extern:stdlib.profile/alloc-total-hook
+call	function:stdlib.profile/now-ms	function:stdlib.profile/windows-now-ms
+call	function:stdlib.profile/now-ticks	function:stdlib.profile/windows-now-ticks
+call	function:stdlib.profile/test-assert	function:stdlib.profile/test-fail
+call	function:stdlib.profile/ticks-per-second	function:stdlib.profile/windows-ticks-per-second
+call	function:stdlib.profile/windows-now-ms	extern:stdlib.profile/windows-query-performance-counter
+call	function:stdlib.profile/windows-now-ms	extern:stdlib.profile/windows-query-performance-frequency
+call	function:stdlib.profile/windows-now-ticks	extern:stdlib.profile/windows-query-performance-counter
+call	function:stdlib.profile/windows-ticks-per-second	extern:stdlib.profile/windows-query-performance-frequency
+decl	extern:stdlib.profile/alloc-live-hook	extern	stdlib/profile.tl	18	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-peak-hook	extern	stdlib/profile.tl	21	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-reset-peak-hook	extern	stdlib/profile.tl	24	1	ordinary	-	-	-
+decl	extern:stdlib.profile/alloc-total-hook	extern	stdlib/profile.tl	15	1	ordinary	-	-	-
+decl	extern:stdlib.profile/windows-query-performance-counter	extern	stdlib/profile.tl	9	3	ordinary	-	-	-
+decl	extern:stdlib.profile/windows-query-performance-frequency	extern	stdlib/profile.tl	12	3	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-live	function	stdlib/profile.tl	185	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-peak	function	stdlib/profile.tl	189	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-reset-peak	function	stdlib/profile.tl	193	1	ordinary	-	-	-
+decl	function:stdlib.profile/alloc-total	function	stdlib/profile.tl	181	1	ordinary	-	-	-
+decl	function:stdlib.profile/now-ms	function	stdlib/profile.tl	168	1	ordinary	-	-	-
+decl	function:stdlib.profile/now-ticks	function	stdlib/profile.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-allocation	function	stdlib/profile.tl	210	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-assert	function	stdlib/profile.tl	204	1	ordinary	-	-	-
+decl	function:stdlib.profile/test-fail	function	stdlib/profile.tl	199	1	ordinary	-	-	-
+decl	function:stdlib.profile/ticks-per-second	function	stdlib/profile.tl	177	1	ordinary	-	-	-
+decl	function:stdlib.profile/windows-now-ms	function	stdlib/profile.tl	149	3	ordinary	-	-	-
+decl	function:stdlib.profile/windows-now-ticks	function	stdlib/profile.tl	121	3	ordinary	-	-	-
+decl	function:stdlib.profile/windows-ticks-per-second	function	stdlib/profile.tl	135	3	ordinary	-	-	-
+extern-link	extern:stdlib.profile/alloc-live-hook	tl_profile_alloc_live
+extern-link	extern:stdlib.profile/alloc-peak-hook	tl_profile_alloc_peak
+extern-link	extern:stdlib.profile/alloc-reset-peak-hook	tl_profile_alloc_reset_peak
+extern-link	extern:stdlib.profile/alloc-total-hook	tl_profile_alloc_total
+extern-link	extern:stdlib.profile/windows-query-performance-counter	QueryPerformanceCounter
+extern-link	extern:stdlib.profile/windows-query-performance-frequency	QueryPerformanceFrequency
+operation	function:stdlib.profile/alloc-reset-peak	surface:begin
+operation	function:stdlib.profile/test-allocation	surface:__tl_array-set!
+operation	function:stdlib.profile/test-allocation	surface:__tl_make-array
+operation	function:stdlib.profile/test-allocation	surface:begin
+operation	function:stdlib.profile/test-assert	surface:if
+operation	function:stdlib.profile/test-fail	surface:/
+operation	function:stdlib.profile/test-fail	surface:begin
+operation	function:stdlib.profile/windows-now-ms	surface:*
+operation	function:stdlib.profile/windows-now-ms	surface:/
+operation	function:stdlib.profile/windows-now-ms	surface:=
+operation	function:stdlib.profile/windows-now-ms	surface:cast
+operation	function:stdlib.profile/windows-now-ms	surface:if
+operation	function:stdlib.profile/windows-now-ms	surface:ptr-addr-of
+operation	function:stdlib.profile/windows-now-ms	surface:unsafe
+operation	function:stdlib.profile/windows-now-ticks	surface:=
+operation	function:stdlib.profile/windows-now-ticks	surface:cast
+operation	function:stdlib.profile/windows-now-ticks	surface:if
+operation	function:stdlib.profile/windows-now-ticks	surface:ptr-addr-of
+operation	function:stdlib.profile/windows-now-ticks	surface:unsafe
+operation	function:stdlib.profile/windows-ticks-per-second	surface:=
+operation	function:stdlib.profile/windows-ticks-per-second	surface:cast
+operation	function:stdlib.profile/windows-ticks-per-second	surface:if
+operation	function:stdlib.profile/windows-ticks-per-second	surface:ptr-addr-of
+operation	function:stdlib.profile/windows-ticks-per-second	surface:unsafe
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:begin
+reaches-operation	function:stdlib.profile/now-ms	surface:*
+reaches-operation	function:stdlib.profile/now-ms	surface:/
+reaches-operation	function:stdlib.profile/now-ms	surface:=
+reaches-operation	function:stdlib.profile/now-ms	surface:cast
+reaches-operation	function:stdlib.profile/now-ms	surface:if
+reaches-operation	function:stdlib.profile/now-ms	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/now-ms	surface:unsafe
+reaches-operation	function:stdlib.profile/now-ticks	surface:=
+reaches-operation	function:stdlib.profile/now-ticks	surface:cast
+reaches-operation	function:stdlib.profile/now-ticks	surface:if
+reaches-operation	function:stdlib.profile/now-ticks	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/now-ticks	surface:unsafe
+reaches-operation	function:stdlib.profile/test-allocation	surface:__tl_array-set!
+reaches-operation	function:stdlib.profile/test-allocation	surface:__tl_make-array
+reaches-operation	function:stdlib.profile/test-allocation	surface:begin
+reaches-operation	function:stdlib.profile/test-assert	surface:/
+reaches-operation	function:stdlib.profile/test-assert	surface:begin
+reaches-operation	function:stdlib.profile/test-assert	surface:if
+reaches-operation	function:stdlib.profile/test-fail	surface:/
+reaches-operation	function:stdlib.profile/test-fail	surface:begin
+reaches-operation	function:stdlib.profile/ticks-per-second	surface:=
+reaches-operation	function:stdlib.profile/ticks-per-second	surface:cast
+reaches-operation	function:stdlib.profile/ticks-per-second	surface:if
+reaches-operation	function:stdlib.profile/ticks-per-second	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/ticks-per-second	surface:unsafe
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:*
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:/
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:=
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:cast
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:if
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/windows-now-ms	surface:unsafe
+reaches-operation	function:stdlib.profile/windows-now-ticks	surface:=
+reaches-operation	function:stdlib.profile/windows-now-ticks	surface:cast
+reaches-operation	function:stdlib.profile/windows-now-ticks	surface:if
+reaches-operation	function:stdlib.profile/windows-now-ticks	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/windows-now-ticks	surface:unsafe
+reaches-operation	function:stdlib.profile/windows-ticks-per-second	surface:=
+reaches-operation	function:stdlib.profile/windows-ticks-per-second	surface:cast
+reaches-operation	function:stdlib.profile/windows-ticks-per-second	surface:if
+reaches-operation	function:stdlib.profile/windows-ticks-per-second	surface:ptr-addr-of
+reaches-operation	function:stdlib.profile/windows-ticks-per-second	surface:unsafe
+scc	extern:stdlib.profile/alloc-live-hook	extern:stdlib.profile/alloc-live-hook
+scc	extern:stdlib.profile/alloc-peak-hook	extern:stdlib.profile/alloc-peak-hook
+scc	extern:stdlib.profile/alloc-reset-peak-hook	extern:stdlib.profile/alloc-reset-peak-hook
+scc	extern:stdlib.profile/alloc-total-hook	extern:stdlib.profile/alloc-total-hook
+scc	extern:stdlib.profile/windows-query-performance-counter	extern:stdlib.profile/windows-query-performance-counter
+scc	extern:stdlib.profile/windows-query-performance-frequency	extern:stdlib.profile/windows-query-performance-frequency
+scc	function:stdlib.profile/alloc-live	function:stdlib.profile/alloc-live
+scc	function:stdlib.profile/alloc-peak	function:stdlib.profile/alloc-peak
+scc	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/alloc-reset-peak
+scc	function:stdlib.profile/alloc-total	function:stdlib.profile/alloc-total
+scc	function:stdlib.profile/now-ms	function:stdlib.profile/now-ms
+scc	function:stdlib.profile/now-ticks	function:stdlib.profile/now-ticks
+scc	function:stdlib.profile/test-allocation	function:stdlib.profile/test-allocation
+scc	function:stdlib.profile/test-assert	function:stdlib.profile/test-assert
+scc	function:stdlib.profile/test-fail	function:stdlib.profile/test-fail
+scc	function:stdlib.profile/ticks-per-second	function:stdlib.profile/ticks-per-second
+scc	function:stdlib.profile/windows-now-ms	function:stdlib.profile/windows-now-ms
+scc	function:stdlib.profile/windows-now-ticks	function:stdlib.profile/windows-now-ticks
+scc	function:stdlib.profile/windows-ticks-per-second	function:stdlib.profile/windows-ticks-per-second
+profile	linux-2	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-26	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-27	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-3	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-34	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-35	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-58	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	linux-59	linux
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-2	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-26	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-27	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-3	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-34	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-35	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-58	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live
+profile	windows-59	windows
+call	function:stdlib.profile/alloc-reset-peak	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-note!
+call	function:stdlib.profile/compile-wide-peak-note!	extern:stdlib.profile/alloc-peak-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-live-hook
+call	function:stdlib.profile/compile-wide-peak-start!	extern:stdlib.profile/alloc-reset-peak-hook
+decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-
+decl	function:stdlib.profile/compile-wide-peak-start!	function	stdlib/profile.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-active	value	stdlib/profile.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-best	value	stdlib/profile.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.profile/compile-wide-peak-start-live	value	stdlib/profile.tl	36	3	ordinary	-	-	-
+operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:-
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:>
+reaches-operation	function:stdlib.profile/alloc-reset-peak	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:+
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-current	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:begin
+reaches-operation	function:stdlib.profile/compile-wide-peak-finish!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:-
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:>
+reaches-operation	function:stdlib.profile/compile-wide-peak-note!	surface:if
+reaches-operation	function:stdlib.profile/compile-wide-peak-start!	surface:begin
+scc	function:stdlib.profile/compile-wide-peak-current	function:stdlib.profile/compile-wide-peak-current
+scc	function:stdlib.profile/compile-wide-peak-finish!	function:stdlib.profile/compile-wide-peak-finish!
+scc	function:stdlib.profile/compile-wide-peak-note!	function:stdlib.profile/compile-wide-peak-note!
+scc	function:stdlib.profile/compile-wide-peak-start!	function:stdlib.profile/compile-wide-peak-start!
+scc	value:stdlib.profile/compile-wide-peak-active	value:stdlib.profile/compile-wide-peak-active
+scc	value:stdlib.profile/compile-wide-peak-best	value:stdlib.profile/compile-wide-peak-best
+scc	value:stdlib.profile/compile-wide-peak-start-live	value:stdlib.profile/compile-wide-peak-start-live

@@ -2132,8 +2132,7 @@
               (if (opt.opt-phi-input-seq-eq
                 inputs
                 (&
-                  (match (irt.instr
-                    "%1 = phi [0, entry], [%0, inl.latch.0.cont] : i64")
+                  (match (irt.instr "%1 = phi [0, entry], [%0, i0.cont] : i64")
                     [(Phi _ expected _) expected]
                     [_ (ir.compiler-ir-phi-input-seq-empty)])))
                 (match (opt.opt-cfg-find-block
@@ -2149,7 +2148,7 @@
                               exit-inputs
                               (&
                                 (match (irt.instr
-                                  "%2 = phi [%1, header], [%0, inl.latch.0.cont] : i64")
+                                  "%2 = phi [%1, header], [%0, i0.cont] : i64")
                                   [(Phi _ expected _) expected]
                                   [_ (ir.compiler-ir-phi-input-seq-empty)])))]
                           [_ false])])])
@@ -2218,9 +2217,9 @@
         (ot.opt-test-span 163 35))]
     [result-mov : ir.CompilerIrInstr (Mov 0 (Var 3) (I64))]
     [repaired-header : ir.CompilerIrInstr
-      (smoke-inline-phi-header (ir.compiler-ir-label "inl.latch.0.cont"))]
+      (smoke-inline-phi-header (ir.compiler-ir-label "i0.cont"))]
     [repaired-exit : ir.CompilerIrInstr
-      (smoke-inline-phi-exit (ir.compiler-ir-label "inl.latch.0.cont"))]
+      (smoke-inline-phi-exit (ir.compiler-ir-label "i0.cont"))]
     (match (ot.opt-test-inline-program-with-spans
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)

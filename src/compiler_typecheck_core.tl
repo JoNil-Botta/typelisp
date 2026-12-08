@@ -104385,16 +104385,21 @@
 (define (macro-output-syntax-diag [origin : (& ast.AstExpr)] [message : String]) : cdiag.CompilerDiagnostic
   (ctfe_support.ctfe-diagnostic-at-expr (MacroOutput) (& origin) message))
 
-(define (macro-expansion-site-span [ctx : TcContext] [call-expr : ast.AstExpr]) : TcMaybeAstSourceSpan
-  (match (tc-global-shared-view call-expr)
+(define (macro-expansion-site-span
+  [ctx : TcContext]
+  [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
+  (match call-expr
     [(Spanned _ span) (Some span)]
     [(MacroExpansion inner-box _ _)
-      (macro-expansion-site-span ctx (tc-context-expr-get ctx inner-box))]
+      (macro-expansion-site-span ctx (& (tc-context-expr-get ctx inner-box)))]
     [(Call func-box _)
       (tc-expr-maybe-span
         (tc-context-expr-bases ctx)
         (tc-context-expr-get ctx func-box))]
-    [_ (tc-expr-maybe-span (tc-context-expr-bases ctx) call-expr)]))
+    [_
+      (tc-expr-maybe-span
+        (tc-context-expr-bases ctx)
+        (owned_view.compiler-owned-reference-shared-view call-expr))]))
 
 ;; Report the error of the operand a macro asked `expr-type` about, at the
 ;; operand, in place of the generic `expr-type` message (#8871). The transformer
@@ -104467,7 +104472,7 @@
   (:cold) : cdiag.CompilerDiagnostic
   (if (and decls-splice? (macro-diagnostic-author-error? (& diag)))
     diag
-    (match (macro-expansion-site-span ctx call-expr)
+    (match (macro-expansion-site-span ctx (& call-expr))
       [(Some span)
         (cdiag.compiler-diagnostic-with-macro-secondary-if-new
           diag
@@ -121574,13 +121579,6 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
-;; Match the native transformer's CTFE anchor. A bare call may have a
-;; callee span from generated syntax, which is not the span of the call.
-(define (macro-transformer-call-span [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (match call-expr
-    [(Spanned _ span) (Some span)]
-    [_ No]))
-
 (define (macro-eval-transformer-interpreted-with-env
   [ctx : TcContext]
   [fallback-module-id : i64]
@@ -121747,32 +121745,8 @@
                   (= (cdiag.compiler-diagnostic-col diagnostic) 1)
                   (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
                   (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
-              ;; A failure in a stdlib macro's body is reported where the
-              ;; macro was invoked, as an external crate's macro is in Rust; a
-              ;; user or package macro's is reported in its own body.
-              ;; Refs #7946.
-              [stdlib-body? : bool
-                (and
-                  (not span-less?)
-                  (ctfe_support.ctfe-string-prefix?
-                    (& (macro-decl-module-display fallback-module-id))
-                    "stdlib."))]
-              (if (or span-less? stdlib-body?)
-                (match invocation-span
-                  [(Some span)
-                    (Err
-                      (box
-                        (cdiag.compiler-diagnostic-with-primary-span
-                          diagnostic
-                          (macro-diagnostic-site-span "" span))))]
-                  [(No)
-                    (if span-less?
-                      (Err diag)
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-with-primary-span
-                            diagnostic
-                            (cdiag.CompilerDiagnosticSpan "" 1 1 1 1)))))])
+              (if (or span-less? (macro-stdlib-body? fallback-module-id))
+                (Err (macro-error-at-invocation ctx diag invocation-span))
                 ;; A spanned evaluation, fuel or `comptime-error` failure is
                 ;; in the macro's body.
                 ;; Without an invocation path the call-site frame is pathless
@@ -121847,6 +121821,36 @@
       (cfg compile-profile (counters.bump! compiler-tc-walk-operand-captures))
       bind-result)))
 
+;; A failure in a stdlib macro's body is reported where the macro was invoked,
+;; as an external crate's macro is in Rust, on the interpreted and native routes
+;; alike; a user or package macro's is reported in its own body. Refs #7946.
+(define (macro-stdlib-body? [module-id : i64]) : bool
+  (ctfe_support.ctfe-string-prefix?
+    (& (macro-decl-module-display module-id))
+    "stdlib."))
+
+;; Place a transformer failure at the invocation site the expansion note names
+;; when the invocation is in source. An invocation in another macro's produced
+;; syntax has only template coordinates, which would be read in the file being
+;; checked, so that failure keeps CTFE's pathless point at 1:1.
+(define (macro-error-at-invocation
+  [ctx : TcContext]
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [invocation-span : TcMaybeAstSourceSpan])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-with-primary-span
+      (& (deref diag))
+      (match invocation-span
+        [(Some span)
+          (if (<
+            (tc-macro-call-site-state-expansion-path-id
+              (tc-job-state-macro-call-sites (tc-context-job-state ctx)))
+            0)
+            (macro-diagnostic-site-span "" span)
+            (cdiag.CompilerDiagnosticSpan "" 1 1 1 1))]
+        [(No) (cdiag.CompilerDiagnosticSpan "" 1 1 1 1)]))))
+
 ;; Pause the macro profile for a native failure's interpreted re-run, which is
 ;; not a dispatch, and answer whether it was recording.
 (cfg
@@ -121862,8 +121866,9 @@
   (define (macro-native-rerun-profile-pause!) : bool
     false))
 
-;; Native image code carries no source spans. A native failure is re-run on the
-;; interpreter, on the failure path only, and takes the interpreter's location
+;; Native image code carries no source spans. A package macro's native failure
+;; (a stdlib one is placed at its invocation) is re-run on the interpreter, on
+;; the failure path only, and takes the interpreter's location
 ;; when that run fails with the same code, so both routes attribute alike. A
 ;; re-run that succeeds or fails differently leaves the native diagnostic. The
 ;; re-run is not a dispatch, so the macro profile records only the native one.
@@ -121949,7 +121954,7 @@
           (tc-global-shared-view expanded-args)
           (tc-global-shared-view call-expr)))]
     [invocation-span : TcMaybeAstSourceSpan
-      (macro-transformer-call-span (& call-expr))]
+      (macro-expansion-site-span ctx (& call-expr))]
     (begin
       ;; Both routes publish per-transformer syntax metadata. Reset before
       ;; native dispatch as well as before an interpreted fallback so an
@@ -122003,20 +122008,22 @@
                 (string.copy (& macro-name))
                 (ast.clone-ast-expr-list (& expanded-args))))
             (Err
-              (macro-native-error-located
-                ctx
-                fallback-module
-                fallback-module-id
-                declaration-id
-                macro-name-id
-                macro-name
-                params
-                body
-                depth
-                expanded-args
-                env
-                invocation-span
-                (box diag))))]
+              (if (macro-stdlib-body? fallback-module-id)
+                (macro-error-at-invocation ctx (box diag) invocation-span)
+                (macro-native-error-located
+                  ctx
+                  fallback-module
+                  fallback-module-id
+                  declaration-id
+                  macro-name-id
+                  macro-name
+                  params
+                  body
+                  depth
+                  expanded-args
+                  env
+                  invocation-span
+                  (box diag)))))]
         [(or (No) (Shell))
           (macro-note-stdlib-tlci-route
             (tc-context-macro-state ctx)
@@ -122159,7 +122166,7 @@
     [(Err diag)
       (let
         [invocation-span : TcMaybeAstSourceSpan
-          (macro-transformer-call-span (& call-expr))]
+          (macro-expansion-site-span ctx (& call-expr))]
         (match (macro-bind-transformer-expanded-profiled
           ctx
           decls
@@ -122171,22 +122178,25 @@
           (ast.clone-ast-macro-param-list (& params))
           (ast.clone-ast-expr-list (& expanded-args))
           call-expr)
+          ;; Operands that bind put the failure in the transformer's body.
           [(Ok env)
             (Err
-              (macro-native-error-located
-                ctx
-                fallback-module
-                fallback-module-id
-                declaration-id
-                macro-name-id
-                macro-name
-                params
-                body
-                depth
-                expanded-args
-                env
-                invocation-span
-                diag))]
+              (if (macro-stdlib-body? fallback-module-id)
+                (macro-error-at-invocation ctx diag invocation-span)
+                (macro-native-error-located
+                  ctx
+                  fallback-module
+                  fallback-module-id
+                  declaration-id
+                  macro-name-id
+                  macro-name
+                  params
+                  body
+                  depth
+                  expanded-args
+                  env
+                  invocation-span
+                  diag)))]
           [(Err _) (Err diag)]))]
     [(PreparedEnv env)
       (macro-eval-transformer-interpreted-value
@@ -122201,11 +122211,11 @@
         depth
         expanded-args
         env
-        (macro-transformer-call-span (& call-expr)))]
+        (macro-expansion-site-span ctx (& call-expr)))]
     [(BoundFallback)
       (let
         [invocation-span : TcMaybeAstSourceSpan
-          (macro-transformer-call-span (& call-expr))]
+          (macro-expansion-site-span ctx (& call-expr))]
         [env
           (try
             (macro-bind-transformer-expanded-profiled

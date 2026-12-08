@@ -328,6 +328,30 @@
   [changes : (&mut changes-l candidate_vec.Vec)]
   [fault : (-> i64 i64 core.Fault)]
   [report : (-> bool String unit)]) : core.Outcome
+  (let
+    [view (candidate_vec.view changes)]
+    [changed : i64 0]
+    (for [c view]
+      (unless
+        (string.eq (& c.original) (& c.replacement))
+        (set! changed (+ changed 1))))
+    (when
+      (> changed core.max-destinations)
+      (let
+        [why : String
+          (str_cat.str-cat
+            (string.int->string changed)
+            " changed files exceed the limit of "
+            (string.int->string core.max-destinations)
+            " per rewrite")]
+        (report
+          true
+          (str_cat.str-cat
+            tool
+            ": "
+            (& why)
+            "; no file was written, rewrite fewer files at a time"))
+        (return (Invalid why)))))
   (match (rooted changes)
     [(Ok parts)
       (let

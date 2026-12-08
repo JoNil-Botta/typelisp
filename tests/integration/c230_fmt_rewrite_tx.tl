@@ -5,6 +5,7 @@
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -232,7 +233,14 @@
     (add! (&mut v) (& (path root "a\\x.tl")) "old\n" "new\n")
     (expect
       (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
-      "unsupported name refused")))
+      "unsupported name refused"))
+  (let
+    [v : candidate_vec.Vec (candidate_vec.new)]
+    (for [_ (iterator.range 0 (+ tx.max-destinations 1))]
+      (add! (&mut v) (& (path root "a/x.tl")) "old\n" "new\n"))
+    (expect
+      (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
+      "destination limit refused with one message")))
 
 ;; The same changes without rewriting the files.
 (define (fixture-changes [root : (& str)]) : candidate_vec.Vec

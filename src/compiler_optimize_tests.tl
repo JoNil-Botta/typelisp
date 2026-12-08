@@ -98229,7 +98229,39 @@ inl.entry.0.cont:
          }")]
     (test.assert-true
       (string.contains (& sel-ir) "return 1")
-      "cvp_range must clamp narrow Select result to u8 and keep hit reachable")))
+      "cvp_range must clamp narrow Select result to u8 and keep hit reachable"))
+  ;; 6. Signedness guard on min/max select idiom: `Select (BinOp Lt x y I16) x y : u16`
+  ;;    with x in [-1, 0] and y in [0, 1] must NOT treat the u16 select as signed min
+  ;;    [0, 1]; x = -1 wraps to 65535 in u16 so `eq sel, 65535 : u16` stays reachable.
+  (let
+    [mixed-sel-ir : String
+      (opt-cvp-range-test-render
+        "function @select_signed_cmp_unsigned_ty(x=%0:i16, y=%1:i16) -> i64 vars 12 {
+         entry:
+           %2 = ge %0, -1 : i16
+           branch %2, b1, out
+         b1:
+           %3 = le %0, 0 : i16
+           branch %3, b2, out
+         b2:
+           %4 = ge %1, 0 : i16
+           branch %4, b3, out
+         b3:
+           %5 = le %1, 1 : i16
+           branch %5, b4, out
+         b4:
+           %6 = lt %0, %1 : i16
+           %7 = select %6, %0, %1 lanes 0 : u16
+           %8 = eq %7, 65535 : u16
+           branch %8, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& mixed-sel-ir) "return 1")
+      "cvp_range min/max select idiom must require signed result ty matching cty")))
 
 (test
   opt-switch-narrow-and-span-overflow
@@ -98326,13 +98358,26 @@ inl.entry.0.cont:
     [loaded-ir : String (opt-test-render-func (& loaded-fn))]
     (test.assert-true
       (opt-gm-verified? (& loaded-fn))
-      "normalized i32 load switch verifies cleanly")
-    (test.assert-false
-      (string.contains (& loaded-ir) "cast %1 : i32 to i64")
-      "switch pass elides widening cast when i32 load is already normalized")
+      "fixpoint narrow i32 load switch verifies cleanly")
     (test.assert-true
-      (string.contains (& loaded-ir) "switch %1 base 0")
-      "normalized i32 load switches directly"))
+      (string.contains (& loaded-ir) "cast %1 : i32 to i64")
+      "fixpoint switch pass always emits widening cast for narrow loads")
+    (match (opt.opt-switch-strip-redundant-casts-final-pass loaded-fn)
+      [(Result stripped changed?)
+        (let
+          [stripped-ir : String (opt-test-render-func (& stripped))]
+          (test.assert-true
+            changed?
+            "post-fixpoint pass strips redundant widening cast on surviving i32 load")
+          (test.assert-true
+            (opt-gm-verified? (& stripped))
+            "stripped i32 load switch verifies cleanly")
+          (test.assert-false
+            (string.contains (& stripped-ir) "cast %1 : i32 to i64")
+            "post-fixpoint pass removes redundant cast on surviving i32 load")
+          (test.assert-true
+            (string.contains (& stripped-ir) "switch %1 base 0")
+            "surviving i32 load switches directly after post-fixpoint strip"))]))
   ;; 3. 64-bit u64 wrap-around chain [-2, -1, 0, 1] still forms a valid switch.
   (let
     [u64-fn : ir.CompilerIrFunction
@@ -98435,45 +98480,44 @@ inl.entry.0.cont:
         (test.assert-true
           (opt-gm-verified? (& rewritten))
           "bit_test inside huge-span chain verifies cleanly")]))
-  ;; 6. Promotable local Load (`addr_of` + `load : u8`), signed->unsigned
-  ;;    widening Cast (`i8 -> u16`), and narrow `Select` (`i32`) must NOT be
-  ;;    trusted as normalized by `opt-narrow-norm-tags-build`.
+  ;; 6. Signed->unsigned widening Cast (`i8 -> u16`), narrow `Select` (`i32`),
+  ;;    and SROA-promoted local `Load` (`alloc`/`addr_of`/`store_ptr`/`load`)
+  ;;    must KEEP the widening cast even after the post-fixpoint strip pass.
   (let
-    [local-load-fn : ir.CompilerIrFunction
-      (opt-switch-form-function
-        (irt.func
-          "function @sw_local_load(x=%0:i64) -> i64 vars 12 {
-           entry:
-             %1 = alloc u8
-             %2 = addr_of %1
-             store_ptr %2, %0 : u8
-             %3 = load %2 : u8
-             %4 = eq %3, 0 : u8
-             branch %4, a0, n1
-           n1:
-             %5 = eq %3, 1 : u8
-             branch %5, a1, n2
-           n2:
-             %6 = eq %3, 2 : u8
-             branch %6, a2, n3
-           n3:
-             %7 = eq %3, 3 : u8
-             branch %7, a3, def
-           a0:
-             return 1
-           a1:
-             return 2
-           a2:
-             return 3
-           a3:
-             return 4
-           def:
-             return 0
-           }"))]
-    [local-load-ir : String (opt-test-render-func (& local-load-fn))]
+    [sroa-o2-ir : String
+      (opt-test-render-program-at-level
+        "function @sw_local_sroa(x=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1
+           store_ptr %2, %0 : u8
+           %3 = load %2 : u8
+           %4 = eq %3, 0 : u8
+           branch %4, a0, n1
+         n1:
+           %5 = eq %3, 1 : u8
+           branch %5, a1, n2
+         n2:
+           %6 = eq %3, 2 : u8
+           branch %6, a2, n3
+         n3:
+           %7 = eq %3, 3 : u8
+           branch %7, a3, def
+         a0:
+           return 1
+         a1:
+           return 2
+         a2:
+           return 3
+         a3:
+           return 4
+         def:
+           return 0
+         }"
+        2)]
     (test.assert-true
-      (string.contains (& local-load-ir) "cast %3 : u8 to u64")
-      "promotable local Load must widen before 64-bit switch"))
+      (string.contains (& sroa-o2-ir) " : u8 to u64")
+      "SROA-promoted local Load keeps widening cast across full O2 pipeline"))
   (let
     [s2u-fn : ir.CompilerIrFunction
       (opt-switch-form-function
@@ -98503,10 +98547,16 @@ inl.entry.0.cont:
            def:
              return 0
            }"))]
-    [s2u-ir : String (opt-test-render-func (& s2u-fn))]
-    (test.assert-true
-      (string.contains (& s2u-ir) "cast %1 : u16 to u64")
-      "signed-to-unsigned widening cast i8->u16 must widen before 64-bit switch"))
+    (match (opt.opt-switch-strip-redundant-casts-final-pass s2u-fn)
+      [(Result after-strip changed?)
+        (let
+          [s2u-ir : String (opt-test-render-func (& after-strip))]
+          (test.assert-false
+            changed?
+            "post-fixpoint strip must not drop widening cast after i8->u16")
+          (test.assert-true
+            (string.contains (& s2u-ir) "cast %1 : u16 to u64")
+            "signed-to-unsigned widening cast i8->u16 must keep widening cast"))]))
   (let
     [sel-sw-fn : ir.CompilerIrFunction
       (opt-switch-form-function
@@ -98536,10 +98586,16 @@ inl.entry.0.cont:
            def:
              return 0
            }"))]
-    [sel-sw-ir : String (opt-test-render-func (& sel-sw-fn))]
-    (test.assert-true
-      (string.contains (& sel-sw-ir) "cast %1 : i32 to i64")
-      "narrow i32 Select must widen before 64-bit switch")))
+    (match (opt.opt-switch-strip-redundant-casts-final-pass sel-sw-fn)
+      [(Result after-strip changed?)
+        (let
+          [sel-sw-ir : String (opt-test-render-func (& after-strip))]
+          (test.assert-false
+            changed?
+            "post-fixpoint strip must not drop widening cast after narrow Select")
+          (test.assert-true
+            (string.contains (& sel-sw-ir) "cast %1 : i32 to i64")
+            "narrow i32 Select must keep widening cast before 64-bit switch"))])))
 
 (test
   opt-bounds-dom-narrow-guard-keeps-check

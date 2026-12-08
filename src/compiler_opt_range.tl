@@ -1300,6 +1300,7 @@
                             [(BinOp _ cop cl cr cty)
                               (if (and
                                 (opt-range-type-signed? (& cty))
+                                (opt-range-type-signed? ty)
                                 (=
                                   (opt-range-type-int-width (& cty))
                                   (opt-range-type-int-width ty))

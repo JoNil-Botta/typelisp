@@ -48586,9 +48586,6 @@
   (var-tags (__tl_dyn-array i64))
   (bitand-max (__tl_dyn-array i64)))
 
-(define (opt-narrow-norm-tags-empty) : OptNarrowNormTags
-  (OptNarrowNormTags 0 (__tl_make-array i64 0) (__tl_make-array i64 0)))
-
 (define (opt-narrow-tag-join [cur : i64] [next : i64]) : i64
   (cond
     [(= cur -1) -1]
@@ -48673,14 +48670,6 @@
         -1)]
     [_ -1]))
 
-(define (opt-narrow-val-is-local-ptr?
-  [frame : i64]
-  [local-ptr : (& (__tl_dyn-array bool))]
-  [val : (& ir.CompilerIrValue)]) : bool
-  (match val
-    [(Var v) (and (>= v 0) (< v frame) (array-ref local-ptr v))]
-    [_ false]))
-
 (define (opt-narrow-norm-tags-build
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
@@ -48689,8 +48678,6 @@
     [var-tags : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [bitand-max : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [lit-u32 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [local-ptr : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-    [has-local-ptr? : bool false]
     (for [v (iterator.range 0 frame)]
       (set! (array-ref bitand-max v) -2)
       (set! (array-ref lit-u32 v) -2))
@@ -48702,9 +48689,8 @@
             (set! (array-ref var-tags var) -1)
             (set! (array-ref bitand-max var) -1)
             (set! (array-ref lit-u32 var) -1))]))
-    ;; Pass 1: collect single-constant non-negative u32 literals, addr-taken
-    ;; vars, and local/alloc pointer roots that SROA or loop_promote could
-    ;; later replace with a dirty Mov from a narrowed StorePtr.
+    ;; Pass 1: collect single-constant non-negative u32 literals and addr-taken
+    ;; vars. Called post-fixpoint only, so every surviving Load is final.
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -48722,29 +48708,7 @@
                         (set! (array-ref lit-u32 src) -1))
                       (when
                         (and (>= dst 0) (< dst frame))
-                        (set! (array-ref local-ptr dst) true)
-                        (set! has-local-ptr? true)
                         (set! (array-ref lit-u32 dst) -1))]
-                    [(Alloc dst _)
-                      (when
-                        (and (>= dst 0) (< dst frame))
-                        (set! (array-ref local-ptr dst) true)
-                        (set! has-local-ptr? true)
-                        (set! (array-ref lit-u32 dst) -1))]
-                    [(Call dst name _ _)
-                      (when
-                        (and (>= dst 0) (< dst frame))
-                        (set! (array-ref lit-u32 dst) -1)
-                        (when
-                          (or
-                            (ir.compiler-ir-symbol-eq?
-                              name
-                              cbi.compiler-builtin-id-tl-alloc)
-                            (ir.compiler-ir-symbol-eq?
-                              name
-                              cbi.compiler-builtin-id-tl-alloc-global))
-                          (set! (array-ref local-ptr dst) true)
-                          (set! has-local-ptr? true)))]
                     [(Mov dst src mov-ty)
                       (when
                         (and (>= dst 0) (< dst frame))
@@ -48767,100 +48731,6 @@
                             (and (>= dst 0) (< dst frame))
                             (set! (array-ref lit-u32 dst) -1))]
                         [(None) unit])])))]))])
-    ;; Close `local-ptr` under pointer-deriving operations so no Load from a
-    ;; promotable local/alloc storage can be trusted as normalized.
-    (when
-      has-local-ptr?
-      (let
-        [ptr-changed : bool true]
-        [ptr-round : i64 0]
-        (while (and ptr-changed (< ptr-round 16))
-          (set! ptr-changed false)
-          (+= ptr-round 1)
-          (match blocks
-            [(Array seq)
-              (for [bi (iterator.range 0 seq.len)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block _ instrs)
-                    (let
-                      [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
-                      (for [si (iterator.range 0 ic)]
-                        (match (ir.compiler-ir-instr-seq-borrow instrs si)
-                          [(or (Gep dst src _ _) (Mov dst src _)
-                               (Cast dst src _ _) (Bitcast dst src _ _)
-                               (Word dst src _ _))
-                            (when
-                              (and
-                                (>= dst 0)
-                                (< dst frame)
-                                (not (array-ref local-ptr dst))
-                                (opt-narrow-val-is-local-ptr?
-                                  frame
-                                  (& local-ptr)
-                                  (& src)))
-                              (set! (array-ref local-ptr dst) true)
-                              (set! ptr-changed true))]
-                          [(Pack dst words _)
-                            (when
-                              (and
-                                (>= dst 0)
-                                (< dst frame)
-                                (not (array-ref local-ptr dst)))
-                              (for [wi (iterator.range 0 words.len)]
-                                (when
-                                  (and
-                                    (not (array-ref local-ptr dst))
-                                    (opt-narrow-val-is-local-ptr?
-                                      frame
-                                      (& local-ptr)
-                                      (ir.compiler-ir-value-seq-borrow words wi)))
-                                  (set! (array-ref local-ptr dst) true)
-                                  (set! ptr-changed true))))]
-                          [(Select payload)
-                            (let
-                              [dst : i64 (deref payload).dst]
-                              (when
-                                (and
-                                  (>= dst 0)
-                                  (< dst frame)
-                                  (not (array-ref local-ptr dst))
-                                  (or
-                                    (opt-narrow-val-is-local-ptr?
-                                      frame
-                                      (& local-ptr)
-                                      (& (deref payload).on-true))
-                                    (opt-narrow-val-is-local-ptr?
-                                      frame
-                                      (& local-ptr)
-                                      (& (deref payload).on-false))))
-                                (set! (array-ref local-ptr dst) true)
-                                (set! ptr-changed true)))]
-                          [(Phi dst inputs _)
-                            (when
-                              (and
-                                (>= dst 0)
-                                (< dst frame)
-                                (not (array-ref local-ptr dst)))
-                              (for [pi (iterator.range 0 inputs.len)]
-                                (when
-                                  (not (array-ref local-ptr dst))
-                                  (match (ir.compiler-ir-phi-input-seq-borrow
-                                    inputs
-                                    pi)
-                                    [(ir.CompilerIrPhiInput ival _)
-                                      (when
-                                        (opt-narrow-val-is-local-ptr?
-                                          frame
-                                          (& local-ptr)
-                                          ival)
-                                        (set! (array-ref local-ptr dst) true)
-                                        (set! ptr-changed true))]))))]
-                          [_ unit])))]))]))
-        (when
-          ptr-changed
-          ;; Unconverged pointer closure: fail closed by treating all vars as local.
-          (for [v (iterator.range 0 frame)]
-            (set! (array-ref local-ptr v) true)))))
     ;; Pass 2: collect BitAnd non-negative upper bounds (resolving literal temps).
     (match blocks
       [(Array seq)
@@ -48942,21 +48812,11 @@
                                 (match (ir.compiler-ir-instr-seq-borrow
                                   instrs
                                   si)
-                                  [(Load _ ptr load-ty)
+                                  [(Load _ _ load-ty)
                                     (let
                                       [t : i64
                                         (opt-switch-type-tag (& load-ty))]
-                                      [safe-ptr? : bool
-                                        (match (& ptr)
-                                          [(Var pv)
-                                            (and
-                                              (>= pv 0)
-                                              (< pv frame)
-                                              (not (array-ref local-ptr pv)))]
-                                          [_ true])]
-                                      (if (and
-                                        safe-ptr?
-                                        (opt-switch-tag-narrow? t))
+                                      (if (opt-switch-tag-narrow? t)
                                         t
                                         -1))]
                                   [(Cast _ src from-ty to-ty)
@@ -50167,8 +50027,38 @@
       (ir.clone-compiler-ir-instr terminator))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
+(define (opt-switch-build-terminator
+  [scrutinee-var : i64]
+  [min-tag : i64]
+  [max-tag : i64]
+  [default-label : i64]
+  [items : (& OptSwitchCandidateList)]) : ir.CompilerIrInstr
+  ;; The total-enum proof says the chain's fall-through IS the last
+  ;; variant's arm, so the range check and the default edge can be
+  ;; dropped. A gap-filled table routes uncompared tags to that same
+  ;; fall-through, which is only sound while the default is a real
+  ;; default; a gapped chain therefore keeps the ordinary Switch
+  ;; with its range check even when the proof is present.
+  (let
+    [diff : u64 (- (cast max-tag : u64) (cast min-tag : u64))]
+    (if (and
+      (opt-switch-candidates-total-enum? items)
+      (>= max-tag min-tag)
+      (< diff (cast (opt-switch-max-table-entries) : u64))
+      (= (+ (cast diff : i64) 1) (opt-switch-candidate-count items)))
+      (TotalEnumSwitch
+        (Var scrutinee-var)
+        min-tag
+        (opt-switch-build-cases items min-tag max-tag default-label)
+        default-label
+        (ir.compiler-ir-label-none))
+      (Switch
+        (Var scrutinee-var)
+        min-tag
+        (opt-switch-build-cases items min-tag max-tag default-label)
+        default-label))))
+
 (define (opt-switch-rewrite-block
-  [norm-tags : (& OptNarrowNormTags)]
   [next-frame : (&mut i64)]
   [block : (& ir.CompilerIrBlock)]
   [chain : (& OptMaybeSwitchChain)]) : ir.CompilerIrBlock
@@ -50183,87 +50073,51 @@
             default-label
             items
             head-prefix)
-          (let
-            [already-normalized? : bool
-              (or
-                (opt-switch-tag-64bit? cmp-tag)
-                (opt-narrow-val-normalized-to-tag?
-                  norm-tags
-                  (& (Var index-var))
-                  cmp-tag))]
-            (if already-normalized?
+          (if (opt-switch-tag-64bit? cmp-tag)
+            (Block
+              label
+              (opt-switch-head-instrs
+                (& instrs)
+                0
+                head-prefix
+                (&
+                  (opt-switch-build-terminator
+                    index-var
+                    min-tag
+                    max-tag
+                    default-label
+                    (& items)))))
+            ;; Always emit the widening Cast during the fixpoint so no later
+            ;; SROA, loop_promote, or store-forwarding round can replace a
+            ;; Load with a dirty narrow Mov. Redundant casts feeding Switch
+            ;; are stripped post-fixpoint once all surviving Loads are final.
+            (let
+              [cast-var : i64 (deref next-frame)]
+              (set! (deref next-frame) (+ cast-var 1))
               (Block
                 label
-                (opt-switch-head-instrs
+                (opt-switch-head-instrs-with-cast
                   (& instrs)
                   0
                   head-prefix
-                  ;; The total-enum proof says the chain's fall-through IS the last
-                  ;; variant's arm, so the range check and the default edge can be
-                  ;; dropped. A gap-filled table routes uncompared tags to that same
-                  ;; fall-through, which is only sound while the default is a real
-                  ;; default; a gapped chain therefore keeps the ordinary Switch
-                  ;; with its range check even when the proof is present.
                   (&
-                    (let
-                      [diff : u64 (- (cast max-tag : u64) (cast min-tag : u64))]
-                      (if (and
-                        (opt-switch-candidates-total-enum? items)
-                        (>= max-tag min-tag)
-                        (< diff (cast (opt-switch-max-table-entries) : u64))
-                        (=
-                          (+ (cast diff : i64) 1)
-                          (opt-switch-candidate-count items)))
-                        (TotalEnumSwitch
-                          (Var index-var)
-                          min-tag
-                          (opt-switch-build-cases
-                            (& items)
-                            min-tag
-                            max-tag
-                            default-label)
-                          default-label
-                          (ir.compiler-ir-label-none))
-                        (Switch
-                          (Var index-var)
-                          min-tag
-                          (opt-switch-build-cases
-                            (& items)
-                            min-tag
-                            max-tag
-                            default-label)
-                          default-label))))))
-              (let
-                [cast-var : i64 (deref next-frame)]
-                (set! (deref next-frame) (+ cast-var 1))
-                (Block
-                  label
-                  (opt-switch-head-instrs-with-cast
-                    (& instrs)
-                    0
-                    head-prefix
-                    (&
-                      (Cast
-                        cast-var
-                        (Var index-var)
-                        (opt-switch-tag-to-type cmp-tag)
-                        (opt-switch-tag-wide-type cmp-tag)))
-                    (&
-                      (Switch
-                        (Var cast-var)
-                        min-tag
-                        (opt-switch-build-cases
-                          (& items)
-                          min-tag
-                          max-tag
-                          default-label)
-                        default-label)))))))]
+                    (Cast
+                      cast-var
+                      (Var index-var)
+                      (opt-switch-tag-to-type cmp-tag)
+                      (opt-switch-tag-wide-type cmp-tag)))
+                  (&
+                    (opt-switch-build-terminator
+                      cast-var
+                      min-tag
+                      max-tag
+                      default-label
+                      (& items)))))))]
         [(No) (ir.clone-compiler-ir-block block)])]))
 
 (define (opt-switch-rewrite-blocks-from!
   [out : (&mut ir.CompilerIrBlockBuilder)]
   [remaining : (& remaining (Slice ir.CompilerIrBlock))]
-  [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [next-frame : (&mut i64)]
   [index : (& OptCfgIndex)]
@@ -50273,8 +50127,6 @@
   (let
     [copies : OptSwitchCopyEnv (Empty)]
     [changed? : bool false]
-    [has-norm-tags? : bool false]
-    [norm-tags : OptNarrowNormTags (opt-narrow-norm-tags-empty)]
     (for [block remaining]
       (match block
         [(Block label _)
@@ -50294,19 +50146,10 @@
                 default-label
                 items
                 head-prefix)
-                (when
-                  (and
-                    (not (opt-switch-tag-64bit? cmp-tag))
-                    (not has-norm-tags?))
-                  (set!
-                    norm-tags
-                    (opt-narrow-norm-tags-build params frame blocks))
-                  (set! has-norm-tags? true))
                 (set! skip (opt-switch-skip-candidate-labels items label skip))
                 (ir.compiler-ir-block-builder-push!
                   out
                   (opt-switch-rewrite-block
-                    (& norm-tags)
                     next-frame
                     block
                     (&
@@ -50350,7 +50193,7 @@
 
 (define (opt-switch-form-function-plan [func : (& ir.CompilerIrFunction)]) : OptBlockRewriteResult
   (match func
-    [(Function _ params _ frame blocks _ _)
+    [(Function _ _ _ frame blocks _ _)
       (if (not
         (opt-blocks-any-block? blocks opt-switch-block-is-compare-shaped?))
         (Result (opt-function-blocks func) frame false)
@@ -50366,7 +50209,6 @@
             (opt-switch-rewrite-blocks-from!
               (&mut rewritten-out)
               (ir.compiler-ir-block-list-view blocks)
-              params
               blocks
               (&mut next-frame)
               index
@@ -50388,6 +50230,237 @@
   (let
     [plan : OptBlockRewriteResult (opt-switch-form-function-plan (& func))]
     (opt-verify-at "switch" (opt-function-pass-commit "switch" func (& plan)))))
+
+(define (opt-switch-blocks-have-var-switch?
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (let
+              [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
+              (when
+                (> ic 0)
+                (match (ir.compiler-ir-instr-seq-borrow instrs (- ic 1))
+                  [(or (Switch (Var _) _ _ _) (TotalEnumSwitch (Var _) _ _ _ _))
+                    (return true)]
+                  [_ unit])))]))])
+  false)
+
+;; Post-fixpoint pass: strip redundant narrow->64 widening Casts feeding a
+;; Switch/TotalEnumSwitch when the source is proven sign/zero-normalized in
+;; 64-bit register form. Runs after the fixpoint loop and all late sweeps so no
+;; Load can later be promoted or forwarded into a dirty narrow Mov.
+(define (opt-switch-strip-redundant-casts-final-pass
+  [func : ir.CompilerIrFunction]) : OptFunctionPassResult
+  (match func
+    [(Function name params ret-ty frame blocks kind cold?)
+      (if (or
+        (<= frame 0)
+        (not (opt-switch-blocks-have-var-switch? (& blocks))))
+        (Result (Function name params ret-ty frame blocks kind cold?) false)
+        (let
+          [switch-uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+          [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+          [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+          [cast-src : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+          [cast-tag : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+          (for [v (iterator.range 0 frame)]
+            (set! (array-ref cast-src v) -1))
+          (for [p (iterator.range 0 params.len)]
+            (match (ir.compiler-ir-param-seq-borrow (& params) p)
+              [(Param _ _ var)
+                (when
+                  (and (>= var 0) (< var frame))
+                  (+= (array-ref defs var) 1))]))
+          (match (& blocks)
+            [(Array seq)
+              (for [bi (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ instrs)
+                    (let
+                      [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                      (for [si (iterator.range 0 ic)]
+                        (let
+                          [instr (ir.compiler-ir-instr-seq-borrow instrs si)]
+                          (match (opt-instr-def-var instr)
+                            [(Some dst)
+                              (when
+                                (and (>= dst 0) (< dst frame))
+                                (+= (array-ref defs dst) 1))]
+                            [(None) unit])
+                          (match instr
+                            [(AddrOf _ src _)
+                              (when
+                                (and (>= src 0) (< src frame))
+                                (set! (array-ref addr-taken src) true))]
+                            [(Cast dst (Var src) from-ty to-ty)
+                              (let
+                                [ftag : i64 (opt-switch-type-tag (& from-ty))]
+                                (when
+                                  (and
+                                    (>= dst 0)
+                                    (< dst frame)
+                                    (>= src 0)
+                                    (< src frame)
+                                    (opt-switch-tag-narrow? ftag)
+                                    (= (opt-int-width (& to-ty)) 64)
+                                    (or
+                                      (= (opt-int-sign-class (& from-ty)) 2)
+                                      (opt-signed-integer-type? (& to-ty))))
+                                  (set! (array-ref cast-src dst) src)
+                                  (set! (array-ref cast-tag dst) ftag)))]
+                            [(or (Switch (Var sv) _ _ _)
+                                 (TotalEnumSwitch (Var sv) _ _ _ _))
+                              (when
+                                (and (>= sv 0) (< sv frame))
+                                (+= (array-ref switch-uses sv) 1))]
+                            [_ unit]))))]))])
+          (let
+            [has-candidate? : bool false]
+            (for [v (iterator.range 0 frame)]
+              (when
+                (and
+                  (not has-candidate?)
+                  (> (array-ref switch-uses v) 0)
+                  (>= (array-ref cast-src v) 0)
+                  (= (array-ref defs v) 1)
+                  (not (array-ref addr-taken v)))
+                (set! has-candidate? true)))
+            (if (not has-candidate?)
+              (Result
+                (Function name params ret-ty frame blocks kind cold?)
+                false)
+              (let
+                [uses : (__tl_dyn-array i64)
+                  (opt-collect-blocks-uses-array frame (& blocks))]
+                [norm-tags : OptNarrowNormTags
+                  (opt-narrow-norm-tags-build (& params) frame (& blocks))]
+                [replace-with : (__tl_dyn-array i64)
+                  (__tl_make-array i64 frame)]
+                [any-strip? : bool false]
+                (for [v (iterator.range 0 frame)]
+                  (set! (array-ref replace-with v) -1))
+                (for [v (iterator.range 0 frame)]
+                  (let
+                    [src : i64 (array-ref cast-src v)]
+                    [tag : i64 (array-ref cast-tag v)]
+                    (when
+                      (and
+                        (>= src 0)
+                        (> (array-ref switch-uses v) 0)
+                        (= (array-ref uses v) (array-ref switch-uses v))
+                        (= (array-ref defs v) 1)
+                        (= (array-ref defs src) 1)
+                        (not (array-ref addr-taken v))
+                        (not (array-ref addr-taken src))
+                        (opt-narrow-val-normalized-to-tag?
+                          (& norm-tags)
+                          (& (Var src))
+                          tag))
+                      (set! (array-ref replace-with v) src)
+                      (set! any-strip? true))))
+                (if (not any-strip?)
+                  (Result
+                    (Function name params ret-ty frame blocks kind cold?)
+                    false)
+                  (let
+                    [out : ir.CompilerIrBlockBuilder
+                      (ir.compiler-ir-block-builder-with-capacity
+                        (ir.compiler-ir-block-list-count (& blocks)))]
+                    (match (& blocks)
+                      [(Array seq)
+                        (for [bi (iterator.range 0 seq.len)]
+                          (match (ir.compiler-ir-block-seq-borrow seq bi)
+                            [(Block label instrs)
+                              (let
+                                [ic : i64
+                                  (ir.compiler-ir-instr-seq-count instrs)]
+                                [ib : ir.CompilerIrInstrBuilder
+                                  (ir.compiler-ir-instr-builder-with-capacity
+                                    ic)]
+                                (for [si (iterator.range 0 ic)]
+                                  (let
+                                    [instr
+                                      (ir.compiler-ir-instr-seq-borrow
+                                        instrs
+                                        si)]
+                                    (match instr
+                                      [(Cast dst _ _ _)
+                                        (unless
+                                          (and
+                                            (>= dst 0)
+                                            (< dst frame)
+                                            (>= (array-ref replace-with dst) 0))
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut ib)
+                                            (ir.clone-compiler-ir-instr instr)))]
+                                      [(or (Switch (Var _) _ _ _)
+                                           (TotalEnumSwitch (Var _) _ _ _ _))
+                                        (ir.compiler-ir-instr-builder-push!
+                                          (&mut ib)
+                                          (match (ir.clone-compiler-ir-instr
+                                            instr)
+                                            [(Switch
+                                                (Var sv)
+                                                base
+                                                cases
+                                                def-label)
+                                              (let
+                                                [rep : i64
+                                                  (if (and
+                                                    (>= sv 0)
+                                                    (< sv frame))
+                                                    (array-ref replace-with sv)
+                                                    -1)]
+                                                (Switch
+                                                  (Var
+                                                    (if (>= rep 0)
+                                                      rep
+                                                      sv))
+                                                  base
+                                                  cases
+                                                  def-label))]
+                                            [(TotalEnumSwitch
+                                                (Var sv)
+                                                base
+                                                cases
+                                                def-label
+                                                trap-label)
+                                              (let
+                                                [rep : i64
+                                                  (if (and
+                                                    (>= sv 0)
+                                                    (< sv frame))
+                                                    (array-ref replace-with sv)
+                                                    -1)]
+                                                (TotalEnumSwitch
+                                                  (Var
+                                                    (if (>= rep 0)
+                                                      rep
+                                                      sv))
+                                                  base
+                                                  cases
+                                                  def-label
+                                                  trap-label))]
+                                            [_
+                                              (ir.clone-compiler-ir-instr instr)]))]
+                                      [_
+                                        (ir.compiler-ir-instr-builder-push!
+                                          (&mut ib)
+                                          (ir.clone-compiler-ir-instr instr))])))
+                                (ir.compiler-ir-block-builder-push!
+                                  (&mut out)
+                                  (Block
+                                    label
+                                    (ir.compiler-ir-instr-builder-to-seq ib))))]))])
+                    (let
+                      [rewritten : ir.CompilerIrBlockList
+                        (ir.compiler-ir-block-builder-to-list out)]
+                      (Result
+                        (Function name params ret-ty frame rewritten kind cold?)
+                        true)))))))))]))
 
 ;; --- classifier compare chain -> one bitmask test (bit_test) -----------------
 ;;
@@ -110469,6 +110542,10 @@
                 (& s.func)
                 (&mut s.uses))
               s))]
+        [s
+          (opt-pass-with-result
+            (opt-switch-strip-redundant-casts-final-pass (opt-pass-func s))
+            s)]
         (Result s.func s.changed?)))))
 
 (define (optimize-function-with-level-and-summaries

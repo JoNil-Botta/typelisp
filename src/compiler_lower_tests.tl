@@ -28,6 +28,8 @@
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_owned_view as owned_view)
+(import compiler_pointer_proof_input as proof)
+(import (vector.vector proof.PointerProofRef core) as proof_refs)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as tli_hydrate)
@@ -21591,3 +21593,119 @@
         (test.assert-true
           false
           "Win64 non-C return / structural param C-export lowering failed")])))
+
+(define (lower-test-c-export-pointer-proof-mode-ok?
+  [mode : lower.CompilerLowerMode]) : bool
+  (let
+    [src : String
+      "(defstruct Pair (:repr c) (a i64) (b f64))
+(define (pick-ptr [p : (Ptr i64)] [flag : bool]) (:export-symbol \"ce_pick_ptr\") : (Ptr i64)
+  (if flag p p))
+(define (pair-id [v : Pair]) (:export-symbol \"ce_pair_id\") : Pair v)
+(define (main) : i64 0)"]
+    [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
+    [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
+    (set! request.pointer-proof (Requested input))
+    (let
+      [lowered : lower.ResultCompilerLower
+        (lower.lower-compiler-source-with-request
+          "c-export-proof.tl"
+          src
+          (& request))]
+      [ok : bool
+        (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+          [(Err _) false]
+          [(Ok program _ _ _)
+            (match (& program)
+              [(ir.CompilerIrProgram.Program _ functions externs _)
+                (let
+                  [ptr-wrap-idx : i64
+                    (lower-test-find-provided-c-export-fn
+                      functions
+                      externs
+                      "ce_pick_ptr")]
+                  [pair-wrap-idx : i64
+                    (lower-test-find-provided-c-export-fn
+                      functions
+                      externs
+                      "ce_pair_id")]
+                  [ptr-wrap-sym : i64
+                    (if (>= ptr-wrap-idx 0)
+                      (match (ir.compiler-ir-function-seq-borrow
+                        functions
+                        ptr-wrap-idx)
+                        [(Function sym _ _ _ _ _ _) sym])
+                      -1)]
+                  [found-ptr-wrap : bool false]
+                  [found-pair-wrap : bool false]
+                  [pair-wrap-sym : i64
+                    (if (>= pair-wrap-idx 0)
+                      (match (ir.compiler-ir-function-seq-borrow
+                        functions
+                        pair-wrap-idx)
+                        [(Function sym _ _ _ _ _ _) sym])
+                      -1)]
+                  (for [i (iterator.range 0 functions.len)]
+                    (match (proof.pointer-proof-input-function input i)
+                      [(Ok fn-proof)
+                        (let
+                          [sym-val : i64
+                            (ir.compiler-ir-symbol-id-value fn-proof.symbol)]
+                          (when
+                            (= sym-val ptr-wrap-sym)
+                            (let
+                              [result-ok : bool
+                                (match (proof.pointer-proof-input-use
+                                  input
+                                  fn-proof.result)
+                                  [(Ok use)
+                                    (match use.operation
+                                      [(DirectCall _)
+                                        (= (proof_refs.len (& use.operands)) 2)]
+                                      [_ false])]
+                                  [(Err _) false])]
+                              (when
+                                (and
+                                  (= (proof_refs.len (& fn-proof.parameters)) 2)
+                                  (match fn-proof.result-type
+                                    [(Pointer) true]
+                                    [_ false])
+                                  result-ok)
+                                (set! found-ptr-wrap true))))
+                          (when
+                            (= sym-val pair-wrap-sym)
+                            (let
+                              [result-ok : bool
+                                (match (proof.pointer-proof-input-use
+                                  input
+                                  fn-proof.result)
+                                  [(Ok use)
+                                    (match use.operation
+                                      [(DirectCall _)
+                                        (= (proof_refs.len (& use.operands)) 1)]
+                                      [_ false])]
+                                  [(Err _) false])]
+                              (when
+                                (and
+                                  (= (proof_refs.len (& fn-proof.parameters)) 1)
+                                  result-ok)
+                                (set! found-pair-wrap true)))))]
+                      [(Err _) unit]))
+                  (and found-ptr-wrap found-pair-wrap))])])]
+      (proof.pointer-proof-input-release! input)
+      ok)))
+
+(test
+  compiler-lower-c-export-wrapper-pointer-proof
+  (test.assert-true
+    (lower-test-c-export-pointer-proof-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+    "Linux C-export wrappers capture emitted-function pointer-proof metadata")
+  (test.assert-true
+    (lower-test-c-export-pointer-proof-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+    "Win64 C-export wrappers capture emitted-function pointer-proof metadata"))

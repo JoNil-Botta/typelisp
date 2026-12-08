@@ -35207,6 +35207,93 @@
                               escaped-fns
                               escaped-sig))))])])]))))))
 
+(define (lower-c-export-capture-pointer-proof!
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [wrapper-sym : i64]
+  [body-sym : i64]
+  [params : (& ast.AstParamList)]
+  [ret : (& ast.AstType)]
+  [origin : (& ast.AstExpr)]) : unit
+  (match (compiler-lower-state-pointer-proof-request lower-state)
+    [(Disabled) unit]
+    [(Requested input)
+      (let
+        [wrapper-symbol : ir.CompilerIrSymbolId
+          (ir.compiler-ir-symbol-typed-id wrapper-sym)]
+        [callee-symbol : ir.CompilerIrSymbolId
+          (ir.compiler-ir-symbol-typed-id body-sym)]
+        [path-id : i64
+          (compiler-lower-state-current-source-path-id lower-state)]
+        [raw-path : String
+          (if (> path-id 0)
+            (compiler-lower-state-name-text lower-state path-id)
+            "")]
+        [path : String
+          (if (or
+            (= (string.string-length (& raw-path)) 0)
+            (string.eq (& raw-path) "<source>"))
+            (pointer_proof.pointer-proof-input-default-path input)
+            raw-path)]
+        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+        [span : ir.CompilerMaybeSourceSpan
+          (lower-ast-expr-span (& pools) origin)]
+        [references : proof_refs.Vec
+          (pointer_proof.pointer-proof-input-operands input)]
+        [call-operands : proof_refs.Vec
+          (pointer_proof.pointer-proof-input-operands input)]
+        (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+          (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+            [(Param _ source-ty _)
+              (let
+                [param-ty : pointer_proof.PointerProofType
+                  (lower-pointer-proof-type ctx (& source-ty))]
+                [param-ref : pointer_proof.PointerProofRef
+                  (pointer_proof.pointer-proof-input-push!
+                    input
+                    wrapper-symbol
+                    (Parameter index)
+                    param-ty
+                    (pointer_proof.pointer-proof-input-operands input)
+                    (string.copy (& path))
+                    span)]
+                [read-ref : pointer_proof.PointerProofRef
+                  (pointer_proof.pointer-proof-input-push!
+                    input
+                    wrapper-symbol
+                    (Read param-ref.index)
+                    param-ty
+                    (pointer_proof.pointer-proof-input-operands input)
+                    (string.copy (& path))
+                    span)]
+                (pointer_proof.pointer-proof-input-push-operand!
+                  input
+                  (&mut references)
+                  param-ref)
+                (pointer_proof.pointer-proof-input-push-operand!
+                  input
+                  (&mut call-operands)
+                  read-ref))]))
+        (let
+          [ret-ty : pointer_proof.PointerProofType
+            (lower-pointer-proof-type ctx ret)]
+          [result-ref : pointer_proof.PointerProofRef
+            (pointer_proof.pointer-proof-input-push!
+              input
+              wrapper-symbol
+              (DirectCall callee-symbol)
+              ret-ty
+              call-operands
+              (string.copy (& path))
+              span)]
+          (pointer_proof.pointer-proof-input-add-function!
+            input
+            (pointer_proof.PointerProofFunction
+              wrapper-symbol
+              references
+              result-ref
+              ret-ty))))]))
+
 ;; Record the physical C parameter list using the classifier that emits those
 ;; arguments. A memory argument has the existing pointer/size/Unit carrier;
 ;; this declaration records that carrier, not a guessed source argument count.
@@ -76124,6 +76211,17 @@
                                                       (set!
                                                         wrapper-fns
                                                         built-fns)
+                                                      (lower-c-export-capture-pointer-proof!
+                                                        lower-state
+                                                        decl-ctx
+                                                        wrapper-sym
+                                                        function-symbol
+                                                        (& params)
+                                                        (& ret)
+                                                        (&
+                                                          (lower-context-expr-get
+                                                            decl-ctx
+                                                            body-box)))
                                                       (ir.compiler-ir-extern-builder-push!
                                                         (&mut cur-externs)
                                                         (ir.CompilerIrExtern.Extern

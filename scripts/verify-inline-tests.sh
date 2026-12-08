@@ -78,18 +78,32 @@ case "$INLINE_TEST_WORKERS" in
 esac
 INLINE_TEST_CHUNK_FILES=12
 INLINE_TEST_CHUNK_TARGET_COUNT=32
-INLINE_TEST_COMBINED_HEAVY_CHUNKS=3
 INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
 INLINE_TEST_COMBINED_HUB_MIN_LINES=40000
 INLINE_TEST_COMBINED_HUB_TARGET_WEIGHT=60000
-# Linux cgroup MemoryMax bounds resident pages (RSS; measured heavy peak
-# ~3.45 GiB on 16 GiB runners), so 3 Linux workers can admit three 4096 MiB
-# heavy chunks concurrently (12288 MiB budget). Windows Job Objects bound
-# committed virtual memory across the compiler and child test binary (~1.5-1.7x
-# Linux RSS, historical peak ~5.5 GiB), so 3 Windows workers keep at most two
-# heavy 6144 MiB chunks plus one light 5120 MiB chunk at once.
-INLINE_TEST_CHUNK_CAP_MIB=4096
+# Linux cgroup MemoryMax bounds resident pages (RSS). The heaviest source alone,
+# src/tests/compiler_package_discovery_lifetime_tests.tl, measures 3728-3839
+# MiB, so heavy chunks get 4608 MiB to keep 10% headroom over it, and 3 Linux
+# workers admit three of them concurrently (13824 MiB budget). Windows Job
+# Objects bound committed virtual memory across the compiler and child test
+# binary (~1.5-1.7x Linux RSS, historical peak ~5.5 GiB), so 3 Windows workers
+# keep at most two heavy 6144 MiB chunks plus one light 5120 MiB chunk at once.
+INLINE_TEST_CHUNK_CAP_MIB=4608
 INLINE_TEST_LIGHT_CHUNK_CAP_MIB=3072
+# Sources that import two or more compiler hubs share no single module root, so
+# they are split by measured weight rather than by lines: each source's weight
+# is its own Linux peak RSS (MiB) from scripts/inline-test-weights.d, and a
+# source missing from it weighs as much as the heaviest one listed. A chunk's
+# harness keeps only what its tests reach, so sources reaching the same code
+# (neighbours in path order) share most of their memory. Chunks are filled in
+# path order and estimated at their heaviest source plus what every other
+# source weighs above INLINE_TEST_HEAVY_SHARED_MIB, up to the Linux cap. That
+# estimate is only a packing guide: a chunk the cap stops anyway is split and
+# rerun (inline_test_run_part). Estimates are Linux RSS on every host, so the
+# plan does not depend on the host.
+INLINE_TEST_HEAVY_WEIGHTS_DIR="$ROOT/scripts/inline-test-weights.d"
+INLINE_TEST_HEAVY_SHARED_MIB=2300
+INLINE_TEST_HEAVY_PLAN_MIB=$INLINE_TEST_CHUNK_CAP_MIB
 if [ "$HOST_OS" = windows ]; then
     INLINE_TEST_CHUNK_CAP_MIB=6144
     INLINE_TEST_LIGHT_CHUNK_CAP_MIB=5120
@@ -130,9 +144,12 @@ inline_test_plan_chunks() {
     _plan_dir=$2
     _plan_queue=$3
     : > "$_plan_queue"
+    cat "$INLINE_TEST_HEAVY_WEIGHTS_DIR"/*.tsv > "$_plan_dir/heavy-weights.tsv"
     awk -v size="$INLINE_TEST_CHUNK_FILES" \
         -v target_chunks="$INLINE_TEST_CHUNK_TARGET_COUNT" \
-        -v heavy_chunks="$INLINE_TEST_COMBINED_HEAVY_CHUNKS" \
+        -v heavy_weights="$_plan_dir/heavy-weights.tsv" \
+        -v heavy_shared="$INLINE_TEST_HEAVY_SHARED_MIB" \
+        -v heavy_budget="$INLINE_TEST_HEAVY_PLAN_MIB" \
         -v light_chunks="$INLINE_TEST_COMBINED_LIGHT_CHUNKS" \
         -v hub_min_lines="$INLINE_TEST_COMBINED_HUB_MIN_LINES" \
         -v hub_target_w="$INLINE_TEST_COMBINED_HUB_TARGET_WEIGHT" \
@@ -351,11 +368,8 @@ inline_test_plan_chunks() {
         # Partition sorted arr[1..n] into k contiguous slices balanced by a
         # capped file weight so a single huge shared module (already in every
         # heavy chunk'\''s closure) does not force the remaining files into one
-        # oversized tail chunk. Then promote each chunk'\''s largest
-        # non-chunk-imported file to index 1 (the root-module leader) and
-        # relocate any importer of that leader to the next unprocessed chunk,
-        # or defer it to deff.
-        function plan_contiguous_combined(arr, n, k, bcap, use_leader, no_prebuilt,    i, j, m, b, nb, tot, target, acc, f, u, best, best_dup, cur_dup, imp, leader, dst, job, defn, deff, cvis, u_lines, f_lines) {
+        # oversized tail chunk.
+        function plan_contiguous_combined(arr, n, k, bcap, use_leader, no_prebuilt,    i, b, nb, tot, target, acc, f) {
             if (n <= 0) return
             sort_asc_path(arr, n)
             nb = (k > 0 && k < n) ? k : n
@@ -366,7 +380,6 @@ inline_test_plan_chunks() {
             target = tot / nb
             b = 1
             acc = 0
-            defn = 0
             for (i = 1; i <= n; i++) {
                 f = arr[i]
                 if (b < nb && bcount[b] > 0 && acc + split_weight(f) / 2 > target && (n - i + 1) >= (nb - b)) {
@@ -377,7 +390,47 @@ inline_test_plan_chunks() {
                 bfile[b, bcount[b]] = f
                 acc += split_weight(f)
             }
-            nb = b
+            emit_combined(b, bcap, use_leader, no_prebuilt)
+        }
+        function heavy_weight(path) {
+            return (path in heavy_w) ? heavy_w[path] : heavy_w_max
+        }
+        function heavy_excess(s) {
+            return (s > heavy_shared) ? (s - heavy_shared) : 0
+        }
+        # Fill chunks in path order, so sources that reach the same code stay
+        # together, and start a new chunk when the estimate (the heaviest
+        # source plus every other one'\''s excess) would pass heavy_budget.
+        function plan_measured_combined(arr, n, bcap,    i, b, f, s, mx, sx, nmx, nsx) {
+            if (n <= 0) return
+            sort_asc_path(arr, n)
+            delete bcount
+            delete bfile
+            b = 0
+            for (i = 1; i <= n; i++) {
+                f = arr[i]
+                s = heavy_weight(f)
+                nmx = (b > 0 && mx > s) ? mx : s
+                nsx = sx + heavy_excess(s)
+                if (b == 0 || nmx + nsx - heavy_excess(nmx) > heavy_budget) {
+                    b++
+                    mx = s
+                    sx = heavy_excess(s)
+                } else {
+                    mx = nmx
+                    sx = nsx
+                }
+                bcount[b]++
+                bfile[b, bcount[b]] = f
+            }
+            emit_combined(b, bcap, 1, 0)
+        }
+        # Promote each chunk'\''s largest non-chunk-imported file to index 1
+        # (the root-module leader) and relocate any importer of that leader
+        # to the next unprocessed chunk, or defer it to deff; then write the
+        # chunks.
+        function emit_combined(nb, bcap, use_leader, no_prebuilt,    i, j, m, b, f, u, best, best_dup, cur_dup, imp, leader, dst, job, defn, deff, cvis, u_lines, f_lines) {
+            defn = 0
             if (use_leader) {
                 for (b = 1; b <= nb; b++) {
                     if (bcount[b] <= 1) continue
@@ -529,7 +582,16 @@ inline_test_plan_chunks() {
                 for (i = 1; i <= hn; i++) hfiles[i] = extra_hub_file[hk, i]
                 plan_contiguous_combined(hfiles, hn, combined_hub_chunks(hfiles, hn), cap, 1, 0)
             }
-            plan_contiguous_combined(heavy_files, nheavy, heavy_chunks, cap, 1, 0)
+            heavy_w_max = 0
+            while ((getline line < heavy_weights) > 0) {
+                sub(/\r$/, "", line)
+                if (line ~ /^#/ || line == "") continue
+                split(line, fields, "\t")
+                heavy_w[fields[1]] = fields[2] + 0
+                if (fields[2] + 0 > heavy_w_max) heavy_w_max = fields[2] + 0
+            }
+            close(heavy_weights)
+            plan_measured_combined(heavy_files, nheavy, cap)
             sort_asc_path(single_hub_keys, nsingle_hubs)
             for (h = 1; h <= nsingle_hubs; h++) {
                 hk = single_hub_keys[h]
@@ -591,6 +653,18 @@ inline_test_plan_chunks() {
             }
         }
     ' "$_plan_sources"
+}
+
+# Settle a queued chunk, or the halves it was split into, in list order.
+INLINE_TEST_SPLITS=0
+inline_test_settle_job() {
+    if [ -f "$2/$1.split" ]; then
+        INLINE_TEST_SPLITS=$((INLINE_TEST_SPLITS + 1))
+        inline_test_settle_job "$1-1" "$2" "$3" "$4" "$5" &&
+            inline_test_settle_job "$1-2" "$2" "$3" "$4" "$5"
+        return
+    fi
+    inline_test_settle_chunk "$@"
 }
 
 # Account for one finished chunk, in queue order, and append its streams to the
@@ -782,12 +856,98 @@ inline_test_self_test_settle_all() {
     : > "$_all_dir/combined.stdout"
     : > "$_all_dir/combined.stderr"
     while IFS='|' read -r _all_job _all_cap; do
-        inline_test_settle_chunk "$_all_job" "$_all_dir" \
+        inline_test_settle_job "$_all_job" "$_all_dir" \
             "$_all_dir/combined.stdout" "$_all_dir/combined.stderr" "$_all_cap" || return 1
     done < "$_all_dir/queue"
     inline_test_check_combined "$_all_dir/discovered.txt" \
         "$_all_dir/combined.stdout" "$_all_dir/combined.stderr" \
         "$_all_dir/counts" "$_all_dir/paths"
+}
+
+# Stands in for run-memory-bounded.sh around `typelisp test --batch LIST`. A
+# list holding both sources of a line of $WORKDIR/oom-pairs, or a source of
+# $WORKDIR/oom-alone, is OOM-killed after printing part of its output; one
+# holding a source of $WORKDIR/kill-137 dies with 137 and no OOM evidence; a
+# source of $WORKDIR/fail fails its test. Others pass two tests per source.
+inline_test_fake_bounded_run() {
+    _fake_cap=$2
+    _fake_report=$4
+    while [ "$1" != --batch ]; do shift; done
+    _fake_list=$2
+    _fake_verdict=$(awk '
+        FILENAME == ARGV[1] { pair[FNR] = $0; npair = FNR; next }
+        FILENAME == ARGV[2] { alone[$0] = 1; next }
+        FILENAME == ARGV[3] { killed[$0] = 1; next }
+        FILENAME == ARGV[4] { failing[$0] = 1; next }
+        {
+            listed[$0] = 1
+            if ($0 in alone) verdict = "oom"
+            if ($0 in killed && verdict == "") verdict = "kill"
+            if ($0 in failing && verdict == "") verdict = "fail"
+        }
+        END {
+            for (i = 1; i <= npair; i++) {
+                split(pair[i], p, " ")
+                if ((p[1] in listed) && (p[2] in listed)) verdict = "oom"
+            }
+            print (verdict == "") ? "pass" : verdict
+        }
+    ' "$WORKDIR/oom-pairs" "$WORKDIR/oom-alone" "$WORKDIR/kill-137" "$WORKDIR/fail" "$_fake_list")
+    _fake_reason=success
+    _fake_status=0
+    _fake_failed=0
+    _fake_files=0
+    while IFS= read -r _fake_source; do
+        printf 'TypeLisp test file: %s (2 test(s))\n' "$_fake_source"
+        _fake_files=$((_fake_files + 1))
+        case $_fake_verdict in oom | kill) break ;; esac
+        if grep -qxF "$_fake_source" "$WORKDIR/fail"; then
+            _fake_failed=1
+            _fake_status=1
+            _fake_reason=command-failure
+        fi
+        printf 'TypeLisp tests: %s passed; %s failed; 0 ignored; 0 slow-skipped; 2 total\n' \
+            "$((2 - _fake_failed))" "$_fake_failed" >&2
+    done < "$_fake_list"
+    case $_fake_verdict in
+        oom | kill)
+            _fake_reason=memory-limit
+            _fake_status=137
+            [ "$_fake_verdict" = kill ] ||
+                echo '[memory-limit] OOM peak sources: cgroup memory.peak 1 (oom_kill 1), fixture' >&2
+            ;;
+        pass) printf 'TypeLisp test batch passed: %s test(s) in %s file(s)\n' "$((_fake_files * 2))" "$_fake_files" ;;
+    esac
+    printf '%s\n' schema_version=1 host=linux backend=systemd-user-cgroup "reason=$_fake_reason" \
+        "exit_code=$_fake_status" "limit_bytes=$((_fake_cap * 1048576))" \
+        peak_memory_bytes=1048576 wall_ms=1 > "$_fake_report"
+    return "$_fake_status"
+}
+
+# Run one fabricated chunk of the given sources through inline_test_run_part
+# and settle it, in <dir>; prints run=<status> settle=<status> splits=<count>.
+inline_test_self_test_split_case() {
+    _case_dir=$1
+    shift
+    (
+        WORKDIR=$_case_dir
+        HOST_OS=linux
+        COMPILER=fake-typelisp
+        TYPELISP_CI_TIMING=0
+        INLINE_TEST_BOUNDED_RUN=inline_test_fake_bounded_run
+        printf '%s\n' "$@" > "$WORKDIR/chunk-001.list"
+        printf '%s\n' "$@" > "$WORKDIR/discovered.txt"
+        [ "$#" -le 1 ] || : > "$WORKDIR/chunk-001.combined"
+        printf 'chunk-001|%s\n' "$INLINE_TEST_CHUNK_CAP_MIB" > "$WORKDIR/queue"
+        _case_run=0
+        ( inline_test_run_part chunk-001 "$INLINE_TEST_CHUNK_CAP_MIB" ) \
+            > "$WORKDIR/run.out" 2>&1 || _case_run=$?
+        _case_settle=0
+        if [ "$_case_run" -eq 0 ]; then
+            inline_test_self_test_settle_all "$WORKDIR" > "$WORKDIR/settle.out" 2>&1 || _case_settle=$?
+        fi
+        echo "run=$_case_run settle=$_case_settle splits=$(find "$WORKDIR" -name '*.split' | wc -l | tr -d ' ')"
+    )
 }
 
 inline_test_self_test_expect_failure() {
@@ -802,11 +962,60 @@ inline_test_self_test_expect_failure() {
 # Record ordinary failures for ordered diagnostics; invalid bounded completion
 # aborts admission immediately. Timing and all outputs belong to this job.
 bounded_pool_run_job() {
+    if ci_timing_enabled; then
+        TYPELISP_CI_TIMING_FILE="$INLINE_TEST_POOL_DIR/timing/$1.tsv"
+    fi
+    inline_test_run_part "$1" "$2"
+}
+
+# The memory a chunk needs depends on which code its sources reach together, so
+# the planner can only estimate it. A chunk its cap stopped with the host's own
+# out-of-memory evidence (a cgroup OOM kill on Linux, a Job Object at its limit
+# on Windows) reruns as two halves in the same slot and under the same cap,
+# recursively; a lone source still stopped fails as before. Its partial output
+# is set aside and `<job>.split` sends settling to `<job>-1` and `<job>-2`. Any
+# other failure, including a 137 without that evidence, is never rerun.
+INLINE_TEST_BOUNDED_RUN=inline_test_bounded_run
+inline_test_bounded_run() {
+    "$ROOT/scripts/run-memory-bounded.sh" "$@"
+}
+
+inline_test_oom_killed() {
+    [ "$BOUNDED_POOL_REPORT_REASON:$BOUNDED_POOL_REPORT_EXIT_CODE" = memory-limit:137 ] || return 1
+    case $HOST_OS in
+        linux) grep -q '^\[memory-limit\] OOM peak sources: ' "$1" ;;
+        *) grep -q '^\[bounded\] memory limit exceeded: peak job memory ' "$1" ;;
+    esac
+}
+
+inline_test_split_part() {
+    _split_job=$1
+    _split_cap=$2
+    _split_count=$(wc -l < "$WORKDIR/$_split_job.list" | tr -d ' ')
+    echo "::warning::inline test $_split_job exceeded its $_split_cap MiB cap; rerunning its $_split_count source(s) in two halves:" \
+        $(cat "$WORKDIR/$_split_job.list")
+    _split_half=$(((_split_count + 1) / 2))
+    head -n "$_split_half" "$WORKDIR/$_split_job.list" > "$WORKDIR/$_split_job-1.list"
+    tail -n "+$((_split_half + 1))" "$WORKDIR/$_split_job.list" > "$WORKDIR/$_split_job-2.list"
+    for _split_part in "$_split_job-1" "$_split_job-2"; do
+        if [ -f "$WORKDIR/$_split_job.combined" ] && [ "$(wc -l < "$WORKDIR/$_split_part.list")" -gt 1 ]; then
+            cp "$WORKDIR/$_split_job.combined" "$WORKDIR/$_split_part.combined"
+        fi
+        if [ -f "$WORKDIR/$_split_job.no-prebuilt-stdlib" ]; then
+            cp "$WORKDIR/$_split_job.no-prebuilt-stdlib" "$WORKDIR/$_split_part.no-prebuilt-stdlib"
+        fi
+    done
+    for _split_stream in stdout stderr memory status; do
+        mv "$WORKDIR/$_split_job.$_split_stream" "$WORKDIR/$_split_job.oom-killed.$_split_stream"
+    done
+    : > "$WORKDIR/$_split_job.split"
+    ( inline_test_run_part "$_split_job-1" "$_split_cap" ) &&
+        ( inline_test_run_part "$_split_job-2" "$_split_cap" )
+}
+
+inline_test_run_part() {
     _pool_job=$1
     _pool_cap=$2
-    if ci_timing_enabled; then
-        TYPELISP_CI_TIMING_FILE="$INLINE_TEST_POOL_DIR/timing/$_pool_job.tsv"
-    fi
     _pool_phase=batch-run
     set -- "$COMPILER" test --batch "$WORKDIR/$_pool_job.list"
     if [ -f "$WORKDIR/$_pool_job.combined" ]; then
@@ -818,7 +1027,7 @@ bounded_pool_run_job() {
     fi
     _pool_rc=0
     ci_timing_run "$_pool_job" "$_pool_phase" \
-        "$ROOT/scripts/run-memory-bounded.sh" \
+        "$INLINE_TEST_BOUNDED_RUN" \
         --limit-mib "$_pool_cap" --report "$WORKDIR/$_pool_job.memory" \
         --timeout-seconds "$INLINE_TEST_JOB_TIMEOUT_SECONDS" -- \
         "$@" --target "$HOST_TARGET" \
@@ -827,6 +1036,11 @@ bounded_pool_run_job() {
         _pool_rc=$?
     printf '%s\n' "$_pool_rc" > "$WORKDIR/$_pool_job.status"
     if ! bounded_pool_read_report "$WORKDIR/$_pool_job.memory" "$_pool_rc" "$_pool_cap" "$HOST_OS"; then
+        if inline_test_oom_killed "$WORKDIR/$_pool_job.stderr" &&
+            [ "$(wc -l < "$WORKDIR/$_pool_job.list")" -gt 1 ]; then
+            inline_test_split_part "$_pool_job" "$_pool_cap"
+            return
+        fi
         echo "inline test $_pool_job $BOUNDED_POOL_REPORT_FAILURE" \
             "(reason=$BOUNDED_POOL_REPORT_REASON, reported-exit=$BOUNDED_POOL_REPORT_EXIT_CODE)" >&2
         show_streams "$WORKDIR/$_pool_job.stdout" "$WORKDIR/$_pool_job.stderr"
@@ -981,6 +1195,85 @@ inline_test_self_test_chunks() {
         cat "$_hub_dir/queue" >&2
         exit 1
     fi
+
+    # Sources importing two hubs are planned by their measured weights in path
+    # order: two 3000 MiB sources cannot share a chunk under a 3400 MiB plan
+    # (3000 + 1500 over the shared 1500), the 1000 MiB ones add nothing, and an
+    # unlisted source weighs as much as the heaviest listed one, so adding it
+    # after them starts a chunk of its own.
+    _heavy_dir=$(mktemp -d "$INLINE_TEST_SELF_TEST_ROOT/heavy.XXXXXX")
+    mkdir -p "$_heavy_dir/src" "$_heavy_dir/weights"
+    awk 'BEGIN { for (i = 0; i < 40; i++) print ";; hub one" }' > "$_heavy_dir/src/h1.tl"
+    awk 'BEGIN { for (i = 0; i < 40; i++) print ";; hub two" }' > "$_heavy_dir/src/h2.tl"
+    for _hf in a b c d e; do
+        printf '(import h1)\n(import h2)\n(test %s unit)\n' "$_hf" > "$_heavy_dir/src/$_hf.tl"
+    done
+    printf '# path\tpeak MiB\nsrc/a.tl\t3000\nsrc/b.tl\t3000\nsrc/c.tl\t1000\nsrc/d.tl\t1000\n' \
+        > "$_heavy_dir/weights/fixture.tsv"
+    for _heavy_case in listed unlisted; do
+        (
+            cd "$_heavy_dir" || exit 1
+            rm -rf plan
+            mkdir plan
+            printf '%s\n' src/a.tl src/b.tl src/c.tl src/d.tl > plan/discovered.txt
+            [ "$_heavy_case" = listed ] || printf '%s\n' src/e.tl >> plan/discovered.txt
+            INLINE_TEST_COMBINED_HUB_MIN_LINES=30
+            INLINE_TEST_HEAVY_WEIGHTS_DIR="$_heavy_dir/weights"
+            INLINE_TEST_HEAVY_SHARED_MIB=1500
+            INLINE_TEST_HEAVY_PLAN_MIB=3400
+            inline_test_plan_chunks plan/discovered.txt plan plan/queue
+        )
+        _heavy_plan="$_heavy_dir/plan"
+        _heavy_lists=$(for _hl in "$_heavy_plan"/chunk-*.list; do LC_ALL=C sort "$_hl" | tr '\n' ' '; echo; done | LC_ALL=C sort)
+        if [ "$_heavy_case" = listed ]; then
+            _heavy_expect=$(printf '%s\n' 'src/a.tl ' 'src/b.tl src/c.tl src/d.tl ')
+        else
+            _heavy_expect=$(printf '%s\n' 'src/a.tl ' 'src/b.tl src/c.tl src/d.tl ' 'src/e.tl ')
+        fi
+        if [ "$_heavy_lists" != "$_heavy_expect" ] ||
+            [ "$(cut -d '|' -f 2 "$_heavy_plan/queue" | sort -u)" != "$INLINE_TEST_CHUNK_CAP_MIB" ]; then
+            echo "inline test chunk self-test: measured-weight heavy plan ($_heavy_case) is wrong:" >&2
+            printf '%s\n' "$_heavy_lists" >&2
+            exit 1
+        fi
+    done
+
+    # A chunk OOM-killed at its cap reruns as halves, recursively, and every
+    # source is settled exactly once from the parts that finished; a lone
+    # source still killed, a 137 without OOM evidence and a failing test are
+    # not rerun.
+    for _split_case in split alone kill fail; do
+        _split_dir=$(mktemp -d "$INLINE_TEST_SELF_TEST_ROOT/split-$_split_case.XXXXXX")
+        : > "$_split_dir/oom-pairs"
+        : > "$_split_dir/oom-alone"
+        : > "$_split_dir/kill-137"
+        : > "$_split_dir/fail"
+        case $_split_case in
+            split)
+                printf '%s\n' 'p1 p3' 'p1 p2' > "$_split_dir/oom-pairs"
+                _split_expect='run=0 settle=0 splits=2'
+                ;;
+            alone)
+                printf 'p3\n' > "$_split_dir/oom-alone"
+                _split_expect='run=1 settle=0 splits=2'
+                ;;
+            kill)
+                printf 'p2\n' > "$_split_dir/kill-137"
+                _split_expect='run=1 settle=0 splits=0'
+                ;;
+            fail)
+                printf 'p2\n' > "$_split_dir/fail"
+                _split_expect='run=0 settle=1 splits=0'
+                ;;
+        esac
+        _split_got=$(inline_test_self_test_split_case "$_split_dir" p1 p2 p3 p4)
+        if [ "$_split_got" != "$_split_expect" ] ||
+            { [ "$_split_case" = split ] && ! grep -q '^::warning::inline test chunk-001 exceeded its' "$_split_dir/run.out"; }; then
+            echo "inline test chunk self-test: OOM split case $_split_case gave '$_split_got', expected '$_split_expect'" >&2
+            cat "$_split_dir/run.out" "$_split_dir/settle.out" >&2 2>/dev/null || true
+            exit 1
+        fi
+    done
 
     mv "$_self_dir/chunk-002.status" "$_self_dir/chunk-002.status.saved"
     inline_test_self_test_expect_failure "a chunk without a status" "$_self_dir"
@@ -1207,13 +1500,13 @@ inline_test_merge_pool_timing required
 : > "$run_stdout"
 : > "$run_stderr"
 while IFS='|' read -r settle_job settle_cap; do
-    inline_test_settle_chunk "$settle_job" "$WORKDIR" "$run_stdout" "$run_stderr" "$settle_cap" || exit 1
+    inline_test_settle_job "$settle_job" "$WORKDIR" "$run_stdout" "$run_stderr" "$settle_cap" || exit 1
 done < "$INLINE_TEST_QUEUE"
 inline_test_check_combined "$DISCOVERED" "$run_stdout" "$run_stderr" \
     "$run_counts" "$run_paths"
 
 test_count=$(awk '{ total += $1 } END { print total + 0 }' "$run_counts")
-echo "[inline-tests] $chunk_count chunk(s) in $pool_wall_ms ms;" \
-    "peak $((INLINE_TEST_PEAK_BYTES / 1048576)) MiB ($INLINE_TEST_PEAK_JOB)" \
-    "of a $INLINE_TEST_PEAK_CAP_MIB MiB cap"
+echo "[inline-tests] $chunk_count chunk(s) planned, $INLINE_TEST_SPLITS split(s) at the cap," \
+    "in $pool_wall_ms ms; peak $((INLINE_TEST_PEAK_BYTES / 1048576)) MiB ($INLINE_TEST_PEAK_JOB)," \
+    "$((INLINE_TEST_PEAK_BYTES * 100 / (INLINE_TEST_PEAK_CAP_MIB * 1048576)))% of its $INLINE_TEST_PEAK_CAP_MIB MiB cap"
 echo "inline test verification passed for $test_count test(s) in $discovered_file_count file(s)"

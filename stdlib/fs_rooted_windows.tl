@@ -1222,7 +1222,8 @@
       [name : (MutPtr u16)]
       [length : u16]
       [depth : i64]
-      [budget : (&mut i64)]) : Status
+      [budget : (&mut i64)]
+      [top : bool]) : Status
       (with
         ([entry
             (unsafe
@@ -1247,7 +1248,22 @@
                   [result : Outcome
                     (win32-outcome (io.io-win-get-last-error) IoFailure)]
                   (return (Status result (close-directory! (&mut entry))))))
-              ;; A reparse point, including a volume mount, is a leaf.
+              ;; The top of a removal must be a plain directory.
+              (when
+                (and
+                  top
+                  (!=
+                    (bit-and info.attributes (cast 0x410 : u32))
+                    (cast 0x10 : u32)))
+                (return
+                  (Status
+                    (if (=
+                      (bit-and info.attributes (cast 0x400 : u32))
+                      (cast 0 : u32))
+                      WrongKind
+                      UnsafeResolution)
+                    (close-directory! (&mut entry)))))
+              ;; Below it, a reparse point, including a volume mount, is a leaf.
               (when
                 (=
                   (bit-and info.attributes (cast 0x410 : u32))
@@ -1264,6 +1280,29 @@
                           cleared
                           (Status cleared.operation closed)))))))
               (remove-open-entry! (&mut entry)))))))))
+
+;: Remove the physical directory tree named `name` through one exclusive
+;: handle. A reparse point or file at `name` is rejected; below it, reparse
+;: points are leaves and are never followed.
+(cfg
+  windows
+  (define (remove-entry-tree!
+    [parent : (& Directory)]
+    [name : (& str)]
+    [depth : i64]) : Status
+    (match (wide-name name true 255)
+      [(Rejected reason) (Status reason Closed)]
+      [(Encoded units)
+        (let
+          [budget : i64 262144]
+          (unsafe
+            (remove-tree-entry!
+              parent
+              (__tl_array-data units)
+              (cast (* 2 (array-length units)) : u16)
+              depth
+              (&mut budget)
+              true)))])))
 
 (cfg
   windows
@@ -1343,7 +1382,8 @@
                               name
                               (cast length : u16)
                               (- depth 1)
-                              budget))]
+                              budget
+                              false))]
                         (unless (status-success? removed) (return removed))
                         (set! removed-any true))))
                   (when (= next 0) (break))

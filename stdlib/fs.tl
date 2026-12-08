@@ -1073,9 +1073,18 @@
             (io.array-const-ptr source-bytes)
             (io.array-const-ptr destination-bytes)))))))
 
-;: Acquire a blocking crash-released advisory lock on an owned path.
+;: Negative handle returned when a non-blocking lock is held elsewhere.
+(define file-lock-busy-status : i64
+  -2147418113)
+
+;: Open `path` and lock it whole. `mode` 0 is shared and blocking, 1 is
+;: exclusive and non-blocking, 2 is exclusive and blocking. Only a Linux
+;: shared lock omits close-on-exec, so spawned children inherit its open file
+;: description and keep the lock after the opener exits. Windows lock handles
+;: are not inheritable, so the lock is released when the opener exits even if
+;: its children live on.
 (unsafe
-  (define (file-lock-open-owned [path : String]) : i64
+  (define (file-lock-open-mode [path : String] [mode : i64]) : i64
     (cfg
       windows
       (let
@@ -1098,36 +1107,63 @@
               (unsafe
                 (fs-win-lock-file-ex
                   handle
-                  (cast 2 : i32)
+                  (cast
+                    (if (= mode 0)
+                      0
+                      (if (= mode 1)
+                        3
+                        2))
+                    : i32)
                   (cast 0 : i32)
                   (cast 1 : i32)
                   (cast 0 : i32)
                   (io.array-ptr overlapped)))]
             (if (= locked (cast 0 : i32))
               (let
-                [status : i64 (fs-windows-last-error-status)]
+                [code : i64 (cast (fs-win-get-last-error) : i64)]
                 (unsafe
                   (fs-win-close-handle handle))
-                (- 0 status))
+                (if (and (= mode 1) (= code 33))
+                  file-lock-busy-status
+                  (- 0 (fs-windows-error-status code))))
               handle))))
       (let
         [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
         [fd : i64
           (unsafe
-            (io.linux-syscall-open (io.array-const-ptr path-bytes) 524354 384))]
+            (io.linux-syscall-open
+              (io.array-const-ptr path-bytes)
+              (if (= mode 0)
+                66
+                524354)
+              384))]
         (if (< fd 0)
           (- 0 (io.last-error-code))
           (let
             [status : i64
               (unsafe
-                (linux-syscall-flock fd 2))]
+                (linux-syscall-flock
+                  fd
+                  (if (= mode 0)
+                    1
+                    (if (= mode 1)
+                      6
+                      2))))]
             (if (< status 0)
               (let
                 [error-status : i64 (io.last-error-code)]
                 (unsafe
                   (io.linux-syscall-close fd))
-                (- 0 error-status))
+                (if (and (= mode 1) (= error-status 11))
+                  file-lock-busy-status
+                  (- 0 error-status)))
               fd)))))))
+
+;: Acquire a blocking crash-released advisory lock on an owned path.
+(unsafe
+  (define (file-lock-open-owned [path : String]) : i64
+    (unsafe
+      (file-lock-open-mode path 2))))
 
 ;: Release an advisory file lock and close its host handle.
 (unsafe
@@ -2826,6 +2862,40 @@
         (if (< handle 0)
           (ErrFsFileLock (io.error-from-status path (- 0 handle)))
           (OkFsFileLock (FsFileLock handle)))))))
+
+;: Acquire a blocking shared lock that excludes `file-lock-try-acquire`.
+;:
+;: On Linux, children spawned while it is held inherit it and keep it after
+;: this process exits. Release it only by exit or `file-lock-release`.
+(define (file-lock-acquire-shared [path : (& path str)]) : ResultFsFileLock
+  (match (file-lock-try-acquire-mode path 0)
+    [(LockedFsFileTryLock lock) (OkFsFileLock lock)]
+    [(BusyFsFileTryLock) (ErrFsFileLock (io.invalid-path-error path))]
+    [(ErrFsFileTryLock error) (ErrFsFileLock error)]))
+
+;: Result of a non-blocking exclusive lock attempt.
+(defenum ResultFsFileTryLock
+  (LockedFsFileTryLock FsFileLock)
+  (BusyFsFileTryLock)
+  (ErrFsFileTryLock io.IoError))
+
+;: Take an exclusive lock only if no shared or exclusive holder exists.
+(define (file-lock-try-acquire [path : (& path str)]) : ResultFsFileTryLock
+  (file-lock-try-acquire-mode path 1))
+
+;: Lock `path` in a `file-lock-open-mode` mode; only mode 1 can report busy.
+(define (file-lock-try-acquire-mode [path : (& path str)] [mode : i64]) : ResultFsFileTryLock
+  (if (io.empty-path? path)
+    (ErrFsFileTryLock (io.invalid-path-error path))
+    (let
+      [handle : i64
+        (unsafe
+          (stdlib.fs.file-lock-open-mode (string.copy path) mode))]
+      (cond
+        [(= handle file-lock-busy-status) BusyFsFileTryLock]
+        [(< handle 0)
+          (ErrFsFileTryLock (io.error-from-status path (- 0 handle)))]
+        [else (LockedFsFileTryLock (FsFileLock handle))]))))
 
 ;: Release a file lock acquired by `file-lock-acquire`.
 (define (file-lock-release [lock : FsFileLock]) : io.ResultIoUnit

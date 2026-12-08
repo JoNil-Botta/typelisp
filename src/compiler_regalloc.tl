@@ -12649,68 +12649,59 @@
   (in-loop (__tl_dyn-array bool))
   (has-loop? bool))
 
-(define (compiler-reg-mark-loop-var-root!
-  [in-loop : (&mut in-loop (__tl_dyn-array bool))]
-  [parents : (& parents (__tl_dyn-array i64))]
+(define (compiler-reg-mark-bool-var!
+  [flags : (&mut flags (__tl_dyn-array bool))]
   [v : i64]) : unit
   (when
-    (>= v 0)
-    (let
-      [root : i64
-        (if (< v (array-length parents))
-          (array-ref parents v)
-          v)]
-      (when
-        (and (>= root 0) (< root (array-length in-loop)))
-        (set! (array-ref in-loop root) true)))))
+    (and (>= v 0) (< v (array-length flags)))
+    (set! (array-ref flags v) true)))
 
-(define (compiler-reg-mark-loop-vars!
-  [in-loop : (&mut in-loop (__tl_dyn-array bool))]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [depths : (& depths (__tl_dyn-array i64))]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]) : unit
+(define (compiler-reg-mark-bool-ids!
+  [flags : (&mut flags (__tl_dyn-array bool))]
+  [ids : (& ids (__tl_dyn-array i64))]
+  [count : i64]) : unit
+  (for [k (iterator.range 0 count)]
+    (compiler-reg-mark-bool-var! flags (array-ref ids k))))
+
+(define (compiler-reg-mark-bool-set!
+  [flags : (&mut flags (__tl_dyn-array bool))]
+  [set : (& live.CompilerLiveI64Set)]) : unit
   (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq blocks)]
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    (for [block (iterator.range 0 count)]
+    [wc : i64 (live.compiler-live-set-word-count set)]
+    (for [wi (iterator.range 0 wc)]
+      (let
+        [w : i64 (live.compiler-live-set-word-at-bounded set wi)]
+        [base : i64 (shl wi 5)]
+        (while (!= w 0)
+          (let
+            [bit : i64 (compiler-reg-low-bit-index32-nonzero w)]
+            (compiler-reg-mark-bool-var! flags (+ base bit)))
+          (set! w (bit-and w (- w 1))))))))
+
+(define (compiler-reg-project-in-loop
+  [coalesce : (& coalesce CompilerRegCoalesceMap)]
+  [raw-in-loop : (& raw-in-loop (__tl_dyn-array bool))]
+  [vars : i64]) : (__tl_dyn-array bool)
+  (let
+    [out : (__tl_dyn-array bool)
+      (__tl_make-array
+        bool
+        (if (< vars 1)
+          1
+          vars))]
+    [parents (& coalesce.parents)]
+    [parent-len : i64 (array-length parents)]
+    [raw-len : i64 (array-length raw-in-loop)]
+    (for [v (iterator.range 0 raw-len)]
       (when
-        (and (< block (array-length depths)) (> (array-ref depths block) 0))
-        (match (ir.compiler-ir-block-seq-borrow seq block)
-          [(Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (let
-                [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-                [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
-                [def-var : i64 (ir.compiler-ir-instr-dst instr)]
-                (if (< id-count 0)
-                  (let
-                    [uses : live.CompilerLiveI64Set
-                      (live.compiler-live-instr-uses instr)]
-                    [wc : i64 (live.compiler-live-set-word-count (& uses))]
-                    (for [wi (iterator.range 0 wc)]
-                      (let
-                        [w : i64
-                          (live.compiler-live-set-word-at-bounded (& uses) wi)]
-                        [base : i64 (shl wi 5)]
-                        (while (!= w 0)
-                          (let
-                            [bit : i64 (compiler-reg-low-bit-index32-nonzero w)]
-                            (compiler-reg-mark-loop-var-root!
-                              in-loop
-                              (& coalesce.parents)
-                              (+ base bit)))
-                          (set! w (bit-and w (- w 1)))))))
-                  (for [k (iterator.range 0 id-count)]
-                    (compiler-reg-mark-loop-var-root!
-                      in-loop
-                      (& coalesce.parents)
-                      (array-ref ids k))))
-                (compiler-reg-mark-loop-var-root!
-                  in-loop
-                  (& coalesce.parents)
-                  def-var)))])))))
+        (array-ref raw-in-loop v)
+        (let
+          [root : i64
+            (if (< v parent-len)
+              (array-ref parents v)
+              v)]
+          (compiler-reg-mark-bool-var! (&mut out) root))))
+    out))
 
 (define (compiler-reg-function-block-weights-with-loop
   [blocks : (& ir.CompilerIrBlockList)]) : CompilerRegBlockWeights
@@ -13779,8 +13770,10 @@
   [counts : (&mut counts (__tl_dyn-array i64))]
   [def-status : (&mut def-status (__tl_dyn-array i64))]
   [rebates : (&mut rebates (__tl_dyn-array i64))]
+  [raw-in-loop : (&mut raw-in-loop (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]
   [weight : i64]
+  [in-loop-block? : bool]
   [allow-invariant-loads : bool]) : unit
   (let
     [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
@@ -13790,10 +13783,18 @@
       (let
         [uses : live.CompilerLiveI64Set (live.compiler-live-instr-uses instr)]
         [defs : live.CompilerLiveI64Set (live.compiler-live-instr-defs instr)]
+        (when
+          in-loop-block?
+          (compiler-reg-mark-bool-set! raw-in-loop (& uses))
+          (compiler-reg-mark-bool-set! raw-in-loop (& defs)))
         (compiler-reg-ref-counts-add-set-weighted! counts uses weight)
         (compiler-reg-ref-counts-add-set-weighted! counts defs weight)
         (compiler-reg-ref-counts-add-set-weighted! def-status defs 2))
       (begin
+        (when
+          in-loop-block?
+          (compiler-reg-mark-bool-ids! raw-in-loop (& ids) id-count)
+          (compiler-reg-mark-bool-var! raw-in-loop def-var))
         (compiler-reg-ref-counts-add-ids-weighted!
           counts
           (& ids)
@@ -13814,8 +13815,10 @@
   [counts : (&mut counts (__tl_dyn-array i64))]
   [def-status : (&mut def-status (__tl_dyn-array i64))]
   [rebates : (&mut rebates (__tl_dyn-array i64))]
+  [raw-in-loop : (&mut raw-in-loop (__tl_dyn-array bool))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [weight : i64]
+  [in-loop-block? : bool]
   [allow-invariant-loads : bool]) : unit
   (let
     [slots (& instrs.slots)]
@@ -13826,8 +13829,10 @@
         counts
         def-status
         rebates
+        raw-in-loop
         (& (array-ref slots index))
         weight
+        in-loop-block?
         allow-invariant-loads)
       (set! index (+ index 1)))
     unit))
@@ -13836,8 +13841,10 @@
   [counts : (&mut counts (__tl_dyn-array i64))]
   [def-status : (&mut def-status (__tl_dyn-array i64))]
   [rebates : (&mut rebates (__tl_dyn-array i64))]
+  [raw-in-loop : (&mut raw-in-loop (__tl_dyn-array bool))]
   [blocks : (& ir.CompilerIrBlockList)]
   [weights : (& (__tl_dyn-array i64))]
+  [depths : (& (__tl_dyn-array i64))]
   [block-index : i64]
   [allow-invariant-loads : bool]) : unit
   (match blocks
@@ -13846,6 +13853,8 @@
         [i : i64 0]
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
         [index : i64 block-index]
+        [depth-len : i64 (array-length depths)]
+        [track-loop? : bool (> (array-length raw-in-loop) 0)]
         (while (< i count)
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
@@ -13853,8 +13862,13 @@
                 counts
                 def-status
                 rebates
+                raw-in-loop
                 (& instrs)
                 (array-ref weights index)
+                (and
+                  track-loop?
+                  (< index depth-len)
+                  (> (array-ref depths index) 0))
                 allow-invariant-loads)])
           (set! index (+ index 1))
           (set! i (+ i 1))))]))
@@ -14166,21 +14180,9 @@
         [weights : (__tl_dyn-array i64) bw.weights]
         [depths : (__tl_dyn-array i64) bw.depths]
         [has-loop? : bool bw.has-loop?]
-        [in-loop : (__tl_dyn-array bool)
+        [raw-in-loop : (__tl_dyn-array bool)
           (if has-loop?
-            (let
-              [flags : (__tl_dyn-array bool)
-                (__tl_make-array
-                  bool
-                  (if (< vars 1)
-                    1
-                    vars))]
-              (compiler-reg-mark-loop-vars!
-                (&mut flags)
-                (& blocks)
-                (& depths)
-                coalesce)
-              flags)
+            (__tl_make-array bool fn-vars)
             (__tl_make-array bool 0))]
         [allow-invariant-loads : bool
           (compiler-reg-remat-invariant-loads-ok? func)]
@@ -14188,11 +14190,17 @@
           (&mut raw)
           (&mut def-status)
           (&mut rebates)
+          (&mut raw-in-loop)
           (& blocks)
           (& weights)
+          (& depths)
           0
           allow-invariant-loads)
         (let
+          [in-loop : (__tl_dyn-array bool)
+            (if has-loop?
+              (compiler-reg-project-in-loop coalesce (& raw-in-loop) vars)
+              (__tl_make-array bool 0))]
           [discounted : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
           (compiler-reg-copy-i64-array! (&mut discounted) raw 0)
           (compiler-reg-apply-foldable-rebates! (&mut discounted) (& rebates))

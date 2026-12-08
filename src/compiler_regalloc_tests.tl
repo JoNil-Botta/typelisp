@@ -155,6 +155,8 @@
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [weights : (__tl_dyn-array i64)
           (reg.compiler-reg-function-block-weights (& blocks))]
+        [empty-in-loop : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [empty-depths : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         [allow-invariant-loads : bool
           (reg.compiler-reg-remat-invariant-loads-ok? (& func))]
         (reg.compiler-reg-fill-i64-array (&mut counts) 0)
@@ -164,8 +166,10 @@
           (&mut counts)
           (&mut def-status)
           (&mut rebates)
+          (&mut empty-in-loop)
           (& blocks)
           (& weights)
+          (& empty-depths)
           0
           allow-invariant-loads)
         (reg.compiler-reg-remat-discount-single-def-spill-weights!

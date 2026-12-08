@@ -5,6 +5,8 @@
 (import compiler_object_archive as summary)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as core)
+(import linker_coff_import_member_writer as short_import)
+(import linker_coff_object_reader_tests as coff_fixture)
 (import linker_pe_imports as imports)
 (import linker_pe_input as input)
 (import linker_pe_resolve as pe)
@@ -661,6 +663,92 @@
         (test.assert-true
           (string.eq (& (array-ref obj.exports.symbols.slots 0).name) "probe")
           "COFF COMDAT key appears in the archive index")])))
+
+;; A Windows member holding `payload`; the writer's member diagnostic, or "".
+(define (windows-member-error [payload : String]) : String
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    (match (archive.encode
+      (__tl_make-array (make-member format "x.obj" payload "" ""))
+      format
+      (archive.default-limits))
+      [(Ok _) ""]
+      [(Err message) message])))
+
+(define (bytes->string [data : (__tl_dyn-array u8)]) : String
+  (buf.to-string (buf.from-array data)))
+
+(test
+  archive-bigobj-member-is-an-object
+  (match (coff_asm.assemble-windows-x64-object
+    ".text\n.globl probe\nprobe: ret\n"
+    true)
+    [(Err _) (test.assert-true false "COFF fixture assembles")]
+    [(Ok obj)
+      (let
+        [format (target.CompilerBackendTarget.Windows)]
+        [big
+          (bytes->string
+            (coff_fixture.to-bigobj
+              (& (buf.to-array (buf.from-string (string.copy (& obj.bytes)))))))]
+        [data
+          (encode
+            (__tl_make-array
+              (make-member format "x.obj" (string.copy (& big)) "probe" ""))
+            format)]
+        (match (archive.decode
+          (& data)
+          format
+          (core.ArchiveIdentity 37 91)
+          (archive.default-limits))
+          [(Decoded decoded)
+            (test.assert-i64-eq
+              (array-length decoded.members)
+              1
+              "one bigobj member")
+            (test.assert-true
+              (string.eq
+                (archive.member-payload
+                  (& decoded)
+                  (& (array-ref decoded.members 0)))
+                (& big))
+              "bigobj payload round-trips")]
+          [(DecodeFailed _)
+            (test.assert-true false "decode an archive holding a bigobj member")]))]))
+
+(test
+  archive-short-import-and-malformed-bigobj-members-are-refused
+  (let
+    [refused "archive member 0: invalid name, object format or payload"]
+    [short-import : String
+      (short_import.coff-import-short
+        "example.dll"
+        (short_import.CoffImportPlan "Func" "" 0 0 0 1))]
+    (test.assert-string-eq
+      (windows-member-error short-import)
+      refused
+      "a short import member is not an object")
+    (match (coff_asm.assemble-windows-x64-object
+      ".text\n.globl probe\nprobe: ret\n"
+      true)
+      [(Err _) (test.assert-true false "COFF fixture assembles")]
+      [(Ok obj)
+        (let
+          [big
+            (coff_fixture.to-bigobj
+              (& (buf.to-array (buf.from-string (string.copy (& obj.bytes))))))]
+          [truncated (__tl_make-array u8 40)]
+          (for [i (iterator.range 0 40)]
+            (set! (array-ref truncated i) (array-ref big i)))
+          (test.assert-string-eq
+            (windows-member-error (bytes->string truncated))
+            refused
+            "a truncated bigobj header is refused")
+          (set! (array-ref big 12) (cast 0 : u8))
+          (test.assert-string-eq
+            (windows-member-error (bytes->string big))
+            refused
+            "a bigobj-shaped header with the wrong class ID is refused"))])))
 
 (define (main) : i64
   0)

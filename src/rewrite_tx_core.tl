@@ -7,7 +7,9 @@
 ;; Destinations are paths below a caller root.
 ;;
 ;; Records, all inside destination parents:
-;; - `.tlrw.lock`: permanent per-directory guard, locked in plan order.
+;; - `.tlrw.lock`: per-directory guard, locked in plan order and unlinked by
+;;   its holder before release; a lock on a file the name no longer reaches is
+;;   dropped and taken again.
 ;; - `.tlrw.pending`: this directory's pointer: tx id, levels up to the
 ;;   coordinator and owned entry indices only. Written before any stage.
 ;; - `.tlrw.<tx>.<i>.new` / `.old`: verified stage and complete backup.
@@ -88,6 +90,11 @@
 
 (define max-destinations : i64
   1024)
+
+;; Plan's refusal of more than `max-destinations` distinct destinations. Plan
+;; refuses absolute paths, so no destination is ever named this.
+(define limit-exceeded : String
+  "/too many destinations")
 (define max-path-bytes : i64
   4096)
 (define max-record-bytes : i64
@@ -274,7 +281,7 @@
       (cond
         [(= (dest_vec.len (& unique)) 0) (Err Unchanged)]
         [(> (dest_vec.len (& unique)) max-destinations)
-          (Err (Invalid "too many destinations"))]
+          (Err (Invalid (string.copy (& limit-exceeded))))]
         [else
           (let
             [coordinator : String

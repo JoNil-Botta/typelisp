@@ -1,5 +1,6 @@
 ;; Publishing changed files the way `typelisp fmt` does: root selection,
-;; one multi-file commit, stale input, rollback, crash then rerun recovery.
+;; one multi-file commit, stale input, rollback, crash then rerun recovery
+;; with only the files that still differ, and no guard left behind.
 (import rewrite_tx_core as tx)
 (import rewrite_tx_publish as publish)
 (import stdlib.byte_buf)
@@ -117,17 +118,14 @@
     [(OkIoBytes buf) (byte_buf.to-string buf)]
     [(ErrIoBytes _) "<missing>"]))
 
+;; No rewrite record, guard included, remains in root, a, b or c.
 (define (clean? [root : (& str)]) : bool
-  (let
-    [a : String (string.replace (fs.read-dir (path root "a")) ".tlrw.lock" "")]
-    [b : String (string.replace (fs.read-dir (path root "b")) ".tlrw.lock" "")]
-    [top : String
-      (string.replace (fs.read-dir (string.copy root)) ".tlrw.lock" "")]
-    (not
-      (or
-        (string.contains (& a) ".tlrw")
-        (string.contains (& b) ".tlrw")
-        (string.contains (& top) ".tlrw")))))
+  (not
+    (or
+      (string.contains (& (fs.read-dir (path root "a"))) ".tlrw")
+      (string.contains (& (fs.read-dir (path root "b"))) ".tlrw")
+      (string.contains (& (fs.read-dir (path root "c"))) ".tlrw")
+      (string.contains (& (fs.read-dir (string.copy root))) ".tlrw"))))
 
 ;; root/a/x.tl and root/b/y.tl hold "old\n"; the changes make them "new\n".
 (define (fixture [root : (& str)]) : candidate_vec.Vec
@@ -174,7 +172,8 @@
   (expect
     (and
       (= (fs.mkdir-status (& (path root "a"))) 0)
-      (= (fs.mkdir-status (& (path root "b"))) 0))
+      (= (fs.mkdir-status (& (path root "b"))) 0)
+      (= (fs.mkdir-status (& (path root "c"))) 0))
     "fixture directories")
   (let
     [v : candidate_vec.Vec (fixture root)]
@@ -213,21 +212,7 @@
     (expect
       (and (contents? root "old\n") (clean? root) (= errors 1))
       "rollback keeps every old file"))
-  (let
-    [v : candidate_vec.Vec (fixture root)]
-    (expect
-      (string.eq
-        (& (run (&mut v) (fault-at tx.step-replaced 0 Crash)))
-        "Interrupted")
-      "crash mid cutover")
-    (let
-      [again : candidate_vec.Vec (fixture-changes root)]
-      (expect
-        (string.eq (& (run (&mut again) tx.no-faults)) "Committed")
-        "rerun recovers then commits")
-      (expect
-        (and (contents? root "new\n") (clean? root) (= notes 1) (= errors 0))
-        "rerun notes the recovery")))
+  (crash-tests root)
   (let
     [v : candidate_vec.Vec (candidate_vec.new)]
     (add! (&mut v) (& (path root "a\\x.tl")) "old\n" "new\n")
@@ -236,19 +221,131 @@
       "unsupported name refused"))
   (let
     [v : candidate_vec.Vec (candidate_vec.new)]
+    (for [i (iterator.range 0 (+ tx.max-destinations 1))]
+      (add!
+        (&mut v)
+        (& (path root (& (str_cat.str-cat "a/f" (string.int->string i) ".tl"))))
+        "old\n"
+        "new\n"))
+    (expect
+      (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
+      "destination limit refused with one message"))
+  ;; Repeats of one change are one destination, not one per repeat.
+  (let
+    [v : candidate_vec.Vec (candidate_vec.new)]
+    (write! root "a/x.tl" "old\n")
     (for [_ (iterator.range 0 (+ tx.max-destinations 1))]
       (add! (&mut v) (& (path root "a/x.tl")) "old\n" "new\n"))
     (expect
-      (and (string.eq (& (run (&mut v) tx.no-faults)) "Invalid") (= errors 1))
-      "destination limit refused with one message")))
+      (and
+        (string.eq (& (run (&mut v) tx.no-faults)) "Committed")
+        (string.eq (& (read root "a/x.tl")) "new\n")
+        (clean? root))
+      "repeated change commits once")))
 
-;; The same changes without rewriting the files.
-(define (fixture-changes [root : (& str)]) : candidate_vec.Vec
+;; What fmt does with `names` below `root` whose formatting is `want`:
+;; recover every input, then propose only files whose bytes still differ.
+(define (rerun [root : (& str)] [names : (& (Slice String))] [want : (& str)]) : String
+  (set! errors 0)
+  (set! notes 0)
+  (let
+    [paths : string_vec.Vec (string_vec.new)]
+    [v : candidate_vec.Vec (candidate_vec.new)]
+    (for [i (iterator.range 0 (length names))]
+      (string_vec.push-ref! (&mut paths) (path root (& (array-ref names i)))))
+    (let
+      [recovered : tx.Outcome (publish.recover-inputs "fmt" (& paths) report)]
+      (match (& recovered)
+        [(Unchanged) unit]
+        [(Recovered) unit]
+        [_ (return (kind (& recovered)))]))
+    (for [i (iterator.range 0 (length names))]
+      (let
+        [now : String (read root (& (array-ref names i)))]
+        (unless
+          (string.eq (& now) want)
+          (add! (&mut v) (& (path root (& (array-ref names i)))) (& now) want))))
+    (kind (& (publish.publish "fmt" (&mut v) tx.no-faults report)))))
+
+;; Every name holds "old\n"; a commit that crashes at `step` 0 makes them "new\n".
+(define (crash! [root : (& str)] [names : (& (Slice String))] [step : i64]) : unit
   (let
     [v : candidate_vec.Vec (candidate_vec.new)]
-    (add! (&mut v) (& (path root "b/y.tl")) "old\n" "new\n")
-    (add! (&mut v) (& (path root "a/x.tl")) "old\n" "new\n")
-    v))
+    (for [i (iterator.range 0 (length names))]
+      (write! root (& (array-ref names i)) "old\n")
+      (add! (&mut v) (& (path root (& (array-ref names i)))) "old\n" "new\n"))
+    (expect
+      (string.eq (& (run (&mut v) (fault-at step 0 Crash))) "Interrupted")
+      "crash mid commit")))
+
+(define (holds? [root : (& str)] [names : (& (Slice String))] [want : (& str)]) : bool
+  (let
+    [ok : bool true]
+    (for [i (iterator.range 0 (length names))]
+      (unless
+        (string.eq (& (read root (& (array-ref names i)))) want)
+        (set! ok false)))
+    ok))
+
+;; A rerun finishes the crash whichever files it still changes, from the
+;; caller paths given, absolute or relative to the working directory.
+(define (crash-tests [root : (& str)]) : unit
+  (let
+    [two : (Array String 2) (array "b/y.tl" "a/x.tl")]
+    [three : (Array String 3) (array "a/x.tl" "b/y.tl" "c/z.tl")]
+    [nested : (Array String 2) (array "a/s/w.tl" "a/x.tl")]
+    [here : String (publish.normalize (& (fs.current-dir)))]
+    [full : String (publish.normalize root)]
+    [rel : String
+      (string.copy
+        (string.substring-view
+          (& full)
+          (+ (string.string-length (& here)) 1)
+          (-
+            (string.string-length (& full))
+            (+ (string.string-length (& here)) 1))))]
+    ;; a/x.tl was replaced before the crash; only b/y.tl still differs.
+    (crash! root (& two) tx.step-replaced)
+    (expect
+      (string.eq (& (read root "a/x.tl")) "new\n")
+      "crash left a/x.tl replaced")
+    (expect
+      (string.eq (& (rerun root (& two) "new\n")) "Committed")
+      "rerun recovers then commits")
+    (expect
+      (and (holds? root (& two) "new\n") (clean? root) (= notes 1) (= errors 0))
+      "rerun notes the recovery")
+    ;; Three directories, named relative to the working directory.
+    (crash! root (& three) tx.step-replaced)
+    (expect
+      (string.eq (& (rerun (& rel) (& three) "new\n")) "Committed")
+      "three-directory rerun commits")
+    (expect
+      (and (holds? root (& three) "new\n") (clean? root) (= errors 0))
+      "three-directory rerun leaves every file new")
+    ;; The coordinator a/ is itself an input directory: its pointer names no
+    ;; level above it.
+    (expect (= (fs.mkdir-status (& (path root "a/s"))) 0) "nested directory")
+    (crash! root (& nested) tx.step-replaced)
+    (expect
+      (string.eq (& (rerun root (& nested) "new\n")) "Committed")
+      "coordinator-input rerun commits")
+    (expect
+      (and
+        (holds? root (& nested) "new\n")
+        (clean? root)
+        (not (string.contains (& (fs.read-dir (path root "a/s"))) ".tlrw"))
+        (= errors 0))
+      "coordinator-input rerun leaves every file new")
+    ;; Crash after the journal is gone: the rerun changes no file but still
+    ;; removes the records of every input directory and the coordinator.
+    (crash! root (& two) tx.step-cleanup)
+    (expect
+      (string.eq (& (rerun root (& two) "new\n")) "Unchanged")
+      "rerun with nothing to change")
+    (expect
+      (and (holds? root (& two) "new\n") (clean? root) (> notes 0) (= errors 0))
+      "nothing-changed rerun removes the records")))
 
 (define (main) : i64
   (let

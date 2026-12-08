@@ -6,8 +6,8 @@
 ;; kernel as given, so every transaction path below it is plain. Mixed absolute
 ;; and relative paths, or a ".." below that root, are retried from the current
 ;; directory; a ".." that still remains is refused, never resolved lexically.
-;; Before the commit every planned directory is recovered, so rerunning a tool
-;; on the same files finishes an earlier crash.
+;; A tool calls `recover-inputs` on every input path before it reads them, so
+;; a rerun finishes an earlier crash whichever files it still changes.
 (import rewrite_tx_core as core)
 (import stdlib.fs)
 (import stdlib.iterator)
@@ -55,6 +55,12 @@
     [deadline-ms : i64]) : core.Outcome
     (linux.recover root path fault cancel deadline-ms)))
 
+;; Levels from `dir` up to its pointer's coordinator; -1 without a pointer.
+(cfg
+  (not windows)
+  (define (pending-levels [dir : (& str)]) : i64
+    (linux.pending-levels dir)))
+
 ;; Windows: the same entry points refuse before any side effect.
 (cfg
   windows
@@ -84,6 +90,11 @@
     [_cancel : (-> bool)]
     [_deadline-ms : i64]) : core.Outcome
     (core.windows-unsupported)))
+
+(cfg
+  windows
+  (define (pending-levels [_dir : (& str)]) : i64
+    -1))
 
 ;; Guard waits share one absolute deadline this far ahead.
 (define wait-ms : i64
@@ -180,6 +191,11 @@
   (Retry)
   (Err String))
 
+(defenum RootedResult
+  (:must-use)
+  (Ok Split)
+  (Err String))
+
 ;; Root `changes` at `cwd` when it is not empty; Retry asks for that.
 (define (split [changes : (& changes-l candidate_vec.Vec)] [cwd : (& str)]) : SplitResult
   (let
@@ -247,23 +263,23 @@
             rest))))))
 
 ;; Rewrite every change path relative to the returned root.
-(define (rooted [changes : (&mut changes-l candidate_vec.Vec)]) : SplitResult
+(define (rooted [changes : (&mut changes-l candidate_vec.Vec)]) : RootedResult
   (match (match (split changes "")
     [(Retry) (split changes (& (fs.current-dir)))]
-    [(Ok parts) (Ok parts)]
-    [(Err path) (Err path)])
+    [(Ok parts) (SplitResult.Ok parts)]
+    [(Err path) (SplitResult.Err path)])
     [(Ok parts)
       (let
         [paths (string_vec.view (& parts.paths))]
         [view (candidate_vec.view-mut changes)]
         (for [i (iterator.range 0 (length view))]
           (set! (array-ref view i).path (string.copy (& (array-ref paths i)))))
-        (Ok parts))]
+        (RootedResult.Ok parts))]
     [(Retry)
       (let
         [view (candidate_vec.view changes)]
-        (Err (string.copy (& (array-ref view 0).path))))]
-    [(Err path) (Err path)]))
+        (RootedResult.Err (string.copy (& (array-ref view 0).path))))]
+    [(Err path) (RootedResult.Err path)]))
 
 ;; A root-relative detail as the caller would name it.
 (define (shown [root : (& str)] [detail : (& str)]) : String
@@ -306,52 +322,173 @@
         tool
         ": files were written but rewrite records remain in "
         (shown root (& p)))]
-    [(Invalid p) (str_cat.str-cat tool ": cannot rewrite " (shown root (& p)))]
+    [(Invalid p)
+      (if (string.eq (& p) (& core.limit-exceeded))
+        (str_cat.str-cat
+          tool
+          ": more than "
+          (string.int->string core.max-destinations)
+          " files would change; no file was written, rewrite fewer files at a time")
+        (str_cat.str-cat tool ": cannot rewrite " (shown root (& p))))]
     [(Unsupported why)
       (str_cat.str-cat tool ": cannot rewrite files under " root ": " why)]
     [(Interrupted)
       (str_cat.str-cat tool ": rewrite interrupted; run it again to recover")]
     [_ ""]))
 
-;; Recovery left nothing to do, or finished it.
-(define (settled? [outcome : (& core.Outcome)]) : bool
-  (match outcome
-    [(Unchanged) true]
-    [(Recovered) true]
-    [_ false]))
+;; Start of what follows prefix `cut` of `full`: past its slash, if any.
+(define (tail-start [full : (& str)] [cut : i64]) : i64
+  (if (or (= cut 0) (= cut (string.string-length full)))
+    cut
+    (+ cut 1)))
+
+;; Prefix length of `full` above its last `levels` components, or -1 when it
+;; has fewer or one of them is "..".
+(define (levels-up [full : (& str)] [levels : i64]) : i64
+  (let
+    [cut : i64 (string.string-length full)]
+    [left : i64 levels]
+    (while (> left 0)
+      (when (= cut 0) (return -1))
+      (set! cut (parent-length (string.substring-view full 0 cut)))
+      (set! left (- left 1)))
+    (let
+      [skip : i64 (tail-start full cut)]
+      (if (>
+        (dotdot-end
+          (string.substring-view full skip (- (string.string-length full) skip)))
+        0)
+        -1
+        cut))))
+
+;; Recover the pointer in caller directory `dir` (normalized, `abs` when it
+;; was absolute) whose coordinator is `levels` up. The root is the prefix of
+;; `dir` above those levels, or of its physical absolute name when `dir` is
+;; too short, so only components the interrupted commit walked are walked.
+;; A failure is reported with the root it was resolved from.
+(define (recover-dir
+  [tool : (& str)]
+  [dir : (& str)]
+  [abs : bool]
+  [levels : i64]
+  [deadline : i64]
+  [report : (-> bool String unit)]) : core.Outcome
+  (let
+    [cut : i64 (levels-up dir levels)]
+    (if (or abs (>= cut 0))
+      (let
+        [skip : i64
+          (if (< cut 0)
+            0
+            (tail-start dir cut))]
+        [head : String
+          (if (< cut 0)
+            ""
+            (string.copy (string.substring-view dir 0 cut)))]
+        [root : String
+          (cond
+            [abs (str_cat.str-cat "/" (& head))]
+            [(= cut 0) "."]
+            [else head])]
+        [got : core.Outcome
+          (if (< cut 0)
+            (RecoveryRequired
+              (string.copy
+                (string.substring-view
+                  dir
+                  skip
+                  (- (string.string-length dir) skip))))
+            (recover
+              (& root)
+              (string.substring-view
+                dir
+                skip
+                (- (string.string-length dir) skip))
+              core.no-faults
+              core.never-cancelled
+              deadline))]
+        (match (& got)
+          [(Recovered) unit]
+          [(Unchanged) unit]
+          [_ (report true (message tool (& root) (& got)))])
+        got)
+      (let
+        [cwd : String (fs.current-dir)]
+        (if (= (string.string-length (& cwd)) 0)
+          (let
+            [got : core.Outcome (RecoveryRequired (string.copy dir))]
+            (report true (message tool "." (& got)))
+            got)
+          (recover-dir
+            tool
+            (& (normalize (& (from-cwd (& cwd) dir))))
+            true
+            levels
+            deadline
+            report))))))
+
+;; Finish every interrupted rewrite whose pointer is in the directory of one
+;; of `paths`, before the tool reads them: the files read are then the
+;; complete old or new set, and no record lingers when nothing changes.
+;; `report` receives each failure (true) and recovery note; the result is
+;; Unchanged, Recovered or the reported failure.
+(define (recover-inputs
+  [tool : (& str)]
+  [paths : (& paths-l string_vec.Vec)]
+  [report : (-> bool String unit)]) : core.Outcome
+  (let
+    [seen : string_vec.Vec (string_vec.new)]
+    [done : core.Outcome Unchanged]
+    [deadline : i64
+      (+
+        wait-ms
+        (match (time.monotonic-ms)
+          [(OkTimeMs ms) ms]
+          [(ErrTimeMs _) 0]))]
+    (for [given (string_vec.view paths)]
+      (let
+        [abs : bool (absolute? (& given))]
+        [full : String (normalize (& given))]
+        [dir : String
+          (string.copy
+            (string.substring-view (& full) 0 (parent-length (& full))))]
+        [opened : String
+          (cond
+            [abs (str_cat.str-cat "/" (& dir))]
+            [(= (string.string-length (& dir)) 0) "."]
+            [else (string.copy (& dir))])]
+        (when
+          (< (core.dir-index (& seen) (& opened)) 0)
+          (string_vec.push-ref! (&mut seen) (string.copy (& opened)))
+          (let
+            [levels : i64 (pending-levels (& opened))]
+            (when
+              (>= levels 0)
+              (let
+                [got : core.Outcome
+                  (recover-dir tool (& dir) abs levels deadline report)]
+                (match (& got)
+                  [(Recovered)
+                    (report
+                      false
+                      (str_cat.str-cat
+                        tool
+                        ": finished an interrupted rewrite in "
+                        (& opened)))
+                    (set! done Recovered)]
+                  [(Unchanged) unit]
+                  [_ (return got)])))))))
+    done))
 
 ;; Commit `changes` (caller paths with exact original bytes) as one
-;; transaction. `report` receives every error (true) and recovery note; the
-;; result is Committed, Unchanged or the failure that was reported.
+;; transaction; the caller has run `recover-inputs` on them first. `report`
+;; receives every error (true); the result is Committed, Unchanged or the
+;; failure that was reported.
 (define (publish
   [tool : (& str)]
   [changes : (&mut changes-l candidate_vec.Vec)]
   [fault : (-> i64 i64 core.Fault)]
   [report : (-> bool String unit)]) : core.Outcome
-  (let
-    [view (candidate_vec.view changes)]
-    [changed : i64 0]
-    (for [c view]
-      (unless
-        (string.eq (& c.original) (& c.replacement))
-        (set! changed (+ changed 1))))
-    (when
-      (> changed core.max-destinations)
-      (let
-        [why : String
-          (str_cat.str-cat
-            (string.int->string changed)
-            " changed files exceed the limit of "
-            (string.int->string core.max-destinations)
-            " per rewrite")]
-        (report
-          true
-          (str_cat.str-cat
-            tool
-            ": "
-            (& why)
-            "; no file was written, rewrite fewer files at a time"))
-        (return (Invalid why)))))
   (match (rooted changes)
     [(Ok parts)
       (let
@@ -366,42 +503,17 @@
           (match (core.plan changes)
             [(Err why) why]
             [(Ok checked)
-              (let
-                [dirs (string_vec.view (& checked.dirs))]
-                (for [i (iterator.range 0 (length dirs))]
-                  (let
-                    [got : core.Outcome
-                      (recover
-                        root
-                        (& (array-ref dirs i))
-                        core.no-faults
-                        core.never-cancelled
-                        deadline)]
-                    (match (& got)
-                      [(Recovered)
-                        (report
-                          false
-                          (str_cat.str-cat
-                            tool
-                            ": finished an interrupted rewrite in "
-                            (shown root (& (core.shown (& (array-ref dirs i)))))))]
-                      [_ unit])
-                    (unless
-                      (settled? (& got))
-                      (report true (message tool root (& got)))
-                      (return got))))
-                (commit
-                  root
-                  (& checked)
-                  changes
-                  fault
-                  core.never-cancelled
-                  deadline))])]
+              (commit
+                root
+                (& checked)
+                changes
+                fault
+                core.never-cancelled
+                deadline)])]
         (let
           [line : String (message tool root (& done))]
           (when (> (string.string-length (& line)) 0) (report true line)))
         done)]
-    [(Retry) Unchanged]
     [(Err path)
       (report
         true

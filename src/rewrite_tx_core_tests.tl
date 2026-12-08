@@ -194,7 +194,7 @@
 (define (mode [root : (& str)] [path : (& str)]) : String
   (string.trim (& (run! "/usr/bin/stat" "-c" "%a" (& (child root path))))))
 
-;; Only the permanent guard may remain once a transaction resolves.
+;; No record, guard included, remains once a transaction resolves.
 (define (clean? [root : (& str)] [dir : (& str)]) : bool
   (let
     [listing : String
@@ -202,7 +202,7 @@
         (if (= (string.string-length dir) 0)
           (string.copy root)
           (child root dir)))]
-    (not (string.contains (& (string.replace listing ".tlrw.lock" "")) ".tlrw"))))
+    (not (string.contains (& listing) ".tlrw"))))
 
 (define (all-clean? [root : (& str)]) : bool
   (and (clean? root "") (clean? root "a") (clean? root "b")))
@@ -293,7 +293,7 @@
       "multi-file commit")
     (expect (new-set? root) "new set committed")
     (expect (modes-kept? root) "permissions preserved")
-    (expect (all-clean? root) "commit leaves only guards")
+    (expect (all-clean? root) "commit leaves no record")
     (expect-kind
       (commit-with root (& v) tx.no-faults)
       "Stale"
@@ -572,7 +572,15 @@
               tx.never-cancelled
               deadline)
             "Conflict"
-            "bounded wait times out"))))
+            "bounded wait times out"))
+        ;; Like every holder, unlink the guard before releasing it.
+        (expect
+          (lx.linux-rooted-result-ok?
+            (lx.linux-rooted-unlink-entry
+              (& dir)
+              ".tlrw.lock"
+              tx.never-cancelled))
+          "test unlinks its guard")))
     (expect
       (and (old-set? root) (all-clean? root))
       "refused writer changes nothing")

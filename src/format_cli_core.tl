@@ -201,6 +201,14 @@
 
 (define (fmt-files [check : bool] [paths : fmt_svec.Vec] [status : i64])
   (:cold) : i64
+  ;; Finish a rewrite an earlier fmt left interrupted before reading anything,
+  ;; whichever of its files still need formatting now.
+  (unless
+    check
+    (match (rewrite_tx_publish.recover-inputs "fmt" (& paths) fmt-report)
+      [(Unchanged) unit]
+      [(Recovered) unit]
+      [_ (return 1)]))
   (let
     [changes : fmt_cvec.Vec (fmt_cvec.new)]
     (for [index (iterator.range 0 (fmt_svec.len (& paths)))]

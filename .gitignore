@@ -63,6 +63,3 @@ target/
 # Agent workspace and machine-specific editor settings.
 .claude/
 .vscode/
-
-# Permanent rewrite-transaction guards left by `typelisp fmt`.
-.tlrw.lock

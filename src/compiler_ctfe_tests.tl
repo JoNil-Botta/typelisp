@@ -1545,16 +1545,31 @@
         env
         "fixed array byte size exceeds the supported layout range"))))
 
-;; A struct with no recorded layout is unknown: `size-of` and `align-of`
-;; reject it, alone or as a tuple or array element, instead of reporting a
-;; guessed 8-byte word (#11045). A struct with a layout still answers it.
+;; `align-of` of TY fails as an unknown type.
+(define (compiler-ctfe-align-unknown?
+  [ty : ast.AstType]
+  [env : (& env ctfe.CtfeEnv)]) : bool
+  (compiler-ctfe-eval-error-ok?
+    (compiler-ctfe-call1
+      (ctfe.ctfe-builtin "align-of")
+      (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& ty)))))
+    env
+    "align-of expects a known type argument"))
+
+;; A struct or enum with no recorded layout is unknown: `size-of` and
+;; `align-of` reject it, alone or as a tuple or array element, instead of
+;; reporting a guessed 8-byte word (#11045). A nominal type with a layout
+;; answers it, an enum's alignment included.
 (define (compiler-ctfe-unknown-struct-layout-ok?) : bool
   (let
     [layouts : ctfe.CtfeLayoutInfoList
       (ctfe.ctfe-layout-info-list-push-id
-        (ctfe.ctfe-layout-info-list-with-capacity 1)
-        (Info "Packet" true 16 8 (ctfe.ctfe-layout-field-list-empty))
-        cbi.compiler-builtin-id-fix-Packet)]
+        (ctfe.ctfe-layout-info-list-push-id
+          (ctfe.ctfe-layout-info-list-with-capacity 2)
+          (Info "Packet" true 16 8 (ctfe.ctfe-layout-field-list-empty))
+          cbi.compiler-builtin-id-fix-Packet)
+        (Info "Maybe" false 32 16 (ctfe.ctfe-layout-field-list-empty))
+        cbi.compiler-builtin-id-fix-Maybe)]
     [env : ctfe.CtfeEnv (ctfe-env-with-layouts layouts)]
     [unknown : String "size-of expects a known type argument"]
     [point : ast.AstType (Struct cbi.compiler-builtin-id-fix-Point)]
@@ -1564,16 +1579,28 @@
         env
         16
         8)
+      (compiler-ctfe-type-layout-is?
+        (Enum cbi.compiler-builtin-id-fix-Maybe)
+        env
+        32
+        16)
       (compiler-ctfe-type-layout-error-is?
         (ast.clone-ast-type (& point))
         env
         (string.copy unknown))
-      (compiler-ctfe-eval-error-ok?
-        (compiler-ctfe-call1
-          (ctfe.ctfe-builtin "align-of")
-          (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& point)))))
+      (compiler-ctfe-align-unknown? (ast.clone-ast-type (& point)) env)
+      (compiler-ctfe-type-layout-error-is?
+        (Enum cbi.compiler-builtin-id-fix-Point)
         env
-        "align-of expects a known type argument")
+        (string.copy unknown))
+      (compiler-ctfe-align-unknown?
+        (Enum cbi.compiler-builtin-id-fix-Point)
+        env)
+      (compiler-ctfe-align-unknown?
+        (EnumArgs
+          cbi.compiler-builtin-id-fix-Point
+          (box (ast.ast-lifetime-list-new)))
+        env)
       (compiler-ctfe-type-layout-error-is?
         (StructArgs
           cbi.compiler-builtin-id-fix-Point

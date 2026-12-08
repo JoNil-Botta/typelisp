@@ -25,6 +25,15 @@
 
 (import (vector.vector VectorApiBall) as ballvec)
 
+(define (vector-api-record-cleanup [_value : i64]) : unit
+  unit)
+
+(defstruct VectorApiToken
+  (:cleanup cleanup-vector-api-token)
+  (value i64 (:cleanup vector-api-record-cleanup)))
+
+(import (vector.vector VectorApiToken) as tokenvec)
+
 (define (increment-all! [items : (&mut items countervec.Vec)]) : unit
   (let
     [iter : (countervec.IterMut items) (countervec.iterator-mut items)]
@@ -33,6 +42,39 @@
       (match (countervec.next-mut (&mut iter))
         [(Done) (set! done true)]
         [(Item item) (set! item.value (+ item.value 6))]))))
+
+(define (add-second-counter-to-first! [items : (&mut items countervec.Vec)]) : unit
+  ;; Two items of one iterator are live together, as in Rust's IterMut.
+  (let
+    [iter : (countervec.IterMut items) (countervec.iterator-mut items)]
+    [first : (countervec.IterMutNext items) (countervec.next-mut (&mut iter))]
+    [second : (countervec.IterMutNext items) (countervec.next-mut (&mut iter))]
+    (match first
+      [(Item a)
+        (match second
+          [(Item b) (set! a.value (+ a.value b.value))]
+          [(Done) unit])]
+      [(Done) unit])))
+
+(define (token-pair-total) : i64
+  ;; The cleanup-owning family has its own `next-mut`.
+  (with
+    ([v (tokenvec.new) tokenvec.cleanup-vec])
+    (tokenvec.push-ref! (&mut v) (VectorApiToken 20))
+    (tokenvec.push-ref! (&mut v) (VectorApiToken 22))
+    (let
+      [iter : (tokenvec.IterMut v) (tokenvec.iterator-mut (&mut v))]
+      [first : (tokenvec.IterMutNext v) (tokenvec.next-mut (&mut iter))]
+      [second : (tokenvec.IterMutNext v) (tokenvec.next-mut (&mut iter))]
+      (match first
+        [(Item a)
+          (match second
+            [(Item b)
+              (begin
+                (set! a.value (+ a.value b.value))
+                a.value)]
+            [(Done) 0])]
+        [(Done) 0]))))
 
 (define (iter-mut-done? [result : (countervec.IterMutNext source)]) : bool
   (match result
@@ -74,6 +116,7 @@
     [empty : countervec.Vec (countervec.new)]
     [shared-empty : countervec.Vec (countervec.new)]
     [balls : ballvec.Vec (ballvec.new)]
+    [pair : countervec.Vec (countervec.new)]
     (i64vec.push! numbers 10)
     (i64vec.push! numbers 32)
     (i64vec.set! numbers 0 11)
@@ -82,6 +125,9 @@
     (strvec.push! words "beta")
     (countervec.push! counters (VectorApiCounter 10))
     (countervec.push! counters (VectorApiCounter 20))
+    (countervec.push! pair (VectorApiCounter 20))
+    (countervec.push! pair (VectorApiCounter 22))
+    (add-second-counter-to-first! (&mut pair))
     (countervec.push! single-counter (VectorApiCounter 9))
     (ballvec.push! balls (VectorApiBall (VectorApiPoint 3 4) 5))
     (ballvec.push! balls (VectorApiBall (VectorApiPoint 1 2) 7))
@@ -162,6 +208,12 @@
             (= shared-counters-total 42)
             (= shared-single-counter-total 9)
             (= shared-balls-total 22)
+            (=
+              (__tl-project-field
+                (countervec.get (& pair) 0 (VectorApiCounter 0))
+                value)
+              42)
+            (= (token-pair-total) 42)
             (iter-mut-done? (countervec.next-mut (&mut empty-iter)))
             (iter-mut-done? (countervec.next-mut (&mut empty-iter)))
             (iter-shared-done? (countervec.next (&mut empty-shared-iter)))

@@ -295,12 +295,13 @@
   step.present)
 
 ;: Return the argv value from a destructured step, or the empty string.
-(define (string-step-value [step : (& step ProcessStringStep)]) : String
-  (string.copy (& step.value)))
+(define (string-step-value [step : (& step ProcessStringStep)]) : (& step str)
+  (& step.value))
 
-;: Return the argv tail from a destructured step.
-(define (string-step-rest [step : (& step ProcessStringStep)]) : ProcessStringList
-  (clone-process-string-list (& step.rest)))
+;: Return the argv tail of a destructured step, consuming the step so the tail
+;: can be stepped again.
+(define (string-step-rest [step : ProcessStringStep]) : ProcessStringList
+  step.rest)
 
 ;: Return the environment name at `index`, or the empty string out of range.
 (define (env-name-ref [env : (& env ProcessEnvList)] [index : i64]) : String
@@ -358,16 +359,17 @@
   step.present)
 
 ;: Return the env name from a destructured step, or the empty string.
-(define (env-step-name [step : (& step ProcessEnvStep)]) : String
-  (string.copy (& step.name)))
+(define (env-step-name [step : (& step ProcessEnvStep)]) : (& step str)
+  (& step.name))
 
 ;: Return the env value from a destructured step, or the empty string.
-(define (env-step-value [step : (& step ProcessEnvStep)]) : String
-  (string.copy (& step.value)))
+(define (env-step-value [step : (& step ProcessEnvStep)]) : (& step str)
+  (& step.value))
 
-;: Return the env tail from a destructured step.
-(define (env-step-rest [step : (& step ProcessEnvStep)]) : ProcessEnvList
-  (clone-process-env-list (& step.rest)))
+;: Return the env tail of a destructured step, consuming the step so the tail
+;: can be stepped again.
+(define (env-step-rest [step : ProcessEnvStep]) : ProcessEnvList
+  step.rest)
 
 ;: Return a destructured optional string.
 (define (maybe-string-info [value : ProcessMaybeString]) : ProcessMaybeStringInfo
@@ -380,8 +382,10 @@
   info.present)
 
 ;: Return the string from a destructured optional string, or the empty string.
-(define (maybe-string-info-value [info : (& info ProcessMaybeStringInfo)]) : String
-  (string.copy (& info.value)))
+(define (maybe-string-info-value [info : (& info ProcessMaybeStringInfo)]) : (&
+    info
+    str)
+  (& info.value))
 
 ;: Return an empty argument list.
 (define (args-empty) : ProcessStringList
@@ -830,8 +834,10 @@
   (clone-process-string-list (& command.argv)))
 
 ;: Return the cwd setting from `command`.
-(define (command-cwd [command : (& command ProcessCommand)]) : ProcessMaybeString
-  (clone-process-maybe-string (& command.cwd)))
+(define (command-cwd [command : (& command ProcessCommand)]) : (&
+    command
+    ProcessMaybeString)
+  (& command.cwd))
 
 ;: Return the env override list from `command`.
 (define (command-env [command : (& command ProcessCommand)]) : ProcessEnvList
@@ -848,8 +854,10 @@
     [_ false]))
 
 ;: Return the stdin setting from `command`.
-(define (command-stdin [command : (& command ProcessCommand)]) : ProcessMaybeString
-  (clone-process-maybe-string (& command.stdin)))
+(define (command-stdin [command : (& command ProcessCommand)]) : (&
+    command
+    ProcessMaybeString)
+  (& command.stdin))
 
 ;: Return the process exit status.
 ;:
@@ -1005,11 +1013,11 @@
   (if (>= index (args-count args))
     (ProcessNoString)
     (let
-      [value : String (args-ref args index)]
+      [value : (& args str) (& (array-ref args.slots index))]
       (cond
-        [(> (string-length (& value)) process-storage-max-string-bytes)
+        [(> (string-length value) process-storage-max-string-bytes)
           (ProcessSomeString "process: argument exceeds storage limit")]
-        [(string-contains-char? (& value) '\0')
+        [(string-contains-char? value '\0')
           (ProcessSomeString "process: argument contains NUL")]
         [else (args-validation-error-from args (+ index 1))]))))
 
@@ -1024,22 +1032,22 @@
   (if (>= index (env-count env))
     (ProcessNoString)
     (let
-      [name : String (env-name-ref env index)]
-      [value : String (env-value-ref env index)]
+      [name : (& env str) (& (array-ref env.names index))]
+      [value : (& env str) (& (array-ref env.values index))]
       (cond
         [(string.eq name "")
           (ProcessSomeString "process: environment variable name is empty")]
-        [(string-contains-char? (& name) '=')
+        [(string-contains-char? name '=')
           (ProcessSomeString "process: environment variable name contains '='")]
-        [(> (string-length (& name)) process-storage-max-string-bytes)
+        [(> (string-length name) process-storage-max-string-bytes)
           (ProcessSomeString
             "process: environment variable name exceeds storage limit")]
-        [(> (string-length (& value)) process-storage-max-string-bytes)
+        [(> (string-length value) process-storage-max-string-bytes)
           (ProcessSomeString
             "process: environment variable value exceeds storage limit")]
-        [(string-contains-char? (& name) '\0')
+        [(string-contains-char? name '\0')
           (ProcessSomeString "process: environment variable name contains NUL")]
-        [(string-contains-char? (& value) '\0')
+        [(string-contains-char? value '\0')
           (ProcessSomeString "process: environment variable value contains NUL")]
         [else (env-validation-error-from env (+ index 1))]))))
 
@@ -1060,13 +1068,11 @@
 ;: Return true when a row after `index` names the same variable as row `index`.
 (define (env-name-repeated-after? [env : (& env ProcessEnvList)] [index : i64]) : bool
   (let
-    [name : String (env-name-ref env index)]
+    [name : (& env str) (& (array-ref env.names index))]
     [other : i64 (+ index 1)]
     [found : bool false]
     (while (and (not found) (< other (env-count env)))
-      (let
-        [other-name : String (env-name-ref env other)]
-        (set! found (env-name-same? (& name) (& other-name))))
+      (set! found (env-name-same? name (& (array-ref env.names other))))
       (set! other (+ other 1)))
     found))
 
@@ -1081,10 +1087,12 @@
   (if (>= index (env-count env))
     (ProcessNoString)
     (let
-      [name : String (env-name-ref env index)]
-      [value : String (env-value-ref env index)]
       [next-bytes : i64
-        (+ bytes (string-length (& name)) (string-length (& value)) 2)]
+        (+
+          bytes
+          (string-length (& (array-ref env.names index)))
+          (string-length (& (array-ref env.values index)))
+          2)]
       (cond
         [(> next-bytes process-exact-env-max-bytes)
           (ProcessSomeString "process: exact environment exceeds storage limit")]
@@ -1218,10 +1226,10 @@
   (runtime-env-from env (- (env-count env) 1) (process_runtime.env-empty)))
 
 ;: Convert a public optional string to the runtime module's no-cycle representation.
-(define (runtime-maybe-string [value : (& value ProcessMaybeString)]) : process_runtime.ProcessRuntimeMaybeString
+(define (runtime-maybe-string [value : ProcessMaybeString]) : process_runtime.ProcessRuntimeMaybeString
   (match value
     [(ProcessNoString) (process_runtime.no-string)]
-    [(ProcessSomeString text) (process_runtime.some-string (string.copy text))]))
+    [(ProcessSomeString text) (process_runtime.some-string text)]))
 
 ;: Combine validated overrides and removals for the runtime name filter.
 (define (runtime-command-env [command : (& ProcessCommand)]) : process_runtime.ProcessRuntimeEnvList
@@ -1236,20 +1244,29 @@
       [_ unit])
     rows))
 
-;: Convert a public command to the runtime module's no-cycle representation.
-(define (runtime-command [command : (& command ProcessCommand)]) : process_runtime.ProcessRuntimeCommand
+;: Convert a public command to the runtime module's no-cycle representation,
+;: consuming it: the executable and optional strings move, and the argv and
+;: env rows are read in place.
+(define (runtime-command [command : ProcessCommand]) : process_runtime.ProcessRuntimeCommand
   (let
+    [env-policy : i64
+      (if (command-env-exact? (& command))
+        process_runtime.process-runtime-env-exact
+        process_runtime.process-runtime-env-inherit)]
+    [argv : process_runtime.ProcessRuntimeStringList
+      (runtime-args (& command.argv))]
+    [env : process_runtime.ProcessRuntimeEnvList
+      (runtime-command-env (& command))]
+    [inherit-stdout-to-stderr : bool command.inherit-stdout-to-stderr]
     [runtime : process_runtime.ProcessRuntimeCommand
       (process_runtime.command-full-with-env-policy
-        (string.copy (& command.executable))
-        (runtime-args (& command.argv))
-        (runtime-maybe-string (& command.cwd))
-        (runtime-command-env command)
-        (if (command-env-exact? command)
-          process_runtime.process-runtime-env-exact
-          process_runtime.process-runtime-env-inherit)
-        (runtime-maybe-string (& command.stdin)))]
-    (set! runtime.inherit-stdout-to-stderr command.inherit-stdout-to-stderr)
+        command.executable
+        argv
+        (runtime-maybe-string command.cwd)
+        env
+        env-policy
+        (runtime-maybe-string command.stdin))]
+    (set! runtime.inherit-stdout-to-stderr inherit-stdout-to-stderr)
     runtime))
 
 ;: Convert a runtime captured-output result to the public result enum.
@@ -1280,8 +1297,7 @@
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
     (if (maybe-string-info-present? info)
-      (output-error-public
-        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (output-error-public (error-from-runtime-kind 0 info.value))
       (let
         [runtime : process_runtime.ProcessRuntimeCommand
           (runtime-command command)]
@@ -1311,8 +1327,7 @@
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
     (if (maybe-string-info-present? info)
-      (output-error-public
-        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (output-error-public (error-from-runtime-kind 0 info.value))
       (output-from-runtime
         (unsafe
           (process_runtime.tl_process_inherit (runtime-command command)))))))
@@ -1333,8 +1348,7 @@
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
     (if (maybe-string-info-present? info)
-      (child-error-public
-        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-error-public (error-from-runtime-kind 0 info.value))
       (child-from-runtime
         (unsafe
           (process_runtime.tl_process_start (runtime-command command)))))))
@@ -1355,8 +1369,7 @@
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
     (if (maybe-string-info-present? info)
-      (child-error-public
-        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-error-public (error-from-runtime-kind 0 info.value))
       (child-from-runtime
         (unsafe
           (process_runtime.start-contained-command (runtime-command command)))))))
@@ -1470,8 +1483,7 @@
       [validation : ProcessMaybeStringInfo
         (maybe-string-info (command-validation-error command))]
       (if (maybe-string-info-present? validation)
-        (child-error-public
-          (error-from-runtime-kind 0 (maybe-string-info-value validation)))
+        (child-error-public (error-from-runtime-kind 0 validation.value))
         (apply-capture-limits
           (child-from-runtime
             (unsafe
@@ -1548,8 +1560,10 @@
 (define (test-assert-i64-eq [actual : i64] [expected : i64]) : unit
   (test-assert (= actual expected)))
 
-;: Inline test owned string assertion.
-(define (test-assert-string-eq [actual : String] [expected : String]) : unit
+;: Inline test string assertion.
+(define (test-assert-string-eq
+  [actual : (& actual str)]
+  [expected : (& expected str)]) : unit
   (test-assert (string.eq actual expected)))
 
 ;: Inline test assertion for the head of a process environment list.
@@ -1558,8 +1572,8 @@
   [expected-name : String]
   [expected-value : String]) : unit
   (test-assert (> (env-count env) 0))
-  (test-assert-string-eq (env-name-ref env 0) expected-name)
-  (test-assert-string-eq (env-value-ref env 0) expected-value))
+  (test-assert-string-eq (& (array-ref env.names 0)) expected-name)
+  (test-assert-string-eq (& (array-ref env.values 0)) expected-value))
 
 ;: Inline test assertion for a two-entry process environment list.
 (define (test-assert-env-list2
@@ -1569,10 +1583,10 @@
   [second-name : String]
   [second-value : String]) : unit
   (test-assert-i64-eq (env-count env) 2)
-  (test-assert-string-eq (env-name-ref env 0) first-name)
-  (test-assert-string-eq (env-value-ref env 0) first-value)
-  (test-assert-string-eq (env-name-ref env 1) second-name)
-  (test-assert-string-eq (env-value-ref env 1) second-value))
+  (test-assert-string-eq (& (array-ref env.names 0)) first-name)
+  (test-assert-string-eq (& (array-ref env.values 0)) first-value)
+  (test-assert-string-eq (& (array-ref env.names 1)) second-name)
+  (test-assert-string-eq (& (array-ref env.values 1)) second-value))
 
 ;: Inline test body for dense environment storage, stepping, duplicates, and
 ;: retained-parent persistence.
@@ -1590,7 +1604,6 @@
         (env-cons "DUP" "first" (clone-process-env-list (& empty))))]
     [empty-step : ProcessEnvStep (env-step (clone-process-env-list (& empty)))]
     [child-step : ProcessEnvStep (env-step (clone-process-env-list (& child)))]
-    [tail-step : ProcessEnvStep (env-step (env-step-rest child-step))]
     (test-assert-i64-eq (env-count empty) 0)
     (test-assert (not (env-step-present? empty-step)))
     (test-assert-i64-eq (env-count parent) 1)
@@ -1600,7 +1613,9 @@
     (test-assert (env-step-present? child-step))
     (test-assert-string-eq (env-step-name child-step) "CHILD")
     (test-assert-string-eq (env-step-value child-step) "two")
-    (test-assert (env-step-present? tail-step))
-    (test-assert-string-eq (env-step-name tail-step) "PARENT")
-    (test-assert-string-eq (env-step-value tail-step) "one")
+    (let
+      [tail-step : ProcessEnvStep (env-step (env-step-rest child-step))]
+      (test-assert (env-step-present? tail-step))
+      (test-assert-string-eq (env-step-name tail-step) "PARENT")
+      (test-assert-string-eq (env-step-value tail-step) "one"))
     (test-assert-env-list2 duplicate "DUP" "second" "DUP" "first")))

@@ -11,7 +11,6 @@ extern:stdlib.env/env-win-set-environment-variable	ordinary	original	-	windows-0
 extern:stdlib.fs/fs-win-are-file-apis-ansi	ordinary	unreviewed	-	windows-0 ABI AreFileApisANSI	-	-
 extern:stdlib.fs/fs-win-close-handle	unsafe	unreviewed	-	windows-0 ABI CloseHandle	-	-
 extern:stdlib.fs/fs-win-create-directory	unsafe	unreviewed	-	windows-0 ABI CreateDirectoryW	-	-
-extern:stdlib.fs/fs-win-create-file	unsafe	unreviewed	-	windows-0 ABI CreateFileA	-	-
 extern:stdlib.fs/fs-win-delete-file	unsafe	unreviewed	-	windows-0 ABI DeleteFileW	-	-
 extern:stdlib.fs/fs-win-find-close	unsafe	addendum	-	windows-0 ABI FindClose	-	-
 extern:stdlib.fs/fs-win-find-first-file	unsafe	addendum	-	windows-0 ABI FindFirstFileW	-	-

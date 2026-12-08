@@ -1,0 +1,15 @@
+# Safety corpus cases: generated Vec IterMut items borrow the vector, as Rust's IterMut (#9293).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+vector_iter_mut_two_live_items_ok|run-exit|tests/safety/vector_iter_mut_two_live_items_ok.tl|42|-
+vector_iter_mut_source_read_item_live_reject|check-fail|tests/safety/vector_iter_mut_source_read_item_live_reject.tl|-|cannot immutably borrow mutably borrowed place `values`
+vector_iter_mut_source_move_item_live_reject|check-fail|tests/safety/vector_iter_mut_source_move_item_live_reject.tl|-|cannot move borrowed place `values`
+vector_iter_mut_next_after_source_mutation_reject|check-fail|tests/safety/vector_iter_mut_next_after_source_mutation_reject.tl|-|cannot mutably borrow borrowed place `values`
+vector_iter_mut_item_outlives_source_reject|check-fail|tests/safety/vector_iter_mut_item_outlives_source_reject.tl|-|reference value would escape lexical scope
+vector_iter_mut_dropped_iterator_item_outlives_source_reject|check-fail|tests/safety/vector_iter_mut_dropped_iterator_item_outlives_source_reject.tl|-|reference value would escape lexical scope
+vector_iter_mut_second_iterator_item_live_reject|check-fail|tests/safety/vector_iter_mut_second_iterator_item_live_reject.tl|-|cannot mutably borrow borrowed place `values`
+vector_iter_mut_iterator_not_copy_reject|check-fail|tests/safety/vector_iter_mut_iterator_not_copy_reject.tl|-|use of moved value `iter`
+vector_iter_mut_construct_outside_reject|check-fail|tests/safety/vector_iter_mut_construct_outside_reject.tl|-|cannot construct stdlib.vector.generated.i64/IterMut with an opaque field outside its module family
+vector_iter_mut_index_read_outside_reject|check-fail|tests/safety/vector_iter_mut_index_read_outside_reject.tl|-|cannot access a private field of stdlib.vector.generated.i64/IterMut
+vector_iter_mut_index_rewind_outside_reject|check-fail|tests/safety/vector_iter_mut_index_rewind_outside_reject.tl|-|cannot access a private field of stdlib.vector.generated.i64/IterMut
+vector_iter_mut_slots_outside_reject|check-fail|tests/safety/vector_iter_mut_slots_outside_reject.tl|-|cannot access a private field of stdlib.vector.generated.i64/IterMut

@@ -281,14 +281,19 @@
     [modules : doc_module_vec.Vec
       (try
         (doc-modules-from-paths (ast.ast-decl-root-path-cons input-path paths)))]
-    [all-modules : doc_module_vec.Vec
-      (doc_render.doc-module-list-append modules generated-modules)]
-    (Ok
-      (if (> (doc_module_vec.len (& all-modules)) 1)
-        (doc_render.doc-render-module-graph-markdown all-modules)
-        (doc_render.doc-render-markdown
-          (doc_render.doc-module-docs
-            (doc_render.doc-module-list-ref (& all-modules) 0)))))))
+    (for [module (doc_module_vec.view (& generated-modules))]
+      (doc_module_vec.push-ref!
+        (&mut modules)
+        (doc_render.doc-module-copy module)))
+    (let
+      [all-modules : doc_module_vec.Vec
+        (try (doc_render.doc-module-list-consolidate (& modules)))]
+      (Ok
+        (if (> (doc_module_vec.len (& all-modules)) 1)
+          (doc_render.doc-render-module-graph-markdown all-modules)
+          (doc_render.doc-render-markdown
+            (doc_render.doc-module-docs
+              (doc_render.doc-module-list-ref (& all-modules) 0))))))))
 
 ;; Compilation may elide unused dotted imports after reading their surfaces.
 ;; Documentation graphs instead describe the source's complete explicit import

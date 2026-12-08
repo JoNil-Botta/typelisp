@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/tlci/lex-read-must-use.cases	stage2-must-use-metadata-and-abi-codegen	@corpus	Lexer and reader lint case file named by the must-use gate.

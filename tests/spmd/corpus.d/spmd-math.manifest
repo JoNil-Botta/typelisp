@@ -1,0 +1,4 @@
+tests/integration/spmd_math_classify.tl
+tests/integration/spmd_math_sign.tl
+tests/integration/spmd_math_rounding.tl
+tests/integration/spmd_math_minmax.tl

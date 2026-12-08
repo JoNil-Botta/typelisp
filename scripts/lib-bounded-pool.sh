@@ -98,12 +98,43 @@ fi
 # new directory (Ubuntu bug #2171333), so `mkdir "$pool/lock"` is not an
 # exclusive claim there. A noclobber redirection opens with O_EXCL in the
 # shell and admits exactly one winner under GNU and uutils coreutils.
+#
+# `bounded_pool_lock DIR [OWNER_PID OWNER_NAME]`. The lock file records its
+# owner as `pid name`; only pool workers pass their own process id, and other
+# callers record `-`. A waiter fails at once when a recorded owner is itself
+# or no longer runs, since neither can ever release the lock, and otherwise
+# after BOUNDED_POOL_LOCK_SECONDS of wall-clock time: on MSYS2 every poll
+# forks, so a count of polls can take many times as long.
 bounded_pool_lock() {
-    _bp_lock_tries=0
-    until (set -C; : > "$1/lock") 2>/dev/null; do
-        _bp_lock_tries=$((_bp_lock_tries + 1))
-        if [ "$_bp_lock_tries" -ge "$((BOUNDED_POOL_LOCK_SECONDS * 10))" ]; then
-            echo "[$BOUNDED_POOL_LABEL] pool lock was not released: $1/lock" >&2
+    _bp_lock_deadline=
+    until (set -C; printf '%s %s\n' "${2:--}" "${3:-script pid $$}" > "$1/lock") 2>/dev/null; do
+        _bp_lock_pid=
+        _bp_lock_owner=
+        read -r _bp_lock_pid _bp_lock_owner 2>/dev/null < "$1/lock" || :
+        case $_bp_lock_pid in
+            '' | *[!0-9]*) ;;
+            "${2:-}")
+                echo "[$BOUNDED_POOL_LABEL] pool lock is already held by this worker: $_bp_lock_owner; lock: $1/lock" >&2
+                return 2
+                ;;
+            *)
+                # A dead owner cannot release or retake the lock, so a lock
+                # that still names it after the check is stale.
+                if ! kill -0 "$_bp_lock_pid" 2>/dev/null; then
+                    _bp_lock_recheck=
+                    read -r _bp_lock_recheck _bp_lock_rest 2>/dev/null < "$1/lock" || :
+                    if [ "$_bp_lock_recheck" = "$_bp_lock_pid" ]; then
+                        echo "[$BOUNDED_POOL_LABEL] pool lock holder exited without releasing it: $_bp_lock_owner; lock: $1/lock" >&2
+                        return 2
+                    fi
+                fi
+                ;;
+        esac
+        _bp_lock_now=$(date +%s)
+        [ -n "$_bp_lock_deadline" ] ||
+            _bp_lock_deadline=$((_bp_lock_now + BOUNDED_POOL_LOCK_SECONDS))
+        if [ "$_bp_lock_now" -ge "$_bp_lock_deadline" ]; then
+            echo "[$BOUNDED_POOL_LABEL] pool lock was not released within ${BOUNDED_POOL_LOCK_SECONDS}s: held by ${_bp_lock_owner:-an unknown owner}; lock: $1/lock" >&2
             return 2
         fi
         sleep 0.1
@@ -241,7 +272,7 @@ bounded_pool_claim() {
         echo "[$BOUNDED_POOL_LABEL] pool was aborted; no further job starts" >&2
         return 2
     fi
-    bounded_pool_lock "$_bp_claim_pool" || return 2
+    bounded_pool_lock "$_bp_claim_pool" ${_bp_worker_pid:+"$_bp_worker_pid" "$_bp_worker_name claiming a job"} || return 2
     read -r _bp_claim_budget < "$_bp_claim_pool/budget"
     _bp_claim_used=0
     for _bp_claim_running in "$_bp_claim_pool/running"/*; do
@@ -277,7 +308,7 @@ bounded_pool_finish() {
     _bp_finish_pool=$1
     _bp_finish_job=$2
     _bp_finish_status=$3
-    bounded_pool_lock "$_bp_finish_pool" || return 2
+    bounded_pool_lock "$_bp_finish_pool" ${_bp_worker_pid:+"$_bp_worker_pid" "$_bp_worker_name finishing $_bp_finish_job"} || return 2
     _bp_finish_result=0
     if [ ! -f "$_bp_finish_pool/running/$_bp_finish_job" ] ||
         [ -e "$_bp_finish_pool/results/$_bp_finish_job" ]; then
@@ -338,18 +369,38 @@ bounded_pool_require_complete() {
 # Workers run the caller's `bounded_pool_run_job JOB CAP_MIB` in
 # subshells. A job that fails, or exits its worker, aborts the pool: jobs that
 # are already running finish, and no further job starts.
+#
+# A worker that exits while the pool lock names it (its claim or finish was
+# cut short; bash runs this trap with status 0 after SIGTERM) can never
+# release it by itself, so it aborts the pool, says which worker and job, and
+# releases the lock before reporting its job.
 bounded_pool_worker_exit() {
-    if [ "$1" -ne 0 ]; then
+    _bp_exit_status=$1
+    _bp_exit_pid=
+    _bp_exit_owner=
+    read -r _bp_exit_pid _bp_exit_owner 2>/dev/null < "$_bp_worker_pool/lock" || :
+    if [ -n "$_bp_worker_pid" ] && [ "$_bp_exit_pid" = "$_bp_worker_pid" ]; then
+        echo "[$BOUNDED_POOL_LABEL] $_bp_worker_name exited (trap status $1) while holding the pool lock ($_bp_exit_owner); releasing it" >&2
+        : > "$_bp_worker_pool/abort"
+        bounded_pool_unlock "$_bp_worker_pool" || :
+        [ "$_bp_exit_status" -ne 0 ] || _bp_exit_status=1
+    fi
+    if [ "$_bp_exit_status" -ne 0 ]; then
         : > "$_bp_worker_pool/abort"
         if [ -n "$_bp_worker_job" ]; then
-            bounded_pool_finish "$_bp_worker_pool" "$_bp_worker_job" "$1" || true
+            bounded_pool_finish "$_bp_worker_pool" "$_bp_worker_job" "$_bp_exit_status" || true
         fi
     fi
+    exit "$_bp_exit_status"
 }
 
 bounded_pool_worker() {
     _bp_worker_pool=$1
     _bp_worker_job=
+    # The pool lock records the worker's own process id, which `$$` is not in
+    # a subshell; a child's parent is.
+    _bp_worker_pid=$(exec sh -c 'echo "$PPID"') || _bp_worker_pid=
+    _bp_worker_name="worker ${2:-?} (pid ${_bp_worker_pid:-unknown})"
     trap 'bounded_pool_worker_exit $?' EXIT
     while :; do
         _bp_worker_claim_status=0
@@ -381,7 +432,7 @@ bounded_pool_start() {
     BOUNDED_POOL_PIDS=
     while [ "$_bp_start_workers" -gt 0 ]; do
         _bp_start_workers=$((_bp_start_workers - 1))
-        ( bounded_pool_worker "$_bp_start_pool" ) &
+        ( bounded_pool_worker "$_bp_start_pool" "$((_bp_start_workers + 1))" ) &
         BOUNDED_POOL_PIDS="$BOUNDED_POOL_PIDS $!"
     done
 }
@@ -424,7 +475,12 @@ bounded_pool_wait_for() {
 bounded_pool_join() {
     _bp_join_status=0
     for _bp_join_pid in $BOUNDED_POOL_PIDS; do
-        wait "$_bp_join_pid" || _bp_join_status=1
+        _bp_join_worker_status=0
+        wait "$_bp_join_pid" || _bp_join_worker_status=$?
+        if [ "$_bp_join_worker_status" -ne 0 ]; then
+            echo "[$BOUNDED_POOL_LABEL] pool worker pid $_bp_join_pid exited with status $_bp_join_worker_status" >&2
+            _bp_join_status=1
+        fi
     done
     BOUNDED_POOL_PIDS=
     if [ "$_bp_join_status" -ne 0 ]; then

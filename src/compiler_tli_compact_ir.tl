@@ -1553,88 +1553,6 @@
           (set! bundle.flags (bit-or bundle.flags tli.tli-has-compact-ir)))))))
 
 ;; --- Deep clones for compact wire types (used when transferring Vec -> Array) ---
-(define (tli-clone-type [ty : (& tli.TliType)]) : tli.TliType
-  (match ty
-    [(tli.TliType.I64) (tli.TliType.I64)]
-    [(tli.TliType.I32) (tli.TliType.I32)]
-    [(tli.TliType.I16) (tli.TliType.I16)]
-    [(tli.TliType.I8) (tli.TliType.I8)]
-    [(tli.TliType.U64) (tli.TliType.U64)]
-    [(tli.TliType.U32) (tli.TliType.U32)]
-    [(tli.TliType.U16) (tli.TliType.U16)]
-    [(tli.TliType.U8) (tli.TliType.U8)]
-    [(tli.TliType.F64) (tli.TliType.F64)]
-    [(tli.TliType.F32) (tli.TliType.F32)]
-    [(tli.TliType.Bool) (tli.TliType.Bool)]
-    [(tli.TliType.Char) (tli.TliType.Char)]
-    [(tli.TliType.String) (tli.TliType.String)]
-    [(tli.TliType.Str) (tli.TliType.Str)]
-    [(tli.TliType.Bytes) (tli.TliType.Bytes)]
-    [(tli.TliType.Unit) (tli.TliType.Unit)]
-    [(tli.TliType.Never) (tli.TliType.Never)]
-    [(tli.TliType.Expr) (tli.TliType.Expr)]
-    [(tli.TliType.ExprList) (tli.TliType.ExprList)]
-    [(tli.TliType.Func args ret)
-      (tli.TliType.Func
-        (tli-clone-types args)
-        (box (tli-clone-type (& (deref ret)))))]
-    [(tli.TliType.Tuple items) (tli.TliType.Tuple (tli-clone-types items))]
-    [(tli.TliType.Array elem len)
-      (tli.TliType.Array (box (tli-clone-type (& (deref elem)))) len)]
-    [(tli.TliType.DynArray elem)
-      (tli.TliType.DynArray (box (tli-clone-type (& (deref elem)))))]
-    [(tli.TliType.Box elem)
-      (tli.TliType.Box (box (tli-clone-type (& (deref elem)))))]
-    [(tli.TliType.Region l inner)
-      (tli.TliType.Region
-        (string.copy l)
-        (box (tli-clone-type (& (deref inner)))))]
-    [(tli.TliType.Ref l inner)
-      (tli.TliType.Ref (string.copy l) (box (tli-clone-type (& (deref inner)))))]
-    [(tli.TliType.MutRef l inner)
-      (tli.TliType.MutRef
-        (string.copy l)
-        (box (tli-clone-type (& (deref inner)))))]
-    [(tli.TliType.Invalidate l inner)
-      (tli.TliType.Invalidate
-        (string.copy l)
-        (box (tli-clone-type (& (deref inner)))))]
-    [(tli.TliType.Enum s) (tli.TliType.Enum (string.copy s))]
-    [(tli.TliType.EnumArgs s ls)
-      (tli.TliType.EnumArgs (string.copy s) (tli-clone-strings ls))]
-    [(tli.TliType.Struct s) (tli.TliType.Struct (string.copy s))]
-    [(tli.TliType.StructArgs s ls)
-      (tli.TliType.StructArgs (string.copy s) (tli-clone-strings ls))]
-    [(tli.TliType.Var s) (tli.TliType.Var (string.copy s))]
-    [(tli.TliType.VarArgs s ls)
-      (tli.TliType.VarArgs (string.copy s) (tli-clone-strings ls))]
-    [(tli.TliType.Ptr elem)
-      (tli.TliType.Ptr (box (tli-clone-type (& (deref elem)))))]
-    [(tli.TliType.MutPtr elem)
-      (tli.TliType.MutPtr (box (tli-clone-type (& (deref elem)))))]
-    [(tli.TliType.Slice elem)
-      (tli.TliType.Slice (box (tli-clone-type (& (deref elem)))))]
-    [(tli.TliType.CFunc sig mode)
-      (tli.TliType.CFunc (box (tli-clone-type (& (deref sig)))) mode)]))
-
-(define (tli-clone-types [items : (& (__tl_dyn-array tli.TliType))]) : (__tl_dyn-array
-    tli.TliType)
-  (let
-    [n : i64 (array-length (deref items))]
-    [out : (__tl_dyn-array tli.TliType) (__tl_make-array tli.TliType n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (tli-clone-type (& (array-ref (deref items) i)))))
-    out))
-
-(define (tli-clone-strings [items : (& (__tl_dyn-array String))]) : (__tl_dyn-array
-    String)
-  (let
-    [n : i64 (array-length (deref items))]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (string.copy (& (array-ref (deref items) i)))))
-    out))
-
 (define (tli-clone-u8-array [raw : (& (__tl_dyn-array u8))]) : (__tl_dyn-array
     u8)
   (let
@@ -1670,7 +1588,7 @@
 (define (tli-clone-compact-global [g : (& tli.TliCompactGlobal)]) : tli.TliCompactGlobal
   (tli.TliCompactGlobal
     (string.copy (& g.symbol))
-    (tli-clone-type (& g.ty))
+    (tli.tli-clone-type (& g.ty))
     g.flags
     (tli-clone-compact-value (& g.init))))
 
@@ -1738,7 +1656,7 @@
         (tli.TliSpmdLetBinding
           (string.copy (& (array-ref bindings i).name))
           (array-ref bindings i).has-type
-          (tli-clone-type (& (array-ref bindings i).ty))
+          (tli.tli-clone-type (& (array-ref bindings i).ty))
           (box (tli-clone-spmd-expr (& (deref (array-ref bindings i).init)))))))
     out))
 
@@ -1746,7 +1664,7 @@
   (tli-clone-compact-value v))
 
 (define (tli-ct [t : (& tli.TliType)]) : tli.TliType
-  (tli-clone-type t))
+  (tli.tli-clone-type t))
 
 (define (tli-ce [e : (& tli.TliSpmdExpr)]) : (Box tli.TliSpmdExpr)
   (box (tli-clone-spmd-expr e)))
@@ -1837,17 +1755,17 @@
         idx
         b
         a
-        (tli-clone-type o)
-        (tli-clone-type pr)
-        (tli-clone-types pp)
-        (tli-clone-type ss))]))
+        (tli.tli-clone-type o)
+        (tli.tli-clone-type pr)
+        (tli.tli-clone-types pp)
+        (tli.tli-clone-type ss))]))
 
 (define (tli-clone-compact-extern-ref [r : (& tli.TliCompactExternRef)]) : tli.TliCompactExternRef
   (tli.TliCompactExternRef
     (string.copy (& r.symbol))
     r.abi
     (string.copy (& r.link-symbol))
-    (tli-clone-type (& r.ty))
+    (tli.tli-clone-type (& r.ty))
     (tli-clone-compact-return-storage (& r.return-storage))
     r.cold?))
 
@@ -1867,7 +1785,7 @@
         (array-ref params i)
         (tli.TliCompactParam
           (string.copy (& (array-ref b.params i).name))
-          (tli-clone-type (& (array-ref b.params i).ty))
+          (tli.tli-clone-type (& (array-ref b.params i).ty))
           (array-ref b.params i).var-id)))
     (for [i (iterator.range 0 bn)]
       (let
@@ -1890,7 +1808,7 @@
       b.ir-flags
       b.instr-count
       params
-      (tli-clone-type (& b.ret-type))
+      (tli.tli-clone-type (& b.ret-type))
       b.next-var
       blocks
       (tli-clone-compact-return-storage (& b.return-storage))

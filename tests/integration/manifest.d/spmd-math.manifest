@@ -1,0 +1,16 @@
+# #7009 stages 1 and 5 (#8348, #8352) plus #8351: stdlib.math classification,
+# abs, copy-sign, scalbn, sqrt, rounding and min/max/clamp inside `foreach`
+# agree with the scalar calls bit for bit through the shared oracle in
+# spmd_math_oracle.tl, with partial tails and masked lanes left untouched.
+# tests/spmd/corpus.d/spmd-math.manifest runs the same programs in every
+# backend mode.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+spmd_math_classify|all|-,0,1,2|tests/integration/spmd_math_classify.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_classify_scalar|all|-|tests/integration/spmd_math_classify.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
+spmd_math_sign|all|-,0,1,2|tests/integration/spmd_math_sign.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_sign_scalar|all|-|tests/integration/spmd_math_sign.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
+spmd_math_rounding|all|-,0,1,2|tests/integration/spmd_math_rounding.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_rounding_scalar|all|-|tests/integration/spmd_math_rounding.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar
+spmd_math_minmax|all|-,0,1,2|tests/integration/spmd_math_minmax.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|-
+spmd_math_minmax_scalar|all|-|tests/integration/spmd_math_minmax.tl|42|-|-|spmd_math_oracle.tl stdlib/math.tl|backend-mode:scalar

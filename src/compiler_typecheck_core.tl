@@ -11509,6 +11509,7 @@
           ctx
           env
           region
+          Nil
           (& body)
           (tc-global-shared-view syntax)
           (& expected)
@@ -11529,6 +11530,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [region : i64]
+  [escape-targets : TcNameIdList]
   [body : (& body ast.AstExprList)]
   [syntax : typed.TypedSyntax]
   [expected : (& expected ast.AstMaybeType)]
@@ -11541,10 +11543,14 @@
   (let
     [saved : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-enter-env! env)]
+    [body-env : TcTypeEnv
+      (tc-push-region
+        (tc-push-escape-target-regions env escape-targets region)
+        region)]
     [result : (TcSelectedResult store lease intern bind)
       (tc-infer-selected-begin
         ctx
-        (tc-push-region env region)
+        body-env
         body
         syntax
         (tc-clone-ast-maybe-type expected)
@@ -11656,10 +11662,19 @@
         (match (let
           [source : ownership.OwnershipSource (tc-global-shared-view source)]
           [sink : (TcSelectedSink store lease intern bind) next]
+          [escape-targets : TcNameIdList
+            (if (>= scratch-id 0)
+              (tc-in-arena-target-regions
+                ctx
+                env
+                (tc-context-expr-get ctx scratch-id)
+                (& scratch-ty))
+              Nil)]
           (tc-infer-selected-with-region-body
             ctx
             env
             (tc-scratch-body-region body)
+            escape-targets
             body
             typed.TypedSyntax.Generated
             (& expected)
@@ -12762,18 +12777,24 @@
   [bindings : (& bindings TcSelectedBindings)]
   [index : i64]
   [generation : i64]) : TcSelectedBinder
-  (let
-    [entry : (& bindings TcSelectedBinding)
-      (& (array-ref bindings.entries index))]
-    (if (and
-      (= entry.coordinate.env-store bindings.env-store)
-      (= entry.coordinate.scoped-state bindings.scoped-state)
-      (= entry.coordinate.lookup-epoch bindings.lookup-epoch)
-      (= entry.coordinate.slot-index index)
-      (= entry.coordinate.slot-generation generation))
-      (TcSelectedBinder.Found
-        (typed.TypedBinderId (typed.typed-handle-copy (& entry.binder.handle))))
-      TcSelectedBinder.Unrepresented)))
+  (if (or
+    (< index 0)
+    (>= index bindings.len)
+    (>= index (array-length bindings.entries)))
+    TcSelectedBinder.Unrepresented
+    (let
+      [entry : (& bindings TcSelectedBinding)
+        (& (array-ref bindings.entries index))]
+      (if (and
+        (= entry.coordinate.env-store bindings.env-store)
+        (= entry.coordinate.scoped-state bindings.scoped-state)
+        (= entry.coordinate.lookup-epoch bindings.lookup-epoch)
+        (= entry.coordinate.slot-index index)
+        (= entry.coordinate.slot-generation generation))
+        (TcSelectedBinder.Found
+          (typed.TypedBinderId
+            (typed.typed-handle-copy (& entry.binder.handle))))
+        TcSelectedBinder.Unrepresented))))
 
 ;; The brands a call's `:invalidate` arguments end (mirrors
 ;; `tc-move-check-invalidate-call-effects`): `tc-invalidate-call-brand` of each
@@ -13526,7 +13547,22 @@
                       (tc-env-key-name-text token)
                       "`, whose with cleanup ends it when its scope exits")))
                 (TcSelectedSink.Capture store lease bindings)))
-            (TcSelectedSink.Capture store lease bindings))])]
+            (match (tc-selected-end-captured
+              ctx
+              env
+              (if destroy?
+                0
+                1)
+              (tc-name-id-list-add Nil arg-id)
+              store
+              lease
+              (& bindings))
+              [(ResultTcUnit.Err message)
+                (return
+                  (TcSelectedResult.Err
+                    message
+                    (TcSelectedSink.Capture store lease bindings)))]
+              [(ResultTcUnit.Ok) (TcSelectedSink.Capture store lease bindings)]))])]
     (cond
       [(and destroy? (< owner 0))
         (tc-selected-unrepresented (ResultTcType.Ok ty) sink)]
@@ -42987,8 +43023,13 @@
       (if (and
         (= key (tc-region-marker-id))
         (match ty
-          [(or (Var region) (Region region _))
-            (or (= region value-region) (= region target-region))]
+          [(Var region) (or (= region value-region) (= region target-region))]
+          [(Region region inner)
+            (and
+              (match (ast.ty-node-get inner)
+                [(Unit) true]
+                [_ false])
+              (or (= region value-region) (= region target-region)))]
           [_ false]))
         (match ty
           [(or (Var region) (Region region _))
@@ -89888,7 +89929,100 @@
     [(TcArenaTarget.Target _ _ region) region]
     [(TcArenaTarget.No) (TcMaybeNameId.No)]))
 
-(define (tc-in-arena-regions
+;; The arena owner that owns `region` (unwrapping phase regions to their owner).
+(define (tc-arena-region-owner-id [env : TcTypeEnv] [region : i64]) : i64
+  (match (cis.intern-structural-session-arena-phase-record-for-raw
+    (tc-type-env-structural-session env)
+    region)
+    [(cis.InternMaybeArenaPhaseRecord.Some
+        (cis.InternArenaPhaseRecord.Region owner-id _))
+      owner-id]
+    [_ region]))
+
+;; Record each target region of `with-escape` as rewound by `scratch-region`
+;; using `(Region target (Var scratch-region))` under `tc-region-marker-id`:
+;; `tc-active-region-owned-by-arena-id?` sees it as active (#10930), and
+;; `tc-in-arena-regions` remaps inner `in-arena` on the same owner to
+;; `scratch-region` (#10929).
+(define (tc-push-escape-target-regions
+  [env : TcTypeEnv]
+  [targets : TcNameIdList]
+  [scratch-region : i64]) : TcTypeEnv
+  (let
+    [out-env : TcTypeEnv env]
+    [cursor : TcNameIdList targets]
+    [marker : ast.AstType (ast.AstType.Var scratch-region)]
+    (while (not (tc-name-id-list-empty? cursor))
+      (set!
+        out-env
+        (tc-bind-runtime-marker-id
+          out-env
+          (tc-region-marker-id)
+          (ast.ast-ty-region (tc-name-id-list-head cursor) (& marker))
+          TcTypeEnvScopedMarkerKind.Region))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    out-env))
+
+(define (tc-escape-rewound-region-marker
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [owner : i64]) : TcMaybeNameId
+  (match ty
+    [(Region escaped inner)
+      (match (ast.ty-node-get inner)
+        [(Var scratch)
+          (if (= (tc-arena-region-owner-id env escaped) owner)
+            (TcMaybeNameId.Some scratch)
+            TcMaybeNameId.No)]
+        [_ TcMaybeNameId.No])]
+    [_ TcMaybeNameId.No]))
+
+(define (tc-escape-rewound-region-scan
+  [env : TcTypeEnv]
+  [scan : TcTypeEnv]
+  [owner : i64]) : TcMaybeNameId
+  (match (tc-type-env-view scan)
+    [(Nil) TcMaybeNameId.No]
+    [(Cache _ scan-through _ rest _)
+      (if scan-through
+        (tc-escape-rewound-region-scan env rest owner)
+        TcMaybeNameId.No)]
+    [(Bind key ty rest)
+      (if (= key (tc-region-marker-id))
+        (match (tc-escape-rewound-region-marker env (& ty) owner)
+          [(Some scratch) (TcMaybeNameId.Some scratch)]
+          [(No) (tc-escape-rewound-region-scan env rest owner)])
+        (tc-escape-rewound-region-scan env rest owner))]))
+
+;; The innermost enclosing `with-escape` scratch region that rewinds the arena
+;; owning `region`, or `No` when none does.
+(define (tc-escape-rewound-region [env : TcTypeEnv] [region : i64]) : TcMaybeNameId
+  (let
+    [owner : i64 (tc-arena-region-owner-id env region)]
+    (if (tc-type-env-scoped-runtime-active? env)
+      (let
+        [carrier : TcTypeEnvScopedCarrier
+          (tc-type-env-scoped-runtime-current env)]
+        [index : i64 (tc-scoped-carrier-top-index (& carrier))]
+        (while (>= index 0)
+          (let
+            [slot : (& carrier TcTypeEnvScopedSlot)
+              (& (array-ref carrier.sidecar.stack.slots index))]
+            (when
+              (= slot.name-id (tc-region-marker-id))
+              (match (tc-escape-rewound-region-marker env (& slot.ty) owner)
+                [(Some scratch) (return (TcMaybeNameId.Some scratch))]
+                [(No) unit]))
+            (set! index (- index 1))))
+        (tc-escape-rewound-region-scan
+          env
+          (tc-type-env-scoped-sidecar-persistent carrier.sidecar)
+          owner))
+      (tc-escape-rewound-region-scan env env owner))))
+
+;; The raw arena owner/phase region(s) denoted by `arena` (before remapping
+;; targets rewound by an enclosing `with-escape`).
+(define (tc-in-arena-target-regions
   [ctx : TcContext]
   [env : TcTypeEnv]
   [arena : ast.AstExpr]
@@ -89926,18 +90060,36 @@
                   (tc-selected-arena-region? env region)
                   (let
                     [current : i64
-                      (match (cis.intern-structural-session-arena-phase-record-for-raw
-                        (tc-type-env-structural-session env)
-                        region)
-                        [(cis.InternMaybeArenaPhaseRecord.Some
-                            (cis.InternArenaPhaseRecord.Region owner-id _))
-                          (tc-current-arena-owner-region env owner-id)]
-                        [_ (tc-current-arena-owner-region env region)])]
+                      (tc-current-arena-owner-region
+                        env
+                        (tc-arena-region-owner-id env region))]
                     (unless
                       (tc-name-id-list-contains out current)
                       (set! out (tc-name-id-list-add out current))))))
               (set! cursor (tc-name-id-list-rest cursor)))
             out)])]))
+
+(define (tc-in-arena-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [arena : ast.AstExpr]
+  [arena-ty : (& arena-ty ast.AstType)]) : TcNameIdList
+  (let
+    [raw : TcNameIdList (tc-in-arena-target-regions ctx env arena arena-ty)]
+    [cursor : TcNameIdList raw]
+    [out : TcNameIdList Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        [mapped : i64
+          (match (tc-escape-rewound-region env region)
+            [(Some scratch) scratch]
+            [(No) region])]
+        (unless
+          (tc-name-id-list-contains out mapped)
+          (set! out (tc-name-id-list-add out mapped))))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    out))
 
 (define (tc-in-arena-body-env-with-regions
   [env : TcTypeEnv]
@@ -96115,10 +96267,12 @@
             (deref state).arena-final
             (= (deref state).program ctx.program-decls)))))))
 
-;; Whether a value of a known type `ty` holds no allocation: it is Copy.
+;; Whether a value of a known type `ty` holds no allocation: it is Copy and
+;; reaches no function value or writable storage (closure environments live in
+;; the active arena, #10863/#11050).
 (define (tc-arena-store-copy? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
   (match ty
-    [(Some known) (tc-type-copyable? ctx known)]
+    [(Some known) (tc-type-allocation-free? ctx known Nil)]
     [(No) false]))
 
 ;; The syntactically known type of the slot a store writes: the field of a

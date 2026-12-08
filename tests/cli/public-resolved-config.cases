@@ -181,15 +181,28 @@ end-file
 
 file inherited-ld.sh
 #!/bin/sh
-set -eu
-if [ "${LIBRARY_PATH:-}" != original-native-input ]; then
-  echo 'native linker observed worker environment after dispatch' >&2
+set -e
+# The freestanding link runs with exactly its configured environment: no
+# search-path variable from dispatch or from the worker reaches the linker.
+# Case files expand brace parameters when written, so these checks use
+# printenv through the shell's default PATH and unbraced parameters.
+if command -p printenv LIBRARY_PATH >/dev/null; then
+  echo 'native linker inherited LIBRARY_PATH' >&2
   exit 77
 fi
-if printenv COMPILER_PATH >/dev/null; then
-  echo 'native linker inherited a variable absent at dispatch' >&2
+if command -p printenv COMPILER_PATH >/dev/null; then
+  echo 'native linker inherited COMPILER_PATH' >&2
   exit 78
 fi
+case "$PATH" in
+  *wrong-tool*)
+    echo 'native linker inherited the worker PATH' >&2
+    exit 79
+    ;;
+esac
+# This dispatch-time tool ran: the case requires the marker beside it.
+tool_dir=$(command -p dirname "$0")
+: > "$tool_dir/ld-ran"
 command -p ld "$@"
 end-file
 
@@ -301,11 +314,14 @@ sh mkdir -p "{{dir}}/original-tools" && cp "{{work}}/inherited-ld.sh" "{{dir}}/o
 step serial-package
 exec env -u COMPILER_PATH XDG_CONFIG_HOME="{{dir}}/serial-config" LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 stderr empty
+test -f "{{dir}}/original-tools/ld-ran"
+sh rm "{{dir}}/original-tools/ld-ran"
 sh mv "{{dir}}/dep/target/dev" "{{dir}}/serial"
 sh mv "{{dir}}/target/dev" "{{dir}}/serial-parent"
 step parallel-package-with-changed-worker-inputs
 exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
 stderr empty
+test -f "{{dir}}/original-tools/ld-ran"
 sh mv "{{dir}}/dep/typelisp.pkg.saved" "{{dir}}/dep/typelisp.pkg"
 sh cmp "{{dir}}/serial-parent/worker_parent.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 in file {{dir}}/worker.log

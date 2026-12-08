@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-6532.310	Bottom-up IPRA exact per-callee GP+XMM clobber masks cut opt1 self-compile by -750,375,574 Ir (-6532.310 ppm); hosted CI M(T) 114,121,016,089 (PR run 48001174655 attempt 1) vs M(B) 114,871,391,663 (reference run 48000804027 attempt 1 at abfe798af0); no work skipped.

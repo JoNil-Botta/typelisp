@@ -82,7 +82,8 @@
           "-Wl,a"
           (process.args-cons "-Wl,b" (process.args-empty)))
         (process.args-empty)
-        (build_run.source-tool-link-origins-empty))]
+        (build_run.source-tool-link-origins-empty)
+        "")]
     (source-tool-link-inputs-eq?
       (build_run.source-tool-link-inputs-merge-with
         (& metadata-inputs)

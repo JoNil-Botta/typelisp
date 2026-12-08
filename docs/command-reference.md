@@ -11,7 +11,7 @@ Usage:
 Commands:
     typelisp assemble       Assemble compiler output into an ELF or COFF object
     typelisp build          Build a source file or package artifact
-    typelisp cache          Inspect the package cache
+    typelisp cache          Inspect and prune the package cache
     typelisp check          Type check a source file or package
     typelisp clean          Remove build artifacts
     typelisp config         Show effective build configuration
@@ -103,6 +103,7 @@ Options:
     --link-lib <name>              Link a named native library for source builds
     --link-search <dir>            Add a native linker library search directory
     --link-arg <arg>               Pass a raw native linker argument
+    --link-explain <file>          Write why the internal linker kept or dropped each input
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Require the selected target bundle in this sysroot
@@ -116,18 +117,27 @@ Usage:
     typelisp cache location [options]
     typelisp cache status [options]
     typelisp cache verify [options]
+    typelisp cache prune [--apply] [options]
+    typelisp cache restore <token> [options]
+    typelisp cache purge <token> [options]
 
 Commands:
     location  Show the effective package cache root
     status    Observe lock references, cache metadata, sizes and orphan entries
     verify    Verify the checkout of every locked cache reference
+    prune     List entries no lock row references; quarantine them with --apply
+    restore   Return a quarantined entry to its empty slot
+    purge     Delete one quarantined entry
 
 Options:
     --manifest-path <path>        Select a package manifest
+    --apply                       Quarantine the prune candidates (prune only)
     --message-format <human|json> Write schema-1 NDJSON with json
 
-All commands are read-only. Status observes metadata without verifying source integrity.
+Location, status, verify and prune without --apply are read-only.
+Status observes metadata without verifying source integrity.
 Verify exits nonzero if any locked checkout fails verification.
+Prune skips entries that a running build or worker is using.
 ```
 
 ## typelisp check

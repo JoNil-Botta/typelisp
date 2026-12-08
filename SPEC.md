@@ -190,8 +190,7 @@ kinds does not describe this lexer.
 | `Int` | `[-]?([0-9]+ \| 0[xX][0-9a-fA-F]+ \| 0[bB][01]+)` | Integer literal; carries the original text |
 | `Float` | `[-]?[0-9]+\.[0-9]+` or `[-]?[0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+` | `f64` literal; carries the exact original text |
 | `Str` | `"..."` | String literal, interned |
-| `Char` | `'x'`, `'
-'`, `'''` | Character literal |
+| `Char` | `'x'`, `'\n'`, `'\''` | Character literal |
 | `Sym` | see below | Interned symbol: every keyword, identifier, `true`/`false`, `unit`, operator, and dotted path |
 | `Quote` | `'` | Only when not opening a character literal |
 | `Backtick` | `` ` `` | Quasiquote |
@@ -308,11 +307,11 @@ identities differ from the page.
 
 | Escape | Meaning |
 |--------|---------|
-| `\\n` | Newline (LF, `0x0A`) |
-| `\\t` | Tab (`0x09`) |
-| `\\r` | Carriage return (`0x0D`) |
-| `\\\` | Backslash |
-| `\\"` | Double quote |
+| `\n` | Newline (LF, `0x0A`) |
+| `\t` | Tab (`0x09`) |
+| `\r` | Carriage return (`0x0D`) |
+| `\\` | Backslash |
+| `\"` | Double quote |
 
 Any other escaped character denotes that character literally: `\0` in a
 string is the character `0`, not a NUL byte.

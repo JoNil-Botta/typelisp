@@ -960,7 +960,7 @@
           (let
             [decl : ast.AstDecl
               (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-            (match (ast.ast-place-shared-view decl)
+            (match (& decl)
               [(Def _ name _ _)
                 (if (string.eq (ci.intern-str name) "generated-value")
                   (let
@@ -1525,7 +1525,7 @@
           [_ false])))))
 
 (define (compiler-load-decl-list-has-wildcard-import?
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [target-module : String]) : bool
   (match (ast.ast-decl-list-step decls)
     [(Nil) false]
@@ -1539,8 +1539,13 @@
               (= alias cbi.compiler-builtin-id-fix-empty)
               (> (ast.ast-source-span-start-line (deref span)) 0))
               true
-              (compiler-load-decl-list-has-wildcard-import? rest target-module))]
-          [_ (compiler-load-decl-list-has-wildcard-import? rest target-module)]))]))
+              (compiler-load-decl-list-has-wildcard-import?
+                (& rest)
+                target-module))]
+          [_
+            (compiler-load-decl-list-has-wildcard-import?
+              (& rest)
+              target-module)]))]))
 
 (define (compiler-load-decl-list-has-selected-import?
   [decls : ast.AstDeclList]
@@ -1637,11 +1642,9 @@
 
 (define (compiler-load-import-suffix-decls-ok? [decls : ast.AstDeclList]) : bool
   (and
-    (compiler-load-decl-list-has-wildcard-import?
-      (ast.ast-place-shared-view decls)
-      "pkg.shared")
+    (compiler-load-decl-list-has-wildcard-import? (& decls) "pkg.shared")
     (compiler-load-decl-list-has-selected-import?
-      (ast.ast-place-shared-view decls)
+      (ast.clone-ast-decl-list (& decls))
       "pkg.shared"
       "value"
       "chosen")
@@ -1652,7 +1655,8 @@
       "chosen-some")))
 
 ;; Start line of the diagnostic's only secondary label, or 0 without one.
-(define (compiler-load-diagnostic-label-line [diag : cdiag.CompilerDiagnostic]) : i64
+(define (compiler-load-diagnostic-label-line
+  [diag : (& cdiag.CompilerDiagnostic)]) : i64
   (let
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans (& diag))]
@@ -1667,7 +1671,7 @@
 ;; labelling the colliding local declaration at LABEL-LINE.
 (define (compiler-load-import-local-collision-rejected?
   [entry : String]
-  [roots : svec.Vec]
+  [roots : (& svec.Vec)]
   [root : String]
   [message : String]
   [path : String]
@@ -1676,14 +1680,14 @@
   (match (load.compiler-load-file-with-paths-and-roots
     (& (string.copy (& entry)))
     (sym_i64_env.sym-i64-empty)
-    (& roots))
+    roots)
     [(Err ordinary-diag)
       (let
         [ordinary : cdiag.CompilerDiagnostic (deref ordinary-diag)]
         (match (compiler-load-package-file-with-paths-and-roots
           entry
           (sym_i64_env.sym-i64-empty)
-          (ast.ast-place-shared-view roots)
+          (svec.clone-vec roots)
           root
           (load.compiler-pkg-deps-empty))
           [(Err package-diag)
@@ -1697,13 +1701,9 @@
                 (string.eq (cdiag.compiler-diagnostic-path (& ordinary)) path)
                 (= (cdiag.compiler-diagnostic-line (& ordinary)) line)
                 (=
-                  (compiler-load-diagnostic-label-line
-                    (owned_view.compiler-owned-shared-view ordinary))
+                  (compiler-load-diagnostic-label-line (& ordinary))
                   label-line)
-                (=
-                  (compiler-load-diagnostic-label-line
-                    (owned_view.compiler-owned-shared-view package))
-                  label-line)
+                (= (compiler-load-diagnostic-label-line (& package)) label-line)
                 (compiler-load-diagnostics-eq? ordinary package)))]
           [(Ok _ _ _ _) false]))]
     [(Ok _ _ _ _) false]))
@@ -1727,9 +1727,7 @@
 (define (compiler-load-import-local-collision-ok?) : bool
   (let
     [root : String "target/cl_import_local_root"]
-    [roots : svec.Vec
-      (compiler-load-string-vec-one
-        (owned_view.compiler-owned-shared-view root))]
+    [roots : svec.Vec (compiler-load-string-vec-one (string.copy (& root)))]
     (load.compiler-load-test-mkdir (& root))
     (load.compiler-load-test-mkdir "target/cl_import_local_root/pkg")
     (compiler-load-write-file-text
@@ -1802,8 +1800,8 @@
     (and
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_value.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "value"
           "module 'collide.value'")
@@ -1812,8 +1810,8 @@
         3)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_function.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "helper"
           "module 'collide.function'")
@@ -1822,8 +1820,8 @@
         3)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_type.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "Pair"
           "module 'collide.type'")
@@ -1832,8 +1830,8 @@
         3)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_constructor.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "Circle"
           "module 'collide.constructor'")
@@ -1842,8 +1840,8 @@
         3)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_macro.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "twice"
           "module 'collide.macro'")
@@ -1852,8 +1850,8 @@
         3)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_before.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "answer"
           "module 'collide.before'")
@@ -1862,8 +1860,8 @@
         2)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_entry.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "answer"
           "the entry module")
@@ -1872,8 +1870,8 @@
         2)
       (compiler-load-import-local-collision-rejected?
         "target/cl_import_local_dep.tl"
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (& roots)
+        (string.copy (& root))
         (compiler-load-import-local-collision-message
           "helper"
           "module 'pkg.dep'")
@@ -1889,8 +1887,8 @@
       (match (compiler-load-package-file-with-paths-and-roots
         "target/cl_import_local_none.tl"
         (sym_i64_env.sym-i64-empty)
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        roots
+        root
         (load.compiler-pkg-deps-empty))
         [(Ok _ _ _ _) true]
         [(Err _) false]))))
@@ -1899,9 +1897,7 @@
   (let
     [root : String "target/cl_import_suffix_root"]
     [pkg-root : String "target/cl_import_suffix_root/pkg"]
-    [roots : svec.Vec
-      (compiler-load-string-vec-one
-        (owned_view.compiler-owned-shared-view root))]
+    [roots : svec.Vec (compiler-load-string-vec-one (string.copy (& root)))]
     (load.compiler-load-test-mkdir (& root))
     (load.compiler-load-test-mkdir (& pkg-root))
     (compiler-load-write-file-text
@@ -1973,8 +1969,8 @@
       (match (compiler-load-package-file-with-paths-and-roots
         "target/cl_import_suffix_generated.tl"
         (sym_i64_env.sym-i64-empty)
-        (ast.ast-place-shared-view roots)
-        (owned_view.compiler-owned-shared-view root)
+        (svec.clone-vec (& roots))
+        (string.copy (& root))
         (load.compiler-pkg-deps-empty))
         [(Ok _ _ _ _) true]
         [(Err _) false])
@@ -1986,8 +1982,8 @@
           (match (compiler-load-package-file-with-paths-and-roots
             "target/cl_import_suffix_entry.tl"
             (sym_i64_env.sym-i64-empty)
-            (ast.ast-place-shared-view roots)
-            (owned_view.compiler-owned-shared-view root)
+            (svec.clone-vec (& roots))
+            (string.copy (& root))
             (load.compiler-pkg-deps-empty))
             [(Ok package-decls package-paths package-modules _)
               (and
@@ -2012,8 +2008,8 @@
             (match (compiler-load-package-file-with-paths-and-roots
               "target/cl_import_suffix_missing.tl"
               (sym_i64_env.sym-i64-empty)
-              (ast.ast-place-shared-view roots)
-              (owned_view.compiler-owned-shared-view root)
+              (svec.clone-vec (& roots))
+              (string.copy (& root))
               (load.compiler-pkg-deps-empty))
               [(Err package-diag)
                 (let
@@ -2038,8 +2034,8 @@
             (match (compiler-load-package-file-with-paths-and-roots
               "target/cl_import_suffix_invalid.tl"
               (sym_i64_env.sym-i64-empty)
-              (ast.ast-place-shared-view roots)
-              (owned_view.compiler-owned-shared-view root)
+              (svec.clone-vec (& roots))
+              (string.copy (& root))
               (load.compiler-pkg-deps-empty))
               [(Err package-diag)
                 (let
@@ -2064,8 +2060,8 @@
             (match (compiler-load-package-file-with-paths-and-roots
               "target/cl_import_suffix_collision.tl"
               (sym_i64_env.sym-i64-empty)
-              (ast.ast-place-shared-view roots)
-              (owned_view.compiler-owned-shared-view root)
+              (svec.clone-vec (& roots))
+              (string.copy (& root))
               (load.compiler-pkg-deps-empty))
               [(Err package-diag)
                 (let
@@ -3392,7 +3388,7 @@
       "(define core-prelude-root-marker : i64 1)")
     (and
       (match (load.compiler-load-stdlib-prelude-file-with-roots-cfg
-        (& (string.copy (load.compiler-load-runtime-prelude-path-shared-view)))
+        (& (string.copy (& load.compiler-load-runtime-prelude-path)))
         (sym_i64_env.sym-i64-empty)
         (& roots)
         (parser.compiler-cfg-empty))
@@ -3404,8 +3400,8 @@
                 "prelude-root-marker")
               1)
             (string.eq
-              (compiler-load-test-path-at paths 0)
-              (load.compiler-load-runtime-prelude-path-shared-view))
+              (compiler-load-test-path-at (& paths) 0)
+              (& load.compiler-load-runtime-prelude-path))
             (string.eq
               (ast_tests.ast-decl-module-list-get (& modules) 0 "")
               "stdlib.runtime"))]
@@ -3422,8 +3418,8 @@
                 "core-prelude-root-marker")
               1)
             (string.eq
-              (compiler-load-test-path-at paths 0)
-              (load.compiler-load-core-macro-prelude-path-shared-view))
+              (compiler-load-test-path-at (& paths) 0)
+              (& load.compiler-load-core-macro-prelude-path))
             (string.eq
               (load.compiler-load-prelude-source-path
                 "stdlib/core_macros.tl"
@@ -3450,7 +3446,7 @@
               ""))]
         [(Err _) false])
       (match (load.compiler-load-package-stdlib-prelude-file-with-roots-cfg
-        (& (string.copy (load.compiler-load-runtime-prelude-path-shared-view)))
+        (& (string.copy (& load.compiler-load-runtime-prelude-path)))
         (sym_i64_env.sym-i64-empty)
         (& roots)
         ""
@@ -3464,8 +3460,8 @@
                 "prelude-root-marker")
               1)
             (string.eq
-              (compiler-load-test-path-at paths 0)
-              (load.compiler-load-runtime-prelude-path-shared-view))
+              (compiler-load-test-path-at (& paths) 0)
+              (& load.compiler-load-runtime-prelude-path))
             (string.eq
               (ast_tests.ast-decl-module-list-get (& modules) 0 "")
               "stdlib.runtime"))]
@@ -3565,7 +3561,7 @@
     [(Err _) false]))
 
 (define (compiler-load-manifest-dep-path-is?
-  [deps : load.CompilerPkgDeps]
+  [deps : (& load.CompilerPkgDeps)]
   [alias : String]
   [expected : String]) : bool
   (match (load.compiler-load-pkg-dep-lookup (& deps) alias)
@@ -3605,14 +3601,14 @@
             "util"
             "core")
           (compiler-load-manifest-dep-path-is?
-            (ast.ast-place-shared-view deps)
+            (& deps)
             "math"
             "https://github.com/JoNil-Botta/math.git#rev=0123456789abcdef0123456789abcdef01234567")
           (compiler-load-manifest-dep-path-is?
-            (ast.ast-place-shared-view deps)
+            (& deps)
             "util"
             "https://github.com/JoNil-Botta/util.repo.git#tag=v1.0.0")
-          (compiler-load-manifest-dep-path-is? deps "core" "../core")))]
+          (compiler-load-manifest-dep-path-is? (& deps) "core" "../core")))]
     [(Err _) false]))
 
 ;: True when parsing `source` fails with exactly the `expected` diagnostic.
@@ -4228,7 +4224,7 @@
     (and
       (= (load.compiler-pkg-deps-count deps) 2)
       (load.compiler-pkg-deps-alias-seen? (& deps) "beta")
-      (compiler-load-manifest-dep-path-is? deps "beta" "dep-beta"))))
+      (compiler-load-manifest-dep-path-is? (& deps) "beta" "dep-beta"))))
 
 ;; relative-resolution variants: importer-relative join, parent-directory
 ;; (`..`) resolution end-to-end (join then normalize), and absolute-path
@@ -4284,7 +4280,9 @@
         [(CompilerLoadSomeString cached) (string.eq cached "pkg/local/mod.tl")]
         [(CompilerLoadNoString) false]))))
 
-(define (compiler-load-test-path-at [paths : ast.AstDeclPathList] [index : i64]) : String
+(define (compiler-load-test-path-at
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]) : String
   (match (ast.ast-decl-path-list-step paths)
     [(Nil) ""]
     [(Cons path rest)
@@ -4292,7 +4290,7 @@
         path
         (let
           [rest : ast.AstDeclPathList rest]
-          (compiler-load-test-path-at rest (- index 1))))]))
+          (compiler-load-test-path-at (& rest) (- index 1))))]))
 
 (define (compiler-load-package-owner-paths-ok?) : bool
   (let
@@ -4348,14 +4346,11 @@
         (& decls)
         (& paths))]
     [runtime-owned-ok : bool
-      (string.eq
-        (compiler-load-test-path-at (ast.ast-place-shared-view owned) 0)
-        "stdlib/runtime.tl")]
+      (string.eq (compiler-load-test-path-at (& owned) 0) "stdlib/runtime.tl")]
     [helper-owned-ok : bool
-      (string.eq
-        (compiler-load-test-path-at (ast.ast-place-shared-view owned) 1)
-        "app/src/main.tl")]
-    [entry-main-ok : bool (string.eq (compiler-load-test-path-at owned 2) "")]
+      (string.eq (compiler-load-test-path-at (& owned) 1) "app/src/main.tl")]
+    [entry-main-ok : bool
+      (string.eq (compiler-load-test-path-at (& owned) 2) "")]
     [stdlib-normalized-ok : bool
       (string.eq
         (load.compiler-load-package-owned-path
@@ -5034,7 +5029,7 @@
         (& load.compiler-load-active-session-state))]
     [_note-after-reset : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (owned_view.compiler-owned-shared-view state)
+        state
         io-id
         "io.tl"
         "/roots/b/io.tl")]
@@ -5461,8 +5456,7 @@
       (load.compiler-load-lazy-qualified-observer-members observer 0)]
     [secondary-members : sym_i64_env.SymI64Env
       (load.compiler-load-lazy-qualified-observer-members observer 1)]
-    [stack : load.CompilerLoadLazyQualifiedObserverStack
-      (load.compiler-load-global-array-element-shared-view observer.stack 0)]
+    [stack (& (array-ref observer.stack 0))]
     (and
       (not (load.compiler-load-lazy-qualified-observer-flag observer 0))
       (not (load.compiler-load-lazy-qualified-observer-flag observer 1))
@@ -5485,8 +5479,7 @@
   (let
     [observer : (& state load.CompilerLoadLazyQualifiedObserverState)
       (load.compiler-load-session-state-lazy-qualified-observer state)]
-    [stack : load.CompilerLoadLazyQualifiedObserverStack
-      (load.compiler-load-global-array-element-shared-view observer.stack 0)]
+    [stack (& (array-ref observer.stack 0))]
     (= (array-length stack.slots) 0)))
 
 (define (compiler-load-lazy-qualified-observer-test-state-at?
@@ -6032,19 +6025,19 @@
                 "__dependency_catalog_test")))]
         [nested-root : String
           (load.compiler-load-join-root-path
-            (load.compiler-load-global-shared-view outer-root)
+            (string.copy (& outer-root))
             "nested")]
         [metadata-root : String
           (load.compiler-load-join-root-path
-            (load.compiler-load-global-shared-view outer-root)
+            (string.copy (& outer-root))
             "metadata")]
         [outer-key : load.CompilerLoadDependencyCatalogKey
           (load.CompilerLoadDependencyCatalogKey
-            (load.compiler-load-global-shared-view outer-root)
+            (string.copy (& outer-root))
             "outer"
             "1.0.0"
             (load.compiler-load-join-root-path
-              (load.compiler-load-global-shared-view outer-root)
+              (string.copy (& outer-root))
               "target/outer.tlci")
             11
             12
@@ -6053,11 +6046,11 @@
             "compiler-a")]
         [nested-key : load.CompilerLoadDependencyCatalogKey
           (load.CompilerLoadDependencyCatalogKey
-            (load.compiler-load-global-shared-view nested-root)
+            (string.copy (& nested-root))
             "nested"
             "2.0.0"
             (load.compiler-load-join-root-path
-              (load.compiler-load-global-shared-view nested-root)
+              (string.copy (& nested-root))
               "target/nested.tlci")
             21
             22
@@ -6066,7 +6059,7 @@
             "compiler-b")]
         [metadata-key : load.CompilerLoadDependencyCatalogKey
           (load.CompilerLoadDependencyCatalogKey
-            (load.compiler-load-global-shared-view metadata-root)
+            (string.copy (& metadata-root))
             "metadata"
             "3.0.0"
             (load.compiler-load-join-root-path
@@ -6130,7 +6123,7 @@
         [nested-provenance : i64
           (ci.intern
             (load.compiler-load-join-root-path
-              (load.compiler-load-global-shared-view nested-root)
+              (string.copy (& nested-root))
               "src/lib.tl"))]
         [outer-provenance : i64
           (ci.intern
@@ -6230,7 +6223,7 @@
               (tlci_loader_support.TlciResolvedMacroEntry 0 0))]
           [replacement-key : load.CompilerLoadDependencyCatalogKey
             (load.CompilerLoadDependencyCatalogKey
-              (load.compiler-load-global-shared-view nested-root)
+              (string.copy (& nested-root))
               "nested"
               "2.0.0"
               (load.compiler-load-join-root-path

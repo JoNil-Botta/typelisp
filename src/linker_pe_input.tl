@@ -4,6 +4,7 @@
 (import linker_archive_core as ar)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
+(import linker_explain as explain)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_buf_core as buf)
@@ -469,13 +470,33 @@
                               (groups.get-borrowed keys (& key))
                               -1)
                             0)
-                          (if (= kind 1)
-                            (return
-                              (Err
-                                (graph.fail!
-                                  g
-                                  (graph.DuplicateSymbol)
-                                  (cat.str-cat "duplicate symbol: " key))))
+                          (let
+                            [first
+                              (groups.lookup-value-or
+                                (groups.get-borrowed keys (& key))
+                                -1)]
+                            (explain.note!
+                              (&mut g.explain)
+                              (if (= kind 1)
+                                explain.symbol-duplicate
+                                explain.symbol-comdat-loser)
+                              (& key)
+                              first
+                              (+ base sec))
+                            (when
+                              (= kind 1)
+                              (return
+                                (Err
+                                  (graph.fail!
+                                    g
+                                    (graph.DuplicateSymbol)
+                                    (cat.str-cat
+                                      "duplicate symbol: "
+                                      key
+                                      (explain.duplicate-note
+                                        (& g.explain)
+                                        first
+                                        (+ base sec)))))))
                             (set! (array-ref sections sec).discard true))]
                         [else (groups.insert-ref! keys key (+ base sec))])))]
                 [(!= kind 0) (return (Err "unsupported COMDAT selection"))]
@@ -510,7 +531,7 @@
         (when
           (array-ref sections i).discard
           (set! (array-ref g.sections.slots (+ base i)).class -1)
-          (graph.discard! g (+ base i)))
+          (graph.discard! g (+ base i) (gc.ComdatLoser)))
         ;; Non-COMDAT sections of an extracted object and prevailing callback
         ;; slots are roots. Associative slots follow their owner.
         (when

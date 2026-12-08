@@ -42,9 +42,9 @@
 
 (include-bin descriptor-user "fixtures/coff_library_amd64/descriptor-user.bin")
 
-(include-bin lazy-lib "fixtures/coff_library_amd64/lazy.lib")
+(include-bin lazy-lib "fixtures/coff_library_amd64/lazy.lib.in")
 
-(include-bin imports-lib "fixtures/coff_library_amd64/kernel32-imports.lib")
+(include-bin imports-lib "fixtures/coff_library_amd64/kernel32-imports.lib.in")
 
 (define (owned [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let

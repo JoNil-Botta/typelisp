@@ -14,15 +14,15 @@
 (import stdlib.text_buf as text)
 (import stdlib.test)
 
-(include-bin llvm-lib "tests/fixtures/coff_library_amd64/lazy.lib")
+(include-bin llvm-lib "tests/fixtures/coff_library_amd64/lazy.lib.in")
 
 (include-bin
   dlltool-lib
-  "tests/fixtures/coff_library_amd64/kernel32-imports.lib")
+  "tests/fixtures/coff_library_amd64/kernel32-imports.lib.in")
 
 (include-bin
   msvc-lib
-  "tests/fixtures/coff_library_amd64/msvc-volatileaccessu.lib")
+  "tests/fixtures/coff_library_amd64/msvc-volatileaccessu.lib.in")
 
 (include-bin
   msvc-descriptor

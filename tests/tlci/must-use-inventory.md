@@ -82,12 +82,13 @@ here. Generated Result declaration templates belong to #7361.
 Exclude `ResultCompilerSurfaceHydrateTestPayloads` in
 `src/compiler_surface_tests.tl` because only tests use it.
 
-## Frontend parser and symbols (#7363, partial)
+## Frontend parser and symbols (#7363)
 
 Mark 81 declarations. Each carries an `Err` string, a boxed diagnostic or a
 recovered/fatal diagnostic list, so a discard loses a parse or symbol
 construction failure. The reader and lexer carriers in `src/read.tl` and
-`src/lex.tl` and `ResultCompilerTargetCfg` stay with their own rollout.
+`src/lex.tl` and `ResultCompilerTargetCfg` have their own sections below;
+together they complete #7363.
 
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
@@ -279,7 +280,7 @@ from `ssh_known_hosts_parse`, `local_ipc`, `ssh_wire_core`, `git_object_core`,
 `local_ipc` results through the embedded stdlib (the SSH modules are not
 embedded), and a discarded and a handled `LinuxIoOutcome` for the Linux target.
 
-## Lexer and reader (#7363, partial)
+## Lexer and reader (#7363)
 
 Mark 8 declarations. Each carries an `Err` string or a `token.SourceError`,
 so a discard loses a lex or read failure.
@@ -296,3 +297,20 @@ Exclusions:
 
 `tests/tlci/lex-read-must-use.cases` checks discarded and handled lexer and
 reader results through source imports.
+
+## Frontend target config (#7363)
+
+Mark 1 declaration. It carries an `Err` string, so a discard loses an
+invalid target string report.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_target_cfg_core` | 1 | `ResultCompilerTargetCfg` | Preserve invalid `--target` errors. |
+
+Exclusions:
+
+- `CompilerTargetCfg` is a target value and `CompilerTargetCfgConflict`
+  classifies alias conflicts, with `None` as an ordinary outcome.
+
+`tests/tlci/target-cfg-must-use.cases` checks a discarded and a handled
+target-config result through source imports.

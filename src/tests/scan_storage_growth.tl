@@ -260,8 +260,9 @@
                   (token.tag-ref
                     (token.spanned-token-token-ref (& (array-ref tokens 3584))))
                   (token.tag-end))
-                (= (token.spanned-token-line (array-ref tokens 3584)) 513)
-                (= (token.spanned-token-col (array-ref tokens 3584)) 1)
+                ;; `End` follows the last token, not the trailing newline.
+                (= (token.spanned-token-line (array-ref tokens 3584)) 512)
+                (= (token.spanned-token-col (array-ref tokens 3584)) 28)
                 (= (arena.tl_arena_current) caller)
                 (<=
                   (allocation_profile.compiler-allocation-profile-arena-bump-bytes

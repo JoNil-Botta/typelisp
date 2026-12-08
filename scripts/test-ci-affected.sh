@@ -10,6 +10,13 @@ work=$(mktemp -d "$ROOT/target/exp/ci-affected-test/run.XXXXXX")
 selector="$ROOT/scripts/ci-affected.sh"
 TAB=$(printf '\t')
 fail() { echo "ci-affected self-test: $* (evidence: $work)" >&2; exit 1; }
+# Run every case in a developer machine's environment: a hosted lane's runner
+# and pool tuning (GITHUB_ACTIONS, worker counts, local cache and scope inputs)
+# would otherwise reach the selector, and a planted control could then be
+# rejected for the wrong reason. Cases that need one set it themselves.
+unset GITHUB_ACTIONS TYPELISP_BIN TYPELISP_STAGE0_DIR TYPELISP_INLINE_TEST_WORKERS \
+    TYPELISP_BUILD_INVARIANCE_WORKERS TYPELISP_INTEGRATION_WORKERS TYPELISP_COMPILE_MANIFEST_WORKERS \
+    TYPELISP_CI_LOCAL_CACHE TYPELISP_CI_LOCAL_SCOPE_PATHS TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES
 has_gate() { grep -Fx "$2" "$1" >/dev/null || fail "missing $2 in $1${3:+ for $3}"; }
 case "$work" in
     "$ROOT/target/exp/ci-affected-test/run."??????) ;;
@@ -50,6 +57,8 @@ awk -F '\t' '
         while (match(command, /scripts\/[A-Za-z0-9_.-]+\.sh/)) {
             script = substr(command, RSTART, RLENGTH)
             command = substr(command, RSTART + RLENGTH)
+            # The metadata-only --self-test boundary of the traversal below.
+            if (script == "scripts/ci-affected.sh" && command ~ /^[[:space:]]+--self-test([[:space:];]|$)/) continue
             if (script == "scripts/verify-integration.sh" && $1 != "stage2-native-integration-corpus") continue
             if (script == "scripts/verify-cross-mode-differential.sh" && $1 != "stage2-cross-mode-semantic-abi-differential") continue
             print $1 "\t" script
@@ -167,10 +176,10 @@ awk -F '\t' '{sub(/\r$/, "")} {n=split($9, words, " "); for(i=1;i<=n;i++) if(wor
     done
 done >> "$work/inventory-owners.tsv"
 # The public-tool family runs these transcripts and corpora together, and each
-# map row that owns one of their inputs names the whole family, so every file
-# requires every part.
+# map row that owns one of their inputs names the whole family and this
+# selector self-test, which audits them, so every file requires every gate.
 for affected_inventory in tests/cli/public-*.cases; do
-    for public_tool_gate in stage2-public-tool-affected-map stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-cli-transcripts-4 stage2-public-tool-corpora; do
+    for public_tool_gate in ci-affected-selector-self-test stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-cli-transcripts-4 stage2-public-tool-corpora; do
         printf '%s\t%s\n' "$affected_inventory" "$public_tool_gate"
     done
 done >> "$work/inventory-owners.tsv"
@@ -1082,7 +1091,7 @@ other_host=windows
 [ "$native_host" != windows ] || other_host=linux
 expect_rejected foreign-host "$fixture_selector" --base "$base" --host "$other_host" --run
 status=0
-CI_AFFECTED_TEST_EXIT=19 "$fixture_selector" --base "$base" --run --jobs 1 > "$work/exit.out" 2> "$work/exit.err" || status=$?
+local_run env CI_AFFECTED_TEST_EXIT=19 "$fixture_selector" --base "$base" --run --jobs 1 > "$work/exit.out" 2> "$work/exit.err" || status=$?
 [ "$status" = 19 ] || fail "ci-verify failure not propagated: $status"
 
 # Deletion must keep its old mapped path; renames must include both paths.
@@ -1095,10 +1104,10 @@ mv "$repo/tests/safety/manifest.d/sample.manifest" "$work/deleted-manifest.txt"
 "$fixture_selector" --base "$base" > "$work/deleted.ids" 2> "$work/deleted.log"
 has_gate "$work/deleted.ids" stage2-safety-corpus
 printf 'unknown\n' > "$repo/untracked file.txt"
-"$fixture_selector" --base "$base" --run --jobs 1 > "$work/untracked.ids" 2> "$work/untracked.log"
+local_run "$fixture_selector" --base "$base" --run --jobs 1 > "$work/untracked.ids" 2> "$work/untracked.log"
 cmp "$work/untracked.ids" "$work/$native_host.full" || fail 'untracked path did not select full table'
 [ "$(wc -l < "$work/run.call")" -eq 8 ] || fail 'full run added a subset flag'
-"$fixture_selector" --base "$base" --run --jobs 2 --memory-mib 16384 > /dev/null 2>&1
+local_run "$fixture_selector" --base "$base" --run --jobs 2 --memory-mib 16384 > /dev/null 2>&1
 sed '1,8d' "$work/run.call" > "$work/full-parallel.args"
 printf '%s\n' --jobs 2 --memory-mib 16384 > "$work/full-parallel.expected"
 cmp "$work/full-parallel.args" "$work/full-parallel.expected" || fail 'a parallel full run added a subset flag'
@@ -1124,6 +1133,8 @@ break.txt" "$work/newline-file.txt"
 cmp "$work/drift.ids" "$work/empty.ids" || fail 'base-only drift entered selection'
 printf 'unknown/path\tnot-a-real-gate\t-\tinvalid test row\n' >> "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 expect_rejected invalid-map "$fixture_selector" --base "$base" --run
+grep -F 'unknown gate or group: not-a-real-gate' "$work/invalid-map.err" > /dev/null ||
+    fail 'invalid map rejection lost its diagnostic'
 cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 printf 'path\trequired\tadvisory\treason\ntests/*\tstage2-safety-corpus\t-\tduplicate test row\n' > "$repo/scripts/ci-affected-paths.d/zz-dup.tsv"
 expect_rejected duplicate-map "$fixture_selector" --base "$base"

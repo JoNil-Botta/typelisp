@@ -1,0 +1,201 @@
+;; Decision ledger for static links. Resolver, archive search, and section
+;; selection report each decision here as it commits. A record (and its name
+;; copy) is stored only while explaining; a plain link records nothing per
+;; decision. Inputs are section ranges, kept in both modes so a failure can
+;; name the input that caused it.
+(import stdlib.vector)
+(import stdlib.string)
+(import stdlib.fs)
+(import stdlib.iterator)
+(import stdlib.str_cat_runtime as cat)
+(import (vector.vector Record core) as records)
+(import (vector.vector Input core) as inputs)
+(import (vector.vector String core) as strings)
+
+;; Archive member decisions. `a` is the archive file and `b` the member.
+(define member-loaded : i64
+  0)
+(define member-already-loaded : i64
+  1)
+(define member-satisfied : i64
+  2)
+(define member-not-defined : i64
+  3)
+
+;; Symbol decisions. `a` and `b` are sections: the winner (or the referencing
+;; section) and the loser, or -1.
+(define symbol-overrides : i64
+  4)
+(define symbol-kept : i64
+  5)
+(define symbol-common-merged : i64
+  6)
+(define symbol-duplicate : i64
+  7)
+(define symbol-comdat-loser : i64
+  8)
+(define symbol-group-loser : i64
+  9)
+(define symbol-builtin : i64
+  10)
+(define symbol-unresolved : i64
+  11)
+
+(define (member-code? [code : i64]) : bool
+  (< code symbol-overrides))
+
+(defstruct Record
+  (code i64)
+  (name i64)
+  (a i64)
+  (b i64))
+
+;; Sections [first, past) came from one input; `past` is -1 while it is open.
+;; `file` -1 is the primary object; `member` is the archive member ordinal and
+;; `label` its name in `files`, or -1 when the archive gives none.
+(defstruct Input
+  (first i64)
+  (past i64)
+  (file i64)
+  (member i64)
+  (label i64))
+
+(defstruct Ledger
+  (enabled bool)
+  (records records.Vec)
+  (names strings.Vec)
+  (files strings.Vec)
+  (inputs inputs.Vec))
+
+(define (new) : Ledger
+  (Ledger false (records.new) (strings.new) (strings.new) (inputs.new)))
+
+(define (set-enabled! [l : (&mut Ledger)] [enabled : bool]) : unit
+  (set! (deref l).enabled enabled))
+
+(define (note!
+  [l : (&mut Ledger)]
+  [code : i64]
+  [name : (& str)]
+  [a : i64]
+  [b : i64]) : unit
+  (when
+    l.enabled
+    (strings.push-ref! (&mut l.names) (string.copy name))
+    (records.push-ref! (&mut l.records) (Record code (- l.names.len 1) a b))))
+
+;; An archive path or member name; inputs name it by the returned index.
+;; Archives render only their file name, so the text does not depend on where
+;; the build ran.
+(define (file! [l : (&mut Ledger)] [path : (& str)]) : i64
+  (strings.push-ref! (&mut l.files) (string.copy path))
+  (- l.files.len 1))
+
+(define (open-input!
+  [l : (&mut Ledger)]
+  [file : i64]
+  [member : i64]
+  [name : (& str)]
+  [first : i64]) : unit
+  (let
+    [label : i64
+      (if (string.eq name "")
+        -1
+        (file! l name))]
+    (inputs.push-ref! (&mut l.inputs) (Input first -1 file member label))))
+
+(define (close-input! [l : (&mut Ledger)] [past : i64]) : unit
+  (when
+    (> l.inputs.len 0)
+    (set! (array-ref l.inputs.slots (- l.inputs.len 1)).past past)))
+
+;; The input a section came from, or -1 for a linker-generated section.
+(define (input-of [l : (& Ledger)] [section : i64]) : i64
+  (let
+    [lo : i64 0]
+    [hi : i64 l.inputs.len]
+    (while (< lo hi)
+      (let
+        [mid : i64 (/ (+ lo hi) 2)]
+        (if (<= (array-ref l.inputs.slots mid).first section)
+          (set! lo (+ mid 1))
+          (set! hi mid))))
+    (if (= lo 0)
+      -1
+      (let
+        [past : i64 (array-ref l.inputs.slots (- lo 1)).past]
+        (if (or (< past 0) (< section past))
+          (- lo 1)
+          -1)))))
+
+(define (member-label
+  [l : (& Ledger)]
+  [file : i64]
+  [member : i64]
+  [label : i64]) : String
+  (cond
+    [(< file 0) "primary object"]
+    [(< label 0)
+      (cat.str-cat
+        (fs.basename (& (array-ref l.files.slots file)))
+        " member "
+        (string.int->string member))]
+    [else
+      (cat.str-cat
+        (fs.basename (& (array-ref l.files.slots file)))
+        "("
+        (string.copy (& (array-ref l.files.slots label)))
+        ")")]))
+
+;; The loaded input for an archive member, or -1 if it was never loaded.
+(define (member-input [l : (& Ledger)] [file : i64] [member : i64]) : i64
+  (let
+    [found : i64 -1]
+    (for [i (iterator.range 0 l.inputs.len)]
+      (when
+        (and
+          (= (array-ref l.inputs.slots i).file file)
+          (= (array-ref l.inputs.slots i).member member))
+        (set! found i)
+        (break)))
+    found))
+
+(define (input-label [l : (& Ledger)] [input : i64]) : String
+  (if (< input 0)
+    "linker-generated input"
+    (member-label
+      l
+      (array-ref l.inputs.slots input).file
+      (array-ref l.inputs.slots input).member
+      (array-ref l.inputs.slots input).label)))
+
+(define (section-input-label [l : (& Ledger)] [section : i64]) : String
+  (if (< section 0)
+    "an absolute definition"
+    (input-label l (input-of l section))))
+
+(define (member-reason [code : i64]) : String
+  (cond
+    [(= code member-loaded) "loaded"]
+    [(= code member-already-loaded) "skipped: already loaded"]
+    [(= code member-satisfied) "skipped: symbol already defined"]
+    [else "skipped: member does not define the common symbol"]))
+
+;; The note a duplicate-definition failure carries.
+(define (duplicate-note [l : (& Ledger)] [first : i64] [again : i64]) : String
+  (cat.str-cat
+    "\nnote: first defined in "
+    (section-input-label l first)
+    ", again in "
+    (section-input-label l again)))
+
+;; The note an undefined-reference failure carries.
+(define (reference-note
+  [l : (& Ledger)]
+  [section-name : (& str)]
+  [section : i64]) : String
+  (cat.str-cat
+    "\nnote: referenced from section "
+    (string.copy section-name)
+    " in "
+    (section-input-label l section)))

@@ -163,9 +163,10 @@
     1
     0
     1)
+  ;; An ordinary object member is linker_coff_object_reader's input.
   (test.assert-string-eq
     (dump.dump (& (read (& llvm-support))) true)
-    "COFF\n"
+    "E\t17\t23\t4\t608\tMachine/Sig1\t0\tunsupported-machine\n"
     "ordinary COFF")
   (let
     [cases : (Array NameCase 15)
@@ -325,36 +326,12 @@
   (let
     [base (bigobj)]
     [limits (coff.default-limits)]
-    (test.assert-string-eq
-      (dump.dump (& (read (& base))) true)
-      "BIGOBJ\n"
-      "complete bigobj header")
-    (for [size (iterator.range 0 56)]
-      (let
-        [data (copy-prefix (& base) size)]
-        (test.assert-true
-          (match (read (& data))
-            [(ReadFailed _) true]
-            [_ false])
-          "short bigobj prefix rejected")))
-    (for [i (iterator.range 12 28)]
-      (let
-        [data (copy-prefix (& base) 56)]
-        (set! (array-ref data i) (bit-xor (array-ref data i) (cast 1 : u8)))
-        (expect-error (& data) (& limits) "malformed-header" i)))
-    (for [offset (array (cast 28 : i64) 32 36 40)]
-      (let
-        [data (copy-prefix (& base) 56)]
-        (le.set-u32! (&mut data) offset 0xffffffff)
-        (test.assert-string-eq
-          (dump.dump (& (read (& data))) true)
-          "BIGOBJ\n"
-          "unused bigobj words are not import fields")))
-    (for [offset (array (cast 44 : i64) 48 52)]
-      (let
-        [data (copy-prefix (& base) 56)]
-        (le.set-u32! (&mut data) offset 0xffffffff)
-        (expect-error (& data) (& limits) "malformed-header" 44)))))
+    ;; Ordinary and bigobj objects belong to linker_coff_object_reader.
+    (expect-error (& base) (& limits) "unsupported-version" 4)
+    (let
+      [ordinary : (__tl_dyn-array u8) (__tl_make-array u8 24)]
+      (le.set-u16! (&mut ordinary) 0 0x8664)
+      (expect-error (& ordinary) (& limits) "unsupported-machine" 0))))
 
 (define (limit-tests) : unit
   (let
@@ -410,7 +387,7 @@
       (expect-error (& data) (& limits) "unsupported-name-mode" 18)
       (le.set-u16! (&mut data) 18 4)
       (le.set-u16! (&mut data) 4 2)
-      (expect-error (& data) (& limits) "malformed-header" n))
+      (expect-error (& data) (& limits) "unsupported-version" 4))
     (let
       [data (short-bytes "" "example.dll" 0 1 0)]
       (expect-error (& data) (& limits) "invalid-name" 20))
@@ -502,18 +479,7 @@
             (dump.error-name (& error.kind))
             "invalid-member"
             "member identity boundary")]
-        [_ (test.assert-true false "invalid member identity accepted")]))
-    (let
-      [ordinary : (__tl_dyn-array u8) (__tl_make-array u8 24)]
-      (le.set-u16! (&mut ordinary) 0 0x8664)
-      (le.set-u32! (&mut ordinary) 8 20)
-      (le.set-u32! (&mut ordinary) 20 4)
-      (test.assert-string-eq
-        (dump.dump (& (read (& ordinary))) true)
-        "COFF\n"
-        "empty ordinary object with strings")
-      (le.set-u32! (&mut ordinary) 12 0xffffffff)
-      (expect-error (& ordinary) (& limits) "malformed-header" 2))))
+        [_ (test.assert-true false "invalid member identity accepted")]))))
 
 (define (determinism-tests) : unit
   (let

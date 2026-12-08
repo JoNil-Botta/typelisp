@@ -1,0 +1,418 @@
+;; Real clang AMD64 objects through the internal PE link. The fixtures are the
+;; static PE gate's own inputs, from `clang --target=x86_64-pc-windows-msvc -c`
+;; (clang 23): `tools/pe-static-oracle/static-tls.s` (plus
+;; `-Wa,-defsym,archive_tls=1` for the member) and its archive start object. A bigobj re-encoding links to the same image, directly and
+;; as an archive member; CRT constructor tables are rejected by name; root
+;; reasons are exact in the release and debug ledgers; and the GC-disabled
+;; mode still produces a complete live plan. Each goes through the public
+;; `linker.link`, `linker.link-debug` or `linker.resolve-graph!` over inputs
+;; written to a scratch directory.
+(import compiler_archive as archives)
+(import compiler_backend_state as target)
+(import compiler_object_archive as summary)
+(import linker_coff_object_reader as cor)
+(import linker_coff_object_reader_tests as fixture)
+(import linker_explain as explain)
+(import linker_explain_render as render)
+(import linker_gc_core as gc)
+(import linker_pe_imports as imp)
+(import linker_pe_input as input)
+(import linker_pe_resolve as resolve)
+(import linker_pe_static as linker)
+(import linker_static_graph as graph)
+(import stdlib.byte_buf as buf)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.process)
+(import stdlib.str_cat_runtime as cat)
+(import stdlib.string)
+(import stdlib.test)
+
+(include-bin start-bytes "fixtures/tls-start.bin")
+
+(include-bin tls-bytes "fixtures/static-tls.bin")
+
+(include-bin member-bytes "fixtures/static-tls-member.bin")
+
+(define (owned [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
+  (let
+    [out (__tl_make-array u8 (array-length data))]
+    (for [i (iterator.range 0 (array-length data))]
+      (set! (array-ref out i) (array-ref data i)))
+    out))
+
+(define (check [status : graph.Status] [what : String]) : unit
+  (match status
+    [(Ok) unit]
+    [(Err why)
+      (test.assert-true false (string.copy (& why)))
+      (test.assert-true false what)]))
+
+;; A Windows archive holding `member`, indexed by the external definitions of
+;; the ordinary object `source`.
+(define (library-of
+  [member : (__tl_dyn-array u8)]
+  [source : (& s (__tl_dyn-array u8))]) : String
+  (let
+    [exports (summary.empty-summary)]
+    (match (cor.read source (& (cor.default-limits)))
+      [(Object o)
+        (for [i (iterator.range 0 o.symbols.len)]
+          (when
+            (and
+              (= (array-ref o.symbols.slots i).storage 2)
+              (> (array-ref o.symbols.slots i).section 0))
+            (match (summary.record-export!
+              (&mut exports)
+              (& (array-ref o.symbols.slots i).name)
+              i)
+              [(Ok) unit]
+              [(Err _) (test.assert-true false "member export")])))]
+      [_ (test.assert-true false "member is a COFF object")])
+    (match (archives.encode
+      (__tl_make-array
+        (summary.Member
+          "static-tls.obj"
+          (target.CompilerBackendTarget.Windows)
+          (summary.Object (buf.to-string (buf.from-array member)) exports)))
+      (target.CompilerBackendTarget.Windows)
+      (archives.default-limits))
+      [(Ok bytes) (buf.to-string bytes)]
+      [(Err why)
+        (test.assert-true false why)
+        ""])))
+
+;; compiler_archive refuses a payload with the short-import signature, which
+;; bigobj shares. Encode a same-length stand-in with an AMD64 machine field,
+;; then restore the bigobj signature in place: offsets and index are unchanged.
+(define (bigobj-library [member : (& d (__tl_dyn-array u8))]) : String
+  (let
+    [big (fixture.to-bigobj member)]
+    [stand-in (owned (& big))]
+    (set! (array-ref stand-in 0) (cast 0x64 : u8))
+    (set! (array-ref stand-in 1) (cast 0x86 : u8))
+    (let
+      [bytes
+        (buf.to-array
+          (buf.from-string (library-of (owned (& stand-in)) member)))]
+      [found : i64 -1]
+      (for [at (iterator.range 0 (- (array-length bytes) 56))]
+        (when
+          (< found 0)
+          (let
+            [same : bool true]
+            (for [i (iterator.range 0 56)]
+              (when
+                (!= (array-ref bytes (+ at i)) (array-ref stand-in i))
+                (set! same false)
+                (break)))
+            (when same (set! found at)))))
+      (test.assert-true (>= found 0) "member payload in the archive")
+      (set! (array-ref bytes found) (cast 0 : u8))
+      (set! (array-ref bytes (+ found 1)) (cast 0 : u8))
+      (buf.to-string (buf.from-array bytes)))))
+
+;; The public link's inputs, written under `dir`: the primary object and,
+;; unless `library` is "", one archive.
+(defstruct Inputs
+  (object String)
+  (libraries process.ProcessStringList))
+
+(define (inputs!
+  [dir : (& str)]
+  [primary : (__tl_dyn-array u8)]
+  [library : String]) : Inputs
+  (let
+    [object (cat.str-cat (string.copy dir) "/primary.obj")]
+    [archive (cat.str-cat (string.copy dir) "/tls.lib")]
+    [bytes (buf.from-array primary)]
+    [libs (process.args-empty)]
+    (io.write-file (& object) (buf.as-bytes (& bytes)))
+    (fs.remove-file-status (& archive))
+    (unless
+      (string.eq (& library) "")
+      (io.write-file (& archive) (buf.str-as-bytes (& library)))
+      (set! libs (process.args-cons archive libs)))
+    (Inputs object libs)))
+
+;; An image and the `--link-explain` ledger of the public release link.
+(defstruct Linked
+  (image String)
+  (ledger String))
+
+(define (link
+  [dir : (& str)]
+  [primary : (__tl_dyn-array u8)]
+  [library : String]) : Linked
+  (let
+    [in (inputs! dir primary library)]
+    [explained (linker.link (& in.object) (& in.libraries) 0 true)]
+    [ledger (string.copy (& explained.explanation))]
+    (match explained.result
+      [(Linked image) (Linked (buf.to-string image.bytes) ledger)]
+      [(NeedsHost why)
+        (test.assert-true false why)
+        (Linked "" ledger)]
+      [(Failed failure)
+        (test.assert-true false failure.message)
+        (Linked "" ledger)])))
+
+;; The `--debug --link-explain` ledger of the public debug link.
+(define (debug-ledger
+  [dir : (& str)]
+  [primary : (__tl_dyn-array u8)]
+  [library : String]) : String
+  (let
+    [in (inputs! dir primary library)]
+    [explained
+      (linker.link-debug (& in.object) (& in.libraries) 0 "primary.pdb" true)]
+    (match (& explained.result)
+      [(Linked _) unit]
+      [_ (test.assert-true false "debug link")])
+    explained.explanation))
+
+;; The public resolution (`linker.resolve-graph!`) and layout
+;; (`linker.image!`) with section GC on or off, keeping the laid-out graph.
+(defstruct Resolved
+  (graph graph.Graph)
+  (image String))
+
+(define (resolve-with-gc
+  [dir : (& str)]
+  [primary : (__tl_dyn-array u8)]
+  [library : String]
+  [gc? : bool]) : Resolved
+  (let
+    [in (inputs! dir primary library)]
+    [g (graph.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    (explain.set-enabled! (&mut g.explain) true)
+    (gc.set-enabled! (&mut g.gc) gc?)
+    (check
+      (linker.resolve-graph!
+        (& in.object)
+        (& in.libraries)
+        (&mut s)
+        (&mut inspect)
+        (&mut g))
+      "resolve")
+    (match (linker.image! (&mut g) (& s) false)
+      [(Ok image) (Resolved g (buf.to-string image.bytes))]
+      [(Err why)
+        (test.assert-true false why)
+        (Resolved g "")])))
+
+(define (live-with [g : (& graph.Graph)] [reason : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 1 g.sections.len)]
+      (let
+        [node (graph.node g i)]
+        (when
+          (and
+            (= (gc.outcome (& g.gc) node) gc.live)
+            (= (gc.reason (& g.gc) node) reason))
+          (+= count 1))))
+    count))
+
+(define (unreached [g : (& graph.Graph)]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 1 g.sections.len)]
+      (when
+        (= (gc.outcome (& g.gc) (graph.node g i)) gc.unreached)
+        (+= count 1)))
+    count))
+
+(define (bigobj-tests [dir : (& str)]) : unit
+  ;; Each clang object reads to the same records in either format.
+  (for [object
+    (array
+      (owned (& start-bytes))
+      (owned (& tls-bytes))
+      (owned (& member-bytes)))]
+    (match (cor.read (& object) (& (cor.default-limits)))
+      [(Object o)
+        (match (cor.read
+          (& (fixture.to-bigobj (& object)))
+          (& (cor.default-limits)))
+          [(Object big)
+            (test.assert-string-eq
+              (fixture.shape (& big))
+              (fixture.shape (& o))
+              "bigobj records")]
+          [_ (test.assert-true false "bigobj form rejected")])]
+      [_ (test.assert-true false "clang object rejected")]))
+  (let
+    [ordinary (link dir (owned (& tls-bytes)) "")]
+    [big (link dir (fixture.to-bigobj (& tls-bytes)) "")]
+    (test.assert-true
+      (> (string.string-length (& ordinary.image)) 0)
+      "ordinary image")
+    (test.assert-true
+      (string.eq (& ordinary.image) (& big.image))
+      "bigobj links to the ordinary object's image"))
+  (let
+    [ordinary
+      (link
+        dir
+        (owned (& start-bytes))
+        (library-of (owned (& member-bytes)) (& member-bytes)))]
+    [member
+      (link dir (owned (& start-bytes)) (bigobj-library (& member-bytes)))]
+    [both
+      (link
+        dir
+        (fixture.to-bigobj (& start-bytes))
+        (bigobj-library (& member-bytes)))]
+    (test.assert-true
+      (> (string.string-length (& ordinary.image)) 0)
+      "archive image")
+    (test.assert-true
+      (string.eq (& ordinary.image) (& member.image))
+      "a bigobj archive member extracts to the same image")
+    (test.assert-true
+      (string.eq (& ordinary.image) (& both.image))
+      "bigobj primary and member link to the same image")))
+
+;; `.CRT$XLC` renamed `.CRT$XCU`: nothing in the link runs initializers.
+(define (constructor-tests) : unit
+  (let
+    [data (owned (& start-bytes))]
+    [header : i64 -1]
+    (match (cor.read (& data) (& (cor.default-limits)))
+      [(Object o)
+        (for [i (iterator.range 0 o.sections.len)]
+          (when
+            (string.eq (& (array-ref o.sections.slots i).name) ".CRT$XLC")
+            (set! header (array-ref o.sections.slots i).header)))]
+      [_ (test.assert-true false "start object")])
+    (test.assert-true (>= header 0) "callback slot section")
+    (set! (array-ref data (+ header 6)) (cast 67 : u8))
+    (set! (array-ref data (+ header 7)) (cast 85 : u8))
+    (let
+      [g (graph.new)]
+      [libs (resolve.new)]
+      [inspect (resolve.inspection false)]
+      (match (resolve.admit!
+        (&mut g)
+        (&mut libs.keys)
+        (& libs.paths)
+        (&mut inspect)
+        (input.primary)
+        data)
+        [(Ok) (test.assert-true false "constructor table admitted")]
+        [(Err why)
+          (test.assert-string-eq
+            why
+            "unsupported COFF section .CRT$XCU: the internal PE linker links no CRT startup that runs C/C++ initializer or terminator tables"
+            "constructor diagnostic")]))))
+
+;; Startup (entry, TLS slot and directory, TLS callbacks) and dynamic import
+;; metadata keep their exact reason IDs, and the release and debug
+;; `--link-explain` ledgers both name them: each renders after layout.
+(define (root-tests [dir : (& str)]) : unit
+  (let
+    [library (library-of (owned (& member-bytes)) (& member-bytes))]
+    [resolved
+      (resolve-with-gc
+        dir
+        (owned (& start-bytes))
+        (string.copy (& library))
+        true)]
+    [g (& resolved.graph)]
+    [release
+      (link dir (owned (& start-bytes)) (string.copy (& library))).ledger]
+    [debug (debug-ledger dir (owned (& start-bytes)) library)]
+    (test.assert-i64-eq (gc.root-id (gc.Entry)) 1 "entry reason ID")
+    (test.assert-i64-eq (gc.root-id (gc.Forced)) 2 "forced reason ID")
+    (test.assert-i64-eq (gc.root-id (gc.Tls)) 5 "TLS reason ID")
+    (test.assert-i64-eq (gc.root-id (gc.TlsCallback)) 6 "callback reason ID")
+    (test.assert-i64-eq (gc.root-id (gc.TargetRuntime)) 7 "runtime reason ID")
+    (let
+      [entry (array-ref g.symbols.slots (graph.global g "_tl_start")).section]
+      (test.assert-i64-eq
+        (gc.reason (& g.gc) (graph.node g entry))
+        1
+        "the entry section is an entry root"))
+    (test.assert-i64-eq (live-with g 1) 1 "one entry root")
+    (test.assert-true (> (live-with g 2) 0) "extracted sections are forced")
+    ;; The TLS index slot and the TLS directory.
+    (test.assert-i64-eq (live-with g 5) 2 "TLS roots")
+    (test.assert-true (> (live-with g 6) 0) "TLS callback roots")
+    ;; The import directory/IAT and the import thunks.
+    (test.assert-i64-eq (live-with g 7) 2 "import roots")
+    (for [label
+      (array
+        "root: entry point"
+        "root: forced"
+        "root: thread-local storage"
+        "root: TLS callback"
+        "root: target runtime")]
+      (test.assert-true
+        (string.contains (& release) (& label))
+        (cat.str-cat "release " (string.copy (& label))))
+      (test.assert-true
+        (string.contains (& debug) (& label))
+        (cat.str-cat "debug " label)))))
+
+;; With section GC disabled, nothing is left unreached and every section
+;; that no other root holds is retained with its own reason. Section 0 is
+;; not allocated, so it never enters the layout.
+(define (gc-disabled-tests [dir : (& str)]) : unit
+  (let
+    [library (library-of (owned (& member-bytes)) (& member-bytes))]
+    [on
+      (resolve-with-gc
+        dir
+        (owned (& start-bytes))
+        (string.copy (& library))
+        true)]
+    [off
+      (resolve-with-gc
+        dir
+        (owned (& start-bytes))
+        (string.copy (& library))
+        false)]
+    [again (resolve-with-gc dir (owned (& start-bytes)) library false)]
+    [retained (gc.root-id (gc.RetainAll))]
+    [ledger (render.render (& off.graph) render.default-max-rows)]
+    (test.assert-i64-eq retained 8 "retain-all reason ID")
+    (test.assert-i64-eq (unreached (& off.graph)) 0 "no section is unreached")
+    (test.assert-i64-eq
+      (live-with (& on.graph) retained)
+      0
+      "GC on retains nothing")
+    (test.assert-true (> (live-with (& off.graph) retained) 0) "GC off retains")
+    (test.assert-true
+      (string.contains (& ledger) "root: section GC disabled")
+      "ledger names the GC-disabled root")
+    (test.assert-true
+      (>=
+        (string.string-length (& off.image))
+        (string.string-length (& on.image)))
+      "retained sections stay in the image")
+    (test.assert-true
+      (string.eq (& off.image) (& again.image))
+      "deterministic image")
+    (test.assert-true
+      (string.eq
+        (& ledger)
+        (& (render.render (& again.graph) render.default-max-rows)))
+      "deterministic ledger")))
+
+(define (main) : i64
+  (match (fs.try-create-temp-dir-in "target" "linker-pe-objects")
+    [(ErrIoString _) 2]
+    [(OkIoString dir)
+      (bigobj-tests (& dir))
+      (constructor-tests)
+      (root-tests (& dir))
+      (gc-disabled-tests (& dir))
+      (fs.remove-file-status
+        (& (cat.str-cat (string.copy (& dir)) "/primary.obj")))
+      (fs.remove-file-status (& (cat.str-cat (string.copy (& dir)) "/tls.lib")))
+      (fs.remove-dir-status (& dir))
+      42]))

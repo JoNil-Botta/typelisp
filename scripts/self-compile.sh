@@ -626,8 +626,10 @@ sc_run_fallback() {
     cp "$SC_TOOL_DIR/self-compile.sh" "$SC_TOOL_DIR/lib-self-compile.sh" \
         "$SC_TOOL_DIR/self-compile-self-test.sh" "$SC_TOOL_DIR/fetch-stage0.sh" "$_srf_tool/"
     _srf_rc=0
+    # The measurement log goes to stderr: callers capture stdout as problem
+    # text, and the result is the record file and the exit status.
     TYPELISP_SELF_COMPILE_ROOT=$ROOT sh "$_srf_tool/self-compile.sh" fallback \
-        "$_srf_base" "$_srf_head" "$_srf_record_path" "$_srf_role" "$_srf_seed" || _srf_rc=$?
+        "$_srf_base" "$_srf_head" "$_srf_record_path" "$_srf_role" "$_srf_seed" >&2 || _srf_rc=$?
     rm -rf -- "$_srf_tool"
     return "$_srf_rc"
 }
@@ -1186,7 +1188,7 @@ sc_ledger_measure_pair_here() {
     if [ -f "$3/parent.tsv" ]; then
         cp "$3/parent.tsv" "$3/parent-reference.tsv"
     fi
-    env -u TYPELISP_BIN sh scripts/ci-verify.sh --gates linux-self-compile-measurement ||
+    env -u TYPELISP_BIN sh scripts/ci-verify.sh --gates linux-self-compile-measurement >&2 ||
         { echo "measuring $1 on the ledger runner failed" > "$3/measurement-problem"; return 3; }
     cp "$SC_GATE_RECORD" "$3/landed.tsv"
     sc_run_fallback "$2" "$1" "$3/parent.tsv" parent-fallback ||
@@ -1676,7 +1678,7 @@ sc_ledger_listed_entries() (
                 cp "$_slle_d/pr/attribution-problem" "$_slle_in/attribution-problem" 2>/dev/null || true
             fi
             if [ -f "$_slle_in/pr.tsv" ] && ! sc_ledger_pr_comparable "$_slle_in"; then
-                sc_ledger_reproduce "$_slle_m" "$_slle_in" "$_slle_d/reproduce" ||
+                sc_ledger_reproduce "$_slle_m" "$_slle_in" "$_slle_d/reproduce" >&2 ||
                     sc_log "could not reproduce the PR comparison of $_slle_m: $(cat "$_slle_in/reproduction-problem" 2>/dev/null)"
             fi
             sc_ledger_binary_checks "$_slle_in"
@@ -1795,7 +1797,7 @@ sc_ledger_backfill_entry() (
         cp "$_slbe_cp" "$_slbe_in/landed.tsv" || return 2
     else
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
-            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback || {
+            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback >&2 || {
                 echo "could not measure $_slbe_m"
                 return 2
             }
@@ -1854,13 +1856,13 @@ sc_ledger_backfill_entry() (
                 return 2
             }
         if [ ! -f "$_slbe_in/parent.tsv" ]; then
-            sc_run_fallback "$_slbe_p" "$_slbe_head" "$_slbe_in/parent.tsv" parent-fallback || {
+            sc_run_fallback "$_slbe_p" "$_slbe_head" "$_slbe_in/parent.tsv" parent-fallback >&2 || {
                 echo "could not measure the first parent $_slbe_p of $_slbe_m"
                 return 2
             }
         fi
         if ! sc_ledger_pr_comparable "$_slbe_in"; then
-            sc_ledger_reproduce_pr "$_slbe_m" "$_slbe_head" "$_slbe_in" || {
+            sc_ledger_reproduce_pr "$_slbe_m" "$_slbe_head" "$_slbe_in" >&2 || {
                 cat "$_slbe_in/reproduction-problem"
                 return 2
             }

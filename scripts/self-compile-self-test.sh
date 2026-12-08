@@ -2413,6 +2413,11 @@ st_e2e_dropped_push() {
     rm "$ST_ART/id-9022/entry-inputs/parent.tsv"
     st_eq "a missing child record can be remeasured at the exact shared boundary" \
         "$(ST_FALLBACK_PARENT_IR=116000060000 st_e2e_ledger remeasure "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
+    st_eq "a remeasured boundary that disagrees fails closed" \
+        "$(ST_FALLBACK_PARENT_IR=116000060001 st_e2e_ledger remeasure-off "$_sdp_next" 903 dropped)" \
+        "1 continuity-failure no pending none"
+    st_eq "the backfill reason carries no measurement log" \
+        "$(sc_record_get "$(_sdp_out remeasure-off)/outcome.tsv" chain | awk '/\[stub\]/ { print "leaked" }')" ""
     cp "$ST_E2E/dropped-parent.tsv" "$ST_ART/id-9022/entry-inputs/parent.tsv"
     st_eq "an older gap reuses its child's run-bound input" "$(st_e2e_ledger older "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
 }

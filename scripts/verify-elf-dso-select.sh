@@ -6,7 +6,7 @@
 # different reference must be rejected. Skips only when the host lacks the
 # GNU toolchain or glibc's libc.so linker script; a mismatch always fails.
 set -eu
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 TL=${TYPELISP_BIN:?compiler required}
 case "$TL" in */*) ;; *) TL=$(command -v "$TL");; esac

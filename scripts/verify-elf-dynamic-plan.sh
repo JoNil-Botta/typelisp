@@ -6,7 +6,7 @@
 # plan derives from the same objects and provider DSO. R_X86_64_RELATIVE rows
 # are not compared: they carry no symbol.
 set -eu
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 TL=${TYPELISP_BIN:?compiler required}
 WORK="$ROOT/target/exp/elf-dynamic-plan"

@@ -1,6 +1,6 @@
 ;; `--dynamic-plan MODE MAP OBJECT... DSO...`: the dynamic binding plan and the
 ;; loader metadata of objects linked against DSOs, projected onto what GNU
-;; readelf shows of GNU ld's output for the same link (dynamic-plan.sh). The
+;; readelf shows of GNU ld's output for the same link (scripts/verify-elf-dynamic-plan.sh). The
 ;; provider table comes from #8293's DSO selection through the plan's adapter.
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_loader as loader)
@@ -118,7 +118,7 @@
     (native.CommandLineOrigin (cast ordinal : u64))
     payload))
 
-;; The glibc-style profile and manifest the GNU links of dynamic-plan.sh
+;; The glibc-style profile and manifest the GNU links of verify-elf-dynamic-plan.sh
 ;; spell as ld options.
 (define (semantic [output : (& bind.Output)] [relro : bool]) : native.NativeLinkSemanticInput
   (let

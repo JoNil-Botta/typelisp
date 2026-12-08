@@ -1,5 +1,5 @@
 ;; GNU ld parity for DSO provider selection (#8293), run by
-;; tools/elf-static-oracle/dso-parity.sh:
+;; scripts/verify-elf-dso-select.sh:
 ;;
 ;;   parity --dso-select REFERENCE INPUT... -- PROFILE-FILE...
 ;;

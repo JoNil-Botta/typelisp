@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-elf-dynamic-plan-oracle	20	linux	stage2 ELF dynamic binding plan and loader metadata GNU oracle	bootstrap-compiler	stage2	1024	-	sh tools/elf-static-oracle/dynamic-plan.sh	linux-2	-	compiler,stdlib,corpus	Builds the ELF oracle driver with the canonical produced compiler and compares its plan with GNU ld.
+stage2-elf-dynamic-plan-oracle	20	linux	stage2 ELF dynamic binding plan and loader metadata GNU oracle	bootstrap-compiler	stage2	1024	-	sh scripts/verify-elf-dynamic-plan.sh	linux-2	-	compiler,stdlib,corpus	Builds the ELF oracle driver with the canonical produced compiler and compares its plan with GNU ld.

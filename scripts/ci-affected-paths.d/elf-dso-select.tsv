@@ -3,4 +3,4 @@ src/linker_elf_dso_select*.tl	stage2-elf-dso-select,stage2-inline-typelisp-tests
 src/linker_elf_dso_reader.tl	stage2-elf-dso-select,stage2-elf-dynamic-plan-oracle	-	Input to the DSO provider selection parity oracle.
 src/linker_script_subset.tl	stage2-elf-dso-select	-	Input to the DSO provider selection parity oracle.
 src/tests/linker_elf_dso_select_parity.tl	stage2-elf-dso-select	-	The DSO provider selection parity oracle program.
-tools/elf-static-oracle/dso*	stage2-elf-dso-select	-	The DSO provider selection GNU ld parity script.
+scripts/verify-elf-dso-select.sh	stage2-elf-dso-select	-	The DSO provider selection GNU ld parity script.

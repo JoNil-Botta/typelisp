@@ -1,7 +1,7 @@
 ;; The dynamic binding plan (#8292): a table over output kind x visibility x
 ;; definition site x access form, and the typed refusals. The table's
 ;; expectations come from a separate model of GNU ld's x86-64 rules; the GNU
-;; oracle (tools/elf-static-oracle/dynamic-plan.sh) checks real links.
+;; oracle (scripts/verify-elf-dynamic-plan.sh) checks real links.
 (import linker_elf_dynamic_bind as bind)
 (import linker_static_graph as graph)
 (import linker_elf_static_input as input)

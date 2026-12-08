@@ -1,2 +1,3 @@
 path	required	advisory	reason
 src/linker_elf_dynamic*.tl	stage2-elf-dynamic-plan-oracle	-	Input to the dynamic binding plan and loader metadata GNU oracle.
+scripts/verify-elf-dynamic-plan.sh	stage2-elf-dynamic-plan-oracle	-	The dynamic binding plan and loader metadata GNU oracle script.

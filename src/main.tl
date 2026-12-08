@@ -13,7 +13,7 @@
 ;;   typelisp <command> <args...>
 ;;
 ;; Recognized commands: assemble, build, run, check, fmt, lint, test, doc, compile, clean,
-;; expand, explain, inspect, repl, lsp, new, and init. The command name is `(io.arg 1)`;
+;; expand, header, explain, inspect, repl, lsp, new, and init. The command name is `(io.arg 1)`;
 ;; each `*-run-from` entry parses its own arguments starting at index 2.
 ;;
 ;; This is the shipped Rust-free stage0 dispatcher: the toolchain
@@ -46,6 +46,7 @@
 (import clean_cli_core)
 (import cache_cli_core as cache_cli)
 (import expand_cli_core)
+(import header_cli_core)
 (import explain_cli_core)
 (import inspect_cli_core)
 (import repl_cli_core)
@@ -237,6 +238,7 @@
     [(cli-eq? command "compile") (compile_cli_core.compile-cli-run count)]
     [(cli-eq? command "expand")
       (expand_cli_core.selfhost-expand-run-from 2 count)]
+    [(cli-eq? command "header") (header_cli_core.header-run-from 2 count)]
     [(cli-eq? command "explain")
       (explain_cli_core.diagnostic-explain-run-from 2 count)]
     [(cli-eq? command "inspect")

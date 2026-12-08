@@ -20722,9 +20722,12 @@
       (set! (array-ref out i) (!= (array-ref xs i) (array-ref xs i)))
       (if (< i k)
         (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i)))
-        (if (if (> i 2) (not (= (bit-and i 3) 0)) false)
-          (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i)))
-          unit)))))
+        (if (let [t : f32 (array-ref xs i)]
+              (if (= (bit-and i 1) 0) (< t 1.0) false))
+          (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i)))
+          (if (if (> i 2) (not (= (bit-and i 3) 0)) false)
+            (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i)))
+            unit))))))
 (define (main) : i64 0)"]
     (test.assert-true
       (lower-test-source-mode-ok?
@@ -20807,18 +20810,27 @@
     (bit-or
       (bit-and (f64-to-bits a) 0x7fffffffffffffff)
       (bit-and (f64-to-bits b) 0x8000000000000000))))
+(define (bits32 [x : f32]) : u32 (__tl_float_to_bits x))
+(define (from32 [b : u32]) : f32 (__tl_float_from_bits b))
+(define (shadow-zero-param) : u64
+  (let [__tl_float_to_bits : u64 1]
+    (bit-or __tl_float_to_bits (f64-to-bits 1.0))))
 (define (run
   [k : i64]
   [fs : (& fs (__tl_dyn-array f64))]
   [out-i : (&mut out-i (__tl_dyn-array i64))]
   [out-u : (&mut out-u (__tl_dyn-array u64))]
   [out-f : (&mut out-f (__tl_dyn-array f64))]
+  [out-u32 : (&mut out-u32 (__tl_dyn-array u32))]
+  [out-f32 : (&mut out-f32 (__tl_dyn-array f32))]
   [n : i64]) : unit
   (foreach ([i : i64 0 n])
     (begin
       (set! (array-ref out-i i) (+ (clamp k) (add1 k)))
-      (set! (array-ref out-u i) (bit-or (clamp-bits (cast k : f64)) (const-bits (array-ref fs i))))
-      (set! (array-ref out-f i) (copy-sign 3.0 (array-ref fs i))))))
+      (set! (array-ref out-u i) (bit-or (bit-or (clamp-bits (cast k : f64)) (const-bits (array-ref fs i))) (shadow-zero-param)))
+      (set! (array-ref out-f i) (copy-sign 3.0 (array-ref fs i)))
+      (set! (array-ref out-u32 i) (bits32 1.0))
+      (set! (array-ref out-f32 i) (from32 1065353216)))))
 (define (main) : i64 0)"]
     (match (lower-test-functions
       (lower.lower-compiler-source-with-mode
@@ -20845,7 +20857,20 @@
           (=
             (lower-test-functions-call-count functions "stdlib.math/copy-sign")
             0)
-          "pure bitcast helper should inline in scalar foreach")]
+          "pure bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (= (lower-test-functions-call-count functions "stdlib.math/bits32") 0)
+          "f32 literal bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (= (lower-test-functions-call-count functions "stdlib.math/from32") 0)
+          "u32 literal bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/shadow-zero-param")
+            0)
+          "0-param bitcast helper with shadowing let should inline cleanly")]
       [_
         (test.assert-true
           false

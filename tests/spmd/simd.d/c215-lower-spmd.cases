@@ -67,6 +67,18 @@ file masked_f32_bool.tl
       (and (< i k) (< (array-ref xs i) (array-ref ys i)))
       (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i))))))
 
+(define (fill-let-bool-if-cond
+  [xs : (& xs (__tl_dyn-array f32))]
+  [ys : (& ys (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (let [t : f32 (array-ref xs i)]
+        (if (= (bit-and i 1) 0) (< t 1.0) false))
+      (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i))))))
+
 (define (main) : i64
   (let
     [xs : (__tl_dyn-array f32) (__tl_make-array f32 19)]
@@ -165,6 +177,23 @@ file masked_f32_bool.tl
             [want : bool
               (and (< i n) (< i k) (< (array-ref xs i) (array-ref ys i)))]
             (when (!= (array-ref out i) want) (return 5)))
+          (+= i 1))
+        ;; 6. let-wrapped bool if with i64 piece condition inside f32 loop
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) false)
+          (+= i 1))
+        (fill-let-bool-if-cond (& xs) (& ys) (&mut out) n)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (and
+                (< i n)
+                (= (bit-and i 1) 0)
+                (< (array-ref xs i) (ann 1.0 : f32))
+                (< (array-ref xs i) (array-ref ys i)))]
+            (when (!= (array-ref out i) want) (return 6)))
           (+= i 1)))
       (+= sidx 1))
     42))
@@ -336,6 +365,16 @@ file bitcast_helper_mod.tl
 (define (mut-param-bits [x : f64]) : u64
   (set! x (- 0.0 x))
   (m.f64-to-bits x))
+
+(define (bits32 [x : f32]) : u32
+  (__tl_float_to_bits x))
+
+(define (from32 [b : u32]) : f32
+  (__tl_float_from_bits b))
+
+(define (shadow-zero-param) : u64
+  (let [__tl_float_to_bits : u64 1]
+    (bit-or __tl_float_to_bits (m.f64-to-bits 1.0))))
 end-file
 
 file cross_module_bitcast.tl
@@ -361,12 +400,27 @@ file cross_module_bitcast.tl
       (set! (array-ref out-c i) (bh.const-sign-bit (array-ref xs i)))
       (set! (array-ref out-m i) (bh.mut-param-bits (array-ref xs i))))))
 
+(define (fill-lit-and-shadow
+  [out-u32 : (&mut out-u32 (__tl_dyn-array u32))]
+  [out-f32 : (&mut out-f32 (__tl_dyn-array f32))]
+  [out-u64 : (&mut out-u64 (__tl_dyn-array u64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-u32 i) (bh.bits32 1.0))
+      (set! (array-ref out-f32 i) (bh.from32 1065353216))
+      (set! (array-ref out-u64 i) (bh.shadow-zero-param)))))
+
 (define (main) : i64
   (let
     [xs : (__tl_dyn-array f64) (__tl_make-array f64 6)]
     [out : (__tl_dyn-array f64) (__tl_make-array f64 6)]
     [out-c : (__tl_dyn-array u64) (__tl_make-array u64 6)]
     [out-m : (__tl_dyn-array u64) (__tl_make-array u64 6)]
+    [out-u32 : (__tl_dyn-array u32) (__tl_make-array u32 6)]
+    [out-f32 : (__tl_dyn-array f32) (__tl_make-array f32 6)]
+    [out-u64 : (__tl_dyn-array u64) (__tl_make-array u64 6)]
     [i : i64 0]
     (while (< i 6)
       (set!
@@ -375,6 +429,7 @@ file cross_module_bitcast.tl
       (+= i 1))
     (fill-aliased (& xs) (&mut out) 6)
     (fill-const-and-mut (& xs) (&mut out-c) (&mut out-m) 6)
+    (fill-lit-and-shadow (&mut out-u32) (&mut out-f32) (&mut out-u64) 6)
     (set! i 0)
     (while (< i 6)
       (when
@@ -392,6 +447,16 @@ file cross_module_bitcast.tl
           (array-ref out-m i)
           (math_ref.f64-to-bits (- 0.0 (array-ref xs i))))
         (return 3))
+      (when
+        (or
+          (!= (array-ref out-u32 i) (cast 1065353216 : u32))
+          (!=
+            (math_ref.f32-to-bits (array-ref out-f32 i))
+            (cast 1065353216 : u32))
+          (!=
+            (array-ref out-u64 i)
+            (bit-or (cast 1 : u64) (math_ref.f64-to-bits 1.0))))
+        (return 4))
       (+= i 1))
     42))
 end-file

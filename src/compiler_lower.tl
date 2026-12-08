@@ -9498,7 +9498,8 @@
   [index : i64]
   [subst : LowerSpmdInlineSubst]
   [staged : (&mut staged ast.AstLetBindingList)]
-  [origin : (& ast.AstExpr)]) : ResultLowerSpmdInlineSubst
+  [origin : (& ast.AstExpr)]
+  [stage-all : bool]) : ResultLowerSpmdInlineSubst
   (cond
     [(>= index (ast.ast-param-list-len params))
       (if (= index args.len)
@@ -9518,7 +9519,9 @@
               params
               args
               (+ index 1)
-              (if (lower-spmd-inline-arg-stable? ctx (& arg))
+              (if (and
+                (not stage-all)
+                (lower-spmd-inline-arg-stable? ctx (& arg)))
                 (lower-spmd-inline-subst-cons param-name arg subst)
                 (let
                   [local : i64
@@ -9531,7 +9534,8 @@
                       arg-id))
                   (lower-spmd-inline-subst-cons param-name (Var local) subst)))
               staged
-              origin)]))]))
+              origin
+              stage-all)]))]))
 
 (defstruct LowerSpmdInlineChildren
   (ids ast.AstExprList)
@@ -9640,7 +9644,7 @@
       [(Binding name maybe-ty init-box)
         (let
           [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [renamed : bool (> subst.len 0)]
+          [renamed : bool (or (> subst.len 0) (= children.bitcast-mode 2))]
           [bind-id : i64
             (if renamed
               (lower-spmd-inline-fresh-local-id function-state name)
@@ -9702,7 +9706,8 @@
           0
           (lower-spmd-inline-subst-empty)
           (&mut staged)
-          origin))]
+          origin
+          (= children.bitcast-mode 2)))]
     [previous : LowerIdSet
       (compiler-lower-function-state-inline-helper-stack function-state)]
     [result : ResultLowerAstExpr
@@ -10141,6 +10146,7 @@
         (& (compiler-lower-function-state-inline-helper-stack function-state))
         true)
         [(Some found params ret body)
+          (unless (lower-spmd-primitive-scalar-type? (& ret)) (return (No)))
           (let
             [helper-ctx : tc_core.TcContext
               (lower-spmd-helper-context ctx found)]
@@ -10154,7 +10160,10 @@
                 (& params)
                 i
                 (ast.ast-param-fallback))
-                [(Param param-name _ _)
+                [(Param param-name param-ty _)
+                  (unless
+                    (lower-spmd-primitive-scalar-type? (& param-ty))
+                    (return (No)))
                   (set! bound (lower-id-set-insert-ref (& bound) param-name))
                   (set!
                     helper-env
@@ -10228,7 +10237,7 @@
           type-env
           (& shadowed)
           (& func))
-          [(Some name params _ body)
+          [(Some name params ret body)
             (let
               [helper-ctx : tc_core.TcContext
                 (lower-spmd-helper-context ctx name)]
@@ -10249,7 +10258,13 @@
                     origin
                     children)]
                 (set! children.bitcast-mode 1)
-                res))]
+                (match res
+                  [(Ok res-expr)
+                    (Ok
+                      (Ann
+                        (lower-context-expr-push ctx res-expr)
+                        (tc_core.tc-context-type-push-value ctx ret)))]
+                  [(Err err) (Err err)])))]
           [_ (lower-spmd-preserve-call ctx func rewritten-args)])))
     (let
       [helper
@@ -60867,7 +60882,7 @@
                     body
                     has-expected
                     expected-ty
-                    check-i64-piece))]
+                    true))]
               [(Err message) (Err message)]))])]
     [(If cond-box then-box else-box)
       (let

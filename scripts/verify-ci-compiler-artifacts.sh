@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 set -eu
+# Hermetic: no TYPELISP_* setting of the caller reaches the fixtures.
+for _typelisp_var in $(env | sed -n 's/^\(TYPELISP_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_typelisp_var"; done
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/scripts/lib-ci-compiler-artifact.sh"
 work=${1:-$ROOT/target/exp/ci-compiler-artifact-selftest-$$}
@@ -56,10 +58,32 @@ write_fixture_gate fixture-gate-c 10 all 'fixture gate c' 'bootstrap-compiler,fi
 printf 'tool\thosts\tgates\tcheck\tinstall\n' > "$source/scripts/ci-host-tools.tsv"
 cp "$ROOT/scripts/ci-compiler-artifacts.tsv" "$source/scripts/ci-compiler-artifacts.tsv"
 cp "$ROOT/scripts/expand-integration-manifest.awk" "$source/scripts/expand-integration-manifest.awk"
-# The aggregate checks a re-run sibling's earlier bootstrap set with these.
-cp "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-ci-bootstrap-transport.sh" "$source/scripts/"
 CICA_ROOT=$ROOT
 cica_recipes | cica_jq -r 'keys[]' > "$work/recipes"
+# recipe_sourcing_gaps ROOT SORTED_RECIPES  ->  each lib that a listed recipe
+# sources (`. ".../lib-X.sh"`, also inside `( … )`, `$( … )` or after
+# `&&`/`||`/`;`, or `. (Join-Path ... 'lib-X.ps1')`) but the list omits: its
+# edits would change the bootstrap without changing the envelope's recipe
+# hashes.
+recipe_sourcing_gaps() {
+    while IFS= read -r _rsg_recipe; do
+        sed -nE "s/^(.*[[:space:]({;&|])?\.[[:space:]].*[\"'\/](lib-[A-Za-z0-9_-]+\.(sh|ps1))[\"')].*$/scripts\/\2/p" \
+            "$1/$_rsg_recipe"
+    done < "$2" | LC_ALL=C sort -u | LC_ALL=C comm -23 - "$2"
+}
+LC_ALL=C sort "$work/recipes" > "$work/recipes.sorted"
+recipe_sourcing_gaps "$ROOT" "$work/recipes.sorted" > "$work/recipe-gaps"
+[ ! -s "$work/recipe-gaps" ] || cica_fail "recipes omit sourced libs: $(tr '\n' ' ' < "$work/recipe-gaps")"
+record_result recipes-close-over-sourced-libs pass
+grep -vx scripts/lib-ci-local.sh "$work/recipes.sorted" > "$work/recipes-without-local"
+[ "$(recipe_sourcing_gaps "$ROOT" "$work/recipes-without-local")" = scripts/lib-ci-local.sh ] ||
+    cica_fail 'a recipe list omitting a sourced lib was accepted'
+record_result recipes-omitting-sourced-lib rejected
+# ci-lane.sh sources lib-self-compile.sh only inside `$( . … )`.
+grep -vx scripts/lib-self-compile.sh "$work/recipes.sorted" > "$work/recipes-without-self-compile"
+[ "$(recipe_sourcing_gaps "$ROOT" "$work/recipes-without-self-compile")" = scripts/lib-self-compile.sh ] ||
+    cica_fail 'a recipe list omitting a lib sourced in a command substitution was accepted'
+record_result recipes-omitting-substitution-sourced-lib rejected
 while IFS= read -r recipe; do cp "$ROOT/$recipe" "$source/$recipe"; done < "$work/recipes"
 git init -q "$source"
 git -C "$source" add .

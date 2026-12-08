@@ -45624,15 +45624,22 @@
         [import-positions : (__tl_dyn-array i64)
           (__tl_make-array i64 (+ count 1))]
         [cur-module-id : i64 empty-module-id]
+        ;; Slot of `cur-module-id`, or -1 until its first declaration: one map
+        ;; lookup per module run instead of one per declaration.
+        [cur-slot : i64 -1]
         [running : i64 0]
         [import-running : i64 0]
         ;; Pass 1: assign a dense slot per module id and count its decls.
         (for [i (iterator.range 0 count)]
           (match (array-ref decl-slots (+ decl-offset i))
-            [(Module next-module) (set! cur-module-id next-module)]
+            [(Module next-module)
+              (set! cur-module-id next-module)
+              (set! cur-slot -1)]
             [_
-              (let
-                [slot : i64
+              (when
+                (< cur-slot 0)
+                (set!
+                  cur-slot
                   (let
                     [found-slot : i64
                       (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)]
@@ -45645,7 +45652,9 @@
                           cur-module-id
                           new-slot)
                         (+= module-count 1)
-                        new-slot)))]
+                        new-slot)))))
+              (let
+                [slot : i64 cur-slot]
                 (set! (array-ref counts slot) (+ (array-ref counts slot) 1))
                 ;; Borrowed import test: the count needs one bit, not a row.
                 (if (ast.ast-decl-list-unwrapped-import-at? (& decls) i)
@@ -45663,13 +45672,20 @@
           (+= import-running (array-ref import-counts i)))
         ;; Pass 2: fill program-order positions per module slot.
         (set! cur-module-id empty-module-id)
+        (set! cur-slot -1)
         (for [i (iterator.range 0 count)]
           (match (array-ref decl-slots (+ decl-offset i))
-            [(Module next-module) (set! cur-module-id next-module)]
+            [(Module next-module)
+              (set! cur-module-id next-module)
+              (set! cur-slot -1)]
             [_
+              (when
+                (< cur-slot 0)
+                (set!
+                  cur-slot
+                  (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)))
               (let
-                [slot : i64
-                  (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)]
+                [slot : i64 cur-slot]
                 (if (>= slot 0)
                   (let
                     [cursor : i64 (array-ref ends slot)]
@@ -131525,7 +131541,10 @@
             (& output-scope)
             (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))))
         ;; The expansion commits the settled declaration out of the pass
-        ;; scratch, as it does every value declaration the walk expands.
+        ;; scratch, as it does every value declaration the walk expands, and
+        ;; is sampled as its own fired declaration like a walk iteration.
+        (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
+        (cfg compile-profile (compiler-tc-walk-decl-sample-note! 2))
         (match (macro-expand-value-decl
           ctx
           env
@@ -131540,6 +131559,7 @@
               (array-ref decls.slots (+ decls.offset index))
               (ast.ast-decl-list-get (& expanded) 0 (ast.ast-decl-fallback)))]
           [(Err diag) (return (Err diag))])))
+    (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
     (Ok decls paths)))
 
 ;; The single demand-driven expansion walk. Every macro placeholder is expanded

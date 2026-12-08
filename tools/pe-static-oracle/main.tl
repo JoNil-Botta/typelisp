@@ -6,6 +6,7 @@
 (import linker_pe_imports as imp)
 (import linker_pe_resolve as resolve)
 (import linker_pe_codeview as cv)
+(import linker_pe_codeview_types as cvt)
 (import msf_checks)
 (import linker_pe_rsds as rsds)
 (import pair_files)
@@ -309,11 +310,16 @@
         (match (& image.selection)
           [(Selected selected)
             (let
+              [types
+                (match (cvt.merge (& inspect) (& (deref selected).graph))
+                  [(Ok types) types]
+                  [(Err failure) (return (Err failure.message))])]
               [out
                 (match (cv.project
                   (& inspect)
                   (& (deref selected).graph)
-                  (& (deref selected).plan))
+                  (& (deref selected).plan)
+                  (& types))
                   [(Ok out) out]
                   [(Err failure) (return (Err failure.message))])]
               (try (write-image (& image) (io.arg 3)))

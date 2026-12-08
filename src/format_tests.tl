@@ -1,7 +1,6 @@
 ;; format_tests.tl - White-box tests for the formatter: token and CST shape,
 ;; rule rendering fixtures, and the fmt CLI error paths.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.io)
 (import stdlib.string)
 (import format_tokens as tokens)
@@ -303,10 +302,7 @@
     [(Ok _) false]
     [(Err err)
       (and
-        (string.eq
-          (tokens.format-source-error-message
-            (owned_view.compiler-owned-shared-view err))
-          "format cst: unexpected closing delimiter")
+        (string.eq (& err.message) "format cst: unexpected closing delimiter")
         (format-source-span-eq? (tokens.format-source-error-span err) 2 3 2 3))]))
 
 (define (format-cst-legacy-char-rejected-ok?) : bool

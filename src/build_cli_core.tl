@@ -5473,11 +5473,12 @@
                 [command
                   (match target
                     [(Linux)
-                      (build_run_core.source-tool-linker-command
-                        tools
-                        (string.copy obj-path)
-                        (string.copy artifact-path)
-                        (& command-inputs))]
+                      (try
+                        (build_run_core.source-tool-linker-command
+                          tools
+                          (string.copy obj-path)
+                          (string.copy artifact-path)
+                          (& command-inputs)))]
                     [(Windows)
                       (let
                         [pdb-name : String

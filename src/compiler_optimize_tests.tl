@@ -21432,6 +21432,182 @@
       "compact scale<4 budget remains untouched after reset")))
 
 (test
+  icache-scale-bce-and-unroll-caps
+  (let
+    [empty-summaries : opt.OptProgramSummaries
+      (opt.opt-program-summaries-empty)]
+    [empty-blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
+    [empty-instrs : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
+    [tiered-body-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @icache_unroll_body(x=%0:i64) -> i64 vars 13 {
+         entry:
+           %1 = add %0, 1 : i64
+           %2 = add %1, 1 : i64
+           %3 = add %2, 1 : i64
+           %4 = add %3, 1 : i64
+           %5 = add %4, 1 : i64
+           %6 = add %5, 1 : i64
+           %7 = add %6, 1 : i64
+           %8 = add %7, 1 : i64
+           %9 = add %8, 1 : i64
+           %10 = mov %9 : i64
+           %11 = mov %10 : i64
+           %12 = add %11, 1 : i64
+           return %12
+         }")]
+    [small-fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& tiered-body-fn)
+        (& (ir.compiler-ir-function-seq-empty)))]
+    (test.assert-i64-eq
+      empty-summaries.icache-scale
+      0
+      "empty OptProgramSummaries defaults icache-scale to 0")
+    (test.assert-i64-eq
+      (opt.opt-program-seq-icache-scale (& small-fns))
+      0
+      "small program has icache-scale 0")
+    (opt.opt-bce-set-icache-scale! 0)
+    (test.assert-i64-eq
+      (opt.opt-bce-version-body-max)
+      48
+      "scale 0 single-block bce body max is 48")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-instr-max)
+      160
+      "scale 0 mb instr max is 160")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-block-max)
+      160
+      "scale 0 mb block max is 160")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-nest-instr-max)
+      96
+      "scale 0 nest instr max is 96")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-nest-block-max)
+      96
+      "scale 0 nest block max is 96")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-region-instr-max)
+      128
+      "scale 0 region instr max is 128")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-region-block-max)
+      128
+      "scale 0 region block max is 128")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-call-clone-min-derived 0 5)
+      1
+      "scale 0 call-free 5-block loop needs 1 derived check")
+    (opt.opt-bce-set-icache-scale! 4)
+    (test.assert-i64-eq
+      (opt.opt-bce-version-body-max)
+      24
+      "scale 4 single-block bce body max is 24")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-instr-max)
+      64
+      "scale 4 mb instr max is 64")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-block-max)
+      8
+      "scale 4 mb block max is 8")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-nest-instr-max)
+      64
+      "scale 4 nest instr max is 64")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-nest-block-max)
+      8
+      "scale 4 nest block max is 8")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-region-instr-max)
+      64
+      "scale 4 region instr max is 64")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-region-block-max)
+      8
+      "scale 4 region block max is 8")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-call-clone-min-derived 0 4)
+      1
+      "scale 4 call-free <=4-block loop still needs 1 derived check")
+    (test.assert-i64-eq
+      (opt.opt-bce-mb-call-clone-min-derived 0 5)
+      2
+      "scale 4 call-free >4-block loop requires >=2 derived checks")
+    (opt.opt-bce-set-icache-scale! 0)
+    (opt.opt-unroll-set-icache-scale! 0)
+    (test.assert-i64-eq
+      (opt.opt-unroll-group-copies)
+      16
+      "scale 0 scalar unroll factor is 16")
+    (test.assert-i64-eq
+      (opt.opt-unroll-cascade-count (opt.opt-unroll-group-copies))
+      4
+      "scale 0 scalar cascade stays 4")
+    (test.assert-i64-eq
+      (opt.opt-unroll-const-max-instrs)
+      128
+      "scale 0 const unroll cap is 128")
+    (test.assert-i64-eq
+      (opt.opt-unroll-simd-group-gangs (& empty-blocks) (& empty-instrs) 0 1 0)
+      16
+      "scale 0 store-free simd gangs is 16")
+    (match (& tiered-body-fn)
+      [(Function _ _ _ _ blocks _ _)
+        (let
+          [bview (ir.compiler-ir-block-list-view blocks)]
+          (match (& (array-ref bview 0))
+            [(Block _ instrs)
+              (test.assert-i64-eq
+                (opt.opt-unroll-body-effective-instrs (& instrs.slots) 0 11)
+                9
+                "mov copies are excluded from effective unroll body count")
+              (test.assert-i64-eq
+                (opt.opt-unroll-body-copies (& instrs.slots) 0 11)
+                16
+                "scale 0 9-effective-instr body unrolls by 16")
+              (test.assert-i64-eq
+                (opt.opt-unroll-body-copies (& instrs.slots) 0 12)
+                16
+                "scale 0 10-effective-instr body unrolls by 16")]))])
+    (opt.opt-unroll-set-icache-scale! 4)
+    (test.assert-i64-eq
+      (opt.opt-unroll-group-copies)
+      8
+      "scale 4 small-body scalar unroll factor is 8")
+    (test.assert-i64-eq
+      (opt.opt-unroll-cascade-count (opt.opt-unroll-group-copies))
+      4
+      "scale 4 scalar cascade stays 4 for k=8")
+    (test.assert-i64-eq
+      (opt.opt-unroll-const-max-instrs)
+      48
+      "scale 4 const unroll cap is 48")
+    (test.assert-i64-eq
+      (opt.opt-unroll-simd-group-gangs (& empty-blocks) (& empty-instrs) 0 1 0)
+      4
+      "scale 4 store-free simd gangs is capped at 4")
+    (match (& tiered-body-fn)
+      [(Function _ _ _ _ blocks _ _)
+        (let
+          [bview (ir.compiler-ir-block-list-view blocks)]
+          (match (& (array-ref bview 0))
+            [(Block _ instrs)
+              (test.assert-i64-eq
+                (opt.opt-unroll-body-copies (& instrs.slots) 0 11)
+                8
+                "scale 4 <=9 effective-instr body (even with movs) keeps k=8")
+              (test.assert-i64-eq
+                (opt.opt-unroll-body-copies (& instrs.slots) 0 12)
+                4
+                "scale 4 >9 effective-instr body tiers down to k=4")]))])
+    (opt.opt-unroll-set-icache-scale! 0)))
+
+(test
   inline-single-block-alloc-and-cold-tail-guard-blocks
   (let
     [local-alloc-fn : ir.CompilerIrFunction

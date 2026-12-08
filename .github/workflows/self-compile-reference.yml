@@ -231,8 +231,9 @@ jobs:
         shell: bash
         run: scripts/check-compiler-scaling.sh --main-check target/compiler-scaling-reference/record.tsv
 
-  # PR CI runs the stdlib-proof-ledger gate only when a change selects it, so a
-  # squash merge can land proof-ledger rows that are stale on main. This job
+  # PR CI runs the stdlib-proof-ledger gate only when a change selects it, so it
+  # never runs on the squash-merge result, and a merge can land proof-ledger
+  # rows that are stale on main (cross-module closure rows). This job
   # runs that gate on every main commit. It bootstraps on its own and nothing
   # needs it, so it never fails or delays `measure`, `ledger` or
   # `scaling-ratchet`. A pull_request run is a dry run of the same command.

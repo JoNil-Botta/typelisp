@@ -6764,7 +6764,7 @@
 (define (compiler-semantic-source-index-rename-collision?
   [index : (& index CompilerSemanticSourceIndex)]
   [canonical-key : (& canonical-key str)]
-  [path : String]
+  [path : (& path str)]
   [start-byte : i64]
   [end-byte : i64]
   [new-name : (& new-name str)])

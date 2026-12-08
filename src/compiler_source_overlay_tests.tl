@@ -280,8 +280,7 @@
     [(Ok _ _) "ok"]
     [(Err diagnostics-box _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
         [text : String ""]
         (for [index (iterator.range 0 count)]

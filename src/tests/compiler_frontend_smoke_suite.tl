@@ -40,8 +40,10 @@
 
 (define (compiler-ctfe-source-parity-arg
   [index : i64]
-  [first : compiler_ctfe.CompilerCtfeValue]
-  [second : compiler_ctfe.CompilerCtfeValue]) : compiler_ctfe.CompilerCtfeValue
+  [first : (& value compiler_ctfe.CompilerCtfeValue)]
+  [second : (& value compiler_ctfe.CompilerCtfeValue)]) : (&
+    value
+    compiler_ctfe.CompilerCtfeValue)
   (if (= index 0)
     first
     second))
@@ -49,8 +51,8 @@
 (define (compiler-ctfe-source-parity-bind-params
   [env : compiler_ctfe.CtfeEnv]
   [params : (& params ast.AstParamList)]
-  [first : compiler_ctfe.CompilerCtfeValue]
-  [second : compiler_ctfe.CompilerCtfeValue]
+  [first : (& value compiler_ctfe.CompilerCtfeValue)]
+  [second : (& value compiler_ctfe.CompilerCtfeValue)]
   [arity : i64]
   [index : i64]) : compiler_ctfe.CtfeEnv
   (if (>= index arity)
@@ -61,11 +63,7 @@
           (compiler_ctfe.ctfe-env-extend-id
             env
             name
-            (&
-              (compiler-ctfe-source-parity-arg
-                index
-                (owned_view.compiler-owned-shared-view first)
-                (owned_view.compiler-owned-shared-view second))))
+            (compiler-ctfe-source-parity-arg index first second))
           params
           first
           second
@@ -99,8 +97,8 @@
   [params : ast.AstParamList]
   [body : i64]
   [builtin-index : i64]
-  [first : compiler_ctfe.CompilerCtfeValue]
-  [second : compiler_ctfe.CompilerCtfeValue]
+  [first : (& value compiler_ctfe.CompilerCtfeValue)]
+  [second : (& value compiler_ctfe.CompilerCtfeValue)]
   [arity : i64]) : bool
   (let
     [env : compiler_ctfe.CtfeEnv
@@ -144,13 +142,13 @@
           [(Ok _ _) false])])))
 
 (define (compiler-ctfe-source-parity-find
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [name-id : i64]
   [builtin-index : i64]
-  [first : compiler_ctfe.CompilerCtfeValue]
-  [second : compiler_ctfe.CompilerCtfeValue]
+  [first : (& value compiler_ctfe.CompilerCtfeValue)]
+  [second : (& value compiler_ctfe.CompilerCtfeValue)]
   [arity : i64]) : bool
-  (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
     (match (ast.ast-decl-list-ref decls index)
       [(DefFn _ found-name params _ body _)
         (when
@@ -167,11 +165,11 @@
   false)
 
 (define (compiler-ctfe-source-parity-check-owned
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [name : String]
   [builtin-index : i64]
-  [first : compiler_ctfe.CompilerCtfeValue]
-  [second : compiler_ctfe.CompilerCtfeValue]
+  [first : (& value compiler_ctfe.CompilerCtfeValue)]
+  [second : (& value compiler_ctfe.CompilerCtfeValue)]
   [arity : i64]) : bool
   (compiler-ctfe-source-parity-find
     decls
@@ -189,11 +187,11 @@
   [second : Expr]
   [arity : Expr]) : Expr
   `(compiler-ctfe-source-parity-check-owned
-    (ast.ast-global-shared-view ,decls)
+    (& ,decls)
     ,name
     ,builtin-index
-    (owned_view.compiler-owned-shared-view ,first)
-    (owned_view.compiler-owned-shared-view ,second)
+    (& ,first)
+    (& ,second)
     ,arity))
 
 (define (compiler-ctfe-source-placeholder-bind-params
@@ -230,10 +228,10 @@
       [(Ok _ _) false])))
 
 (define (compiler-ctfe-source-placeholder-find?
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [name-id : i64]
   [message : String]) : bool
-  (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
     (match (ast.ast-decl-list-ref decls index)
       [(DefFn _ found-name params _ body _)
         (when
@@ -243,19 +241,17 @@
   false)
 
 (define (compiler-ctfe-source-placeholder-check-owned?
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [name : String]) : bool
   (compiler-ctfe-source-placeholder-find?
     decls
-    (ci.intern (owned_view.compiler-owned-shared-view name))
+    (ci.intern (string.copy (& name)))
     (str_cat.str-cat
       name
       " CTFE intrinsic reached without compiler interception")))
 
 (defmacro (compiler-ctfe-source-placeholder-check? [decls : Expr] [name : Expr]) : Expr
-  `(compiler-ctfe-source-placeholder-check-owned?
-    (ast.ast-global-shared-view ,decls)
-    ,name))
+  `(compiler-ctfe-source-placeholder-check-owned? (& ,decls) ,name))
 
 (define (compiler-ctfe-stdlib-source-parity-for-decls?
   [decls : ast.AstDeclList]) : bool

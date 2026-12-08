@@ -292,7 +292,7 @@
         (str_cat.str-cat "embedded stdlib tlci validation failed: " message))
       1]
     [(Ok count)
-      (if (= count 226)
+      (if (= count 228)
         (if (and
           (embedded-verify-payload-exact-and-bounded?)
           (embedded-verify-indexed-lifetime-ok?)
@@ -313,6 +313,6 @@
         (begin
           (io.print-error
             (str_cat.str-cat
-              "embedded stdlib tlci macro count mismatch: expected 226, got "
+              "embedded stdlib tlci macro count mismatch: expected 228, got "
               (string.int->string count)))
           2))]))

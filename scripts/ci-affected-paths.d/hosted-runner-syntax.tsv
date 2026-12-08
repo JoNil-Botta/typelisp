@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/*.cases	hosted-runner-syntax	-	Case sh steps and shell file blocks are parsed, and their jq filters compiled, with the hosted runner tools.
+scripts/hosted-runner-syntax.*	hosted-runner-syntax	-	The hosted runner syntax collector, its tool pins and its wrapper table.

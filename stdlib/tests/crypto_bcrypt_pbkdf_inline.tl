@@ -191,30 +191,32 @@
           (test.assert-i64-eq polls 0 "rejected before any work")]))))
 
 ;: Require every byte of a closed workspace to be zero and its storage closed.
-(define (assert-workspace-wiped [label : String]) : unit
-  (let
-    [handle : secret.SecretHandle kdf.last-workspace]
-    [data : (MutPtr u8)
-      (unsafe
-        (secret.storage-data handle.storage))]
-    [i : i64 0]
-    [bits : i64 0]
-    (test.assert-true
-      (not
+(cfg
+  test
+  (define (assert-workspace-wiped [label : String]) : unit
+    (let
+      [handle : secret.SecretHandle kdf.last-workspace]
+      [data : (MutPtr u8)
         (unsafe
-          (secret.storage-live? handle.storage handle.generation)))
-      "workspace closed")
-    (while (< i (kdf.workspace-bytes))
-      (set!
-        bits
-        (bit-or
+          (secret.storage-data handle.storage))]
+      [i : i64 0]
+      [bits : i64 0]
+      (test.assert-true
+        (not
+          (unsafe
+            (secret.storage-live? handle.storage handle.generation)))
+        "workspace closed")
+      (while (< i (kdf.workspace-bytes))
+        (set!
           bits
-          (cast
-            (unsafe
-              (ptr-read (ptr-offset data i)))
-            : i64)))
-      (set! i (+ i 1)))
-    (test.assert-i64-eq bits 0 label)))
+          (bit-or
+            bits
+            (cast
+              (unsafe
+                (ptr-read (ptr-offset data i)))
+              : i64)))
+        (set! i (+ i 1)))
+      (test.assert-i64-eq bits 0 label))))
 
 (test
   bcrypt-pbkdf-initial-state-is-pi
@@ -607,31 +609,35 @@
     (secret.close-bytes stale)))
 
 ;: Cancel at poll `at`; require the reported unit count and wiped state.
-(define (check-cancel [at : i64] [units : i64]) : unit
-  (let
-    [pass (hex "70617373776f7264")]
-    [salt (hex "73616c74")]
-    [limits (policy)]
-    (set! polls 0)
-    (set! cancel-poll at)
-    (with
-      ([owner (passphrase (buf.as-bytes (& pass))) secret.close-bytes])
-      (match (kdf.derive
-        (& owner)
-        (buf.as-bytes (& salt))
-        2
-        48
-        (& limits)
-        cancel-at)
-        [(BcryptPbkdfOk key)
-          (kdf.close-key key)
-          (test.assert-true false "cancelled derivation")]
-        [(BcryptPbkdfErr error)
-          (test.assert-true
-            (string.eq (reason error) (reason (kdf.BcryptPbkdfCancelled units)))
-            "completed units at cancellation")
-          (test.assert-i64-eq polls at "no poll after cancellation")
-          (assert-workspace-wiped "cancelled workspace wiped")]))))
+(cfg
+  test
+  (define (check-cancel [at : i64] [units : i64]) : unit
+    (let
+      [pass (hex "70617373776f7264")]
+      [salt (hex "73616c74")]
+      [limits (policy)]
+      (set! polls 0)
+      (set! cancel-poll at)
+      (with
+        ([owner (passphrase (buf.as-bytes (& pass))) secret.close-bytes])
+        (match (kdf.derive
+          (& owner)
+          (buf.as-bytes (& salt))
+          2
+          48
+          (& limits)
+          cancel-at)
+          [(BcryptPbkdfOk key)
+            (kdf.close-key key)
+            (test.assert-true false "cancelled derivation")]
+          [(BcryptPbkdfErr error)
+            (test.assert-true
+              (string.eq
+                (reason error)
+                (reason (kdf.BcryptPbkdfCancelled units)))
+              "completed units at cancellation")
+            (test.assert-i64-eq polls at "no poll after cancellation")
+            (assert-workspace-wiped "cancelled workspace wiped")])))))
 
 (test
   bcrypt-pbkdf-cancellation

@@ -1,6 +1,7 @@
 ;; rewrite_tx_core_tests.tl - Plan, codec, commit, crash/recovery, rollback,
 ;; concurrency and link-refusal coverage for rewrite_tx_core.
 (import rewrite_tx_core as tx)
+(import rewrite_tx_publish as rtx)
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -252,7 +253,7 @@
   [root : (& str)]
   [v : (& candidate_vec.Vec)]
   [fault : (-> i64 i64 tx.Fault)]) : tx.Outcome
-  (tx.commit root (& (planned v)) v fault tx.never-cancelled 0))
+  (rtx.commit root (& (planned v)) v fault tx.never-cancelled 0))
 
 (define (fault-at [step : i64] [index : i64] [action : tx.Fault]) : (->
     i64
@@ -270,7 +271,7 @@
     (for [dir (& dirs)]
       (let
         [outcome : tx.Outcome
-          (tx.recover root dir tx.no-faults tx.never-cancelled 0)]
+          (rtx.recover root dir tx.no-faults tx.never-cancelled 0)]
         [got : String (kind (& outcome))]
         (unless (string.eq (& got) "Unchanged") (set! result got))))
     result))
@@ -280,7 +281,7 @@
   (let
     [v : candidate_vec.Vec (three)]
     (expect-kind
-      (tx.preflight root (& (planned (& v))) (& v))
+      (rtx.preflight root (& (planned (& v))) (& v))
       "Ready"
       "preflight ready")
     (expect
@@ -325,7 +326,7 @@
   (let
     [v : candidate_vec.Vec (three)]
     (expect-kind
-      (tx.preflight root (& (planned (& v))) (& v))
+      (rtx.preflight root (& (planned (& v))) (& v))
       "Ready"
       "preflight before race")
     (write! root "b/z" "raced\n")
@@ -405,7 +406,7 @@
     "Interrupted"
     "crash mid-cutover")
   (expect-kind
-    (tx.recover
+    (rtx.recover
       root
       "a"
       (fault-at tx.step-restore 0 Crash)
@@ -512,7 +513,7 @@
     "crash before tamper")
   (write! root "a/x" "external\n")
   (expect-kind
-    (tx.recover root "a" tx.no-faults tx.never-cancelled 0)
+    (rtx.recover root "a" tx.no-faults tx.never-cancelled 0)
     "RecoveryRequired"
     "contradictory destination fails closed")
   (expect
@@ -526,7 +527,7 @@
     "crash before journal damage")
   (write! root ".tlrw.journal" "tlrw-journal-v1\ngarbage\n")
   (expect-kind
-    (tx.recover root "b" tx.no-faults tx.never-cancelled 0)
+    (rtx.recover root "b" tx.no-faults tx.never-cancelled 0)
     "RecoveryRequired"
     "damaged journal fails closed")
   (expect-kind
@@ -563,7 +564,7 @@
               [(OkTimeMs ms) (+ ms 40)]
               [(ErrTimeMs _) 0])]
           (expect-kind
-            (tx.commit
+            (rtx.commit
               root
               (& (planned (& (three))))
               (& (three))
@@ -593,7 +594,7 @@
         "RecoveryRequired"
         "overlap blocked")
       (expect-kind
-        (tx.recover root "b" tx.no-faults tx.never-cancelled 0)
+        (rtx.recover root "b" tx.no-faults tx.never-cancelled 0)
         "Recovered"
         "recover from one parent")
       (expect

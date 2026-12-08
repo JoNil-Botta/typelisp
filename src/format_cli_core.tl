@@ -5,6 +5,7 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.vector)
@@ -17,6 +18,9 @@
 (import package_source_core)
 (import compiler_load as load)
 (import compiler_target_cfg_core as target_cfg)
+(import rewrite_tx_core as rewrite_tx)
+(import rewrite_tx_publish)
+(import (vector.vector rewrite_tx.Candidate core) as fmt_cvec)
 
 (defenum FmtConfig
   (File bool fmt_svec.Vec)
@@ -128,38 +132,45 @@
     [(Complete) 1]
     [_ (io.panic "fmt: unbounded stderr diff stopped early\n")]))
 
+;; One file's status and, when write mode would change it, the bytes read and
+;; their formatting.
+(defstruct FmtFile
+  (status i64)
+  (changed bool)
+  (source String)
+  (formatted String))
+
+(clone.gen-clone FmtFile)
+
 (define (fmt-format-file [check : bool] [path : String])
-  (:cold) : i64
+  (:cold) : FmtFile
   (let
     [source : String (cli_option.cli-tool-read-source (& path))]
     (match (format_rules.format-rules-render-source-width-result
       (string.copy (& source))
       80)
       [(Ok formatted)
-        (if check
-          (if (string.eq source formatted)
-            0
-            (begin
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message
-                  (FmtCheck)
-                  (str_cat.str-cat-scoped "fmt: would reformat " path "\n")))
-              (fmt-check-diff path source formatted)))
-          (if (string.eq source formatted)
-            0
-            (fmt-write-formatted-file path formatted)))]
+        (cond
+          [(string.eq source formatted) (FmtFile 0 false "" "")]
+          [check
+            (io.print-error
+              (cdiag.compiler-diagnostic-tool-message
+                (FmtCheck)
+                (str_cat.str-cat-scoped "fmt: would reformat " path "\n")))
+            (FmtFile (fmt-check-diff path source formatted) false "" "")]
+          [else (FmtFile 0 true source formatted)])]
       [(Err err)
         (io.print-error
           (str_cat.str-cat (fmt-source-error-message path err) "\n"))
-        1])))
+        (FmtFile 1 false "" "")])))
 
 ;; Parsing and rendering retain a complete token stream and CST. Reclaim that
 ;; scratch state after each file so multi-file formatter invocations do not grow
-;; the process-lifetime arena with the size of the whole corpus.
+;; the process-lifetime arena with the size of the whole corpus; only a changed
+;; file's bytes are cloned out.
 (define (fmt-format-file-scoped [check : bool] [path : String])
-  (:cold) : i64
-  (with-arena
-    file-arena
+  (:cold) : FmtFile
+  (with-scratch
     ;; The indirect-call union reaches optimizer globals only in some linked
     ;; programs (the Windows target links a different set), and the formatter
     ;; stores nothing into globals.
@@ -167,18 +178,60 @@
     (unsafe
       (fmt-format-file check path))))
 
+(define (fmt-report [error : bool] [line : String])
+  (:cold) : unit
+  (io.print-error
+    (if error
+      (cdiag.compiler-diagnostic-tool-message
+        (ToolWrite)
+        (str_cat.str-cat line "\n"))
+      (str_cat.str-cat line "\n"))))
+
+;; Publish every changed file through one rewrite transaction: a crash or
+;; failure leaves either all old or all new contents, and a file edited since
+;; it was read is reported as stale with nothing written.
+(define (fmt-publish
+  [changes : (&mut changes-l fmt_cvec.Vec)]
+  [fault : (-> i64 i64 rewrite_tx.Fault)])
+  (:cold) : i64
+  (match (rewrite_tx_publish.publish "fmt" changes fault fmt-report)
+    [(Committed) 0]
+    [(Unchanged) 0]
+    [_ 1]))
+
 (define (fmt-files [check : bool] [paths : fmt_svec.Vec] [status : i64])
   (:cold) : i64
-  (for [index (iterator.range 0 (fmt_svec.len (& paths)))]
+  (let
+    [changes : fmt_cvec.Vec (fmt_cvec.new)]
+    (for [index (iterator.range 0 (fmt_svec.len (& paths)))]
+      (let
+        [path : String (fmt_svec.get (& paths) index "")]
+        [file : FmtFile (fmt-format-file-scoped check (string.copy (& path)))]
+        [file-status : i64
+          (cond
+            [(not file.changed) file.status]
+            ;; Windows lacks the rooted file identity, attribute and guard
+            ;; operations (#7560), durable namespace publication and owned
+            ;; entry reopen/cleanup (#7410, #7109), and a directory reopen
+            ;; (#10683) that rewrite_tx needs, so each file is still written
+            ;; on its own there, without stale-input detection or rollback.
+            [(cfg windows true false)
+              (fmt-write-formatted-file path file.formatted)]
+            [else
+              (fmt_cvec.push-ref!
+                (&mut changes)
+                (rewrite_tx.Candidate path file.source file.formatted))
+              0])]
+        (set!
+          status
+          (if (= status 0)
+            file-status
+            status))))
     (let
-      [path : String (fmt_svec.get (& paths) index "")]
-      [file-status : i64 (fmt-format-file-scoped check path)]
-      (set!
-        status
-        (if (= status 0)
-          file-status
-          status))))
-  status)
+      [published : i64 (fmt-publish (&mut changes) rewrite_tx.no-faults)]
+      (if (= status 0)
+        published
+        status))))
 
 (define (fmt-package
   [check : bool]

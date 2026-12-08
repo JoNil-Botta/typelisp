@@ -305,7 +305,7 @@
       (Err diag advisories)]))
 
 (define (compiler-windows-batch-state-emit-file
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [input-path : String]
   [stdlib-roots : windows_coff_svec.Vec]
   [opt-level : i64]
@@ -322,7 +322,7 @@
       [target : be_state.CompilerBackendTarget (Windows)]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          (owned_view.compiler-owned-shared-view state)
+          state
           (owned_view.compiler-owned-shared-view input-path)
           target
           stdlib-roots

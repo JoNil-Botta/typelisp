@@ -71,20 +71,29 @@ generate_fixture() (
         mkdir -p "$audit/ledger.d"
         mv "$audit/ledger.tsv" "$audit/fixture.tsv"
         trap 'mv "$audit/fixture.tsv" "$audit/ledger.tsv"' EXIT
-        awk -F '\t' -v dir="$audit/ledger.d" '
-            $1 == "shared" || $1 == "profile" {
-                if (out != "") close(out)
-                out = dir "/" $1 "-" $2 ".tsv"
-                print > out
-                print
+        # Every fixture owner is declared in owner.tl, the root, so all graph
+        # rows share its source shard.
+        shard=$audit/ledger.d/owner.tsv
+        rm -f "$shard"
+        awk -F '\t' -v shard="$shard" '
+            $1 == "shared" || $1 == "profile" { section = $0; print; next }
+            $1 == "proofs" { section = "" }
+            section != "" {
+                if (!(section in started)) {
+                    started[section] = 1
+                    print section > shard
+                }
+                print > shard
                 next
             }
-            $1 == "proofs" { if (out != "") close(out); out = "" }
-            out != "" { print > out; next }
             { print }
         ' "$audit/fixture.tsv" > "$audit/ledger.tsv"
+        if [ -n "${edit_fixture_shard:-}" ]; then
+            sed "$edit_fixture_shard" "$shard" > "$shard.edit"
+            mv "$shard.edit" "$shard"
+        fi
         if [ -n "${omit_fixture_shard:-}" ]; then
-            rm "$audit/ledger.d/$omit_fixture_shard"
+            rm "$shard"
         fi
     fi
     "$ROOT/$exe" template report.md counts
@@ -211,7 +220,15 @@ reject_fixture 'duplicate identity'
 sed '/^profile[[:space:]]/p' "$work/blocked" > "$ledger"
 reject_fixture 'duplicate identity'
 cp "$work/blocked" "$ledger"
-omit_fixture_shard=profile-linux-0.tsv reject_fixture 'missing or mismatched graph shard'
+# Plain assignments: a POSIX shell may keep one that prefixes a function call.
+omit_fixture_shard=1
+reject_fixture 'unbound evidence'
+omit_fixture_shard=
+edit_fixture_shard='s/^profile\tlinux-0\t/profile\tlinux-9\t/'
+reject_fixture 'missing or mismatched graph shard'
+edit_fixture_shard='1d'
+reject_fixture 'invalid graph shard record'
+edit_fixture_shard=
 sed 's/^profile\tlinux-0\t/profile\tlinux-invalid\t/' "$work/blocked" > "$ledger"
 reject_fixture 'invalid graph shard identity'
 sed '/^profile[[:space:]]/d' "$work/blocked" > "$ledger"

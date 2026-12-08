@@ -38170,6 +38170,35 @@
             (lower-module-lookup-name ctx (string.copy name))))]
       [_ ""])))
 
+(define (lower-variant-handle-owner-matches-enum?
+  [session : cis.InternStructuralSessionHandle]
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [handle : i64]
+  [enum-name-id : i64]) : bool
+  (if (not (csym.compiler-symbols-handle-found? handle))
+    false
+    (let
+      [owner-index : i64 (csym.compiler-registry-handle-owner-index handle)]
+      [owner-id : i64
+        (csym.compiler-symbols-owner-id-at-index-or symbols owner-index -1)]
+      [module-id : i64
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          symbols
+          owner-index
+          -1)]
+      (and
+        (or
+          (= owner-id (csym.compiler-symbol-name-id-key enum-name-id))
+          (tc_core.tc-current-module-owner-name-matches-id?
+            session
+            enum-name-id
+            owner-id))
+        (if (csym.compiler-composite-pair-key-id? enum-name-id)
+          (= module-id (csym.compiler-composite-pair-left-id enum-name-id))
+          (if (tc_core.tc-name-qualified-id? session enum-name-id)
+            (= module-id (tc_core.tc-qualified-name-module-id enum-name-id))
+            (csym.compiler-symbol-root-module-id? module-id)))))))
+
 (define (lower-variant-constructor-handle-id-or
   [ctx : tc_core.TcContext]
   [_ : (& str)]
@@ -38177,15 +38206,25 @@
   [result-ty : (& ast.AstType)]
   [fallback : i64]) : i64
   (let
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session ctx)]
+    [hygiene-global? : bool
+      (and
+        (tc_core.macro-hygiene-global-id? session raw-name-id)
+        (not (tc_core.macro-hygiene-global-legacy-id? session raw-name-id)))]
     [source-name-id : i64
       (tc_core.macro-hygiene-global-source-name-id-or
-        (tc_core.tc-context-structural-session ctx)
+        session
         raw-name-id
         raw-name-id)]
+    [source-module-id : i64
+      (if hygiene-global?
+        (tc_core.macro-hygiene-global-module-id session raw-name-id)
+        (tc_core.tc-context-module-id ctx))]
     [source-key-id : i64
       (csym.compiler-symbol-dotted-variant-key-id-in-module-or
         source-name-id
-        (tc_core.tc-context-module-id ctx)
+        source-module-id
         -1)]
     [source-handle : i64
       (if (>= source-key-id 0)
@@ -38216,50 +38255,30 @@
             source-name-id))
         -1)]
     [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
+    [source-handle-owner-matches : bool
+      (and
+        (csym.compiler-symbols-handle-found? source-handle)
+        (or
+          (< enum-name-id 0)
+          (lower-variant-handle-owner-matches-enum?
+            session
+            symbols
+            source-handle
+            enum-name-id)))]
     [direct-variant-handle : i64
       (csym.compiler-registries-lookup-variant-id-or
         (tc_core.tc-context-registries ctx)
         source-name-id
         fallback)]
-    [direct-variant-owner-index : i64
-      (if (csym.compiler-symbols-handle-found? direct-variant-handle)
-        (csym.compiler-registry-handle-owner-index direct-variant-handle)
-        -1)]
-    [direct-variant-owner-id : i64
-      (csym.compiler-symbols-owner-id-at-index-or
-        symbols
-        direct-variant-owner-index
-        -1)]
-    [direct-variant-module-id : i64
-      (csym.compiler-symbols-owner-module-id-at-index-or
-        symbols
-        direct-variant-owner-index
-        -1)]
     [direct-variant-owner-matches : bool
-      (and
-        (csym.compiler-symbols-handle-found? direct-variant-handle)
-        (or
-          (=
-            direct-variant-owner-id
-            (csym.compiler-symbol-name-id-key enum-name-id))
-          (tc_core.tc-current-module-owner-name-matches-id?
-            (tc_core.tc-context-structural-session ctx)
-            enum-name-id
-            direct-variant-owner-id))
-        (if (csym.compiler-composite-pair-key-id? enum-name-id)
-          (=
-            direct-variant-module-id
-            (csym.compiler-composite-pair-left-id enum-name-id))
-          (if (tc_core.tc-name-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            enum-name-id)
-            (=
-              direct-variant-module-id
-              (tc_core.tc-qualified-name-module-id enum-name-id))
-            true)))]
+      (lower-variant-handle-owner-matches-enum?
+        session
+        symbols
+        direct-variant-handle
+        enum-name-id)]
     (cond
       [direct-variant-owner-matches direct-variant-handle]
-      [(csym.compiler-symbols-handle-found? source-handle) source-handle]
+      [source-handle-owner-matches source-handle]
       [(and (>= enum-name-id 0) (>= variant-name-id 0))
         (let
           [direct-enum-handle : i64

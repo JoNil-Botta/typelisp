@@ -5,6 +5,7 @@ src/compiler_backend_state.tl	compiler-backend-function-state-reset!	policy	abi	
 src/compiler_backend_state.tl	compiler-backend-raw-syscall-diagnostic	policy	abi	linux-x86_64	1	Raw syscalls are Linux-only; the diagnostic names that target as a literal.
 src/compiler_backend_state.tl	compiler-backend-state-new-with-metrics	policy	backend-mode	CompilerBackendTarget[.]Linux	1	A fresh backend state holds the Linux policy until a prepared emission installs its own.
 src/compiler_backend_state.tl	compiler-backend-target-abi	policy	abi	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	Maps a target to its ABI tables.
-src/compiler_backend_state.tl	compiler-backend-target-policy-new	policy	abi	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	The one place a target maps to its ABI, unwind, object-format and runtime policy.
+src/compiler_backend_state.tl	compiler-backend-target-policy-new	policy	abi	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows|compiler-abi-linux[?]|compiler-abi-windows[?]	4	The one place a target maps to its ABI, unwind, object-format and runtime policy, including the policy's linux/windows ABI facts.
 src/compiler_backend_state.tl	compiler-backend-target-triple	policy	entry	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows|linux-x86_64|windows-x86_64	4	Spells a target name for diagnostics and fallback categories.
 src/compiler_backend_state.tl	enum:CompilerBackendTarget	policy	backend-mode	CompilerBackendTarget[.]Linux|CompilerBackendTarget[.]Windows	2	The closed set of backend targets.
+src/compiler_backend_state.tl	compiler-backend-set-current-fn-abi!	policy	abi	compiler-abi-windows[?]	1	Installing a function's ABI derives the function state's win64 fact from it.

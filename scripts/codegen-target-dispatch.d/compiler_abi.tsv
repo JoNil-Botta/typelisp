@@ -1,0 +1,23 @@
+# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
+# file	scope	boundary	category	token-regex	count	rationale
+src/compiler_abi.tl	enum:CompilerRegTargetAbi	abi-table	abi	CompilerRegTargetAbi[.]Linux|CompilerRegTargetAbi[.]Windows	2	The ABI enum declares its two calling-convention families.
+src/compiler_abi.tl	compiler-abi-aggregate-eightbyte-classes?	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-arg-banks-independent?	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-callee-saved-gp-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-callee-saved-xmm-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-callee-saved-xmm-register-id	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-caller-saved-gp-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-caller-saved-gp-register-id	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-caller-saved-xmm-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-caller-saved-xmm-register-id	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-float-arg-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-float-arg-register-id	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-gp-arg-register-count	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-gp-arg-register-id	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-linux?	abi-table	abi	compiler-abi-linux[?]|[(]Linux[)]|[(]Windows[)]	3	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-outgoing-shadow-space	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-platform-entry-bridge?	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-varargs-vector-count-in-al?	abi-table	abi	[(]Linux[)]|[(]Windows[)]	2	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-windows?	abi-table	abi	compiler-abi-windows[?]|[(]Linux[)]|[(]Windows[)]	3	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-caller-saved-gp-register?	abi-table	abi	compiler-abi-windows[?]	1	ABI table fact, defined per calling convention.
+src/compiler_abi.tl	compiler-abi-callee-saved-gp-register-id	abi-table	abi	compiler-abi-windows[?]	1	ABI table fact, defined per calling convention.

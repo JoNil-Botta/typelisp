@@ -83,35 +83,9 @@
         (test.assert-true false why)
         ""])))
 
-;; compiler_archive refuses a payload with the short-import signature, which
-;; bigobj shares. Encode a same-length stand-in with an AMD64 machine field,
-;; then restore the bigobj signature in place: offsets and index are unchanged.
+;; The archive writer's Windows archive holding the bigobj form of `member`.
 (define (bigobj-library [member : (& d (__tl_dyn-array u8))]) : String
-  (let
-    [big (fixture.to-bigobj member)]
-    [stand-in (owned (& big))]
-    (set! (array-ref stand-in 0) (cast 0x64 : u8))
-    (set! (array-ref stand-in 1) (cast 0x86 : u8))
-    (let
-      [bytes
-        (buf.to-array
-          (buf.from-string (library-of (owned (& stand-in)) member)))]
-      [found : i64 -1]
-      (for [at (iterator.range 0 (- (array-length bytes) 56))]
-        (when
-          (< found 0)
-          (let
-            [same : bool true]
-            (for [i (iterator.range 0 56)]
-              (when
-                (!= (array-ref bytes (+ at i)) (array-ref stand-in i))
-                (set! same false)
-                (break)))
-            (when same (set! found at)))))
-      (test.assert-true (>= found 0) "member payload in the archive")
-      (set! (array-ref bytes found) (cast 0 : u8))
-      (set! (array-ref bytes (+ found 1)) (cast 0 : u8))
-      (buf.to-string (buf.from-array bytes)))))
+  (library-of (fixture.to-bigobj member) member))
 
 ;; The public link's inputs, written under `dir`: the primary object and,
 ;; unless `library` is "", one archive.

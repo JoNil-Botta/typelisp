@@ -6737,10 +6737,10 @@
   [type-kinds : AstMacroTypeKindList]) : AstMacroParam
   (Param name ty variadic type-kinds))
 
-(define (ast-macro-param [name : i64] [ty : (& AstType)] [variadic : bool]) : AstMacroParam
+(define (ast-macro-param [name : i64] [ty : AstType] [variadic : bool]) : AstMacroParam
   (ast-macro-param-with-type-kinds
     name
-    (owned_view.compiler-owned-reference-shared-view ty)
+    ty
     variadic
     (ast-macro-type-kind-list-empty)))
 
@@ -11751,8 +11751,8 @@
 
 (define (ast-compaction-remap-maybe-type
   [remap : (& remap AstProgramCompactionRemap)]
-  [maybe-ty : (& AstMaybeType)]) : AstMaybeType
-  (match (owned_view.compiler-owned-reference-shared-view maybe-ty)
+  [maybe-ty : AstMaybeType]) : AstMaybeType
+  (match maybe-ty
     [(No) No]
     [(Some ty) (Some (ast-compaction-remap-type remap ty))]))
 
@@ -11763,8 +11763,8 @@
 
 (define (ast-compaction-remap-macro-param
   [remap : (& remap AstProgramCompactionRemap)]
-  [param : (& AstMacroParam)]) : AstMacroParam
-  (match (owned_view.compiler-owned-reference-shared-view param)
+  [param : AstMacroParam]) : AstMacroParam
+  (match param
     [(Param name ty variadic type-kinds)
       (Param
         name
@@ -11796,13 +11796,13 @@
       out
       (ast-compaction-remap-macro-param
         remap
-        (& (ast-macro-param-list-get params index (ast-macro-param-fallback)))))
+        (ast-macro-param-list-get params index (ast-macro-param-fallback))))
     (ast-compaction-remap-macro-param-list-into remap params (+ index 1) out)))
 
 (define (ast-compaction-remap-field-def
   [remap : (& remap AstProgramCompactionRemap)]
-  [field : (& AstFieldDef)]) : AstFieldDef
-  (match (owned_view.compiler-owned-reference-shared-view field)
+  [field : AstFieldDef]) : AstFieldDef
+  (match field
     [(Def name ty cleanup opaque?)
       (Def
         name
@@ -11827,7 +11827,7 @@
       out
       (ast-compaction-remap-field-def
         remap
-        (& (ast-field-def-list-get fields index (ast-field-def-fallback)))))
+        (ast-field-def-list-get fields index (ast-field-def-fallback))))
     (ast-compaction-remap-field-def-list-into remap fields (+ index 1) out)))
 
 (define (ast-compaction-remap-field-def-list
@@ -11948,8 +11948,8 @@
 
 (define (ast-compaction-remap-variant-def
   [remap : (& remap AstProgramCompactionRemap)]
-  [variant : (& AstVariantDef)]) : AstVariantDef
-  (match (owned_view.compiler-owned-reference-shared-view variant)
+  [variant : AstVariantDef]) : AstVariantDef
+  (match variant
     [(Def name fields cleanups)
       (Def
         name
@@ -11976,7 +11976,7 @@
       out
       (ast-compaction-remap-variant-def
         remap
-        (& (ast-variant-def-list-get variants index (ast-variant-def-fallback)))))
+        (ast-variant-def-list-get variants index (ast-variant-def-fallback))))
     (ast-compaction-remap-variant-def-list-into remap variants (+ index 1) out)))
 
 (define (ast-compaction-remap-struct-cleanup [cleanup : AstStructCleanup]) : AstStructCleanup
@@ -12018,8 +12018,8 @@
 
 (define (ast-compaction-remap-import-spec
   [remap : (& remap AstProgramCompactionRemap)]
-  [spec : (& AstImportSpec)]) : AstImportSpec
-  (match (owned_view.compiler-owned-reference-shared-view spec)
+  [spec : AstImportSpec]) : AstImportSpec
+  (match spec
     [(Spec kind path module-name alias span)
       (Spec
         (ast-compaction-remap-import-kind remap kind)
@@ -12077,7 +12077,7 @@
   [pattern : AstPattern]) : AstPattern
   (match pattern
     [(Var name maybe-ty)
-      (Var name (ast-compaction-remap-maybe-type remap (& maybe-ty)))]
+      (Var name (ast-compaction-remap-maybe-type remap maybe-ty))]
     [(Tuple items)
       (Tuple (box (ast-compaction-remap-pattern-list remap (& (deref items)))))]
     [(Array items)
@@ -12280,7 +12280,7 @@
       (Def
         (ast-compaction-remap-decl-meta remap (& decl-meta))
         name
-        (ast-compaction-remap-maybe-type remap (& maybe-ty))
+        (ast-compaction-remap-maybe-type remap maybe-ty)
         (ast-compaction-remap-expr-id remap value))]
     [(DefFn decl-meta name params ret body metadata)
       (DefFn
@@ -12335,7 +12335,7 @@
     [(Import decl-meta spec)
       (Import
         (ast-compaction-remap-decl-meta remap (& decl-meta))
-        (ast-compaction-remap-import-spec remap (& spec)))]
+        (ast-compaction-remap-import-spec remap spec))]
     [(IncludeStr name path) (IncludeStr name (ast-compaction-copy-string path))]
     [(IncludeStrComptime name path)
       (IncludeStrComptime name (ast-compaction-copy-string path))]

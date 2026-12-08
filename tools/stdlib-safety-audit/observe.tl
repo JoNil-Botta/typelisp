@@ -393,7 +393,7 @@
         (unless
           (= trace-depth 0)
           (io.panic "proof-ledger: incomplete expansion frame"))
-        (cost.report "observe" (* 640 1048576))
+        (cost.report "observe" (* 1024 1048576))
         0]
       [(Err diagnostics _)
         (let

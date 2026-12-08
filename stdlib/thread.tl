@@ -372,7 +372,7 @@
       [flags : i64]
       [child-stack : i64]
       [control : i64]
-      [child-closure : i64]) : i64 (:symbol "tl_linux_clone"))))
+      [child-closure : (-> i64 i64)]) : i64 (:symbol "tl_linux_clone"))))
 
 ;: Install the raw-clone worker's stack bounds for allocation-free debug-build
 ;: fatal backtraces. The declaration and call disappear outside backtrace
@@ -776,11 +776,9 @@
                     (linux-clone-flags)
                     top
                     control
-                    (cast
-                      (lambda ([ctrl : i64]) : i64
-                        (unsafe
-                          (linux-child-entry ctrl)))
-                      : i64)))
+                    (lambda ([ctrl : i64]) : i64
+                      (unsafe
+                        (linux-child-entry ctrl)))))
                 -1)]
             (if (< tid 0)
               (begin

@@ -289,8 +289,9 @@
         out
         "error[E1234]: metadata\n  --> meta.tl:1:2\n   |\n 1 | (define x true)\n   |  ^^^^^^\n  --> meta.tl:2:11\n   |\n 2 | (define y 42)\n   |           ^^ first related\n  --> meta.tl:3:4\n   |\n 3 | (+ x y)\n   |    ^ second related\n   = help: inspect references\n   = note: first note\n"))))
 
-;; The line index answers exactly what a scan from byte 0 answered: lines
-;; between `\n` bytes, CR kept, one more line than there are newlines.
+;; The line index splits lines by the shared terminator rule: `\n`, `\r\n` and a
+;; lone `\r` each end one line, which a line's text excludes, and there is one
+;; more line than there are terminators.
 (define (compiler-diagnostic-source-line-is?
   [text : String]
   [line : i64]
@@ -324,10 +325,18 @@
     ;; Lines past the end, and before the first.
     (compiler-diagnostic-source-line-none? "ab\ncd" 3)
     (compiler-diagnostic-source-line-none? "ab\ncd" 0)
-    ;; CRLF: the CR stays on its line, as a byte scan leaves it.
-    (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 1 "a\r")
-    (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 2 "b\r")
+    ;; CRLF and a lone CR each end one line, and neither CR is line text.
+    (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 1 "a")
+    (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 2 "b")
     (compiler-diagnostic-source-line-is? "a\r\nb\r\n" 3 "")
+    (compiler-diagnostic-source-line-none? "a\r\nb\r\n" 4)
+    (compiler-diagnostic-source-line-is? "a\rb\r" 1 "a")
+    (compiler-diagnostic-source-line-is? "a\rb\r" 2 "b")
+    (compiler-diagnostic-source-line-is? "a\rb\r" 3 "")
+    (compiler-diagnostic-source-line-none? "a\rb\r" 4)
+    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 2 "")
+    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 3 "b")
+    (compiler-diagnostic-source-line-is? "a\r\rb\n\r\nc" 5 "c")
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 3 "")
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 4 "y")))
 
@@ -358,6 +367,15 @@
   (and
     (compiler-diagnostic-source-caret-padding-ok?
       "(a)\n\t\t(define x : i64 $)\n"
+      19
+      "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
+    ;; CRLF and lone-CR text draw the same line, with no stray CR.
+    (compiler-diagnostic-source-caret-padding-ok?
+      "(a)\r\n\t\t(define x : i64 $)\r\n"
+      19
+      "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
+    (compiler-diagnostic-source-caret-padding-ok?
+      "(a)\r\t\t(define x : i64 $)\r"
       19
       "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
     (compiler-diagnostic-source-caret-padding-ok?

@@ -11,6 +11,7 @@
 (import stdlib.string)
 (import stdlib.text_buf)
 (import compiler_owned_view as owned_view)
+(import source_text_core as source_text)
 
 (defmacro (compiler-diagnostic-place-shared-view [place : Expr]) : Expr
   `(unsafe
@@ -2504,10 +2505,11 @@
 ;; costs that pass plus a substring per snippet, where scanning from byte 0 for
 ;; every snippet made k diagnostics cost k passes over the file (#7895).
 ;;
-;; Lines are the text between `\n` bytes, numbered from 1; a CR before the
-;; newline stays part of its line. There is always one more line than there are
-;; newlines, so the empty text has one empty line and a text ending in `\n` has
-;; an empty last line.
+;; Lines are numbered from 1 and split by the shared line-terminator rule
+;; (`source_text.source-text-line-break-end?`): `\r\n`, a lone `\r` and `\n` each
+;; end one line, and a line's text excludes its terminator. There is always one
+;; more line than there are terminators, so the empty text has one empty line
+;; and a text ending in a terminator has an empty last line.
 (defstruct CompilerDiagnosticSource
   (text String)
   (line-starts (__tl_dyn-array i64))
@@ -2516,22 +2518,9 @@
 (define (compiler-diagnostic-source-index [text : String])
   (:cold) : CompilerDiagnosticSource
   (let
-    [n : i64 (string.string-length text)]
-    [newlines : i64 0]
-    [_count : unit
-      (for [idx (iterator.range 0 n)]
-        (if (= (string.string-ref text idx) '\n')
-          (+= newlines 1)
-          unit))]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ newlines 1))]
-    [line : i64 1]
-    (set! (array-ref starts 0) 0)
-    (for [idx (iterator.range 0 n)]
-      (when
-        (= (string.string-ref text idx) '\n')
-        (set! (array-ref starts line) (+ idx 1))
-        (+= line 1)))
-    (CompilerDiagnosticSource text starts (+ newlines 1))))
+    [starts : (__tl_dyn-array i64) (source_text.source-text-line-starts text)]
+    [lines : i64 (array-length starts)]
+    (CompilerDiagnosticSource text starts lines)))
 
 (define (compiler-diagnostic-source-line
   [source : (& source CompilerDiagnosticSource)]
@@ -2540,10 +2529,7 @@
     CompilerDiagnosticNoString
     (let
       [start : i64 (array-ref source.line-starts (- target-line 1))]
-      [end : i64
-        (if (< target-line source.lines)
-          (- (array-ref source.line-starts target-line) 1)
-          (string.string-length source.text))]
+      [end : i64 (source_text.line-end source.text start)]
       (CompilerDiagnosticSomeString
         (string.substring source.text start (- end start))))))
 

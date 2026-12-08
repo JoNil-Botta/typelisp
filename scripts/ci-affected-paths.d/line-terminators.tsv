@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-line-terminators.cases	stage2-public-tool-cli-transcripts-3	-	LF, CRLF and CR-only sources report the same diagnostic positions and snippets.

@@ -73,6 +73,9 @@
 (import stdlib.checked_size)
 
 ;; lint-allow: unused-import
+(import stdlib.debug_unordered_hook)
+
+;; lint-allow: unused-import
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.hash)
@@ -121,6 +124,14 @@
           module-key-k
           (comptime.string-append "." module-key-v)))]
     [module-name : comptime.Expr (comptime.expr-var module-name-text)]
+    ;; Debug prints entries ordered by their rendered bytes, never by bucket.
+    ;; A program that never loads stdlib.format never expands the hook.
+    [debug-decls : comptime.ExprList
+      (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+        (comptime.expr-list-cons
+          `(stdlib.debug_unordered_hook.debug-hook ,K ,V "map")
+          (comptime.expr-list-empty))
+        (comptime.expr-list-empty))]
     [key-module-imports : comptime.ExprList
       (match key-kind
         ["generated"
@@ -883,6 +894,7 @@
         (import stdlib.hash as hash_mod)
         (import stdlib.string as string_mod)
         ,@key-module-imports
+        ,@debug-decls
         ,slot-payload-decl
         (defenum GeneratedHashmapProbe
           (Found i64)

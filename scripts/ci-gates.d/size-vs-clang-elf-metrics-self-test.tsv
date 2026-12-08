@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+size-vs-clang-elf-metrics-self-test	915	linux	size-vs-clang readelf parser self-test	-	-	256	-	sh scripts/benchmark-size-vs-clang.sh --self-test	linux-2	-	-	Self-contained fixture readelf listing; no compiler, stdlib or corpus input.

@@ -980,7 +980,9 @@
     [s-ret : i64 (ir.compiler-ir-symbol "ptr_ret_fn")]
     [s-bc : i64 (ir.compiler-ir-symbol "ptr_bitcast_fn")]
     [s-big : i64 (ir.compiler-ir-symbol "big_deref_ok")]
-    [bldr (ir.compiler-ir-function-builder-with-capacity 8)]
+    [s-pwr : i64 (ir.compiler-ir-symbol "param_write_ro_p1")]
+    [s-pwrt : i64 (ir.compiler-ir-symbol "param_write_trans")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 10)]
     (ir.compiler-ir-function-builder-push!
       (&mut bldr)
       (ir.CompilerIrFunction.Function
@@ -1065,6 +1067,28 @@
           "entry:\n%5 = gep %0, 8 : u8\n%6 = load %5 : i64\nreturn %6")
         (ir.CompilerIrFunctionAbi.Ordinary)
         false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-pwr
+        (irt.params "out=%0:(&mut a i64), src=%1:u64")
+        (ast.AstType.I64)
+        4
+        (irt.blocks
+          "entry:\nstore_ptr %0, 1 : i64\n%2 = load %1 : i64\nreturn %2")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-pwrt
+        (irt.params "out=%0:(&mut a i64), src=%1:u64")
+        (ast.AstType.I64)
+        4
+        (irt.blocks
+          "entry:\n%2 = call param_write_ro_p1(%0, %1) : i64\nreturn %2")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
     (let
       [fns (ir.compiler-ir-function-builder-to-seq bldr)]
       [cm
@@ -1075,6 +1099,7 @@
       [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 16)]
       [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
       [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
+      [cb : i64 (opt.opt-direct-call-clean-memory-bit)]
       (cond
         [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-ok b0)) 1]
         [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-trans b0)) 2]
@@ -1086,7 +1111,473 @@
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-ret b0) 8]
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-bc b0) 9]
         [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-big b0)) 10]
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-pwr b1)) 11]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-pwr b0) 12]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-pwr cb) 13]
+        [(not (opt.opt-direct-call-clean-has-bit? (& clean) s-pwrt b1)) 14]
+        [(opt.opt-direct-call-clean-has-bit? (& clean) s-pwrt b0) 15]
         [else 42]))))
+
+;; Cross-block NRVO (`nrvo`) positive (0..4, 13) and fail-closed negative (5..12, 14..21) fixtures.
+(define (opt-nrvo-test-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (let
+    [a4
+      "%3 = alloc i64\n%4 = alloc i64\n%5 = alloc i64\n%6 = alloc i64\n%7 = addr_of %6 storage 4\n"]
+    (irt.blocks
+      (cond
+        [(= mode 0)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\nstore_ptr %7, 11 : i64\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "store_ptr %7, 11 : i64\ncopy_bytes %0, %7, 32\nreturn %0")))]
+        [(= mode 1)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\n"
+              a4)
+            "branch %2, left, right\nleft:\nstore_ptr %7, 1 : i64\njump exit\nright:\n%8 = gep %7, 8 : u8\nstore_ptr %8, 2 : i64\njump exit\nexit:\n"
+            (if fwd?
+              "return %0"
+              "copy_bytes %0, %7, 32\nreturn %0"))]
+        [(= mode 2)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\n%8 = call make_obj(%7, %1) : u64\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "%8 = call make_obj([sret arg 0] %7, %1) : u64\ncopy_bytes %0, %7, 32\nreturn %0")))]
+        [(= mode 3)
+          (str_cat.str-cat
+            "entry:\nbranch %2, early, main\nearly:\nstore_ptr %0, 99 : i64\nreturn %0\nmain:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\nstore_ptr %7, 42 : i64\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "store_ptr %7, 42 : i64\ncopy_bytes %0, %7, 32\nreturn %0")))]
+        [(= mode 4)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\nstore_ptr %7, 11 : i64\n%8 = cast %7 : u64 to (Ptr u8)\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "store_ptr %7, 11 : i64\n%8 = cast %7 : u64 to (Ptr u8)\ncopy_bytes %0, %8, 32\nreturn %0")))]
+        [(= mode 5)
+          (str_cat.str-cat
+            "entry:\nstore_ptr %0, 99 : i64\n"
+            a4
+            "store_ptr %7, 42 : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 6)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 32\n%8 = load %7 : i64\nreturn %0")]
+        [(= mode 7)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 32\njump tail\ntail:\n%8 = load %7 : i64\nreturn %0")]
+        [(= mode 8)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 32\nstore_ptr %1, 5 : i64\nreturn %0")]
+        [(= mode 9)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %1, %7 : u64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 10)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 16\nreturn %0")]
+        [(= mode 11)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 12)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "jump loop\nloop:\nstore_ptr %7, 1 : i64\nbranch %2, loop, exit\nexit:\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 13)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%7 = mov %0 : u64\nstore_ptr %7, 11 : i64\n%8 = call ro_inspect(%7) : i64\nreturn %0"
+              (str_cat.str-cat
+                a4
+                "store_ptr %7, 11 : i64\n%8 = call ro_inspect(%7) : i64\ncopy_bytes %0, %7, 32\nreturn %0")))]
+        [(= mode 14)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 7 : i64\n%8 = call stash(%1, %7) : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 15)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "%9 = alloc i64\n%10 = alloc i64\n%11 = addr_of %10 storage 2\nstore_ptr %7, 7 : i64\n%12 = call wrap([sret arg 0] %11, %7) : u64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 16)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 7 : i64\ncopy_bytes %0, %7, 32\ntailcall finish(%1) : u64")]
+        [(= mode 17)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\nbranch %2, early, main\nearly:\nstore_ptr %0, 99 : i64\nreturn %0\nmain:\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 18)
+          (str_cat.str-cat
+            "entry:\nstore_ptr %0, 99 : i64\nbranch %2, early, main\nearly:\nreturn %0\nmain:\n"
+            a4
+            "store_ptr %7, 42 : i64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 19)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "%8 = call make_obj([sret arg 0] %7, %7) : u64\ncopy_bytes %0, %7, 32\nreturn %0")]
+        [(= mode 20)
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\n%8 = call tl_memcpy(%0, %7, 32) : u64\n%9 = load %8 : i64\nreturn %0")]
+        [else
+          (str_cat.str-cat
+            "entry:\n"
+            a4
+            "store_ptr %7, 1 : i64\n%8 = call tl_memcpy(%0, %7, %1) : u64\nreturn %0")]))))
+
+(define (compiler-optimize-nrvo-self-test) : i64
+  (let
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [s-ro : i64 (ir.compiler-ir-symbol "ro_inspect")]
+    [mode : i64 0]
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-ro)
+      (bit-or
+        (opt.opt-direct-call-clean-memory-bit)
+        (opt.opt-direct-call-param-deref-only-bit 0)))
+    (while (<= mode 21)
+      (let
+        [fwd? : bool (or (<= mode 4) (= mode 13))]
+        [sret-name : String
+          (if (= mode 11)
+            (ir.compiler-ir-global-init-sret-param-name)
+            (ir.compiler-ir-hidden-sret-param-name))]
+        [params : ir.CompilerIrParamSeq
+          (ir.compiler-ir-param-seq-prepend
+            (ir.CompilerIrParam.Param sret-name (ast.AstType.U64) 0)
+            (irt.params "x=%1:u64, cond=%2:bool"))]
+        [in-blocks : ir.CompilerIrBlockList (opt-nrvo-test-blocks mode false)]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "nrvo_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.U64)
+            16
+            (opt-nrvo-test-blocks mode false)
+            (opt-test-sret-abi (& params) 0)
+            false)]
+        [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
+        [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& in-func))]
+        [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-nrvo-function-blocks
+            16
+            sret-var
+            sret-bytes
+            (& params)
+            (& clean)
+            (& mem)
+            in-blocks)]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "nrvo_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.U64)
+            16
+            out
+            (opt-test-sret-abi (& params) 0)
+            false)]
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList (opt-nrvo-test-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+;; `copy_fwd` #1+#2 synergy, root-cap (>4), and non-writing param-confined call-arm fixtures.
+;; Positive modes (0..6):
+;;   0: 40B Add+Cast+Load pool-pointer copy across store to disjoint confined local
+;;   1: 16B Add(param, 16)+Cast copy across store to disjoint confined local
+;;   2: non-local <=8-word dst-flags==2 unlock (param -> 16B local -> sub-field of 32B local)
+;;   3: cross-block <=8-word copy from non-splittable 9-word local
+;;   4: >4 (6) confined local roots merged through Phi (src-rc cap 12)
+;;   5: dst passed to unwritten deref-only param of param-write-only callee
+;;   6: tier-2 confined local src passed to unwritten deref-only param of param-write-only callee
+;; Negative modes (7..17):
+;;   7: Add pool pointer clobbered by store to non-confined pointer
+;;   8: Add(local_alloc, 0) clobbered by store to that local
+;;   9: dst-flags==2 keeps deferral when src is a splittable <=8-word local
+;;  10: call-arm rejects when callee writes the param receiving dst
+;;  11: call-arm rejects when callee has global write bit
+;;  12: call-arm rejects when callee lacks param-deref-only bit
+;;  13: call-arm rejects when two args derive from dst (h > 1)
+(define (opt-copy-fwd-synergy-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
+  (let
+    [a2 "%4 = alloc i64\n%5 = alloc i64\n%6 = addr_of %5 storage 2\n"]
+    [a5
+      "%4 = alloc i64\n%5 = alloc i64\n%6 = alloc i64\n%7 = alloc i64\n%8 = alloc i64\n%9 = addr_of %8 storage 5\n"]
+    [a9
+      "%20 = alloc i64\n%21 = alloc i64\n%22 = alloc i64\n%23 = alloc i64\n%24 = alloc i64\n%25 = alloc i64\n%26 = alloc i64\n%27 = alloc i64\n%28 = alloc i64\n%29 = addr_of %28 storage 9\n"]
+    (irt.blocks
+      (cond
+        [(= mode 0)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n%13 = gep %0, 8 : u8\n%14 = load %13 : i64\n%15 = mul %2, 40 : i64\n%16 = add %14, %15 : i64\n%17 = cast %16 : i64 to (Ptr u8)\n"
+            (if fwd?
+              "%9 = mov %17 : u64\n"
+              (str_cat.str-cat a5 "copy_bytes %9, %17, 40\n"))
+            "store_ptr %12, 7 : i64\n%18 = load %9 : i64\nreturn %18")]
+        [(= mode 1)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n%14 = cast %0 : u64 to i64\n%15 = add %14, 16 : i64\n%16 = cast %15 : i64 to u64\n"
+            (if fwd?
+              "%6 = mov %16 : u64\n"
+              (str_cat.str-cat a2 "copy_bytes %6, %16, 16\n"))
+            "store_ptr %12, 7 : i64\n%18 = load %6 : i64\nreturn %18")]
+        [(= mode 2)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = alloc i64\n%13 = alloc i64\n%14 = addr_of %13 storage 4\n"
+            (if fwd?
+              "%6 = mov %0 : u64\n"
+              (str_cat.str-cat a2 "copy_bytes %6, %0, 16\n"))
+            "%15 = gep %14, 0 : u8\ncopy_bytes %15, %6, 16\n%18 = load %14 : i64\nreturn %18")]
+        [(= mode 3)
+          (str_cat.str-cat
+            "entry:\n"
+            a9
+            "store_ptr %29, 5 : i64\n%30 = gep %29, 8 : u8\n"
+            (if fwd?
+              "%6 = mov %30 : u64\n"
+              (str_cat.str-cat a2 "copy_bytes %6, %30, 16\n"))
+            "jump cont\ncont:\n%18 = load %6 : i64\nreturn %18")]
+        [(= mode 4)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = addr_of %10 storage 1\n%12 = alloc i64\n%13 = addr_of %12 storage 1\n%14 = alloc i64\n%15 = addr_of %14 storage 1\n%16 = alloc i64\n%17 = addr_of %16 storage 1\n%18 = alloc i64\n%19 = addr_of %18 storage 1\n%20 = alloc i64\n%21 = addr_of %20 storage 1\nstore_ptr %11, 1 : i64\nstore_ptr %13, 2 : i64\nstore_ptr %15, 3 : i64\nstore_ptr %17, 4 : i64\nstore_ptr %19, 5 : i64\nstore_ptr %21, 6 : i64\nbranch %3, b1, b2\nb1:\nbranch %3, b1a, b1b\nb1a:\njump j1\nb1b:\njump j1\nj1:\n%22 = phi [%11, b1a], [%13, b1b] : u64\nbranch %3, b1c, j2\nb1c:\njump j2\nj2:\n%23 = phi [%22, j1], [%15, b1c] : u64\njump join\nb2:\nbranch %3, b2a, b2b\nb2a:\njump j3\nb2b:\njump j3\nj3:\n%24 = phi [%17, b2a], [%19, b2b] : u64\nbranch %3, b2c, j4\nb2c:\njump j4\nj4:\n%25 = phi [%24, j3], [%21, b2c] : u64\njump join\njoin:\n%26 = phi [%23, j2], [%25, j4] : u64\n"
+            (if fwd?
+              "%6 = mov %26 : u64\n"
+              "%4 = alloc i64\n%6 = addr_of %4 storage 1\ncopy_bytes %6, %26, 8\n")
+            "store_ptr %1, 99 : i64\n%27 = load %6 : i64\nreturn %27")]
+        [(= mode 5)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            (if fwd?
+              "%6 = mov %0 : u64\n"
+              (str_cat.str-cat a2 "copy_bytes %6, %0, 16\n"))
+            "%18 = call wr0_rd1([sret arg 0] %12, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
+        [(= mode 6)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            (if fwd?
+              "%6 = mov %12 : u64\n"
+              (str_cat.str-cat a2 "copy_bytes %6, %12, 16\n"))
+            "%17 = call wr0_rd1(%1, %12) : i64\n%18 = load %6 : i64\nreturn %18")]
+        [(= mode 7)
+          (str_cat.str-cat
+            "entry:\n%13 = gep %0, 8 : u8\n%14 = load %13 : i64\n%15 = mul %2, 40 : i64\n%16 = add %14, %15 : i64\n%17 = cast %16 : i64 to (Ptr u8)\n"
+            a5
+            "copy_bytes %9, %17, 40\nstore_ptr %1, 99 : i64\n%18 = load %9 : i64\nreturn %18")]
+        [(= mode 8)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%14 = cast %12 : u64 to i64\n%15 = add %14, 0 : i64\n%16 = cast %15 : i64 to u64\n"
+            a2
+            "copy_bytes %6, %16, 16\nstore_ptr %12, 99 : i64\n%18 = load %6 : i64\nreturn %18")]
+        [(= mode 9)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%13 = alloc i64\n%14 = alloc i64\n%15 = alloc i64\n%16 = alloc i64\n%17 = addr_of %16 storage 4\n"
+            a2
+            "copy_bytes %6, %12, 16\n%18 = gep %17, 0 : u8\ncopy_bytes %18, %6, 16\n%19 = load %17 : i64\nreturn %19")]
+        [(= mode 10)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr0_rd0(%6, %12) : i64\nreturn %18")]
+        [(= mode 11)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr_glob([sret arg 0] %12, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
+        [(= mode 12)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr0_noderef([sret arg 0] %12, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
+        [(= mode 13)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr0_rd12([sret arg 0] %12, %6, %6) : u64\n%19 = load %12 : i64\nreturn %19")]
+        [(= mode 14)
+          (str_cat.str-cat
+            "entry:\n"
+            a2
+            "copy_bytes %6, %0, 16\n%18 = call wr0_rd1(%1, %6) : i64\n%19 = load %6 : i64\nreturn %19")]
+        [(= mode 15)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            a2
+            "copy_bytes %6, %12, 16\n%18 = call wr0_rd1(%12, %6) : i64\n%19 = load %6 : i64\nreturn %19")]
+        [(= mode 16)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
+            a2
+            "%13 = add %12, 0 : u64\ncopy_bytes %6, %13, 16\nstore_ptr %12, 99 : i64\n%14 = load %6 : i64\nreturn %14")]
+        [else
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%13 = cast &@g : (Array i64 2) to u64\nbranch %3, b1, b2\nb1:\njump join\nb2:\njump join\njoin:\n%14 = phi [%12, b1], [%13, b2] : u64\n"
+            a2
+            "copy_bytes %6, %14, 16\nstore_ptr %1, 99 : i64\n%21 = load %6 : i64\nreturn %21")]))))
+
+(define (compiler-optimize-copy-fwd-synergy-self-test) : i64
+  (let
+    [params : ir.CompilerIrParamSeq
+      (irt.params "src=%0:u64, other=%1:u64, idx=%2:i64, cond=%3:bool")]
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [s-wr0-rd1 : i64 (ir.compiler-ir-symbol "wr0_rd1")]
+    [s-wr0-rd0 : i64 (ir.compiler-ir-symbol "wr0_rd0")]
+    [s-wr-glob : i64 (ir.compiler-ir-symbol "wr_glob")]
+    [s-wr0-nd : i64 (ir.compiler-ir-symbol "wr0_noderef")]
+    [s-wr0-rd12 : i64 (ir.compiler-ir-symbol "wr0_rd12")]
+    [mode : i64 0]
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-wr0-rd1)
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-wr0-rd1)
+      (opt.opt-direct-call-param-deref-only-bit 1))
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-wr0-rd0)
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-wr0-rd0)
+      (opt.opt-direct-call-param-deref-only-bit 0))
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-wr-glob)
+      (opt.opt-call-memory-summary-add-global 1))
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-wr-glob)
+      (opt.opt-direct-call-param-deref-only-bit 1))
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-wr0-nd)
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-wr0-rd12)
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-wr0-rd12)
+      (bit-or
+        (opt.opt-direct-call-param-deref-only-bit 1)
+        (opt.opt-direct-call-param-deref-only-bit 2)))
+    (while (<= mode 17)
+      (let
+        [fwd? : bool (<= mode 6)]
+        [in-blocks : ir.CompilerIrBlockList
+          (opt-copy-fwd-synergy-blocks mode false)]
+        [in-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_synergy_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            40
+            (opt-copy-fwd-synergy-blocks mode false)
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        [_at : unit (opt.opt-function-addr-taken-install! 40 (& in-blocks))]
+        [out : ir.CompilerIrBlockList
+          (opt.opt-copy-fwd-function-blocks
+            40
+            (& params)
+            (& clean)
+            (& mem)
+            in-blocks)]
+        [out-func : ir.CompilerIrFunction
+          (ir.CompilerIrFunction.Function
+            (opt-test-symbol "copy_fwd_synergy_fixture")
+            (ir.clone-compiler-ir-param-seq (& params))
+            (ast.AstType.I64)
+            40
+            out
+            (ir.CompilerIrFunctionAbi.Ordinary)
+            false)]
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (match out-func
+              [(ir.CompilerIrFunction.Function _ _ _ _ blks _ _) blks])]
+          [expected : ir.CompilerIrBlockList
+            (opt-copy-fwd-synergy-blocks mode fwd?)]
+          (unless
+            (opt.opt-block-list-eq
+              (ast.ast-node-pool-reader-type-segment-bases)
+              out-blocks
+              expected)
+            (return (+ mode 1)))))
+      (+= mode 1))
+    42))
+
+(test
+  nrvo-cross-block-soundness
+  (test.assert-i64-eq
+    (compiler-optimize-nrvo-self-test)
+    42
+    "nrvo eliminates single-block, cross-block, Sret-demoted, and CFG-disjoint $__sret copies while failing closed on interference, post-copy uses/effects, escapes, size mismatches, non-exclusive sret, and loop accumulators"))
+
+(test
+  copy-fwd-synergy-soundness
+  (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-synergy-self-test)
+    42
+    "copy_fwd forwards Add+Cast+Load pool pointers, non-local <=8-word copies, >4-root phis, and unwritten param-confined call arms while preserving cascading SROA and failing closed on alias/write hazards"))
 
 (test
   copy-fwd-deref-only-callee-summary
@@ -20791,6 +21282,361 @@
         "hot_d0_tail_wrap")
       0
       "multi-ref acyclic 1-call tail-only helper is inlined into hot loop")))
+
+(define (opt-inline-large-test-summary
+  [name : i64]
+  [instrs : i64]
+  [blocks : i64]
+  [non-trap-calls : i64]
+  [acyclic? : bool]) : opt.OptInlineCalleeSummary
+  (opt.OptInlineCalleeSummary
+    0
+    name
+    2
+    6
+    instrs
+    blocks
+    1
+    non-trap-calls
+    non-trap-calls
+    false
+    false
+    acyclic?
+    (if acyclic?
+      0
+      12)
+    (if acyclic?
+      0
+      1)
+    (if acyclic?
+      0
+      1)
+    false
+    false
+    false
+    0
+    false
+    4
+    0
+    0
+    0
+    false
+    false
+    false))
+
+(test
+  inline-large-scale-budget-and-hot-d0-tiers
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-tiny5 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 16 5 0 true)]
+    [s-med6 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 20 6 0 true)]
+    [s-guard : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 20 5 1 true)]
+    [s-wrap : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 13 3 1 true)]
+    [s-loop : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 24 6 0 false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-icache-scale)
+      4
+      "262144 instrs sets icache-scale to 4")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-callees)
+      6
+      "large-scale max-callees is 6")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-sites)
+      8
+      "large-scale max-caller-sites is 8")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      256
+      "large-scale non-specializing max-caller-instrs is 256")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-vars)
+      768
+      "large-scale max-caller-vars is 768")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-tiny5))
+      "scale>=4 admits <=5b/<=16i acyclic leaf at depth-0 freq>=1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-tiny5)))
+      "scale>=4 refuses <=5b/<=16i acyclic leaf at depth-0 freq<1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 4096 (& s-med6)))
+      "scale>=4 refuses 6b acyclic leaf at depth 0")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 8192 (& s-guard))
+      "scale>=4 admits cold-tail grow-guard at depth-0 freq>=8192")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-wrap))
+      "scale>=4 admits tiny 3b/<=14i 1-call wrapper at depth-0 freq>=1024")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 200 0 1024 0 16)
+      "scale>=4 budget admits high-ref <=5b/<=16i leaf at hot depth 0")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 0 8192 0 20))
+      "scale>=4 budget refuses 6b leaf at depth 0")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 1 64 0 20)
+      "scale>=4 budget admits <=7b/<=24i leaf at depth>=1 with <=16 refs")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 64 1 128 0 20)
+      "scale>=4 budget admits cold-tail grow-guard at depth>=1 freq>=128")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 256 1 128 0 20)
+      "scale>=4 budget admits cold-tail grow-guard at refs<=256 depth>=1 freq>=128")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 128 0 20))
+      "scale>=4 budget refuses warm cold-tail grow-guard when refs>256")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 2048 0 20)
+      "scale>=4 budget admits hot cold-tail grow-guard even when refs>256")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 8192 0 20))
+      "scale>=4 budget refuses refs>256 grow-guard at depth-0 freq<65536")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 65536 0 20)
+      "scale>=4 budget admits refs>256 grow-guard at depth-0 freq>=65536")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 64 1 8 0 13)
+      "scale>=4 budget admits tiny 1-call wrapper at refs<=80 depth>=1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 8 0 13))
+      "scale>=4 budget refuses cold tiny 1-call wrapper when refs>80")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 1024 0 13)
+      "scale>=4 budget admits hot tiny 1-call wrapper even when refs>80 (order-independent)")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 1024 0 13))
+      "scale>=4 budget refuses refs>80 tiny 1-call wrapper at depth-0 freq<8192")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 8192 0 13)
+      "scale>=4 budget admits refs>80 tiny 1-call wrapper at depth-0 freq>=8192")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-loop) 10 1 64 0 24))
+      "scale>=4 budget refuses multi-ref loop leaf at depth 1")
+    (opt.opt-inline-static-generation-begin!)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16))
+      "scale>=4 budget stays capped at generation 1")
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      960
+      "compact scale<4 budget remains untouched after reset")))
+
+(test
+  inline-single-block-alloc-and-cold-tail-guard-blocks
+  (let
+    [local-alloc-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @sb_local_alloc(a=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1
+           store_ptr %2, %0 : i64
+           %3 = load %2 : i64
+           return %3
+         }")]
+    [param-addrof-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @sb_param_addrof(a=%0:i64) -> i64 vars 3 {
+         entry:
+           %1 = addr_of %0
+           %2 = load %1 : i64
+           return %2
+         }")]
+    [guard-off-entry : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_off_entry(n=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, fast, slow
+         fast:
+           return %0
+         slow:
+           %2 = call ext_grow(%0) : i64
+           return %2
+         }")]
+    [guard-on-entry : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_on_entry(n=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = call ext_grow(%0) : i64
+           %2 = lt %1, 8 : bool
+           branch %2, fast, slow
+         fast:
+           return %1
+         slow:
+           return %0
+         }")]
+    [guard-uncond-2b : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_uncond_2b(n=%0:i64) -> i64 vars 3 {
+         entry:
+           jump slow
+         slow:
+           %1 = call ext_grow(%0) : i64
+           return %1
+         }")]
+    [guard-diamond-uncond : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_diamond_uncond(n=%0:i64) -> i64 vars 5 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, left, right
+         left:
+           jump merge
+         right:
+           jump merge
+         merge:
+           %2 = call ext_grow(%0) : i64
+           return %2
+         }")]
+    [guard-two-hop-fast : ir.CompilerIrFunction
+      (irt.func
+        "function @guard_two_hop_fast(n=%0:i64) -> i64 vars 5 {
+         entry:
+           %1 = lt %0, 8 : bool
+           branch %1, mid, slow
+         mid:
+           %2 = gt %0, 0 : bool
+           branch %2, fast, slow
+         fast:
+           return %0
+         slow:
+           %3 = call ext_grow(%0) : i64
+           return %3
+         }")]
+    (opt.opt-inline-callee-summaries-reset!)
+    (match (& local-alloc-fn)
+      [(Function _ _ ret _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret))
+          "1-block callee with local Alloc/AddrOf is single-block-alloc eligible")])
+    (test.assert-true
+      (not (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999))
+      "1-block local-alloc callee stays refused by opt-inline-callee-ok? at scale<4")
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-true
+      (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999)
+      "1-block local-alloc callee is admitted by opt-inline-callee-ok? at scale>=4")
+    (opt.opt-inline-callee-summaries-reset!)
+    (match (& param-addrof-fn)
+      [(Function _ _ ret _ blocks _ _)
+        (test.assert-true
+          (not
+            (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret)))
+          "1-block callee taking AddrOf param is refused")])
+    (match (& guard-off-entry)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-cold-tail-guard-blocks? (& blocks))
+          "cold-tail grow-guard with call-free fast-path return is admitted")])
+    (match (& guard-on-entry)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "helper with non-trap call in entry block is refused as cold-tail guard")])
+    (match (& guard-uncond-2b)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "2-block entry->slow unconditional-call helper is refused as cold-tail guard")])
+    (match (& guard-diamond-uncond)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (not (opt.opt-inline-cold-tail-guard-blocks? (& blocks)))
+          "4-block diamond->merge unconditional-call helper is refused as cold-tail guard")])
+    (match (& guard-two-hop-fast)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-true
+          (opt.opt-inline-cold-tail-guard-blocks? (& blocks))
+          "multi-hop call-free fast-path return is admitted as cold-tail guard")])))
+
+(test
+  inline-pre-cleanup-candidate-and-const-fold
+  (let
+    [foldable : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_const_helper() -> i64 vars 4 {
+         entry:
+           %0 = mov true : bool
+           branch %0, yes, no
+         yes:
+           %1 = mov 7 : i64
+           return %1
+         no:
+           %2 = mov 9 : i64
+           return %2
+         }")]
+    [uncalled : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_uncalled() -> i64 vars 4 {
+         entry:
+           %0 = mov true : bool
+           branch %0, yes, no
+         yes:
+           %1 = mov 1 : i64
+           return %1
+         no:
+           %2 = mov 2 : i64
+           return %2
+         }")]
+    [caller : ir.CompilerIrFunction
+      (irt.func
+        "function @pre_clean_caller() -> i64 vars 2 {
+         entry:
+           %0 = call pre_clean_const_helper() : i64
+           return %0
+         }")]
+    [fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& foldable)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& uncalled)
+                (& (ir.compiler-ir-function-seq-empty)))))))]
+    [scan : opt.OptInlinePreCleanupScan
+      (opt.opt-inline-pre-cleanup-scan (& fns))]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (test.assert-true
+      (> scan.total-instrs 0)
+      "single-pass pre-cleanup scan counts program instructions")
+    (match (opt.opt-inline-pre-cleanup-function
+      pools
+      bases
+      (& scan.called)
+      (& uncalled))
+      [(opt.OptInlinePreCleanupResult.Unchanged)
+        (test.assert-true true "uncalled helper is skipped by pre-cleanup")]
+      [(opt.OptInlinePreCleanupResult.Cleaned _)
+        (test.assert-true false "expected uncalled helper to be skipped")])
+    (match (opt.opt-inline-pre-cleanup-function
+      pools
+      bases
+      (& scan.called)
+      (& foldable))
+      [(opt.OptInlinePreCleanupResult.Cleaned cleaned)
+        (match (& cleaned)
+          [(Function _ _ _ _ blocks _ _)
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-count (& blocks))
+              2
+              "pre-cleanup drops unreachable arm of constant-branch helper (3 -> 2 blocks)")])]
+      [(opt.OptInlinePreCleanupResult.Unchanged)
+        (test.assert-true false "expected pre-cleanup to clean const helper")])))
 
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,
@@ -90322,6 +91168,14 @@ exit:
     42
     "compiler-optimize-copy-fwd-self-test")
   (test.assert-i64-eq
+    (compiler-optimize-copy-fwd-synergy-self-test)
+    42
+    "compiler-optimize-copy-fwd-synergy-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-nrvo-self-test)
+    42
+    "compiler-optimize-nrvo-self-test")
+  (test.assert-i64-eq
     (compiler-optimize-dense-storage-self-test)
     42
     "compiler-optimize-dense-storage-self-test")
@@ -96895,3 +97749,172 @@ inl.entry.0.cont:
         (opt-gm-verified? (& ge-lo-hi))
         (opt-gm-verified? (& ge-hi-lo)))
       "every folded nest verifies")))
+
+(test
+  fat-ref-register-group-ssa-split-and-verify
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [empty-repr : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [reg : i64 (opt-test-symbol "fat_r")]
+    [slice-i64 : ast.AstType (ast.ast-ty-slice (& (ast.AstType.I64)))]
+    [fat-slice-ref : ast.AstType (ast.ast-ty-ref reg (& slice-i64))]
+    [fat-slice-mut : ast.AstType (ast.ast-ty-mut-ref reg (& slice-i64))]
+    [fat-bytes-ref : ast.AstType (ast.ast-ty-ref reg (& (ast.AstType.Bytes)))]
+    [fat-bytes-mut : ast.AstType
+      (ast.ast-ty-mut-ref reg (& (ast.AstType.Bytes)))]
+    [thin-i64-ref : ast.AstType (ast.ast-ty-ref reg (& (ast.AstType.I64)))]
+    [thin-i64-mut : ast.AstType (ast.ast-ty-mut-ref reg (& (ast.AstType.I64)))]
+    ;; Multi-def fat-reference loop (group_split splits into 2 scalar words;
+    ;; raw SSA must refuse it instead of inserting an I64 0 undef phi input).
+    [fat-loop : String
+      "function @fat_ref_loop(s=%0:(& fat_r (Slice i64)), n=%1:i64) -> i64 vars 10 {
+       entry:
+         %2 = mov %0 : (& fat_r (Slice i64))
+         %3 = mov 0 : i64
+         jump header
+       header:
+         %4 = lt %3, %1 : i64
+         branch %4, body, exit
+       body:
+         %5 = word %2, 0 : u64
+         %6 = word %2, 1 : i64
+         %7 = pack [%5, %6] : (& fat_r (Slice i64))
+         %2 = mov %7 : (& fat_r (Slice i64))
+         %8 = add %3, 1 : i64
+         %3 = mov %8 : i64
+         jump header
+       exit:
+         %9 = word %2, 1 : i64
+         return %9
+       }"]
+    ;; Two-branch tail-recursive function over a fat slice reference (same shape
+    ;; as opt-inline-innermost-loop-header under post-O2 tailrec).
+    [tailrec-fat : ir.CompilerIrFunction
+      (irt.func
+        "function @tailrec_fat_slice(s=%0:(& fat_r (Slice i64)), acc=%1:i64) -> i64 vars 12 {
+         entry:
+           %2 = word %0, 1 : i64
+           %3 = eq %2, 0 : i64
+           branch %3, done, step
+         done:
+           return %1
+         step:
+           %4 = word %0, 0 : u64
+           %5 = gep %4, 8 : u8
+           %6 = sub %2, 1 : i64
+           %7 = pack [%5, %6] : (& fat_r (Slice i64))
+           %8 = gt %6, 1 : i64
+           branch %8, left, right
+         left:
+           %9 = add %1, 1 : i64
+           tailcall tailrec_fat_slice(%7, %9) : i64
+         right:
+           tailcall tailrec_fat_slice(%7, %1) : i64
+         }")]
+    [tailrec-out : ir.CompilerIrFunctionSeq
+      (opt.opt-tailrec-post-o2-function-seq
+        bases
+        (ir.compiler-ir-function-seq-prepend
+          (& tailrec-fat)
+          (& (ir.compiler-ir-function-seq-empty))))]
+    [bad-fat-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_fat_phi(s=%0:(& fat_r (Slice i64)), c=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %1, left, join
+         left:
+           jump join
+         join:
+           %2 = phi [%0, left], [0, entry] : (& fat_r (Slice i64))
+           %3 = word %2, 1 : i64
+           return %3
+         }")]
+    [bad-str-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_str_phi(s=%0:String, c=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %1, left, join
+         left:
+           jump join
+         join:
+           %2 = phi [%0, left], [0, entry] : String
+           %3 = word %2, 1 : i64
+           return %3
+         }")]
+    [bad-fat-mov : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_fat_mov() -> i64 vars 2 {
+         entry:
+           %0 = mov 0 : (& fat_r (Slice i64))
+           %1 = word %0, 1 : i64
+           return %1
+         }")]
+    [bad-str-store : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_str_store() -> unit vars 0 {
+         entry:
+           store @g_str, 0 : String
+           return
+         }")]
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-slice-ref)))
+      "immutable slice fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-slice-mut)))
+      "mutable slice fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-bytes-ref)))
+      "immutable bytes fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-bytes-mut)))
+      "mutable bytes fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (opt.opt-ssa-register-value-type-with-representations?
+        bases
+        (& empty-repr)
+        (& thin-i64-ref))
+      "thin immutable ref remains a 1-word SSA register value")
+    (test.assert-true
+      (opt.opt-ssa-register-value-type-with-representations?
+        bases
+        (& empty-repr)
+        (& thin-i64-mut))
+      "thin mutable ref remains a 1-word SSA register value")
+    (test.assert-true
+      (opt-gsplit-accepted? fat-loop)
+      "group_split splits multi-def fat refs for SSA while raw SSA refuses them")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-function
+            (ir.compiler-ir-function-seq-borrow (& tailrec-out) 0))))
+      "post-O2 tailrec over fat slice ref produces verifier-valid IR")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-fat-phi)))))
+      "verifier rejects non-var operand in fat-ref register-group phi")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-phi)))))
+      "verifier rejects non-var operand in String register-group phi")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-fat-mov)))))
+      "verifier rejects non-var operand in fat-ref register-group mov")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-store)))))
+      "verifier rejects non-var operand in String register-group store")))

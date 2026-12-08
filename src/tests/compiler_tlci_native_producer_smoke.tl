@@ -75,7 +75,7 @@
   [node : i64]) : ast.AstExpr
   (let
     [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools node)]
-    (match (owned_view.compiler-owned-shared-view expr)
+    (match (& expr)
       [(Spanned inner _) (producer-test-expr-get pools inner)]
       [_ expr])))
 
@@ -150,9 +150,7 @@
             (& (producer-test-source-context))
             module
             name)]
-        (producer_test_svec.push-ref!
-          names
-          (owned_view.compiler-owned-shared-view identity))
+        (producer_test_svec.push-ref! names (string.copy (& identity)))
         (compiler_tlci_native_producer.tlci-native-macro-captures-push!
           captures
           (compiler_tlci_native_producer.TlciNativeMacroCapture
@@ -181,7 +179,7 @@
   (match (ast.ast-decl-list-step decls)
     [(Nil) unit]
     [(Cons decl rest)
-      (match (owned_view.compiler-owned-shared-view decl)
+      (match (& decl)
         [(Module next-module)
           (producer-test-collect-decls!
             rest
@@ -191,7 +189,7 @@
         [_
           (producer-test-collect-decl!
             decl
-            (owned_view.compiler-owned-shared-view module)
+            (string.copy (& module))
             names
             captures)
           (producer-test-collect-decls! rest module names captures)])]))
@@ -1833,13 +1831,13 @@
   [module : String]) : bool
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [module-id : i64 (ci.intern (owned_view.compiler-owned-shared-view module))]
+    [module-id : i64 (ci.intern (string.copy (& module)))]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
       (compiler_ctfe.CompilerCtfeValue.String
-        (owned_view.compiler-owned-shared-view module)
+        (string.copy (& module))
         module-id))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
@@ -1882,7 +1880,7 @@
   [hook : String]) : bool
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [module-id : i64 (ci.intern (owned_view.compiler-owned-shared-view module))]
+    [module-id : i64 (ci.intern (string.copy (& module)))]
     [hook-id : i64 (ci.intern hook)]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
@@ -1936,8 +1934,8 @@
     (set!
       (array-ref operands 0)
       (compiler_ctfe.CompilerCtfeValue.String
-        (owned_view.compiler-owned-shared-view module)
-        (ci.intern (owned_view.compiler-owned-shared-view module))))
+        (string.copy (& module))
+        (ci.intern (string.copy (& module)))))
     (compiler_ctfe.ctfe-module-macro-export-reset!)
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
@@ -2026,8 +2024,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type
-        (owned_view.compiler-owned-shared-view box-ty)))
+      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -2287,8 +2284,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type
-        (owned_view.compiler-owned-shared-view box-ty)))
+      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -3021,10 +3017,7 @@
     (compiler_ctfe.ctfe-reflect-info-list-with-capacity 1)
     (if enum?
       (Enum
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view module-text)
-          "/"
-          (owned_view.compiler-owned-shared-view name-text))
+        (str_cat.str-cat (& module-text) "/" (& name-text))
         module-text
         name-text
         canonical-id
@@ -3032,10 +3025,7 @@
         (compiler_ctfe.ctfe-reflect-variant-list-with-capacity 0)
         0)
       (Struct
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view module-text)
-          "/"
-          (owned_view.compiler-owned-shared-view name-text))
+        (str_cat.str-cat (& module-text) "/" (& name-text))
         module-text
         name-text
         canonical-id
@@ -3553,11 +3543,11 @@
     [expected-env : compiler_ctfe.CtfeEnv
       (compiler_ctfe.ctfe-env-empty-with-pools pools)]
     [expected-string-id : i64
-      (match (owned_view.compiler-owned-shared-view string-value)
+      (match (& string-value)
         [(String text string-id)
           (compiler_ctfe.ctfe-string-syntax-name-id
             (compiler_ctfe.ctfe-env-source-names (& expected-env))
-            (& text)
+            text
             string-id)]
         [_ -1])]
     [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
@@ -4109,8 +4099,7 @@
     (set!
       (array-ref operands 0)
       (if valid
-        (compiler_ctfe.CompilerCtfeValue.Type
-          (owned_view.compiler-owned-shared-view box-ty))
+        (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty)))
         (compiler_ctfe.CompilerCtfeValue.Bool false)))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools

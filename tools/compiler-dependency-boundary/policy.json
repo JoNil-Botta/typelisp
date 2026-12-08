@@ -70,6 +70,16 @@
     "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
   ],
   [
+    "stdlib/debug_unordered.tl",
+    "support",
+    "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
+  ],
+  [
+    "stdlib/debug_unordered_hook.tl",
+    "support",
+    "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
+  ],
+  [
     "stdlib/dense_list.tl",
     "support",
     "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."

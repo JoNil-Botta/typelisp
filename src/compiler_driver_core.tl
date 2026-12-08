@@ -758,6 +758,11 @@
           0
           (compiler_lower.compiler-lower-arena-state-ir-arena
             (& (compiler_lower.compiler-lower-state-arenas lower-state)))))
+      (allocation_profile.compiler-allocation-profile-control!
+        2
+        phase
+        "optimize-output"
+        compiler-driver-optimize-output-arena)
       ;; A chunked lowered owner's bodies live in its live chunks, listed in
       ;; its chunk directory's own arena (#9059).
       (unless
@@ -2911,8 +2916,55 @@
       (owned_view.compiler-owned-shared-view representations))
     representations))
 
-;; Object routes retain the input until eligibility chooses their consumer.
-;; IR deliberately keeps its existing empty-index request (#9142).
+;; The optimized program's one owner (#8408). `compiler-driver-optimize-lowered`
+;; runs the optimizer with this fresh arena current, so every optimized
+;; function, late-pass rewrite and remapped span escapes here instead of into
+;; the job arena that lives until the compile ends. Each route releases it once
+;; its consumer has returned: the backend routes before the write, the IR routes
+;; after rendering. Zero when no optimized program is live.
+(define compiler-driver-optimize-output-arena : i64
+  0)
+
+;; A run whose `--verify-ir` check failed keeps its owner here: the verifier's
+;; message lives in it and the CLI reads that message after the driver returns.
+;; The next release frees it, once a later optimize has replaced the message.
+(define compiler-driver-verify-error-output-arena : i64
+  0)
+
+(define (compiler-driver-optimize-output-begin!) : i64
+  (unless
+    (= compiler-driver-optimize-output-arena 0)
+    (io.panic "compiler driver: previous optimized program was not released"))
+  (let
+    [output : i64 (arena.tl_arena_make)]
+    (set! compiler-driver-optimize-output-arena output)
+    output))
+
+;; Releases the live optimized program, if any. Callers run it after the last
+;; read of the program and its spans; results they keep were allocated in their
+;; own current arena.
+(define (compiler-driver-release-optimize-output!) : unit
+  (unless
+    (= compiler-driver-optimize-output-arena 0)
+    (let
+      [output : i64 compiler-driver-optimize-output-arena]
+      [retired : i64 compiler-driver-verify-error-output-arena]
+      [failed? : bool
+        (with-scratch
+          (>
+            (string.string-length
+              (compiler_optimize.compiler-opt-debug-verification-error))
+            0))]
+      (set! compiler-driver-optimize-output-arena 0)
+      (set!
+        compiler-driver-verify-error-output-arena
+        (if failed?
+          output
+          0))
+      (unsafe
+        (unless (= retired 0) (arena.tl_arena_destroy retired))
+        (unless failed? (arena.tl_arena_destroy output))))))
+
 (defenum CompilerDriverOutputRoute
   (Assembly)
   (Buffer)
@@ -2947,30 +2999,34 @@
     lower-state)
   (compiler-driver-retire-frontend-arena!)
   (let
-    [backend? : bool
-      (match route
-        [(Ir) false]
-        [_ true])]
     [_start : unit
       (cfg
         compile-profile
-        (when backend? (compiler-driver-profile-start-phase profile-state))
+        (when
+          (compiler-driver-route-backend? route)
+          (compiler-driver-profile-start-phase profile-state))
         unit)]
+    [request : compiler_optimize.OptimizeRequest
+      (compiler_optimize.OptimizeRequest
+        pools
+        (be_state.compiler-backend-state-intern backend-state)
+        opt-level
+        profile-state
+        true
+        representations
+        (compiler-driver-lowered-input-retirement lower-state)
+        (compiler-driver-lowered-input-chunk-bounds lower-state)
+        (compiler-driver-take-pending-external-summaries!)
+        false)]
+    [output : i64 (compiler-driver-optimize-output-begin!)]
     [result : compiler_optimize.CompilerOptimizedProgram
-      (compiler_optimize.optimize-program
-        (owned_view.compiler-owned-shared-view program)
-        spans
-        (compiler_optimize.OptimizeRequest
-          pools
-          (be_state.compiler-backend-state-intern backend-state)
-          opt-level
-          profile-state
-          backend?
-          representations
-          (compiler-driver-lowered-input-retirement lower-state)
-          (compiler-driver-lowered-input-chunk-bounds lower-state)
-          (compiler-driver-take-pending-external-summaries!)
-          false))]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle output))
+        (compiler_optimize.optimize-program
+          (owned_view.compiler-owned-shared-view program)
+          spans
+          request))]
     [startup-plan : tli_compact_ir.TliStartupInitPlan
       (compiler-driver-take-pending-startup-plan!)]
     (when
@@ -2985,7 +3041,7 @@
     (cfg
       compile-profile
       (when
-        backend?
+        (compiler-driver-route-backend? route)
         (compiler-driver-profile-finish-phase profile-state "optimize")))
     (match route
       [(Buffer)
@@ -2997,8 +3053,11 @@
     (compiler-driver-release-lowered-ir! opt-level lower-state)
     result))
 
-;; Every backend route's lowered-to-optimize step: the type-pool checks around
-;; the explicit-index optimizer, then the scalar-register policy.
+;; Every output route's lowered-to-optimize step, IR included (#9142): the
+;; type-pool checks around the optimizer, given the layout-complete
+;; representation index taken before the typecheck caches retire, then the
+;; scalar-register policy. A returned program is live until the route calls
+;; `compiler-driver-release-optimize-output!`.
 (define (compiler-driver-optimize-for-backend
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3034,6 +3093,7 @@
         (when
           (compiler_ast_types.ast-node-pool-context-type-exhausted? pools)
           (compiler-driver-release-lowered-ir! opt-level lower-state)
+          (compiler-driver-release-optimize-output!)
           (return (Exhausted)))
         (be_state.compiler-backend-state-set-opt-level! backend-state opt-level)
         (be_state.compiler-backend-state-set-optimize-for-size!
@@ -3081,8 +3141,11 @@
             (if (and
               (be_state.compiler-backend-target-elf? target)
               (be_state.compiler-backend-state-closed-executable? backend-state))
-              (compiler_optimize.compiler-optimize-prune-orphan-initializers
-                optimized)
+              (in-arena
+                (unsafe
+                  (arena.from-raw-handle compiler-driver-optimize-output-arena))
+                (compiler_optimize.compiler-optimize-prune-orphan-initializers
+                  optimized))
               optimized)]
           [_finish-optimize : unit
             (when
@@ -3179,14 +3242,18 @@
               (compiler-driver-allocation-profile-backend-output-snapshot!
                 backend-state)]
             [_ unit])
-          (match result
-            [(Err diagnostic)
-              (Err
-                (box
-                  (compiler_diagnostic.compiler-diagnostic-with-fallback-path
-                    (deref diagnostic)
-                    (string.copy input-path))))]
-            [_ result]))])))
+          (let
+            [out : ResultCompilerDriverEmit
+              (match result
+                [(Err diagnostic)
+                  (Err
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+                        (deref diagnostic)
+                        (string.copy input-path))))]
+                [_ result])]
+            (compiler-driver-release-optimize-output!)
+            out))])))
 
 (define (compiler-driver-restore-arena-owner-current! [return-arena : i64]) : unit
   ;; Public handles remain stable owner roots across growth, so restoring the
@@ -3255,6 +3322,13 @@
           retire-arena)
         (arena.tl_arena_destroy retire-arena)
         (arena.tl_arena_set retained-arena)))))
+
+(cfg
+  compile-profile
+  (define (compiler-driver-route-backend? [route : CompilerDriverOutputRoute]) : bool
+    (match route
+      [(Ir) false]
+      [_ true])))
 
 (cfg
   compile-profile
@@ -5932,30 +6006,27 @@
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
-  (if (compiler_ast_types.ast-node-pool-context-type-exhausted? pools)
-    (Err
-      (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
-      (compiler-driver-advisories-for-job typecheck-state))
-    (match (compiler-driver-optimize-lowered
-      pools
-      backend-state
-      program
-      spans
-      opt-level
-      profile-state
-      typecheck-state
-      lower-state
-      (compiler_ir_types.compiler-ir-representation-index-empty)
-      (CompilerDriverOutputRoute.Ir))
-      [(Program optimized _)
-        (if (compiler_ast_types.ast-node-pool-context-type-exhausted? pools)
-          (Err
-            (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
-            (compiler-driver-advisories-for-job typecheck-state))
-          (Ok
-            (compiler-driver-ir-summary-render
-              (compiler_ir_types.compiler-ir-program-summary (& optimized)))
-            (compiler-driver-advisories-for-job typecheck-state)))])))
+  (match (compiler-driver-optimize-for-backend
+    (CompilerDriverOutputRoute.Ir)
+    pools
+    program
+    spans
+    opt-level
+    profile-state
+    backend-state
+    typecheck-state
+    lower-state)
+    [(Exhausted)
+      (Err
+        (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
+        (compiler-driver-advisories-for-job typecheck-state))]
+    [(Program optimized _)
+      (let
+        [summary : String
+          (compiler-driver-ir-summary-render
+            (compiler_ir_types.compiler-ir-program-summary (& optimized)))]
+        (compiler-driver-release-optimize-output!)
+        (Ok summary (compiler-driver-advisories-for-job typecheck-state)))]))
 
 (define (compiler-driver-emit-ir-summary-lowered-result-with-level
   [lowered : ResultCompilerDriverLowered]
@@ -5966,7 +6037,7 @@
         spans
         pools
         profile-state
-        _backend-state
+        backend-state
         typecheck-state
         lower-state)
       (let
@@ -5988,7 +6059,7 @@
               unit)
             (compiler-driver-emit-ir-summary-lowered-with-level
               pools
-              _backend-state
+              backend-state
               emit-program
               emit-spans
               opt-level
@@ -6103,26 +6174,23 @@
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
-  (if (compiler_ast_types.ast-node-pool-context-type-exhausted? pools)
-    (Err
-      (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
-      (compiler-driver-advisories-for-job typecheck-state))
-    (match (compiler-driver-optimize-lowered
-      pools
-      backend-state
-      program
-      spans
-      opt-level
-      profile-state
-      typecheck-state
-      lower-state
-      (compiler_ir_types.compiler-ir-representation-index-empty)
-      (CompilerDriverOutputRoute.Ir))
-      [(Program optimized _)
-        (if (compiler_ast_types.ast-node-pool-context-type-exhausted? pools)
-          (Err
-            (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
-            (compiler-driver-advisories-for-job typecheck-state))
+  (match (compiler-driver-optimize-for-backend
+    (CompilerDriverOutputRoute.Ir)
+    pools
+    program
+    spans
+    opt-level
+    profile-state
+    backend-state
+    typecheck-state
+    lower-state)
+    [(Exhausted)
+      (Err
+        (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
+        (compiler-driver-advisories-for-job typecheck-state))]
+    [(Program optimized _)
+      (let
+        [out : ResultCompilerDriver
           (compiler-driver-ir-text-result
             (cis.intern-structural-session-handle-from-source-names
               (compiler_typecheck_core.tc-macro-state-source-names
@@ -6133,7 +6201,9 @@
             dump-pass
             opt-level
             lower-state
-            (compiler-driver-advisories-for-job typecheck-state)))])))
+            (compiler-driver-advisories-for-job typecheck-state))]
+        (compiler-driver-release-optimize-output!)
+        out)]))
 
 (define (compiler-driver-emit-ir-text-lowered-result-with-level
   [lowered : ResultCompilerDriverLowered]
@@ -6145,7 +6215,7 @@
         spans
         pools
         profile-state
-        _backend-state
+        backend-state
         typecheck-state
         lower-state)
       (let
@@ -6167,7 +6237,7 @@
               unit)
             (compiler-driver-emit-ir-text-lowered-with-level
               pools
-              _backend-state
+              backend-state
               emit-program
               emit-spans
               opt-level

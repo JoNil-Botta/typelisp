@@ -9,7 +9,6 @@
 (import compiler_driver_core as driver)
 (import compiler_lower_tests as lower_tests)
 (import compiler_lower as lower)
-(import compiler_owned_view as owned_view)
 (import compiler_diagnostic as diagnostic)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
@@ -470,7 +469,7 @@
     (let
       [ok : bool
         (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-          (owned_view.compiler-owned-shared-view state)
+          (& state)
           path
           (Linux)
           true

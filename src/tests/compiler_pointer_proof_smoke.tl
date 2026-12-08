@@ -588,7 +588,7 @@
       (driver.compiler-driver-state-owned-lower-state state)
       (& request))
     (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
-      (owned_view.compiler-owned-shared-view state)
+      (& state)
       (string.copy (& path))
       target
       roots

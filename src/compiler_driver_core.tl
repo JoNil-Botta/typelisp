@@ -270,18 +270,21 @@
 (import sym_i64_env)
 
 (defenum ResultCompilerDriver
+  (:must-use)
   (Ok String compiler_diagnostic.CompilerAdvisoryList)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
 
 (defenum ResultCompilerDriverBuffer
+  (:must-use)
   (Ok text_buf.TextBuf compiler_diagnostic.CompilerAdvisoryList)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
 
 (defenum ResultCompilerDriverPic
+  (:must-use)
   (Ok
     be_state.CompilerBackendPicOutput
     compiler_diagnostic.CompilerAdvisoryList)
@@ -290,6 +293,7 @@
     compiler_diagnostic.CompilerAdvisoryList))
 
 (defenum ResultCompilerDriverLowered
+  (:must-use)
   (Ok
     compiler_ir_types.CompilerIrProgram
     compiler_ir_types.CompilerSourceSpans
@@ -1105,7 +1109,7 @@
 ;; The state's one-element intern cell array, a shallow view: the intern cell
 ;; is explicit interior mutability. A caller binds it and mutates
 ;; `(array-ref cells 0)`; a reference into a by-value state cannot be returned.
-(define (compiler-driver-state-intern-cells [state : CompilerDriverState]) : (__tl_dyn-array
+(define (compiler-driver-state-intern-cells [state : (& CompilerDriverState)]) : (__tl_dyn-array
     ci.InternCompatState)
   (owned_view.compiler-owned-reference-shared-view (& state.intern-state)))
 
@@ -1125,10 +1129,10 @@
       (ci.intern-source-name-session-handle-from-state (& intern-state)))))
 
 (define (compiler-driver-state-entry-structural-session
-  [state : CompilerDriverState]) : cis.InternStructuralSessionHandle
+  [state : (& CompilerDriverState)]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names
     (compiler-driver-state-source-name-session-in-arena
-      (& state)
+      state
       (if (= compiler-driver-pending-frontend-return-arena 0)
         (arena.tl_arena_current)
         compiler-driver-pending-frontend-return-arena))))
@@ -1729,13 +1733,13 @@
 (cfg
   compile-profile
   (define (compiler-driver-state-release-file-state-profiled!
-    [state : CompilerDriverState]
+    [state : (& CompilerDriverState)]
     [ordinal : i64]) : unit
-    (compiler-driver-state-apply-session-flags! (& state))
+    (compiler-driver-state-apply-session-flags! state)
     ;; Post-emission cleanup deliberately installs only the compact one-slot
     ;; compatibility context. The next entry prepares full load capacity
     ;; after this entry's scratch chain is gone.
-    (compiler-driver-state-replace-owned-pool-arena-if-uncached! (& state) 1 1)
+    (compiler-driver-state-replace-owned-pool-arena-if-uncached! state 1 1)
     (compiler_load.compiler-load-session-state-tli-release!
       (& state.load-session))
     (compiler-driver-clear-pending-external-summaries!)
@@ -1743,15 +1747,15 @@
       (compiler-driver-state-profile state)
       ordinal
       "owned-pool-release")
-    (compiler-driver-state-reset-owned-intern-arena-if-uncached! (& state))
+    (compiler-driver-state-reset-owned-intern-arena-if-uncached! state)
     (let
       [pools : compiler_ast_types.AstNodePoolContext
         (compiler-driver-state-pool-context state)]
-      (compiler-driver-state-reset-load-session! (& state) pools)
-      (compiler-driver-state-bind-owned-source-names! (& state))
-      (compiler-driver-state-reset-typecheck! (& state))
+      (compiler-driver-state-reset-load-session! state pools)
+      (compiler-driver-state-bind-owned-source-names! state)
+      (compiler-driver-state-reset-typecheck! state)
       (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
-      (compiler-driver-state-reset-builtins! (& state))
+      (compiler-driver-state-reset-builtins! state)
       (compiler_typecheck_core.compiler-typecheck-reset-file-state-for-job!
         (compiler-driver-state-typecheck state))
       (compiler_typecheck_core.tc-entry-hidden-names-release!)
@@ -1760,8 +1764,8 @@
         ordinal
         "intern-session-cleanup")
       (compiler_lower.lower-reset-file-state!)
-      (compiler-driver-state-reset-lower! (& state))
-      (compiler-driver-state-release-lower-arenas! (& state))
+      (compiler-driver-state-reset-lower! state)
+      (compiler-driver-state-release-lower-arenas! state)
       (compiler-driver-batch-profile-mark!
         (compiler-driver-state-profile state)
         ordinal
@@ -2984,6 +2988,7 @@
   (Ir))
 
 (defenum ResultCompilerDriverEmit
+  (:must-use)
   (Assembly String)
   (Buffer text_buf.TextBuf)
   (Pic be_state.CompilerBackendPicOutput)
@@ -3352,6 +3357,7 @@
       [_ false])))
 
 (defenum CompilerDriverEmitted
+  (:must-use)
   (Emitted ResultCompilerDriverEmit compiler_diagnostic.CompilerAdvisoryList))
 
 (define (compiler-driver-machine-outlining?
@@ -4609,7 +4615,7 @@
         frontend-released?))))
 
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
-  [state : CompilerDriverState]
+  [state : (& CompilerDriverState)]
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -5227,7 +5233,7 @@
     (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "closed-executable-image"))))
 
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-  [state : CompilerDriverState]
+  [state : (& CompilerDriverState)]
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -5244,7 +5250,7 @@
     (let
       [lowered : ResultCompilerDriverLowered
         (compiler-driver-load-and-lower-escaping-with-state-and-retirement
-          (owned_view.compiler-owned-shared-view state)
+          state
           (owned_view.compiler-owned-shared-view input-path)
           target
           stdlib-roots
@@ -5271,7 +5277,7 @@
           emit-entry)))))
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
-  [state : CompilerDriverState]
+  [state : (& CompilerDriverState)]
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -5287,7 +5293,7 @@
     (let
       [lowered : ResultCompilerDriverLowered
         (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-          (& state)
+          state
           (& input-path)
           target
           stdlib-roots
@@ -5684,6 +5690,7 @@
       (compiler_parse_core.compiler-cfg-empty))))
 
 (defenum ResultCompilerDriverPackagePaths
+  (:must-use)
   (Ok compiler_ast_types.AstDeclPathList)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -6104,7 +6111,7 @@
     opt-level))
 
 (define (compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-  [state : CompilerDriverState]
+  [state : (& CompilerDriverState)]
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -6114,7 +6121,7 @@
   (:cold) : ResultCompilerDriver
   (compiler-driver-emit-ir-summary-lowered-result-with-level
     (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-      (& state)
+      state
       (& input-path)
       target
       stdlib-roots
@@ -6264,7 +6271,7 @@
       (Err diag advisories)]))
 
 (define (compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
-  [state : CompilerDriverState]
+  [state : (& CompilerDriverState)]
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
@@ -6275,7 +6282,7 @@
   (:cold) : ResultCompilerDriver
   (compiler-driver-emit-ir-text-lowered-result-with-level
     (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-      (& state)
+      state
       (& input-path)
       target
       stdlib-roots
@@ -6287,7 +6294,7 @@
     dump-pass))
 
 (define (compiler-driver-write-text-buf
-  [output-path : String]
+  [output-path : (& output-path str)]
   [buf : text_buf.TextBuf]) : i64
   (text_buf.write-file output-path buf))
 
@@ -6680,9 +6687,7 @@
             (cfg
               compile-profile
               (compiler-driver-profile-start-phase _profile-state))
-            (compiler-driver-write-text-buf
-              (owned_view.compiler-owned-shared-view output-path)
-              buf))]
+            (compiler-driver-write-text-buf (& output-path) buf))]
         (begin
           (compiler-driver-print-advisories (& advisories))
           (cfg

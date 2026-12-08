@@ -1259,18 +1259,13 @@
         (Exit))
       (let
         [line-read : io.StdinRead (io.stdin-read-line)]
+        [line-eof? : bool (io.stdin-read-eof? (& line-read))]
         [line : String
           (repl-normalize-input-line
-            (byte_buf.to-string
-              (io.stdin-read-buffer
-                (owned_view.compiler-owned-shared-view line-read))))]
+            (byte_buf.to-string (io.stdin-read-buffer line-read)))]
         (cond
           [(and (not pending?) (string.eq line ".exit")) (Exit)]
-          [(and
-              pending?
-              (string.eq line "")
-              (not (io.stdin-read-eof? line-read)))
-            (Idle)]
+          [(and pending? (string.eq line "") (not line-eof?)) (Idle)]
           [else (repl-handle-line session-source pending line)])))))
 
 (define (repl-read-line-scoped

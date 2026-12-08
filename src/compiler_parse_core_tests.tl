@@ -1036,7 +1036,7 @@
         (parser.compiler-parse-tag-unknown))]
     [control : i64
       (parser.compiler-parse-state-control-addr
-        (& (parser.compiler-parse-default-state-shared-view)))]
+        (& (array-ref parser.compiler-parse-default-state 0)))]
     [index : i64 0]
     [ok : bool true]
     (while (< index (array-length names))
@@ -1115,7 +1115,7 @@
     [owner : ci.InternCompatState (ci.intern-compat-state-new)]
     [control : i64
       (parser.compiler-parse-state-control-addr
-        (& (parser.compiler-parse-default-state-shared-view)))]
+        (& (array-ref parser.compiler-parse-default-state 0)))]
     [ok : bool false]
     (ci.intern-compat-state-install! owner)
     (cbi.compiler-builtin-reset!)
@@ -1777,9 +1777,8 @@
                       (ast.ast-extern-metadata-symbol (& metadata-view))
                       "foreign_exact")
                     ;; A user extern is exactly C, never the package TypeLisp ABI.
-                    (match (ast.ast-extern-metadata-abi
-                      (parser.compiler-parse-place-shared-view metadata-view))
-                      [(C) true]
+                    (match (& metadata-view)
+                      [(Metadata (C) _ _ _ _) true]
                       [_ false])
                     (compiler-parse-extern-link-inputs-ok?
                       (ast.ast-extern-metadata-link-inputs metadata-view))

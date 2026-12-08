@@ -43,7 +43,8 @@ cwd {{dir}}
 step check-source
 run check ssh_ipc_results.tl --cfg discard-ssh-ipc-results --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 4 must-use findings from its own check (#7351).
+stderr count-fixed = 4 unused must-use value of type
 step discarded-source
 run lint ssh_ipc_results.tl --cfg discard-ssh-ipc-results --format flat --check --stdlib-root "{{root}}/stdlib"
 exit nonzero
@@ -80,7 +81,8 @@ cwd {{dir}}
 step check-embedded
 run check local_ipc_results.tl --cfg discard-local-ipc-results
 exit 0
-stderr empty
+# check publishes lint's 2 must-use findings from its own check (#7351).
+stderr count-fixed = 2 unused must-use value of type
 step discarded-embedded
 run lint local_ipc_results.tl --cfg discard-local-ipc-results --format flat --check
 exit nonzero

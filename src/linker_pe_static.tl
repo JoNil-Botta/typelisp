@@ -7,6 +7,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
+(import linker_pe_icf as icf)
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
@@ -269,7 +270,12 @@
             inspect
             (input.primary)
             (buf.to-array contents)))])
-    (resolve.select! g (&mut libs) s inspect)))
+    (try (resolve.select! g (&mut libs) s inspect))
+    ;; Fold before the ledger renders, so an explanation names each fold. A
+    ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.
+    (if inspect.enabled
+      (Ok)
+      (icf.fold! g))))
 
 (define (resolve-graph
   [object : (& str)]

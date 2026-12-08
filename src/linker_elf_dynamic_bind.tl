@@ -79,11 +79,14 @@
 
 ;; A DSO definition at the address of copied `symbol` other than the copied
 ;; one (a weak alias such as `environ` of `__environ`): exported at the copy.
-;; `relocated` marks the alias the R_X86_64_COPY names, the first strong one
-;; when the copied definition is weak, as GNU ld does.
+;; `alias` is the graph symbol that shares the copy under this name, or -1
+;; when only the DSO names it. `relocated` marks the alias the R_X86_64_COPY
+;; names, the first strong one when the copied definition is weak, as GNU ld
+;; does.
 (defstruct CopyAlias
   (provider i64)
   (symbol i64)
+  (alias i64)
   (relocated bool))
 
 (import (vector.vector CopyAlias core) as alias_vec)
@@ -123,8 +126,9 @@
   6)
 
 ;; Row bits: class (0-3), .dynsym (4), exported definition (5), copy
-;; relocation (6), canonical PLT address (7), referenced (8), the union of
-;; edge forms as 1 << (16 + form), and the provider index + 1 from bit 24.
+;; relocation (6), canonical PLT address (7), referenced (8), a copy shared
+;; with another symbol at the same DSO address (9), the union of edge forms
+;; as 1 << (16 + form), and the provider index + 1 from bit 24.
 (define bit-dynsym : i64
   16)
 (define bit-exported : i64
@@ -135,6 +139,8 @@
   128)
 (define bit-referenced : i64
   256)
+(define bit-copy-shared : i64
+  512)
 (define provider-shift : i64
   24)
 
@@ -891,6 +897,7 @@
     (match (walk-edges! (&mut b) false)
       [(Ok) unit]
       [(Err why) (return (Err why))])
+    (share-copies! (&mut b))
     (match (walk-edges! (&mut b) true)
       [(Ok) unit]
       [(Err why) (return (Err why))])
@@ -953,20 +960,66 @@
                 [(Err why) (Err why)])]
             [_ (Ok result)]))))))
 
-;; Whether DSO definition row `q` shares copied row `p`'s address. A name
-;; the executable defines or references itself is not an alias: its own row
-;; decides.
-(define (alias-of? [b : (& (Builder g))] [p : (& Provider)] [q : (& Provider)]) : bool
+;; Whether DSO rows `p` and `q` define the same address.
+(define (same-address? [p : (& Provider)] [q : (& Provider)]) : bool
   (and
-    (not q.defined)
     (= q.dso p.dso)
     (> q.section 0)
     (= q.section p.section)
-    (= q.value p.value)
-    (!= q.symbol p.symbol)
-    (= (graph.global b.g (& q.name)) graph.absent)))
+    (= q.value p.value)))
 
-;; The exported aliases of every copied symbol, in symbol then provider order.
+;; One copy per DSO address: every other copied or dynamically bound symbol
+;; whose provider defines the address of an earlier copy shares that copy.
+(define (share-copies! [b : (&mut (Builder g))]) : unit
+  (for [i (iterator.range 0 (array-length b.rows))]
+    (let
+      [row : i64 (array-ref b.rows i)]
+      (when
+        (and
+          (= (canonical b i) i)
+          (!= (bit-and row bit-copy) 0)
+          (= (bit-and row bit-copy-shared) 0))
+        (let
+          [p : (& g Provider) (& (array-ref b.providers (row-provider row)))]
+          (for [j (iterator.range 0 (array-length b.rows))]
+            (let
+              [other : i64 (array-ref b.rows j)]
+              [k : i64 (row-provider other)]
+              (when
+                (and
+                  (!= j i)
+                  (= (canonical b j) j)
+                  (>= k 0)
+                  (or (!= (bit-and other bit-copy) 0) (dynamic-class? other))
+                  (same-address? p (& (array-ref b.providers k))))
+                (set!
+                  (array-ref b.rows j)
+                  (bit-or
+                    other
+                    (bit-or
+                      (bit-or bit-copy bit-copy-shared)
+                      (bit-or bit-dynsym bit-exported))))))))))))
+
+;; The graph symbol sharing the copy under DSO .dynsym entry `q`, -1 when
+;; the executable does not name it, or -2 when the executable defines or
+;; binds that name otherwise.
+(define (alias-symbol [b : (& (Builder g))] [q : (& Provider)]) : i64
+  (for [j (iterator.range 0 (array-length b.rows))]
+    (let
+      [row : i64 (array-ref b.rows j)]
+      (when
+        (and
+          (= (canonical b j) j)
+          (!= (bit-and row bit-copy-shared) 0)
+          (let
+            [r : (& g Provider) (& (array-ref b.providers (row-provider row)))]
+            (and (= r.dso q.dso) (= r.symbol q.symbol))))
+        (return j))))
+  (if (= (graph.global b.g (& q.name)) graph.absent)
+    -1
+    -2))
+
+;; The exported aliases of every copy, in symbol then provider order.
 (define (copy-aliases [b : (& (Builder g))]) : alias_vec.Vec
   (let
     [out : alias_vec.Vec (alias_vec.new)]
@@ -974,7 +1027,10 @@
       (let
         [row : i64 (array-ref b.rows i)]
         (when
-          (and (= (canonical b i) i) (!= (bit-and row bit-copy) 0))
+          (and
+            (= (canonical b i) i)
+            (!= (bit-and row bit-copy) 0)
+            (= (bit-and row bit-copy-shared) 0))
           (let
             [p : (& g Provider) (& (array-ref b.providers (row-provider row)))]
             [relocate : bool p.weak]
@@ -982,16 +1038,27 @@
               (let
                 [q : (& g Provider) (& (array-ref b.providers j))]
                 (when
-                  (alias-of? b p q)
-                  (alias_vec.push-ref!
-                    (&mut out)
-                    (CopyAlias j i (and relocate (not q.weak))))
-                  (when (not q.weak) (set! relocate false)))))))))
+                  (and
+                    (not q.defined)
+                    (!= q.symbol p.symbol)
+                    (same-address? p q))
+                  (let
+                    [alias : i64 (alias-symbol b q)]
+                    (when
+                      (>= alias -1)
+                      (alias_vec.push-ref!
+                        (&mut out)
+                        (CopyAlias j i alias (and relocate (not q.weak))))
+                      (when (not q.weak) (set! relocate false)))))))))))
     out))
 
 ;; Whether the R_X86_64_COPY of copied `symbol` names the symbol itself
-;; rather than one of its aliases.
+;; rather than one of its aliases; a shared copy is named only through its
+;; alias record.
 (define (copy-names-symbol? [p : (& l Plan)] [symbol : i64]) : bool
+  (when
+    (!= (bit-and (array-ref p.rows symbol) bit-copy-shared) 0)
+    (return false))
   (for [i (iterator.range 0 p.aliases.len)]
     (let
       [a : (& l CopyAlias) (& (array-ref p.aliases.slots i))]

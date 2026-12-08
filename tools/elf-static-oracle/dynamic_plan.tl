@@ -279,12 +279,14 @@
     (let
       [a : (& l bind.CopyAlias) (& (array-ref p.aliases.slots i))]
       [q : (& l bind.Provider) (& (array-ref providers.slots a.provider))]
-      (io.print
-        "Y {} DEF {} DEFAULT\n"
-        (string.copy (& q.name))
-        (if q.weak
-          "WEAK"
-          "GLOBAL"))
+      (when
+        (< a.alias 0)
+        (io.print
+          "Y {} DEF {} DEFAULT\n"
+          (string.copy (& q.name))
+          (if q.weak
+            "WEAK"
+            "GLOBAL")))
       (when a.relocated (io.print "R COPY {}\n" (string.copy (& q.name))))))
   (for [i (iterator.range 0 (array-length p.dynsym))]
     (let

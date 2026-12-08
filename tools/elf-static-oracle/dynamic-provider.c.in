@@ -1,5 +1,5 @@
-/* Dynamic binding oracle provider DSO: data for copy relocations, one with a
-   weak alias, a protected object, a weak definition, a reference into the
+/* Dynamic binding oracle provider DSO: data for copy relocations, one with
+   weak aliases, a protected object, a weak definition, a reference into the
    executable, and a definition the executable interposes. */
 int prov_data = 1;
 int prov_arr[8] = {1};
@@ -10,5 +10,6 @@ extern int exec_cb(void);
 int prov_call(void) { return exec_cb(); }
 int prov_alias_base = 6;
 extern int prov_alias __attribute__((weak, alias("prov_alias_base")));
+extern int prov_alias_other __attribute__((weak, alias("prov_alias_base")));
 int prov_hook(void) { return 9; }
 int prov_call_hook(void) { return prov_hook(); }

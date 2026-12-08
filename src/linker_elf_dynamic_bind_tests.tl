@@ -1073,9 +1073,66 @@
           [a : (& p bind.CopyAlias) (& (array-ref p.aliases.slots 0))]
           (test.assert-i64-eq a.provider 2 "pa row")
           (test.assert-i64-eq a.symbol pb "at pb's copy")
+          (test.assert-i64-eq a.alias -1 "named only by the DSO")
           (test.assert-true a.relocated "COPY names pa"))
         (test.assert-false (bind.copy-names-symbol? (& p) pb) "not pb")]
       [(Err why) (test.assert-owned-string-eq why "" "copy aliases")])))
+
+;; Two aliases of one DSO object, referenced by PC32 or through the GOT,
+;; share one copy: one R_X86_64_COPY naming the strong alias, both exported.
+(test
+  dynamic-binding-copy-shared-by-aliases
+  (for [kind (iterator.range 0 2)]
+    (let
+      [g : graph.Graph (graph.new)]
+      [text : i64 (section! (&mut g) ".text" input.code)]
+      [pb : i64 (symbol! (&mut g) "pb" graph.undefined false 1 0)]
+      [pa : i64 (symbol! (&mut g) "pa" graph.undefined false 1 0)]
+      [providers : (__tl_dyn-array bind.Provider)
+        (__tl_make-array bind.Provider 4)]
+      [pol : bind.Policy (policy 0)]
+      (set!
+        (array-ref providers 0)
+        (bind.Provider "pb" 0 true bind.provider-object 4 true false 2 12 16384))
+      (set!
+        (array-ref providers 1)
+        (bind.Provider
+          "pa"
+          0
+          true
+          bind.provider-object
+          4
+          false
+          false
+          3
+          12
+          16384))
+      (set! (array-ref providers 2) (dso-symbol "pb" 2 12 16384 true))
+      (set! (array-ref providers 3) (dso-symbol "pa" 3 12 16384 false))
+      (ref! (&mut g) text pb r-pc32)
+      (ref!
+        (&mut g)
+        text
+        pa
+        (if (= kind 0)
+          r-pc32
+          r-rex-gotpcrelx))
+      (graph.resolve-winners! (&mut g))
+      (match (plan-of (& g) (& pol) (& providers))
+        [(Ok p)
+          (test.assert-true (bind.copied? (& p) pb) "pb copied")
+          (test.assert-true (bind.copied? (& p) pa) "pa at the copy")
+          (test.assert-true (bind.exported? (& p) pa) "pa exported")
+          (test.assert-i64-eq p.aliases.len 1 "one alias record")
+          (let
+            [a : (& p bind.CopyAlias) (& (array-ref p.aliases.slots 0))]
+            (test.assert-i64-eq a.symbol pb "one copy, at pb")
+            (test.assert-i64-eq a.alias pa "shared by pa")
+            (test.assert-true a.relocated "COPY names pa"))
+          (test.assert-false (bind.copy-names-symbol? (& p) pb) "not pb")
+          (test.assert-false (bind.copy-names-symbol? (& p) pa) "only once")
+          (test.assert-i64-eq (bind.edge-form (& p) 1) bind.form-copy "pa form")]
+        [(Err why) (test.assert-owned-string-eq why "" "shared copy")]))))
 
 ;; A hidden definition a DSO references strongly is an error; a weak DSO
 ;; reference leaves it hidden.

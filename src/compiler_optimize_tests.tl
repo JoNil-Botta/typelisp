@@ -8370,8 +8370,7 @@
       [(not (= (ir.compiler-ir-instr-seq-count again) 2)) 7]
       [(not unused-word-dead) 8]
       [(not (= alloc-tests 42)) 9]
-      [(not (= (ir.compiler-ir-block-list-instruction-count (& cross-once)) 3))
-        10]
+      [(!= (ir.compiler-ir-block-list-instruction-count (& cross-once)) 2) 10]
       [(not (= (ir.compiler-ir-block-list-instruction-count (& cross-fixed)) 2))
         11]
       [(not (= (compiler-optimize-dce-rewrite-self-test) 42)) 12]
@@ -59843,13 +59842,13 @@ done:
           (opt-verify-error-ok?
             (opt.opt-verify-function
               (& (opt-ssa-out-of-range-def-function -1 1)))
-            "optimizer verify: duplicate var definition"))
+            "optimizer verify: var out of frame bounds"))
         58]
       [(not
           (opt-verify-error-ok?
             (opt.opt-verify-function
               (& (opt-ssa-out-of-range-def-function 1 1)))
-            "optimizer verify: duplicate var definition"))
+            "optimizer verify: var out of frame bounds"))
         59]
       [else 42])))
 
@@ -92398,7 +92397,7 @@ return
         "optimizer verify: sret argument must address inline output storage"
         "optimizer verify: sret argument must be a pointer variable"
         "optimizer verify: duplicate var definition"
-        "optimizer verify: duplicate var definition"
+        "optimizer verify: var out of frame bounds"
         "Ok"
         "function @branch: block entry instruction 0: optimizer verify: return-storage definition returns a different address"
         "function @branch: block entry instruction 0: optimizer verify: return-storage definition omits its result"
@@ -92417,12 +92416,12 @@ return
           (string.eq actual (array-ref expected i))
           (str_cat.str-cat "full-verifier branch " (string.int->string i)))))))
 
-;; Base final/backend verifier goldens. Non-SSA definition failures deliberately
-;; admit structurally valid bodies; SSA-shaped bodies retain located use errors.
+;; Base final/backend verifier goldens. Non-SSA bodies skip only SSA dominance
+;; while retaining frame bounds, defined-use, and structural CFG checks.
 (test
   final-verifier-boundary-contract
   (let
-    [cases : (Array String 8)
+    [cases : (Array String 9)
       (array
         "function @final() -> unit vars 1 {\nentry:\n%0 = mov 0 : i64\n%0 = mov %1 : i64\nreturn\n}"
         "function @final() -> unit vars 1 {\nentry:\n%1 = mov %1 : i64\nreturn\n}"
@@ -92431,17 +92430,19 @@ return
         "function @final() -> unit vars 1 {\nentry:\njump missing\nentry:\n%0 = mov %1 : i64\nreturn\n}"
         "function @final() -> unit vars 0 {\nentry:\nreturn\n}"
         "function @final(p=%0:i64) -> unit vars 1 {\nentry:\n%0 = mov %1 : i64\nreturn\n}"
-        "function @final() -> unit vars 4 {\nentry:\n%0 = mov %1 : i64\n%2 = mov %3 : i64\nreturn\n}")]
-    [expected : (Array String 8)
+        "function @final() -> unit vars 4 {\nentry:\n%0 = mov %1 : i64\n%2 = mov %3 : i64\nreturn\n}"
+        "function @final() -> i64 vars 2 {\nentry:\n%0 = mov 0 : i64\n%1 = mov 1 : i64\n%0 = mov %1 : i64\nreturn %0\n}")]
+    [expected : (Array String 9)
       (array
-        "Ok"
-        "Ok"
+        "block entry instruction 1: optimizer verify: use before definition"
+        "optimizer verify: var out of frame bounds"
         "block entry instruction 0: optimizer verify: use before definition"
         "optimizer verify: unknown successor label"
         "optimizer verify: duplicate block label"
         "Ok"
-        "Ok"
-        "block entry instruction 0: optimizer verify: use before definition")]
+        "block entry instruction 0: optimizer verify: use before definition"
+        "block entry instruction 0: optimizer verify: use before definition"
+        "Ok")]
     (for [i (iterator.range 0 (array-length cases))]
       (let
         [func (irt.func (string.copy (array-ref cases i)))]
@@ -95271,7 +95272,14 @@ inl.entry.0.cont:
     [bad : ir.CompilerIrInstr
       (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var -1) (ast.AstType.I64))]
     (test.assert-true
-      (match (opt.opt-verify-uses (&mut uses) (& defs) (& ctx.doms) 0 1 (& bad))
+      (match (opt.opt-verify-uses
+        (&mut uses)
+        (& defs)
+        (& ctx.doms)
+        0
+        1
+        (& bad)
+        true)
         [(Err reason)
           (string.eq reason "optimizer verify: use before definition")]
         [(Ok) false])
@@ -97918,6 +97926,593 @@ inl.entry.0.cont:
     (test.assert-true
       (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-store)))))
       "verifier rejects non-var operand in String register-group store")))
+
+(define (opt-test-count-phis [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Phi _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(test
+  c215-c193-dead-phi-pruning-and-reverse-dce
+  ;; 1. Reverse-order block sweep collapses a forward dead-phi chain in 1 pass.
+  (let
+    [chain-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %0 = mov 1 : i64
+           branch true, a, b
+         a:
+           %1 = mov 10 : i64
+           jump m0
+         b:
+           %2 = mov 20 : i64
+           jump m0
+         m0:
+           %3 = phi [%1, a], [%2, b] : i64
+           jump m1
+         m1:
+           %4 = phi [%3, m0] : i64
+           jump m2
+         m2:
+           %5 = phi [%4, m1] : i64
+           jump m3
+         m3:
+           %6 = phi [%5, m2] : i64
+           return %0")]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-fixpoint 7 (& chain-blocks) 1)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& swept))
+      0
+      "single reverse-order DCE pass removes entire forward dead-phi chain"))
+  ;; 2. Live-phi mark-sweep removes both acyclic dead phis and cyclic loop-carried
+  ;;    dead phis while preserving live phis.
+  (let
+    [cyclic-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump hdr
+         hdr:
+           %0 = phi [0, entry], [%2, body] : i64
+           %1 = phi [0, entry], [%1, body] : i64
+           %3 = lt %0, 4 : i64
+           branch %3, body, exit
+         body:
+           %2 = add %0, 1 : i64
+           jump hdr
+         exit:
+           %4 = phi [%0, hdr] : i64
+           %5 = phi [%1, hdr] : i64
+           return %4")]
+    (match (opt.opt-prune-dead-phis-blocks 6 cyclic-blocks)
+      [(Result pruned changed?)
+        (test.assert-true changed? "dead phi pruner reports change")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "live header and exit phis survive; cyclic and acyclic dead phis drop")]))
+  ;; 3. Late DCE sweep+prune removes dead phis (including cycles) and their dead
+  ;;    producers so the final IR satisfies the verifier.
+  (let
+    [late-in : ir.CompilerIrFunction
+      (irt.func
+        "function @dead_late(c=%0:bool) -> i64 vars 6 {
+         entry:
+           jump hdr
+         hdr:
+           %1 = phi [0, entry], [%2, body] : i64
+           %3 = phi [0, entry], [%3, body] : i64
+           %4 = lt %1, 4 : i64
+           branch %4, body, exit
+         body:
+           %2 = add %1, 1 : i64
+           jump hdr
+         exit:
+           %5 = phi [%3, hdr] : i64
+           return %1
+         }")]
+    (match (opt.opt-dce-late-final-pass
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& late-in))
+      [(Result late-out changed?)
+        (test.assert-true changed? "late DCE sweep+prune reports change")
+        (match (& late-out)
+          [(Function _ _ _ _ blocks _ _)
+            (test.assert-i64-eq
+              (opt-test-count-phis (& blocks))
+              1
+              "late DCE sweep+prune drops cyclic and acyclic dead phis")
+            (test.assert-true
+              (opt.opt-verify-ok?
+                (& (opt.opt-verify-final-function (& late-out))))
+              "pruned late DCE output passes final verifier")])])))
+
+(test
+  c215-c193-verify-ir-hardening
+  (let
+    ;; 1. Non-SSA final IR: reject OOB def, OOB use, RuntimeGlobal, bad phi pred,
+    ;;    and dead phi; accept valid non-SSA.
+    [non-ssa-oob-def : ir.CompilerIrFunction
+      (irt.func
+        "function @f() -> unit vars 1 {
+         entry:
+           %0 = mov 0 : i64
+           %0 = mov 1 : i64
+           %2 = mov 2 : i64
+           return
+         }")]
+    [non-ssa-rt-global : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "f_rt")
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq4
+              (Mov 0 (I64 0) (I64))
+              (Mov 0 (I64 1) (I64))
+              (StorePtr (RuntimeGlobal 2) (Var 0) (I64))
+              (Return (No)))))
+        (Ordinary)
+        false)]
+    [non-ssa-bad-phi-pred : ir.CompilerIrFunction
+      (irt.func
+        "function @f() -> i64 vars 2 {
+         entry:
+           %0 = mov 0 : i64
+           %0 = mov 1 : i64
+           jump join
+         join:
+           %1 = phi [%0, entry], [%0, join] : i64
+           return %1
+         }")]
+    [dead-phi-final : ir.CompilerIrFunction
+      (irt.func
+        "function @f(c=%0:bool) -> i64 vars 4 {
+         entry:
+           branch %0, a, b
+         a:
+           %1 = mov 1 : i64
+           jump m
+         b:
+           %2 = mov 2 : i64
+           jump m
+         m:
+           %3 = phi [%1, a], [%2, b] : i64
+           return 0
+         }")]
+    ;; 2. Switch contiguity & empty cases.
+    [empty-switch : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "sw_empty")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (Switch
+                (Var 0)
+                0
+                (ir.CompilerIrSwitchCaseSeq
+                  (__tl_make-array ir.CompilerIrSwitchCase 0)
+                  0)
+                (ir.compiler-ir-label "def"))))
+          (Block
+            (ir.compiler-ir-label "def")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 0))))))
+        (Ordinary)
+        false)]
+    [noncontig-switch : ir.CompilerIrFunction
+      (irt.func
+        "function @sw_gap(x=%0:i64) -> i64 vars 1 {
+         entry:
+           switch %0 base 0 [0:a, 2:b] default d
+         a:
+           return 1
+         b:
+           return 2
+         d:
+           return 0
+         }")]
+    [bad-order-switch : ir.CompilerIrFunction
+      (irt.func
+        "function @sw_order(x=%0:i64) -> i64 vars 1 {
+         entry:
+           switch %0 base 0 [1:a, 0:b] default d
+         a:
+           return 1
+         b:
+           return 2
+         d:
+           return 0
+         }")]
+    ;; 3. TotalEnumSwitch: dangling trap block, non-zero base with trap, bad trap
+    ;;    body, valid direct trap, and valid jump-forwarded trap.
+    [dangling-trap-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_dangle")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "a")
+                (ir.compiler-ir-label "missing_trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2))))))
+        (Ordinary)
+        false)]
+    [nonzero-base-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_base")
+        (irt.params "x=%0:i64")
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                1
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 1 (ir.compiler-ir-label "a"))
+                  (Case 2 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "trap")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq2
+              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (Jump (ir.compiler-ir-label "trap")))))
+        (Ordinary)
+        false)]
+    [bad-trap-body-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_bad_trap")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "trap")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 9))))))
+        (Ordinary)
+        false)]
+    [valid-fwd-trap-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_fwd_ok")
+        (irt.params "x=%0:i64")
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "fwd")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "fwd")
+            (ir.compiler-ir-instr-seq1 (Jump (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq2
+              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (Jump (ir.compiler-ir-label "trap")))))
+        (Ordinary)
+        false)]
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& non-ssa-oob-def))
+        "optimizer verify: var out of frame bounds")
+      "final verifier rejects out-of-frame def even in non-SSA function")
+    (test.assert-true
+      (not
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function (& non-ssa-rt-global)))))
+      "final verifier rejects RuntimeGlobal value in non-SSA function")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& non-ssa-bad-phi-pred))
+        "optimizer verify: phi predecessor mismatch")
+      "final verifier rejects phi predecessor mismatch in non-SSA function")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& dead-phi-final))
+        "optimizer verify: dead phi in final IR")
+      "final verifier rejects zero-use dead phi")
+    (let
+      [empty-globals : return_storage.GlobalCells
+        (return_storage.global-cells-none)]
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (&
+            (opt.opt-verify-final-function-with-globals-mode
+              bases
+              (& dead-phi-final)
+              (& empty-globals)
+              false)))
+        "unoptimized O0 final verifier admits lowered zero-use dead phi")
+      (test.assert-true
+        (opt-verify-error-ok?
+          (opt.opt-verify-final-function-with-globals-mode
+            bases
+            (& non-ssa-oob-def)
+            (& empty-globals)
+            false)
+          "optimizer verify: var out of frame bounds")
+        "unoptimized O0 final verifier still rejects out-of-frame def")
+      (test.assert-true
+        (opt-verify-error-ok?
+          (opt.opt-verify-final-function-with-globals-mode
+            bases
+            (& non-ssa-bad-phi-pred)
+            (& empty-globals)
+            false)
+          "optimizer verify: phi predecessor mismatch")
+        "unoptimized O0 final verifier still rejects phi predecessor mismatch"))
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& empty-switch))
+        "optimizer verify: switch has no cases")
+      "verifier rejects switch with no cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& noncontig-switch))
+        "optimizer verify: switch cases are not contiguous from base")
+      "verifier rejects non-contiguous switch cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& bad-order-switch))
+        "optimizer verify: switch cases are not contiguous from base")
+      "verifier rejects out-of-order switch cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& dangling-trap-tsw))
+        "optimizer verify: unknown successor label")
+      "structure verifier rejects dangling TotalEnumSwitch trap label")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& nonzero-base-tsw))
+        "optimizer verify: materialized total switch requires base 0")
+      "verifier rejects materialized TotalEnumSwitch with non-zero base")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& bad-trap-body-tsw))
+        "optimizer verify: invalid total switch trap target")
+      "verifier rejects TotalEnumSwitch with non-abort trap block")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-final-function (& valid-fwd-trap-tsw))))
+      "final verifier accepts valid jump-forwarded TotalEnumSwitch trap")))
+
+(test
+  c215-c193-review-regressions
+  ;; 1. Poisoned non-SSA phi (both when non-Phi def follows Phi and when it
+  ;;    precedes Phi) retains its upstream single-def Phi input %3.
+  (let
+    [non-ssa-after : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           jump e
+         e:
+           %5 = mov 99 : i64
+           return %5")]
+    [non-ssa-before : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %5 = mov 99 : i64
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           return %5")]
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-after)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov after phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def follows Phi")])
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-before)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov before phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def precedes Phi")]))
+  ;; 2. Mid-pipeline unroll_simd gates admit non-SSA SIMD loops that still
+  ;;    contain a zero-use dead phi before late DCE.
+  (let
+    [simd-with-dead-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @simd_dead_phi(n=%0:i64, left=%1:i64, right=%2:i64, out=%3:i64) -> unit vars 12 {
+         entry:
+           %11 = gt %0, 0 : i64
+           branch %11, a, b
+         a:
+           jump pre
+         b:
+           jump pre
+         pre:
+           %10 = phi [0, a], [1, b] : i64
+           %4 = mov 0 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = vector_load %1, %4 lanes 2 : i64
+           %8 = vector_load %2, %4 lanes 2 : i64
+           %9 = vector_add %7, %8 lanes 2 : i64
+           vector_store %3, %4, %9 lanes 2 : i64
+           %4 = mov %5 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         exit:
+           return
+         }")]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-final-function-allowing-dead-phis
+            bases
+            (& simd-with-dead-phi))))
+      "allowing-dead-phis verifier accepts non-SSA SIMD function with dead phi")
+    (match (opt.opt-unroll-function-with-context-result
+      bases
+      (opt.opt-cfg-context-build
+        (opt.opt-function-blocks (& simd-with-dead-phi)))
+      false
+      simd-with-dead-phi)
+      [(Result unrolled _)
+        (let
+          [out : ir.CompilerIrBlockList (opt.opt-function-blocks (& unrolled))]
+          (test.assert-true
+            (>=
+              (opt-unroll-test-first-vector-store-index
+                (& out)
+                (ir.compiler-ir-label "body__unroll_body"))
+              0)
+            "unroll_simd unrolls non-SSA SIMD loop despite mid-pipeline dead phi"))]))
+  ;; 3. DCE-before-prune ordering retires dead non-Phi instructions feeding
+  ;;    dead phi cycles (post-O2 tailrec) and cross-block dead phi chains (-O1).
+  (let
+    [dead-nonphi-cycle : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump hdr
+         hdr:
+           %1 = phi [0, entry], [%2, body] : i64
+           %3 = phi [0, entry], [%3, body] : i64
+           %4 = lt %1, 4 : i64
+           branch %4, body, exit
+         body:
+           %2 = add %1, 1 : i64
+           %5 = add %3, 1 : i64
+           jump hdr
+         exit:
+           return %1")]
+    [cleaned : ir.CompilerIrBlockList
+      (opt.opt-dce-and-prune-dead-phis-fixpoint 6 dead-nonphi-cycle 8)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& cleaned))
+      1
+      "DCE-before-prune retires dead non-Phi %5 and then dead phi cycle %3"))
+  (let
+    [o1-cross-block : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %4 = add %3, 1 : i64
+           branch %0, t, f
+         t:
+           jump m
+         f:
+           jump m
+         m:
+           %2 = phi [1, t], [2, f] : i64
+           jump tail
+         tail:
+           %3 = add %2, 1 : i64
+           return 7")]
+    [used : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& swept))
+      0
+      "-O1 post-DCE guard retires dead non-Phi chain and exposed dead phi")))
 
 (define (opt-test-render-program-at-level [src : String] [level : i64]) : String
   (let

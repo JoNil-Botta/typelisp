@@ -383,16 +383,25 @@
   (OkPlan d.DiscoveredLinkPlan String)
   (ErrPlan String))
 
+;; A failed query keeps discovery's control flow linear: its text starts with
+;; a NUL byte, which admitted transcript text never holds.
+(define (failure-marker) : String
+  (byte_buf.to-string (byte_buf.push (byte_buf.new) (cast 0 : u8))))
+
 (define (line-or-fail [result : parse.TextResult] [what : (& str)]) : String
   (match result
     [(TextOk text) text]
-    [(TextErr reason) (str_cat.str-cat "\0" what ": " reason)]))
+    [(TextErr reason) (str_cat.str-cat (failure-marker) what ": " reason)]))
 
-;; A leading NUL marks a failure: admitted transcript text never holds one.
 (define (failed? [text : (& str)]) : bool
   (and
     (> (string.string-length text) 0)
     (= (cast (string.string-ref text 0) : i64) 0)))
+
+;: The failure carried by a marked text, without its marker.
+(define (fail-marked [text : (& str)]) : ResultLinuxDiscovery
+  (ErrLinuxDiscovery
+    (string.substring text 1 (- (string.string-length text) 1))))
 
 ;: Discover one driver. `extra-env-names`/`extra-env-values` add
 ;: caller-admitted rows after `LC_ALL=C`; they must pass the runner policy.
@@ -424,7 +433,8 @@
             [image : String (probe-object-bytes)]
             (io.write-file (& object) (byte_buf.str-as-bytes (& image))))
           (let
-            [result : ResultLinuxDiscovery (discover-with (&mut session) (& context) driver)]
+            [result : ResultLinuxDiscovery
+              (discover-with (&mut session) (& context) driver)]
             ;; Leave the caller's scratch directory as it was found.
             (fs.remove-file-status (& object))
             result))])))
@@ -439,7 +449,7 @@
   (let
     [target : String
       (line-or-fail (query-line session context "-dumpmachine" false) "target")]
-    (when (failed? (& target)) (return (fail (& target))))
+    (when (failed? (& target)) (return (fail-marked (& target))))
     (when
       (not
         (and
@@ -462,8 +472,8 @@
               (query-line session context "-print-sysroot" true)
               "sysroot")]
           [(DialectClang) (string.copy "")])]
-      (when (failed? (& version)) (return (fail (& version))))
-      (when (failed? (& sysroot)) (return (fail (& sysroot))))
+      (when (failed? (& version)) (return (fail-marked (& version))))
+      (when (failed? (& sysroot)) (return (fail-marked (& sysroot))))
       (match (query1 session context "-print-search-dirs")
         [(QueryErr message) (fail (& message))]
         [(QueryRejected _) (fail "driver rejected -print-search-dirs")]
@@ -512,10 +522,10 @@
       (line-or-fail
         (query-line session context "-print-file-name=libc_nonshared.a" false)
         "runtime")]
-    (when (failed? (& as-name)) (return (fail (& as-name))))
-    (when (failed? (& ld-name)) (return (fail (& ld-name))))
-    (when (failed? (& ar-name)) (return (fail (& ar-name))))
-    (when (failed? (& nonshared)) (return (fail (& nonshared))))
+    (when (failed? (& as-name)) (return (fail-marked (& as-name))))
+    (when (failed? (& ld-name)) (return (fail-marked (& ld-name))))
+    (when (failed? (& ar-name)) (return (fail-marked (& ar-name))))
+    (when (failed? (& nonshared)) (return (fail-marked (& nonshared))))
     (let
       [assembler : d.DiscoveredTool
         (resolve-tool (& as-name) (& driver-dir) (& programs) (& limits))]

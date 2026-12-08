@@ -312,6 +312,12 @@
           [_ false])
         "a missing libc_nonshared.a file never classifies by name alone")])
   (test.assert-true
+    (match (fake-run "fake-gcc-reject")
+      [(OkLinuxDiscovery _) false]
+      [(ErrLinuxDiscovery message)
+        (string.is-string-prefix-at (& message) "target: " 0)])
+    "a rejected identity query stops discovery")
+  (test.assert-true
     (match (fake-run "fake-gcc-mutate")
       [(OkLinuxDiscovery _) false]
       [(ErrLinuxDiscovery _) true])
@@ -330,6 +336,7 @@
           (& value)
           (+ colon 1)
           (- (string.string-length (& value)) (+ colon 1)))]
+      (when (string.eq (& mode) "fake-gcc-reject") (return 1))
       (return (fake-gcc (& root) (string.eq (& mode) "fake-gcc-mutate")))))
   (let
     [scratch : String (scratch-dir)]

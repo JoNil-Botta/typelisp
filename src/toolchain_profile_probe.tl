@@ -25,7 +25,6 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
-(import stdlib.process_runtime)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.time)

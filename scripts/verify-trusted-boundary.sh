@@ -23,7 +23,10 @@ case $(uname -s) in MINGW*|MSYS*|CYGWIN*) exe=$exe.exe ;; esac
 "$COMPILER" build tools/trusted-boundary/report.tl --stdlib-root stdlib --stdlib-root src -o "$exe"
 template=tools/trusted-boundary/report.md.in
 report=docs/security-boundary.md
-"$exe" "$template" "$work/generated.md"
+# The ledger totals are reported beside the audit. Independent ledger changes
+# would otherwise all rewrite the same committed lines.
+"$exe" "$template" "$work/generated.md" "$work/counts"
+sed 's/^/trusted boundary: /' "$work/counts" >&2
 if [ "${1:-check}" = --write ]; then
     mv "$work/generated.md" "$report"
     exit 0
@@ -84,9 +87,16 @@ generate_fixture() (
             rm "$audit/ledger.d/$omit_fixture_shard"
         fi
     fi
-    "$ROOT/$exe" template report.md
+    "$ROOT/$exe" template report.md counts
 )
 expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
+# Usage: counted NAME TOTAL... checks the exact totals beside the report.
+counted() {
+    while [ "$#" -gt 0 ]; do
+        grep -Fxq "$1	$2" "$fixture/counts" || { echo "wrong report total: $1 $2" >&2; exit 1; }
+        shift 2
+    done
+}
 generate_fixture
 expected "The surface policy and proof ledger are absent."
 expected '| `fuel-check` | `compiler-comptime-host-callback-fuel-check` |'
@@ -158,7 +168,11 @@ expected '| windows-0 | windows | none | linux-0 | shared linux |'
 expected '1 of 1 distinct observed operations match the surface policy.'
 expected 'policy.tsv): 1.'
 expected 'Every owner in this import closure has an explicit disposition.'
-expected 'Blocked proofs: 0. Submitted proofs: 1.'
+expected 'No proof is blocked. Submitted proofs await substantive review.'
+counted blocked-proofs 0 submitted-proofs 1
+expected 'No owner is unreviewed.'
+expected 'No call site is unresolved. No owner has an unresolved site. No owner has a blocked call closure.'
+counted unreviewed-owners 0 unresolved-call-sites 0 owners-with-unresolved-sites 0 owners-with-blocked-call-closures 0
 expected 'operations without a matching surface ID: 0.'
 cp "$ledger" "$work/matched"
 awk -F '\t' '$1 != "operation"' "$work/matched" > "$ledger"
@@ -169,7 +183,8 @@ sed 's/submitted	pre	post	-	-/blocked	pre	post	-	fixture#2/' "$ledger" > "$work/
 cp "$work/blocked" "$ledger"
 generate_fixture
 expected 'Every owner in this import closure has an explicit disposition.'
-expected 'Blocked proofs: 1. Submitted proofs: 0.'
+expected 'Blocked proofs remain. No submitted proof awaits substantive review.'
+counted blocked-proofs 1 submitted-proofs 0
 expected 'fixture#2'
 # A change of case leaves the operation unbound.
 sed 's/surface:Example?/surface:example?/' "$work/blocked" > "$ledger"
@@ -248,8 +263,10 @@ evidence	function:example/leaf	memory-validity	inline|owner.tl|example-positive|
 proof	function:example/leaf	safe-wrapper	submitted	pre	post	-	-
 GRAPH
 generate_fixture
-expected 'Distinct unresolved call sites (owner and site): 3. Owners with unresolved sites: 1. Owners with blocked call closures: 2.'
-expected 'Unreviewed owners: 1. Blocked proofs: 1. Submitted proofs: 1.'
+expected 'Unresolved call sites remain. Some owners have unresolved sites. Some owners have blocked call closures.'
+counted unresolved-call-sites 3 owners-with-unresolved-sites 1 owners-with-blocked-call-closures 2
+expected 'Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review.'
+counted unreviewed-owners 1 blocked-proofs 1 submitted-proofs 1
 expected 'function:example/owner` (safe-wrapper, blocked). Applicability: G1.'
 expected '| G1 | shared linux, shared windows |'
 expected 'function:example/leaf` (safe-wrapper, submitted). Applicability: G2.'
@@ -261,8 +278,10 @@ awk -F '\t' '$1 == "proof" && $2 == "function:example/owner" {
 } {print}' "$ledger" > "$work/unreviewed"
 cp "$work/unreviewed" "$ledger"
 generate_fixture
-expected 'Unreviewed owners: 2. Blocked proofs: 0. Submitted proofs: 1.'
-expected 'Owners with blocked call closures: 2.'
+expected 'Unreviewed owners remain. No proof is blocked. Submitted proofs await substantive review.'
+counted unreviewed-owners 2 blocked-proofs 0 submitted-proofs 1
+expected 'Some owners have blocked call closures.'
+counted owners-with-blocked-call-closures 2
 cp "$work/blocked" "$ledger"
 tail -n 1 "$policy" > "$work/duplicate"
 cat "$work/duplicate" >> "$policy"

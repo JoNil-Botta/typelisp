@@ -12,7 +12,8 @@
 ;; target/param-csr-gate.sh additionally asserts the asm shape.
 ;; Recursive on purpose: a trivial leaf would be inlined at opt2, deleting the
 ;; call and the clobber point with it. bump(i) = i+1 for i >= 0.
-(define (bump [x : i64]) : i64
+(define (bump [x : i64])
+  (:export-symbol "_tl_param_csr_home_bump") : i64
   (if (<= x 0)
     1
     (+ 1 (bump (- x 1)))))

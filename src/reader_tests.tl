@@ -493,8 +493,8 @@
               (> (array-length tokens) 0)
               (!= lexer.lex-spanned-token-buffer-arena 0)
               (=
-                (token.tag
-                  (token.spanned-token-tok (lexer.array-shared-view tokens 0)))
+                (token.tag-ref
+                  (token.spanned-token-token-ref (& (array-ref tokens 0))))
                 (token.tag-lparen)))]
           (lexer.spanned-token-buffer-release!)
           (let
@@ -567,7 +567,7 @@
       11)))
 
 (define (result-with-intern-state
-  [src : String]
+  [src : (& str)]
   [intern-state : (&mut intern-state ci.InternCompatState)]) : lexer.ResultTokens
   (ci.intern-compat-state-ensure-ready! intern-state)
   (lexer.result-with-intern-owner
@@ -578,25 +578,25 @@
   (match (lexer.result "(% n 16)")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-sym))
-        (string.eq (token.sym (lexer.array-shared-view toks 1)) "%"))]
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
+        (token-sym-eq? toks 1 "%"))]
     [(Err _) false]))
 
 (define (ampersand-symbol-ok?) : bool
   (match (lexer.result "(& r String) (&mut r String)")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-sym))
-        (string.eq (token.sym (lexer.array-shared-view toks 1)) "&")
-        (= (token.tag (lexer.array-shared-view toks 6)) (token.tag-sym))
-        (string.eq (token.sym (lexer.array-shared-view toks 6)) "&mut"))]
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
+        (token-sym-eq? toks 1 "&")
+        (= (token.tag-ref (& (array-ref toks 6))) (token.tag-sym))
+        (token-sym-eq? toks 6 "&mut"))]
     [(Err _) false]))
 
 (define (float-token-ok?) : bool
   (match (lexer.result "(3.14)")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-float))
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-float))
         (string.eq (token.float (& (array-ref toks 1))) "3.14"))]
     [(Err _) false]))
 
@@ -604,10 +604,10 @@
   (match (lexer.result "(-1 - x)")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-int))
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-int))
         (= (token.int (& (array-ref toks 1))) -1)
-        (= (token.tag (lexer.array-shared-view toks 2)) (token.tag-sym))
-        (string.eq (token.sym (lexer.array-shared-view toks 2)) "-"))]
+        (= (token.tag-ref (& (array-ref toks 2))) (token.tag-sym))
+        (token-sym-eq? toks 2 "-"))]
     [(Err _) false]))
 
 (define (token-int-eq?
@@ -637,7 +637,7 @@
         (token-int-eq? (& toks) 3 -42)
         (token-int-eq? (& toks) 4 42)
         (token-int-eq? (& toks) 5 -42)
-        (= (token.tag (lexer.array-shared-view toks 7)) (token.tag-end)))]
+        (= (token.tag-ref (& (array-ref toks 7))) (token.tag-end)))]
     [(Err _) false]))
 
 ;; Returns 42 when the spanned lexer records correct 1-based line/column
@@ -655,19 +655,19 @@
   (match (lexer.result "(define [x : i64] -42 \"ok\" '\\n')")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-lparen))
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-sym))
-        (string.eq (token.sym (lexer.array-shared-view toks 1)) "define")
-        (= (token.tag (lexer.array-shared-view toks 2)) (token.tag-lbracket))
-        (string.eq (token.sym (lexer.array-shared-view toks 3)) "x")
-        (string.eq (token.sym (lexer.array-shared-view toks 4)) ":")
-        (string.eq (token.sym (lexer.array-shared-view toks 5)) "i64")
-        (= (token.tag (lexer.array-shared-view toks 6)) (token.tag-rbracket))
+        (= (token.tag-ref (& (array-ref toks 0))) (token.tag-lparen))
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
+        (token-sym-eq? toks 1 "define")
+        (= (token.tag-ref (& (array-ref toks 2))) (token.tag-lbracket))
+        (token-sym-eq? toks 3 "x")
+        (token-sym-eq? toks 4 ":")
+        (token-sym-eq? toks 5 "i64")
+        (= (token.tag-ref (& (array-ref toks 6))) (token.tag-rbracket))
         (= (token.int (& (array-ref toks 7))) -42)
         (string.eq (token.str (lexer.array-shared-view toks 8)) "ok")
         (= (token.char (& (array-ref toks 9))) '\n')
-        (= (token.tag (lexer.array-shared-view toks 10)) (token.tag-rparen))
-        (= (token.tag (lexer.array-shared-view toks 11)) (token.tag-end)))]
+        (= (token.tag-ref (& (array-ref toks 10))) (token.tag-rparen))
+        (= (token.tag-ref (& (array-ref toks 11))) (token.tag-end)))]
     [(Err _) false]))
 
 (define (colon-annotation-tokens-ok?) : bool
@@ -685,7 +685,7 @@
         (token-sym-eq? (& toks) 15 ":unknown")
         (token-sym-eq? (& toks) 20 "pkg:math.core")
         (token-sym-eq? (& toks) 21 ":as")
-        (= (token.tag (lexer.array-shared-view toks 24)) (token.tag-end)))]
+        (= (token.tag-ref (& (array-ref toks 24))) (token.tag-end)))]
     [(Err _) false]))
 
 (define (spanned-token-sym-eq?
@@ -708,7 +708,7 @@
         (spanned-token-sym-eq? (& toks) 3 "i64")
         (spanned-token-sym-eq? (& toks) 6 ":link")
         (=
-          (token.tag (token.spanned-token-tok (lexer.array-shared-view toks 9)))
+          (token.tag-ref (token.spanned-token-token-ref (& (array-ref toks 9))))
           (token.tag-end)))]
     [(Err _) false]))
 
@@ -720,35 +720,35 @@
     (match (lexer.result "'form")
       [(Ok toks)
         (and
-          (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-quote))
-          (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-sym))
-          (string.eq (token.sym (lexer.array-shared-view toks 1)) "form")
-          (= (token.tag (lexer.array-shared-view toks 2)) (token.tag-end)))]
+          (= (token.tag-ref (& (array-ref toks 0))) (token.tag-quote))
+          (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
+          (token-sym-eq? toks 1 "form")
+          (= (token.tag-ref (& (array-ref toks 2))) (token.tag-end)))]
       [(Err _) false])
     (match (lexer.result "'ab'")
       [(Ok toks)
         (and
-          (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-quote))
-          (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-sym))
-          (string.eq (token.sym (lexer.array-shared-view toks 1)) "ab")
-          (= (token.tag (lexer.array-shared-view toks 2)) (token.tag-quote))
-          (= (token.tag (lexer.array-shared-view toks 3)) (token.tag-end)))]
+          (= (token.tag-ref (& (array-ref toks 0))) (token.tag-quote))
+          (= (token.tag-ref (& (array-ref toks 1))) (token.tag-sym))
+          (token-sym-eq? toks 1 "ab")
+          (= (token.tag-ref (& (array-ref toks 2))) (token.tag-quote))
+          (= (token.tag-ref (& (array-ref toks 3))) (token.tag-end)))]
       [(Err _) false])
     (match (lexer.result "'a'")
       [(Ok toks)
         (and
-          (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-char))
+          (= (token.tag-ref (& (array-ref toks 0))) (token.tag-char))
           (= (token.char (& (array-ref toks 0))) 'a')
-          (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-end)))]
+          (= (token.tag-ref (& (array-ref toks 1))) (token.tag-end)))]
       [(Err _) false])))
 
 (define (one-apostrophe-char-ok? [body : String] [want : char]) : bool
   (match (lexer.result (apostrophe-char-source body))
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-char))
+        (= (token.tag-ref (& (array-ref toks 0))) (token.tag-char))
         (= (token.char (& (array-ref toks 0))) want)
-        (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-end)))]
+        (= (token.tag-ref (& (array-ref toks 1))) (token.tag-end)))]
     [(Err _) false]))
 
 (define (legacy-char-rejected? [src : String]) : bool
@@ -943,15 +943,15 @@
   (let
     [toks : (__tl_dyn-array token.Token) (lexer.lex src)]
     (and
-      (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-str))
+      (= (token.tag-ref (& (array-ref toks 0))) (token.tag-str))
       (string.eq (token.str (lexer.array-shared-view toks 0)) expected)
-      (= (token.tag (lexer.array-shared-view toks 1)) (token.tag-end)))))
+      (= (token.tag-ref (& (array-ref toks 1))) (token.tag-end)))))
 
 (define (string-token-retains-id?) : bool
   (let
     [toks : (__tl_dyn-array token.Token)
       (lexer.lex (string-source "literal-id"))]
-    [literal : token.Token (lexer.array-shared-view toks 0)]
+    [literal (& (array-ref toks 0))]
     [literal-id : ci.InternId (token.str-id (& literal))]
     (and
       (>= (ci.intern-id-value literal-id) 0)
@@ -999,11 +999,11 @@
   (match (lexer.result "`(if ,x ,@xs)")
     [(Ok toks)
       (and
-        (= (token.tag (lexer.array-shared-view toks 0)) (token.tag-backtick))
-        (= (token.tag (lexer.array-shared-view toks 3)) (token.tag-comma))
-        (= (token.tag (lexer.array-shared-view toks 5)) (token.tag-comma-at))
-        (= (token.tag (lexer.array-shared-view toks 7)) (token.tag-rparen))
-        (= (token.tag (lexer.array-shared-view toks 8)) (token.tag-end)))]
+        (= (token.tag-ref (& (array-ref toks 0))) (token.tag-backtick))
+        (= (token.tag-ref (& (array-ref toks 3))) (token.tag-comma))
+        (= (token.tag-ref (& (array-ref toks 5))) (token.tag-comma-at))
+        (= (token.tag-ref (& (array-ref toks 7))) (token.tag-rparen))
+        (= (token.tag-ref (& (array-ref toks 8))) (token.tag-end)))]
     [(Err _) false]))
 
 (define (span-positions-ok? [s : (& s (__tl_dyn-array token.SpannedToken))]) : bool
@@ -1035,20 +1035,14 @@
     [len-a : i64 0]
     [len-b : i64 0]
     [len-b-after-spanned : i64 0]
-    (match (result-with-intern-state
-      (lexer.global-shared-view source)
-      (&mut state-a))
+    (match (result-with-intern-state (& source) (&mut state-a))
       [(Err _) (return false)]
       [(Ok tokens)
         (unless
           (and
-            (=
-              (token.tag (lexer.array-shared-view tokens 0))
-              (token.tag-lparen))
-            (=
-              (token.tag (lexer.array-shared-view tokens 5))
-              (token.tag-rparen))
-            (= (token.tag (lexer.array-shared-view tokens 6)) (token.tag-end)))
+            (= (token.tag-ref (& (array-ref tokens 0))) (token.tag-lparen))
+            (= (token.tag-ref (& (array-ref tokens 5))) (token.tag-rparen))
+            (= (token.tag-ref (& (array-ref tokens 6))) (token.tag-end)))
           (return false))
         (set!
           (array-ref ids-a 0)
@@ -1063,7 +1057,7 @@
           (array-ref ids-a 3)
           (ci.intern-id-value (token.str-id (& (array-ref tokens 4)))))
         (set! len-a (ci.intern-compat-state-pool-len state-a))])
-    (match (result-with-intern-state source (&mut state-b))
+    (match (result-with-intern-state (& source) (&mut state-b))
       [(Err _) (return false)]
       [(Ok tokens)
         (set!
@@ -1119,12 +1113,12 @@
                 (ci.intern-compat-state-str state-b spanned-id)
                 "spanned")
               (=
-                (token.tag
-                  (token.spanned-token-tok (lexer.array-shared-view spanned 1)))
+                (token.tag-ref
+                  (token.spanned-token-token-ref (& (array-ref spanned 1))))
                 (token.tag-end)))
             (return false))
           (set! len-b-after-spanned (ci.intern-compat-state-pool-len state-b)))])
-    (match (result-with-intern-state "failure @" (&mut state-a))
+    (match (result-with-intern-state (& "failure @") (&mut state-a))
       [(Ok _) (return false)]
       [(Err message)
         (unless

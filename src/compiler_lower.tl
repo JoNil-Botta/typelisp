@@ -34093,7 +34093,8 @@
     [(C) (lower-c-abi-sysv-classify-type ctx ty offset slots)]
     [(Internal) (lower-internal-sysv-classify-type ctx ty offset slots)]))
 
-(define (lower-c-abi-sysv-classify-array-at
+(define (lower-sysv-classify-array-at
+  [abi : LowerSysvAbi]
   [ctx : tc_core.TcContext]
   [elem-ty : (& ast.AstType)]
   [elem-size : i64]
@@ -34102,9 +34103,10 @@
   [count : i64]
   [base-offset : i64]
   [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
-  (if (>= index count)
+  (if (or (<= elem-size 0) (>= index count))
     slots
-    (lower-c-abi-sysv-classify-array-at
+    (lower-sysv-classify-array-at
+      abi
       ctx
       elem-ty
       elem-size
@@ -34112,13 +34114,12 @@
       (+ index 1)
       count
       base-offset
-      (if (<= elem-size 0)
-        slots
-        (lower-c-abi-sysv-classify-type
-          ctx
-          (ast.clone-ast-type elem-ty)
-          (+ base-offset (* index stride))
-          slots)))))
+      (lower-sysv-classify-type
+        abi
+        ctx
+        (ast.clone-ast-type elem-ty)
+        (+ base-offset (* index stride))
+        slots))))
 
 (define (lower-c-abi-sysv-classify-type
   [ctx : tc_core.TcContext]
@@ -34134,7 +34135,8 @@
           [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
           [elem-size : i64 (lower-type-size ctx elem-ty)]
           [elem-align : i64 (lower-type-align ctx elem-ty)]
-          (lower-c-abi-sysv-classify-array-at
+          (lower-sysv-classify-array-at
+            (LowerSysvAbi.C)
             ctx
             (& elem-ty)
             elem-size
@@ -34519,30 +34521,6 @@
       (lower-c-abi-slot-list-ref slots 0)
       (lower-c-abi-slot-list-ref slots 1))))
 
-(define (lower-c-export-load-word-exact
-  [state : LowerState]
-  [ptr : (& ir.CompilerIrValue)]
-  [size : i64]
-  [source-ty : (& ast.AstType)]) : ResultLowerExpr
-  (if (or (= size 1) (= size 2) (= size 4) (= size 8))
-    (let
-      [scalar-ty : ast.AstType (lower-c-abi-integer-scalar-type size)]
-      (Ok (lower-load-at-offset state ptr 0 (& scalar-ty))))
-    (match (try (lower-reserve-inline-storage state 8 source-ty))
-      [(Expr tmp-state tmp-ptr _)
-        (let
-          [zeroed : LowerState
-            (lower-store-at-offset tmp-state (& tmp-ptr) 0 (& (I64 0)) (U64))]
-          [copied : LowerState
-            (lower-copy-bytes
-              zeroed
-              (& tmp-ptr)
-              0
-              (ir.compiler-ir-clone-value ptr)
-              0
-              size)]
-          (Ok (lower-load-at-offset copied (& tmp-ptr) 0 (& (U64)))))])))
-
 (define (lower-c-export-unmarshal-param
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -34625,20 +34603,6 @@
                           state
                           (Var var-id)
                           scalar-ty
-                          storage-ty))])]
-                [(or (ByRef size) (Memory size))
-                  (match (try
-                    (lower-c-export-load-word-exact
-                      state
-                      (& (Var var-id))
-                      size
-                      source-ty))
-                    [(Expr load-state loaded loaded-ty)
-                      (Ok
-                        (lower-c-export-convert-word
-                          load-state
-                          loaded
-                          loaded-ty
                           storage-ty))])]
                 [_
                   (Err
@@ -34818,7 +34782,7 @@
       (let
         [reg-words : i64 (lower-type-register-words-borrowed ctx ret-ty)]
         (match c-ret-class
-          [(Sret size)
+          [(Sret _)
             (if (= reg-words 2)
               (let
                 [w0-ty : ast.AstType (lower-register-word-type ctx ret-ty 0)]
@@ -34843,52 +34807,9 @@
                               (& v1)
                               w1-ty)]
                           (Ok (lower-state-emit st1 (Return (Some (Var 0))))))])]))
-              (let
-                [storage-ty : ast.AstType
-                  (lower-one-word-register-storage-type ctx ret-ty)]
-                (if (or (= size 1) (= size 2) (= size 4) (= size 8))
-                  (let
-                    [store-ty : ast.AstType
-                      (lower-c-abi-integer-scalar-type size)]
-                    (match (lower-c-export-convert-word
-                      state
-                      call-val
-                      storage-ty
-                      (ast.clone-ast-type (& store-ty)))
-                      [(Expr conv-state conv-val _)
-                        (let
-                          [stored : LowerState
-                            (lower-store-at-offset
-                              conv-state
-                              (& (Var 0))
-                              0
-                              (& conv-val)
-                              store-ty)]
-                          (Ok (lower-state-emit stored (Return (Some (Var 0))))))]))
-                  (match (try (lower-reserve-inline-storage state 8 ret-ty))
-                    [(Expr tmp-state tmp-ptr _)
-                      (match (lower-c-export-convert-word
-                        tmp-state
-                        call-val
-                        storage-ty
-                        (U64))
-                        [(Expr conv-state conv-val _)
-                          (let
-                            [stored : LowerState
-                              (lower-store-at-offset
-                                conv-state
-                                (& tmp-ptr)
-                                0
-                                (& conv-val)
-                                (U64))]
-                            [copied : LowerState
-                              (lower-copy-return-bytes
-                                stored
-                                (Var 0)
-                                tmp-ptr
-                                size)]
-                            (Ok
-                              (lower-state-emit copied (Return (Some (Var 0))))))])]))))]
+              (Err
+                (lower-err
+                  "lower: unsupported C-ABI export register sret return classification")))]
           [(Integer scalar-ty _)
             (let
               [storage-ty : ast.AstType
@@ -34962,88 +34883,90 @@
   [state : LowerState]
   [body-sym : i64]
   [values : ir.CompilerIrValueSeq]
-  [param-types : ast.AstTypeList]
   [result-ty : ast.AstType]
+  [repr-c-ret? : bool]
   [origin : (& ast.AstExpr)]) : ResultLowerExpr
   (let
     [mode : CompilerLowerMode (lower-state-mode state)]
     [result-class : LowerCAbiAggregate
       (lower-internal-return-class ctx mode (& result-ty))]
-    (match (lower-internal-call-args ctx mode state values param-types origin)
-      [(Err message) (Err message)]
-      [(Ok args-state physical-values)
-        (match (& result-class)
-          [(Sret size)
-            (match (try
-              (lower-reserve-inline-storage args-state size (& result-ty)))
-              [(Expr slot-state slot-ptr _)
-                (match (if (lower-internal-structural-type? ctx (& result-ty))
-                  (lower-cast-value slot-state (& slot-ptr) (& result-ty) (U64))
-                  (Expr
-                    slot-state
-                    (ir.compiler-ir-clone-value (& slot-ptr))
-                    (U64)))
-                  [(Expr pointer-state sret-pointer _)
-                    (match (lower-state-alloc-var pointer-state)
-                      [(Alloc allocated call-var)
-                        (Ok
-                          (Expr
-                            (lower-state-emit
-                              allocated
-                              (Call
-                                call-var
-                                body-sym
-                                (ir.compiler-ir-call-args-sret-from-seq
-                                  (&
-                                    (lower-value-seq-prepend-one
-                                      sret-pointer
-                                      physical-values))
-                                  0)
-                                (U64)))
-                            slot-ptr
-                            result-ty))])])])]
-          [(No)
-            (match (lower-state-alloc-var args-state)
-              [(Alloc allocated call-var)
-                (let
-                  [result-ir-ty : ast.AstType
-                    (lower-one-word-register-storage-type ctx (& result-ty))]
-                  (Ok
-                    (Expr
-                      (lower-state-emit
-                        allocated
-                        (Call
-                          call-var
-                          body-sym
-                          (ir.compiler-ir-call-args-from-seq
-                            (& physical-values))
-                          result-ir-ty))
-                      (Var call-var)
-                      result-ty)))])]
-          [(Unsupported message)
-            (Err (lower-err-at ctx origin (string.copy message)))]
-          [_
-            (match (lower-state-alloc-var args-state)
-              [(Alloc allocated call-var)
-                (let
-                  [physical-ret : ast.AstType
-                    (lower-internal-transport-type
-                      ctx
-                      (& result-ty)
-                      (& result-class))]
-                  [call-state : LowerState
-                    (lower-state-emit
-                      allocated
-                      (Call
-                        call-var
-                        body-sym
-                        (ir.compiler-ir-call-args-from-seq (& physical-values))
-                        physical-ret))]
-                  (lower-internal-materialize-call-result
-                    call-state
-                    (Var call-var)
-                    result-ty
-                    result-class))])])])))
+    (match (& result-class)
+      [(Sret size)
+        (if (not repr-c-ret?)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated call-var)
+              (Ok
+                (Expr
+                  (lower-state-emit
+                    allocated
+                    (Call
+                      call-var
+                      body-sym
+                      (ir.compiler-ir-call-args-from-seq
+                        (& (lower-value-seq-prepend-one (Var 0) values)))
+                      (U64)))
+                  (Var 0)
+                  result-ty))])
+          (match (try (lower-reserve-inline-storage state size (& result-ty)))
+            [(Expr slot-state slot-ptr _)
+              (let
+                [sret-pointer : ir.CompilerIrValue
+                  (ir.compiler-ir-clone-value (& slot-ptr))]
+                (match (lower-state-alloc-var slot-state)
+                  [(Alloc allocated call-var)
+                    (Ok
+                      (Expr
+                        (lower-state-emit
+                          allocated
+                          (Call
+                            call-var
+                            body-sym
+                            (ir.compiler-ir-call-args-sret-from-seq
+                              (&
+                                (lower-value-seq-prepend-one
+                                  sret-pointer
+                                  values))
+                              0)
+                            (U64)))
+                        slot-ptr
+                        result-ty))]))]))]
+      [(No)
+        (match (lower-state-alloc-var state)
+          [(Alloc allocated call-var)
+            (let
+              [result-ir-ty : ast.AstType
+                (lower-one-word-register-storage-type ctx (& result-ty))]
+              (Ok
+                (Expr
+                  (lower-state-emit
+                    allocated
+                    (Call
+                      call-var
+                      body-sym
+                      (ir.compiler-ir-call-args-from-seq (& values))
+                      result-ir-ty))
+                  (Var call-var)
+                  result-ty)))])]
+      [(Unsupported message)
+        (Err (lower-err-at ctx origin (string.copy message)))]
+      [_
+        (match (lower-state-alloc-var state)
+          [(Alloc allocated call-var)
+            (let
+              [physical-ret : ast.AstType
+                (lower-internal-transport-type
+                  ctx
+                  (& result-ty)
+                  (& result-class))]
+              [call-state : LowerState
+                (lower-state-emit
+                  allocated
+                  (Call
+                    call-var
+                    body-sym
+                    (ir.compiler-ir-call-args-from-seq (& values))
+                    physical-ret))]
+              (Ok (Expr call-state (Var call-var) result-ty)))])])))
 
 (define (lower-c-export-wrapper-function
   [lower-state : CompilerLowerState]
@@ -35067,8 +34990,9 @@
       [ret-ty : ast.AstType
         (tc_core.tc-type-without-regions
           (tc_core.tc-resolve-type ctx (ast.clone-ast-type ret)))]
+      [repr-c-ret? : bool (lower-c-export-repr-c-struct? ctx (& ret-ty))]
       [c-ret-class : LowerCAbiAggregate
-        (if (lower-c-export-repr-c-struct? ctx (& ret-ty))
+        (if repr-c-ret?
           (lower-c-abi-return-aggregate-class ctx mode (& ret-ty))
           (lower-internal-return-class ctx mode (& ret-ty)))]
       [fail-with
@@ -35140,7 +35064,6 @@
           (ir.compiler-ir-param-builder-with-capacity
             (+ c-param-start param-count))]
         [wrapper-sig-param-types : ast.AstTypeList (ast.ast-type-list-new)]
-        [source-param-types : ast.AstTypeList (ast.ast-type-list-new)]
         [internal-arg-slots : (__tl_dyn-array ir.CompilerIrValue)
           (__tl_make-array ir.CompilerIrValue param-count)]
         (when
@@ -35194,11 +35117,6 @@
                   (ast.ast-type-list-push
                     (&mut wrapper-sig-param-types)
                     (tc_core.tc-context-type-push-value ctx wrapper-param-ty))
-                  (ast.ast-type-list-push
-                    (&mut source-param-types)
-                    (tc_core.tc-context-type-push-value
-                      ctx
-                      (ast.clone-ast-type (& source-ty))))
                   (match (lower-c-export-unmarshal-param
                     ctx
                     cur-state
@@ -35219,8 +35137,8 @@
             cur-state
             body-sym
             internal-args
-            source-param-types
             (ast.clone-ast-type (& ret-ty))
+            repr-c-ret?
             origin)
             [(Err msg) (return (fail-with msg))]
             [(Ok call-expr)
@@ -35483,33 +35401,6 @@
             (+ base-offset offset)
             slots))))))
 
-(define (lower-internal-sysv-classify-array-at
-  [ctx : tc_core.TcContext]
-  [elem-ty : (& ast.AstType)]
-  [elem-size : i64]
-  [stride : i64]
-  [index : i64]
-  [count : i64]
-  [base-offset : i64]
-  [slots : LowerCAbiSysvSlots]) : LowerCAbiSysvSlots
-  (if (>= index count)
-    slots
-    (lower-internal-sysv-classify-array-at
-      ctx
-      elem-ty
-      elem-size
-      stride
-      (+ index 1)
-      count
-      base-offset
-      (if (<= elem-size 0)
-        slots
-        (lower-internal-sysv-classify-type
-          ctx
-          (ast.clone-ast-type elem-ty)
-          (+ base-offset (* index stride))
-          slots)))))
-
 (define (lower-internal-sysv-classify-type
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
@@ -35528,7 +35419,8 @@
           [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
           [elem-size : i64 (lower-type-size ctx elem-ty)]
           [elem-align : i64 (lower-type-align ctx elem-ty)]
-          (lower-internal-sysv-classify-array-at
+          (lower-sysv-classify-array-at
+            (LowerSysvAbi.Internal)
             ctx
             (& elem-ty)
             elem-size

@@ -21232,3 +21232,362 @@
                 "Win64 16B S16 and D2 structs use leading sret + ByRef ptr"))])]
       [(Err _)
         (test.assert-true false "Win64 C-export wrapper lowering failed")])))
+
+(define (lower-test-fn-has-load? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array dense)
+          (for [b (iterator.range 0 dense.len)]
+            (match (& (array-ref dense.slots b))
+              [(ir.CompilerIrBlock.Block _ instructions)
+                (for [i (iterator.range 0 instructions.len)]
+                  (match (& (array-ref instructions.slots i))
+                    [(ir.CompilerIrInstr.Load _ _ _) (return true)]
+                    [_ unit]))]))])
+      false]))
+
+(define (lower-test-fn-has-alloc? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array dense)
+          (for [b (iterator.range 0 dense.len)]
+            (match (& (array-ref dense.slots b))
+              [(ir.CompilerIrBlock.Block _ instructions)
+                (for [i (iterator.range 0 instructions.len)]
+                  (match (& (array-ref instructions.slots i))
+                    [(ir.CompilerIrInstr.Alloc _ _) (return true)]
+                    [_ unit]))]))])
+      false]))
+
+(define (lower-test-fn-forwards-sret0? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (let
+        [saw-call-sret0? : bool false]
+        [saw-ret-var0? : bool false]
+        (match blocks
+          [(ir.CompilerIrBlockList.Array dense)
+            (for [b (iterator.range 0 dense.len)]
+              (match (& (array-ref dense.slots b))
+                [(ir.CompilerIrBlock.Block _ instructions)
+                  (for [i (iterator.range 0 instructions.len)]
+                    (match (& (array-ref instructions.slots i))
+                      [(ir.CompilerIrInstr.Call _ _ args _)
+                        (match args
+                          [(ir.CompilerIrCallArgs.One
+                              (ir.CompilerIrValue.Var id))
+                            (when (= id 0) (set! saw-call-sret0? true))]
+                          [(ir.CompilerIrCallArgs.Two pair)
+                            (match (& pair.first)
+                              [(ir.CompilerIrValue.Var id)
+                                (when (= id 0) (set! saw-call-sret0? true))]
+                              [_ unit])]
+                          [(ir.CompilerIrCallArgs.Array vals)
+                            (when
+                              (and
+                                (> (array-length vals) 0)
+                                (match (& (array-ref vals 0))
+                                  [(ir.CompilerIrValue.Var id) (= id 0)]
+                                  [_ false]))
+                              (set! saw-call-sret0? true))]
+                          [_ unit])]
+                      [(ir.CompilerIrInstr.Return maybe-val)
+                        (match maybe-val
+                          [(ir.CompilerIrMaybeValue.Some
+                              (ir.CompilerIrValue.Var id))
+                            (when (= id 0) (set! saw-ret-var0? true))]
+                          [_ unit])]
+                      [_ unit]))]))])
+        (and saw-call-sret0? saw-ret-var0?))]))
+
+(define (lower-test-fn-returns-call-var? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (let
+        [call-var : i64 -1]
+        [ret-var : i64 -2]
+        (match blocks
+          [(ir.CompilerIrBlockList.Array dense)
+            (for [b (iterator.range 0 dense.len)]
+              (match (& (array-ref dense.slots b))
+                [(ir.CompilerIrBlock.Block _ instructions)
+                  (for [i (iterator.range 0 instructions.len)]
+                    (match (& (array-ref instructions.slots i))
+                      [(ir.CompilerIrInstr.Call dst _ _ _) (set! call-var dst)]
+                      [(ir.CompilerIrInstr.Return maybe-val)
+                        (match maybe-val
+                          [(ir.CompilerIrMaybeValue.Some
+                              (ir.CompilerIrValue.Var id))
+                            (set! ret-var id)]
+                          [_ unit])]
+                      [_ unit]))]))])
+        (and (>= call-var 0) (= call-var ret-var)))]))
+
+(test
+  compiler-lower-c-export-non-c-return-and-structural-params
+  (let
+    [src : String
+      "(defstruct BigNonC (a i64) (b i64) (c i64))
+(defstruct S1 (:repr c) (a u8))
+(define (bool-bignonc [b : bool]) (:export-symbol \"ce_bool_bignonc\") : BigNonC
+  (if b (BigNonC 10 20 30) (BigNonC 1 2 3)))
+(define (bool-tup2 [b : bool]) (:export-symbol \"ce_bool_tup2\") : (Tuple i64 i64)
+  (if b (tuple 11 22) (tuple 33 44)))
+(define (bool-takes-tup2 [b : bool] [t : (Tuple i64 i64)]) (:export-symbol \"ce_bool_takes_tup2\") : i64
+  (match t [(tuple x y) (if b (+ x y) (- x y))]))
+(define (bool-takes-arr2 [b : bool] [a : (Array i64 2)]) (:export-symbol \"ce_bool_takes_arr2\") : i64
+  (if b (+ (array-ref a 0) (array-ref a 1)) (- (array-ref a 0) (array-ref a 1))))
+(define (bool-takes-arr3 [b : bool] [a : (Array i64 3)]) (:export-symbol \"ce_bool_takes_arr3\") : i64
+  (if b (+ (array-ref a 0) (array-ref a 1) (array-ref a 2)) (array-ref a 2)))
+(define (s1-tup2 [s : S1] [t : (Tuple i64 i64)]) (:export-symbol \"ce_s1_tup2\") : (Tuple i64 i64)
+  (match t [(tuple x y) (tuple (+ x (cast s.a : i64)) y)]))
+(define (main) : i64 0)"]
+    (match (lower.lower-compiler-source-with-mode
+      (string.copy (& src))
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-big
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_bignonc")]
+              [idx-tup-ret
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_tup2")]
+              [idx-tup-arg
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_tup2")]
+              [idx-arr2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr2")]
+              [idx-arr3
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr3")]
+              [idx-s1-tup2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s1_tup2")]
+              (test.assert-true
+                (and
+                  (>= idx-big 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                "Linux [bool] -> BigNonC forwards caller sret Var 0 without local alloc")
+              (test.assert-true
+                (and
+                  (>= idx-tup-ret 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret))
+                    1)
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-ret)))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                  (lower-test-fn-returns-call-var?
+                    (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                "Linux [bool] -> (Tuple i64 i64) returns physical register pair directly")
+              (test.assert-true
+                (and
+                  (>= idx-tup-arg 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))
+                    2)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-arg)
+                        1))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))))
+                "Linux [bool, (Tuple i64 i64)] forwards physical param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-arr2 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr2)
+                        1))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr2))))
+                "Linux [bool, (Array i64 2)] forwards physical param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-arr3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr3)
+                        1))
+                    "__tl_internal_abi_mem_s24__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr3))))
+                "Linux [bool, (Array i64 3)] forwards Memory param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-s1-tup2 0)
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                  (lower-test-fn-returns-call-var?
+                    (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                "Linux [S1, (Tuple i64 i64)] -> (Tuple i64 i64) preserves structural ABI"))])]
+      [(Err _)
+        (test.assert-true
+          false
+          "Linux non-C return / structural param C-export lowering failed")])
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-big
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_bignonc")]
+              [idx-tup-ret
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_tup2")]
+              [idx-tup-arg
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_tup2")]
+              [idx-arr2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr2")]
+              [idx-s1-tup2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s1_tup2")]
+              (test.assert-true
+                (and
+                  (>= idx-big 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big))
+                    2)
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                "Win64 [bool] -> BigNonC forwards caller sret Var 0")
+              (test.assert-true
+                (and
+                  (>= idx-tup-ret 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-ret)))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                "Win64 [bool] -> (Tuple i64 i64) forwards caller sret Var 0")
+              (test.assert-true
+                (and
+                  (>= idx-tup-arg 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-arg)
+                        1))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))))
+                "Win64 [bool, (Tuple i64 i64)] forwards ByRef ptr without extra load")
+              (test.assert-true
+                (and
+                  (>= idx-arr2 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr2)
+                        1))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr2))))
+                "Win64 [bool, (Array i64 2)] forwards ByRef ptr without extra load")
+              (test.assert-true
+                (and
+                  (>= idx-s1-tup2 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2))
+                    3)
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                "Win64 [S1, (Tuple i64 i64)] -> (Tuple i64 i64) forwards sret Var 0"))])]
+      [(Err _)
+        (test.assert-true
+          false
+          "Win64 non-C return / structural param C-export lowering failed")])))

@@ -75,6 +75,11 @@
   (b i64)
   (c i64))
 
+(defstruct BigNonC
+  (a i64)
+  (b i64)
+  (c i64))
+
 (define (export-bool [x : bool])
   (:export-symbol "tl_cabi_repro_bool") : i64
   (if x
@@ -190,6 +195,43 @@
   (:export-symbol "tl_cabi_repro_big24_make") : Big24
   (Big24 x (+ x 1) (+ x 2)))
 
+(define (export-bool-bignonc [b : bool])
+  (:export-symbol "tl_cabi_repro_bool_bignonc") : BigNonC
+  (if b
+    (BigNonC 101 202 303)
+    (BigNonC 11 22 33)))
+
+(define (export-bool-tup2 [b : bool])
+  (:export-symbol "tl_cabi_repro_bool_tup2") : (Tuple i64 i64)
+  (if b
+    (tuple 77 88)
+    (tuple 12 34)))
+
+(define (export-bool-takes-tup2 [b : bool] [t : (Tuple i64 i64)])
+  (:export-symbol "tl_cabi_repro_bool_takes_tup2") : i64
+  (match t
+    [(tuple x y)
+      (if b
+        (+ x (* y 10))
+        (- y x))]))
+
+(define (export-bool-takes-arr2 [b : bool] [a : (Array i64 2)])
+  (:export-symbol "tl_cabi_repro_bool_takes_arr2") : i64
+  (if b
+    (+ (array-ref a 0) (* (array-ref a 1) 100))
+    (- (array-ref a 1) (array-ref a 0))))
+
+(define (export-bool-takes-arr3 [b : bool] [a : (Array i64 3)])
+  (:export-symbol "tl_cabi_repro_bool_takes_arr3") : i64
+  (if b
+    (+ (array-ref a 0) (* (array-ref a 1) 10) (* (array-ref a 2) 100))
+    (- (array-ref a 2) (array-ref a 0))))
+
+(define (export-s1-tup2 [s : S1] [t : (Tuple i64 i64)])
+  (:export-symbol "tl_cabi_repro_s1_tup2") : (Tuple i64 i64)
+  (match t
+    [(tuple x y) (tuple (+ x (cast s.a : i64)) (+ y 5))]))
+
 (extern sym-bool (:symbol "tl_cabi_repro_bool") : u8)
 (extern sym-bool-stack (:symbol "tl_cabi_repro_bool_stack") : u8)
 (extern sym-s1 (:symbol "tl_cabi_repro_s1") : u8)
@@ -208,6 +250,12 @@
 (extern sym-nested (:symbol "tl_cabi_repro_nested") : u8)
 (extern sym-big24-sum (:symbol "tl_cabi_repro_big24_sum") : u8)
 (extern sym-big24-make (:symbol "tl_cabi_repro_big24_make") : u8)
+(extern sym-bool-bignonc (:symbol "tl_cabi_repro_bool_bignonc") : u8)
+(extern sym-bool-tup2 (:symbol "tl_cabi_repro_bool_tup2") : u8)
+(extern sym-bool-takes-tup2 (:symbol "tl_cabi_repro_bool_takes_tup2") : u8)
+(extern sym-bool-takes-arr2 (:symbol "tl_cabi_repro_bool_takes_arr2") : u8)
+(extern sym-bool-takes-arr3 (:symbol "tl_cabi_repro_bool_takes_arr3") : u8)
+(extern sym-s1-tup2 (:symbol "tl_cabi_repro_s1_tup2") : u8)
 
 (define (main) : i64
   (unsafe
@@ -300,6 +348,44 @@
           (ptr-cast
             (ptr-addr-of a-big24-make)
             : (Ptr (CFunc non-null (-> i64 Big24)))))]
+      [a-bool-bignonc : u64 (ptr->int (ptr-addr-of sym-bool-bignonc))]
+      [fn-bool-bignonc : (CFunc
+        non-null
+        (-> (MutPtr BigNonC) u64 (MutPtr BigNonC)))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-bool-bignonc)
+            : (Ptr (CFunc non-null (-> (MutPtr BigNonC) u64 (MutPtr BigNonC))))))]
+      [a-bool-tup2 : u64 (ptr->int (ptr-addr-of sym-bool-tup2))]
+      [fn-bool-tup2 : (CFunc non-null (-> u64 S16))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-bool-tup2)
+            : (Ptr (CFunc non-null (-> u64 S16)))))]
+      [a-bool-takes-tup2 : u64 (ptr->int (ptr-addr-of sym-bool-takes-tup2))]
+      [fn-bool-takes-tup2 : (CFunc non-null (-> u64 S16 i64))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-bool-takes-tup2)
+            : (Ptr (CFunc non-null (-> u64 S16 i64)))))]
+      [a-bool-takes-arr2 : u64 (ptr->int (ptr-addr-of sym-bool-takes-arr2))]
+      [fn-bool-takes-arr2 : (CFunc non-null (-> u64 S16 i64))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-bool-takes-arr2)
+            : (Ptr (CFunc non-null (-> u64 S16 i64)))))]
+      [a-bool-takes-arr3 : u64 (ptr->int (ptr-addr-of sym-bool-takes-arr3))]
+      [fn-bool-takes-arr3 : (CFunc non-null (-> u64 Big24 i64))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-bool-takes-arr3)
+            : (Ptr (CFunc non-null (-> u64 Big24 i64)))))]
+      [a-s1-tup2 : u64 (ptr->int (ptr-addr-of sym-s1-tup2))]
+      [fn-s1-tup2 : (CFunc non-null (-> S1 S16 S16))
+        (ptr-read
+          (ptr-cast
+            (ptr-addr-of a-s1-tup2)
+            : (Ptr (CFunc non-null (-> S1 S16 S16)))))]
       [dirty-false : u64 (cast 0x123456789abcde00 : u64)]
       [dirty-true : u64 (cast 0x123456789abcde01 : u64)]
       (when (!= (fn-bool dirty-false) 0) (return 1))
@@ -401,4 +487,41 @@
         (when
           (or (!= r-big-mk.a 50) (!= r-big-mk.b 51) (!= r-big-mk.c 52))
           (return 20)))
+      (let
+        [out-t : BigNonC (BigNonC 0 0 0)]
+        [ret-t : (MutPtr BigNonC)
+          (fn-bool-bignonc (ptr-addr-of out-t) dirty-true)]
+        (when
+          (or
+            (!= (ptr->int ret-t) (ptr->int (ptr-addr-of out-t)))
+            (!= out-t.a 101)
+            (!= out-t.b 202)
+            (!= out-t.c 303))
+          (return 21)))
+      (let
+        [out-f : BigNonC (BigNonC 0 0 0)]
+        [ret-f : (MutPtr BigNonC)
+          (fn-bool-bignonc (ptr-addr-of out-f) dirty-false)]
+        (when
+          (or
+            (!= (ptr->int ret-f) (ptr->int (ptr-addr-of out-f)))
+            (!= out-f.a 11)
+            (!= out-f.b 22)
+            (!= out-f.c 33))
+          (return 22)))
+      (let
+        [rt-t : S16 (fn-bool-tup2 dirty-true)]
+        [rt-f : S16 (fn-bool-tup2 dirty-false)]
+        (when
+          (or (!= rt-t.a 77) (!= rt-t.b 88) (!= rt-f.a 12) (!= rt-f.b 34))
+          (return 23)))
+      (when (!= (fn-bool-takes-tup2 dirty-true (S16 5 7)) 75) (return 24))
+      (when (!= (fn-bool-takes-tup2 dirty-false (S16 5 7)) 2) (return 25))
+      (when (!= (fn-bool-takes-arr2 dirty-true (S16 3 9)) 903) (return 26))
+      (when (!= (fn-bool-takes-arr2 dirty-false (S16 3 9)) 6) (return 27))
+      (when (!= (fn-bool-takes-arr3 dirty-true (Big24 4 5 6)) 654) (return 28))
+      (when (!= (fn-bool-takes-arr3 dirty-false (Big24 4 5 6)) 2) (return 29))
+      (let
+        [rs : S16 (fn-s1-tup2 (S1 (cast 10 : u8)) (S16 30 40))]
+        (when (or (!= rs.a 40) (!= rs.b 45)) (return 30)))
       42)))

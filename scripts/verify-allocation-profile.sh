@@ -112,6 +112,11 @@ validate_profile() {
         required["optimize/optimizer-scratch"] = 0
         required["backend/active"] = 0
         required["backend/backend-output-home"] = 0
+        # The owner of the optimized program (#8408) is live through the backend
+        # and released before the write.
+        required["optimize/optimize-output"] = 0
+        required["backend/optimize-output"] = 0
+        required["write/optimize-output"] = 0
         required["write/active"] = 0
         required["complete/active"] = 0
     }
@@ -143,6 +148,14 @@ validate_profile() {
         }
         key = $2 "/" $3
         if (key in required) required[key]++
+        if ((key == "optimize/optimize-output" || key == "backend/optimize-output") && $4 == 0) {
+            print "optimized program owner missing before the write: " $0 > "/dev/stderr"
+            exit 1
+        }
+        if ((key == "write/optimize-output" || key == "complete/optimize-output") && $4 != 0) {
+            print "optimized program owner still live after the backend: " $0 > "/dev/stderr"
+            exit 1
+        }
         if (key == "batch-pre-release/entry-scratch-saved") {
             pre_release_rows++
             pre_release_root[pre_release_rows] = $4

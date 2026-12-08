@@ -26,6 +26,7 @@
 (import compiler_diagnostic as cdiag)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
+(import stdlib.iterator)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_target_cfg_core as target_cfg)
@@ -479,6 +480,124 @@
 
 (define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
   (native_tools.compiler-invocation-path path cwd))
+
+;; The part of normalized absolute `path` below `root`, or "" when `root`
+;; does not hold it.
+(define (cli-path-below-root [root : (& str)] [path : (& str)] [cwd : (& str)])
+  (:cold) : String
+  (let
+    [prefix : String (compiler-invocation-path root cwd)]
+    [rooted : String
+      (if (string.eq (& prefix) "/")
+        prefix
+        (str_cat.str-cat prefix "/"))]
+    [length : i64 (string.string-length (& rooted))]
+    [count : i64 (string.string-length path)]
+    (if (and
+      (> count length)
+      (string.eq (& (string.substring (string.copy path) 0 length)) (& rooted)))
+      (string.substring (string.copy path) length (- count length))
+      "")))
+
+;; The components of `path` between separators, empty ones dropped.
+(define (cli-path-components [path : (& str)])
+  (:cold) : cli_svec.Vec
+  (let
+    [parts : cli_svec.Vec (cli_svec.new)]
+    [count : i64 (string.string-length path)]
+    [start : i64 0]
+    (for [index (iterator.range 0 (+ count 1))]
+      (when
+        (or (= index count) (fs.path-separator? (string.string-ref path index)))
+        (when
+          (> index start)
+          (cli_svec.push-ref!
+            (&mut parts)
+            (string.substring path start (- index start))))
+        (set! start (+ index 1))))
+    parts))
+
+;; `parts` from `first` on, joined by `/` after `prefix`.
+(define (cli-path-join-from
+  [prefix : String]
+  [parts : (& cli_svec.Vec)]
+  [first : i64])
+  (:cold) : String
+  (let
+    [out : String prefix]
+    (for [index (iterator.range first (cli_svec.len parts))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (if (= index first)
+            ""
+            "/")
+          (cli_svec.get parts index ""))))
+    out))
+
+;; Normalized absolute `path` relative to normalized absolute `base`, climbing
+;; with `..`, or "" when the two share no root (another drive).
+(define (cli-path-relative-to [path : (& str)] [base : (& str)])
+  (:cold) : String
+  (let
+    [to : cli_svec.Vec (cli-path-components path)]
+    [from : cli_svec.Vec (cli-path-components base)]
+    [shared : i64 0]
+    [up : String ""]
+    (while (and
+      (< shared (cli_svec.len (& to)))
+      (< shared (cli_svec.len (& from)))
+      (string.eq
+        (& (cli_svec.get (& to) shared ""))
+        (& (cli_svec.get (& from) shared ""))))
+      (+= shared 1))
+    (when
+      (and
+        (= shared 0)
+        (> (string.string-length path) 0)
+        (not (fs.path-separator? (string.string-ref path 0))))
+      (return ""))
+    (for [_ (iterator.range shared (cli_svec.len (& from)))]
+      (set! up (str_cat.str-cat up "../")))
+    (cli-path-join-from up (& to) shared)))
+
+;: `path` as machine output reports it: `/`-separated and relative to `cwd`,
+;: or else to the first of `roots` that holds it, or else to `cwd` through
+;: `..` steps, so a record does not depend on the checkout location or the
+;: host's separator. Only a path on another drive than `cwd` keeps its
+;: spelling, with `/` separators.
+(define (cli-portable-path
+  [path : (& str)]
+  [cwd : (& str)]
+  [roots : (& cli_svec.Vec)])
+  (:cold) : String
+  (let
+    [absolute : String (compiler-invocation-path path cwd)]
+    [relative : String (cli-path-below-root cwd (& absolute) cwd)]
+    [index : i64 0]
+    (while (and (string.eq (& relative) "") (< index (cli_svec.len roots)))
+      (set!
+        relative
+        (cli-path-below-root (& (cli_svec.get roots index "")) (& absolute) cwd))
+      (+= index 1))
+    (when
+      (string.eq (& relative) "")
+      (set!
+        relative
+        (cli-path-relative-to
+          (& absolute)
+          (& (compiler-invocation-path cwd cwd)))))
+    (if (string.eq (& relative) "")
+      (cli-path-join-from
+        (if (and
+          (> (string.string-length path) 0)
+          (fs.path-separator? (string.string-ref path 0)))
+          "/"
+          "")
+        (& (cli-path-components path))
+        0)
+      relative)))
 
 (define (compiler-invocation-lazy-disabled? [name : (& str)]) : bool
   (let

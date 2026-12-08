@@ -997,6 +997,17 @@
         (be_facts.compiler-backend-aggregate-type-name type-segment-bases ty)
         ""))))
 
+(define (compiler-backend-private-memory-type?
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [c-abi? : bool]
+  [ty : (& compiler_ast_types.AstType)]) : bool
+  (and
+    (not c-abi?)
+    (be_state.compiler-backend-target-sysv-aggregates? target convention)
+    (> (be_facts.compiler-backend-abi-memory-size-ref type-segment-bases ty) 0)))
+
 (define (compiler-backend-c-memory-aggregate-marker-size
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : i64
@@ -1576,22 +1587,24 @@
   (let
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
+    [any-private-memory? : bool
+      (compiler-backend-call-args-any-private-memory?
+        type-segment-bases
+        target
+        convention
+        types
+        (compiler_ir_types.compiler-ir-call-args-count args))]
     [group-plan-ok? : bool
       (and
+        (not any-private-memory?)
         (compiler-backend-call-args-group-parallel-eligible?
           type-segment-bases
           target
+          convention
           args
           types
           false
-          program-index)
-        (not
-          (compiler-backend-call-args-any-private-memory?
-            type-segment-bases
-            target
-            convention
-            types
-            (compiler_ir_types.compiler-ir-call-args-count args))))]
+          program-index))]
     [tail-stack : i64
       (compiler-backend-call-stack-arg-count
         type-segment-bases
@@ -1607,6 +1620,7 @@
         0
         program-index)]
     (and
+      (not any-private-memory?)
       (be_operand.compiler-backend-index-function-defines? program-index name)
       (<=
         tail-stack
@@ -3139,6 +3153,7 @@
       (compiler-backend-types-all-gp-int?
         type-segment-bases
         target
+        convention
         types
         c-abi?
         program-index))))
@@ -3146,6 +3161,7 @@
 (define (compiler-backend-types-all-gp-int-from?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -3161,28 +3177,36 @@
             (compiler_ast_types.ast-type-id-fallback)))]
       (when
         (or
-          (be_operand.compiler-backend-float-type? ty)
+          (be_operand.compiler-backend-float-type? (& ty))
           (be_facts.compiler-backend-group-type?
             type-segment-bases
             program-index
-            ty)
+            (& ty))
           (compiler-backend-c-memory-aggregate-type?
             type-segment-bases
             target
             c-abi?
-            ty))
+            (& ty))
+          (compiler-backend-private-memory-type?
+            type-segment-bases
+            target
+            convention
+            c-abi?
+            (& ty)))
         (return false))))
   true)
 
 (define (compiler-backend-types-all-gp-int?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]) : bool
   (compiler-backend-types-all-gp-int-from?
     type-segment-bases
     target
+    convention
     (& types)
     c-abi?
     program-index
@@ -3671,6 +3695,7 @@
       (compiler-backend-types-all-gp-int?
         type-segment-bases
         target
+        convention
         types
         c-abi?
         program-index))))
@@ -4390,6 +4415,7 @@
 (define (compiler-backend-call-args-group-parallel-eligible?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
@@ -4397,6 +4423,7 @@
   (let
     [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
     [has-group? : bool false]
+    [has-private-mem? : bool false]
     [ok : bool true]
     [index : i64 0]
     (while (and ok (< index count))
@@ -4413,16 +4440,24 @@
             type-segment-bases
             target
             c-abi?
-            ty)]
+            (& ty))]
+        [private-mem? : bool
+          (compiler-backend-private-memory-type?
+            type-segment-bases
+            target
+            convention
+            c-abi?
+            (& ty))]
         (cond
           [mem-agg? (set! ok false)]
+          [private-mem? (set! has-private-mem? true)]
           [is-group?
             (match (be_facts.compiler-backend-call-arg-at args index)
               [(Var _) (set! has-group? true)]
               [_ (set! ok false)])]
           [else unit]))
       (set! index (+ index 1)))
-    (and ok has-group?)))
+    (and ok (or has-group? has-private-mem?))))
 
 (define (compiler-backend-group-word-source-reg
   [backend-state : be_state.CompilerBackendState]
@@ -4741,9 +4776,28 @@
   (let
     [reg-stack-or-mem? : bool false]
     [seen-stack? : bool false]
+    [has-group-or-xmm? : bool false]
     [stage-bit : i64
       (be_scalar.compiler-backend-stack-call-arg-stage-peek-bit backend-state)]
     [xmm15-id : i64 (+ compiler_abi.compiler-reg-id-xmm-base 15)]
+    (for [i (iterator.range 0 plan.word-count)]
+      (let
+        [cls : i64 (array-ref plan.classes i)]
+        [sub : i64 (array-ref plan.sub-indices i)]
+        [dest : i64 (array-ref plan.dests i)]
+        [src : i64 (array-ref plan.sources i)]
+        (when
+          (or
+            (>= sub 0)
+            (= cls compiler-backend-group-word-class-f32)
+            (= cls compiler-backend-group-word-class-f64)
+            (and
+              (!= dest compiler_abi.compiler-reg-id-invalid)
+              (compiler_abi.compiler-abi-xmm-register-id? dest))
+            (and
+              (!= src compiler_abi.compiler-reg-id-invalid)
+              (compiler_abi.compiler-abi-xmm-register-id? src)))
+          (set! has-group-or-xmm? true))))
     (for [i (iterator.range 0 plan.word-count)]
       (let
         [cls : i64 (array-ref plan.classes i)]
@@ -4751,7 +4805,25 @@
         [src : i64 (array-ref plan.sources i)]
         (cond
           [(= cls compiler-backend-group-word-class-sysv-mem)
-            (set! reg-stack-or-mem? true)]
+            (when has-group-or-xmm? (set! reg-stack-or-mem? true))
+            (when
+              (!= src compiler_abi.compiler-reg-id-invalid)
+              (when
+                (or
+                  (= src compiler_abi.compiler-reg-id-r10)
+                  (= src compiler_abi.compiler-reg-id-r11)
+                  (and
+                    seen-stack?
+                    (!=
+                      (bit-and
+                        stage-bit
+                        (be_operand.compiler-backend-scavenge-reg-id-bit src))
+                      0)))
+                (set! reg-stack-or-mem? true))
+              (for [j (iterator.range 0 i)]
+                (when
+                  (= (array-ref plan.dests j) src)
+                  (set! reg-stack-or-mem? true))))]
           [(not (= src compiler_abi.compiler-reg-id-invalid))
             (when
               (or
@@ -4783,9 +4855,7 @@
         (&
           (compiler-backend-group-call-plan-moves backend-state args plan vars))))))
 
-(define (compiler-backend-group-sysv-mem-step1-gp-scratch
-  [exclude-mask : i64]
-  [backend-state : be_state.CompilerBackendState]) : String
+(define (compiler-backend-group-sysv-mem-step1-gp-scratch [exclude-mask : i64]) : String
   (cond
     [(=
         (bit-and
@@ -4850,20 +4920,18 @@
             compiler_abi.compiler-reg-id-rdi))
         0)
       "%rdi"]
-    [else (be_scalar.compiler-backend-stack-call-arg-stage backend-state)]))
+    [else ""]))
 
-(define (compiler-backend-group-sysv-mem-step1-xmm-scratch
-  [xmm-exclude-mask : i64]) : String
+(define (compiler-backend-group-sysv-mem-step1-xmm-scratch-id
+  [xmm-exclude-mask : i64]) : i64
   (let
     [idx : i64 15]
     (while (>= idx 0)
       (when
         (= (bit-and xmm-exclude-mask (shl 1 idx)) 0)
-        (return
-          (compiler_abi.compiler-abi-register-spelling
-            (compiler_abi.compiler-abi-xmm-register-id idx))))
+        (return (compiler_abi.compiler-abi-xmm-register-id idx)))
       (set! idx (- idx 1)))
-    "%xmm15"))
+    (compiler_abi.compiler-abi-xmm-register-id 15)))
 
 (define (compiler-backend-emit-group-call-plan-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
@@ -4941,40 +5009,62 @@
     (when
       has-reg-sysv-mem?
       (let
+        [copy-xmm-id : i64
+          (compiler-backend-group-sysv-mem-step1-xmm-scratch-id
+            step2-xmm-src-mask)]
         [copy-xmm : String
-          (compiler-backend-group-sysv-mem-step1-xmm-scratch step2-xmm-src-mask)]
+          (compiler_abi.compiler-abi-register-spelling copy-xmm-id)]
+        [save-xmm : String
+          (compiler_abi.compiler-abi-register-spelling
+            (compiler-backend-group-sysv-mem-step1-xmm-scratch-id
+              (bit-or
+                step2-xmm-src-mask
+                (shl 1 (- copy-xmm-id compiler_abi.compiler-reg-id-xmm-base)))))]
         (for [i (iterator.range 0 plan.word-count)]
           (let
             [cls : i64 (array-ref plan.classes i)]
             [slot : i64 (array-ref plan.stack-slots i)]
             [source : i64 (array-ref plan.sources i)]
             [arg-idx : i64 (array-ref plan.arg-indices i)]
+            [mem-size : i64 (array-ref plan.mem-sizes i)]
             (when
               (and
                 (= cls compiler-backend-group-word-class-sysv-mem)
                 (not (= source compiler_abi.compiler-reg-id-invalid)))
               (let
+                [direct-gp? : bool
+                  (and
+                    (= (% mem-size 4) 0)
+                    (not (compiler_abi.compiler-abi-xmm-register-id? source)))]
                 [gp-exclude : i64 step2-gp-src-mask]
-                (for [j (iterator.range (+ i 1) plan.word-count)]
-                  (let
-                    [j-src : i64 (array-ref plan.sources j)]
-                    (when
-                      (and
-                        (=
-                          (array-ref plan.classes j)
-                          compiler-backend-group-word-class-sysv-mem)
-                        (not (= j-src compiler_abi.compiler-reg-id-invalid)))
-                      (set!
-                        gp-exclude
-                        (bit-or
+                (unless
+                  direct-gp?
+                  (for [j (iterator.range (+ i 1) plan.word-count)]
+                    (let
+                      [j-src : i64 (array-ref plan.sources j)]
+                      (when
+                        (and
+                          (=
+                            (array-ref plan.classes j)
+                            compiler-backend-group-word-class-sysv-mem)
+                          (!= j-src compiler_abi.compiler-reg-id-invalid))
+                        (set!
                           gp-exclude
-                          (be_operand.compiler-backend-scavenge-reg-id-bit
-                            j-src))))))
+                          (bit-or
+                            gp-exclude
+                            (be_operand.compiler-backend-scavenge-reg-id-bit
+                              j-src)))))))
                 (let
+                  [picked : String
+                    (if direct-gp?
+                      (compiler_abi.compiler-abi-register-spelling source)
+                      (compiler-backend-group-sysv-mem-step1-gp-scratch
+                        gp-exclude))]
+                  [spill-r10? : bool (string.eq (& picked) "")]
                   [src-reg : String
-                    (compiler-backend-group-sysv-mem-step1-gp-scratch
-                      gp-exclude
-                      backend-state)]
+                    (if spill-r10?
+                      "%r10"
+                      picked)]
                   [head
                     (try
                       (be_scalar.compiler-backend-emit-c-memory-stack-arg-with-regs
@@ -4984,11 +5074,23 @@
                         assignments
                         (be_facts.compiler-backend-call-arg-at args arg-idx)
                         slot
-                        (array-ref plan.mem-sizes i)
+                        mem-size
                         src-reg
                         (string.copy (& copy-xmm))
                         backend-state))]
-                  (be_state.compiler-backend-asm-append out head)))))))))
+                  (when
+                    spill-r10?
+                    (be_state.compiler-backend-asm-append-movq!
+                      out
+                      "%r10"
+                      (string.copy (& save-xmm))))
+                  (be_state.compiler-backend-asm-append out head)
+                  (when
+                    spill-r10?
+                    (be_state.compiler-backend-asm-append-movq!
+                      out
+                      (string.copy (& save-xmm))
+                      "%r10"))))))))))
   ;; Step 2: fill all GP and XMM argument registers (scalars and group words)
   ;; via the parallel-move scheduler.
   (let
@@ -5205,6 +5307,7 @@
           (compiler-backend-call-args-group-parallel-eligible?
             type-segment-bases
             target
+            convention
             args
             types
             c-abi?

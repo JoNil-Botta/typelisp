@@ -154,7 +154,7 @@ The graph uses iterative forward and reverse walks with two reusable visit
 arrays and a stack. Their intersection identifies each node's SCC. It emits
 only direct declaration edges and the closure of observed operation IDs.
 
-Per profile, the graph admits 4,096 nodes, 5,120 resolved call edges, 10,240
+Per profile, the graph admits 6,144 nodes, 10,240 resolved call edges, 16,384
 direct operation edges and 65,536 distinct input events. The existing per-table
 input limit is eight MiB. An excess fails the run.
 
@@ -176,10 +176,10 @@ runtime hooks. Samples stay on stderr.
 | --- | --- | ---: | ---: | ---: |
 | configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
 | anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
-| observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 640 | 1,737 / 1,616 |
-| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 44 | 426.4 / 451.7 |
+| observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 1,024 | 1,737 / 1,616 |
+| graph | Traversal edge visit, root/node scan or emitted closure observation | 32,000,000 | 72 | 426.4 / 451.7 |
 | verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
-| policy | Column, authority record or graph fact visited by the join | 65,536 | 96 | 282.7 / 305.1 |
+| policy | Column, authority record or graph fact visited by the join | 98,304 | 96 | 282.7 / 305.1 |
 
 CPU figures are means from interleaved executions on one Linux CPU with
 byte-identical outputs written to disk. Each variant parsed the 125 sources

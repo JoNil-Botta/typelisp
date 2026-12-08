@@ -111386,6 +111386,53 @@
             [(Block _ instrs) (opt-inline-bounds-leaf-seq-ok? (& instrs) np)])
           false)])))
 
+;; Single-block callees with body-local `Alloc`/`AddrOf` (`dst >= np`,
+;; `src >= np`) on large programs (`icache-scale >= 4`): closes the dead
+;; zone between `opt-inline-single-block-ok?` (which refuses `Alloc`/`AddrOf`)
+;; and `opt-inline-multiblock-callee-shape-reason` (which leaves `<= 12`-instr
+;; 1-block bodies to the single-block tier). `opt-inline-clone-instr-with-prefix`
+;; already rebases local `Alloc` runs and `AddrOf` identically to multiblock.
+(define (opt-inline-single-block-alloc-instr-ok?
+  [instr : (& instr ir.CompilerIrInstr)]
+  [np : i64]) : bool
+  (match instr
+    [(Alloc dst _) (>= dst np)]
+    [(AddrOf dst src _) (and (>= dst np) (>= src np))]
+    [_ (opt-inline-body-instr-ok? instr np)]))
+
+(define (opt-inline-single-block-alloc-seq-ok?
+  [seq : (& ir.CompilerIrInstrSeq)]
+  [np : i64]) : bool
+  (let
+    [n : i64 (ir.compiler-ir-instr-seq-count seq)]
+    [last : i64 (- n 1)]
+    (if (or (< n 1) (> last 28))
+      false
+      (begin
+        (for [index (iterator.range 0 last)]
+          (unless
+            (opt-inline-single-block-alloc-instr-ok?
+              (ir.compiler-ir-instr-seq-borrow seq index)
+              np)
+            (return false)))
+        (opt-inline-body-terminator-ok?
+          (ir.compiler-ir-instr-seq-borrow seq last))))))
+
+(define (opt-inline-single-block-alloc-ok?
+  [sret? : bool]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [np : i64]
+  [ret : (& ast.AstType)]) : bool
+  (and
+    (opt-inline-multiblock-return-type-ok? sret? ret)
+    (match blocks
+      [(Array seq)
+        (if (= (ir.compiler-ir-block-seq-count seq) 1)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs)
+              (opt-inline-single-block-alloc-seq-ok? (& instrs) np)])
+          false)])))
+
 (define (opt-inline-instr-seq-phi-label-from?
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [label : i64]) : bool
@@ -112353,6 +112400,10 @@
 ;; structural re-verify and SSA reconstruction have nothing new to check.
 (define opt-inline-caller-site-count : i64
   0)
+(define opt-inline-caller-large-sb-sites : i64
+  0)
+(define opt-inline-caller-large-sb-instrs : i64
+  0)
 
 ;; Blocks imported into the current caller by the hot-loop-leaf gate alone.
 ;; Kept out of `added-so-far` on purpose: a hot-loop-leaf copy must not spend
@@ -112434,7 +112485,14 @@
             (if (>= cvars np)
               (or
                 (opt-inline-single-block-ok? cblocks np)
-                (opt-inline-bounds-leaf-ok? cblocks np (& cret)))
+                (opt-inline-bounds-leaf-ok? cblocks np (& cret))
+                (and
+                  (>= (opt-inline-static-icache-scale) 4)
+                  (opt-inline-single-block-alloc-ok?
+                    (>= (opt-exclusive-sret-index callee) 0)
+                    cblocks
+                    np
+                    (& cret))))
               false)
             false)))]))
 
@@ -115212,24 +115270,153 @@
     0
     (opt-inline-checked-min-site-depth)))
 
-;; Hot depth-0 non-trap-call leaf admission for compact programs
-;; (icache-scale < 4). When a caller is itself reached inside hot loops
-;; (high composite frequency), small leaf callees at depth 0 inside branches
-;; still retire a hot call boundary per invocation; admit them past the depth
-;; floor so the static cost model (score, live pressure, copy cap, and caller
-;; budgets) decides.
+;; Cold-tail-call grow-guard shape (e.g. `asm-buf-reserve!`): tiny acyclic
+;; helper with a fast-path return and a single non-trap call off the entry
+;; block (cold/tail grow path). Inlining retires the call boundary on the
+;; hot fast path while keeping the slow grow call out of line.
+(define (opt-inline-cold-tail-guard-summary?
+  [summary : (& OptInlineCalleeSummary)]) : bool
+  (and
+    summary.acyclic?
+    (not summary.self-recursive?)
+    (not summary.cold?)
+    (= summary.non-trap-call-count 1)
+    (>= summary.return-count 1)
+    (>= summary.block-count 2)
+    (<= summary.block-count 6)
+    (<= summary.instr-count 24)))
+
+;; Tiny 2..3-block 1-call wrapper (e.g. `opt-instr-def-var` wrapping a core
+;; lookup into an `Option` return): cheap to inline at hot sites so the
+;; wrapper frame and return-value packing disappear.
+(define (opt-inline-tiny-call-wrapper-summary?
+  [summary : (& OptInlineCalleeSummary)]) : bool
+  (and
+    summary.acyclic?
+    (not summary.self-recursive?)
+    (not summary.cold?)
+    (= summary.non-trap-call-count 1)
+    (>= summary.return-count 1)
+    (>= summary.block-count 2)
+    (<= summary.block-count 3)
+    (<= summary.instr-count 14)))
+
+(define (opt-inline-block-index-mask
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [count : i64]
+  [target : i64]) : i64
+  (for [i (iterator.range 0 count)]
+    (match (ir.compiler-ir-block-seq-borrow seq i)
+      [(Block label _) (when (= label target) (return (shl 1 i)))]))
+  0)
+
+(define (opt-inline-cold-tail-guard-blocks?
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        (when (or (< count 2) (> count 6)) (return false))
+        (let
+          [reached : i64 1]
+          [expanded : i64 0]
+          (while (!= reached expanded)
+            (for [bi (iterator.range 0 count)]
+              (let
+                [bit : i64 (shl 1 bi)]
+                (when
+                  (and
+                    (!= (bit-and reached bit) 0)
+                    (= (bit-and expanded bit) 0))
+                  (set! expanded (bit-or expanded bit))
+                  (match (ir.compiler-ir-block-seq-borrow seq bi)
+                    [(Block _ instrs)
+                      (let
+                        [icount : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                        [has-call? : bool false]
+                        [has-return? : bool false]
+                        (for [ii (iterator.range 0 icount)]
+                          (when
+                            (opt-inline-instr-non-trap-call?
+                              (ir.compiler-ir-instr-seq-borrow instrs ii))
+                            (set! has-call? true))
+                          (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                            [(Return _) (set! has-return? true)]
+                            [_ unit]))
+                        (unless
+                          has-call?
+                          (when has-return? (return true))
+                          (for [ii (iterator.range 0 icount)]
+                            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                              [(Jump dst)
+                                (set!
+                                  reached
+                                  (bit-or
+                                    reached
+                                    (opt-inline-block-index-mask seq count dst)))]
+                              [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                                (set!
+                                  reached
+                                  (bit-or
+                                    reached
+                                    (bit-or
+                                      (opt-inline-block-index-mask seq count t)
+                                      (opt-inline-block-index-mask seq count f))))]
+                              [(or (Switch _ _ cases def)
+                                   (TotalEnumSwitch _ _ cases def _))
+                                (set!
+                                  reached
+                                  (bit-or
+                                    reached
+                                    (opt-inline-block-index-mask seq count def)))
+                                (for [ci (iterator.range 0 cases.len)]
+                                  (match (ir.compiler-ir-switch-case-seq-borrow
+                                    (& cases)
+                                    ci)
+                                    [(Case _ dst)
+                                      (set!
+                                        reached
+                                        (bit-or
+                                          reached
+                                          (opt-inline-block-index-mask
+                                            seq
+                                            count
+                                            dst)))]))]
+                              [_ unit]))))])))))
+          false))]))
+
+;; Hot depth-0 admission for compact programs (icache-scale < 4) and
+;; size/freq-tiered tiny helpers on large programs (icache-scale >= 4).
+;; On large programs, depth-0 sites inside hot recursive/acyclic walkers admit
+;; <=48-64B post-cleanup acyclic leaves, tiny single-loop leaves, and cold-tail
+;; grow-guards past the depth floor so the size/freq-aware static budget decides.
 (define (opt-inline-checked-hot-d0-admit?
   [site-depth : i64]
   [frequency : i64]
   [summary : (& OptInlineCalleeSummary)]) : bool
   (and
     (= site-depth 0)
-    (< (opt-inline-static-icache-scale) 4)
-    (= summary.non-trap-call-count 0)
-    (or
-      (and summary.acyclic? (>= frequency 256) (<= summary.instr-count 80))
-      (and summary.acyclic? (>= frequency 1024) (<= summary.instr-count 128))
-      (and (>= frequency 65536) (<= summary.instr-count 80)))))
+    (if (< (opt-inline-static-icache-scale) 4)
+      (and
+        (= summary.non-trap-call-count 0)
+        (or
+          (and summary.acyclic? (>= frequency 256) (<= summary.instr-count 80))
+          (and
+            summary.acyclic?
+            (>= frequency 1024)
+            (<= summary.instr-count 128))
+          (and (>= frequency 65536) (<= summary.instr-count 80))))
+      (or
+        (and
+          summary.acyclic?
+          (= summary.non-trap-call-count 0)
+          (<= summary.instr-count 16)
+          (<= summary.block-count 5)
+          (>= frequency 1024))
+        (and (opt-inline-cold-tail-guard-summary? summary) (>= frequency 8192))
+        (and
+          (opt-inline-tiny-call-wrapper-summary? summary)
+          (>= frequency 1024))))))
 
 ;; --- which depth-0 sites are entry-equivalent --------------------------------
 ;;
@@ -115973,6 +116160,9 @@
 (define opt-inline-static-program-instrs : i64
   0)
 
+(define (opt-inline-static-set-program-instrs! [instrs : i64]) : unit
+  (set! opt-inline-static-program-instrs instrs))
+
 ;; Whole-program L2 I-cache pressure scale (0 for compact programs under 64K IR
 ;; instructions; grows linearly with total program IR size, 100% commutative
 ;; and invariant under function declaration order).
@@ -115981,26 +116171,26 @@
 
 (define (opt-inline-static-max-callees) : i64
   (if (>= (opt-inline-static-icache-scale) 4)
-    4
+    6
     12))
 
 (define (opt-inline-static-max-caller-sites) : i64
   (if (>= (opt-inline-static-icache-scale) 4)
-    4
+    8
     24))
 
 (define (opt-inline-static-max-caller-instrs [specializing? : bool]) : i64
   (if (>= (opt-inline-static-icache-scale) 4)
     (if specializing?
-      256
-      192)
+      384
+      256)
     (if specializing?
       1600
       960)))
 
 (define (opt-inline-static-max-caller-vars) : i64
   (if (>= (opt-inline-static-icache-scale) 4)
-    512
+    768
     1536))
 
 (define (opt-inline-static-max-generations) : i64
@@ -116566,7 +116756,16 @@
                 (not cold?)
                 (<= block-count (opt-inline-checked-max-blocks))
                 (<= acc.instr-count summary-body-cap)
-                (or (not large-scale?) (= acc.non-trap-calls 0)))]
+                (or
+                  (not large-scale?)
+                  (= acc.non-trap-calls 0)
+                  (and
+                    (= acc.non-trap-calls 1)
+                    (>= acc.return-count 1)
+                    (>= block-count 2)
+                    (<= block-count 10)
+                    (<= acc.instr-count 40)
+                    (not acc.self-recursive?))))]
             [acyclic? : bool
               (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)]
             [max-loop-depth : i64 0]
@@ -116786,13 +116985,17 @@
   (set! opt-inline-static-caller-initial-blocks 0)
   (set! opt-inline-static-caller-initial-instrs 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0))
+  (set! opt-inline-static-selected-count 0)
+  (set! opt-inline-caller-large-sb-sites 0)
+  (set! opt-inline-caller-large-sb-instrs 0))
 
 (define (opt-inline-static-generation-begin!) : unit
   (+= opt-inline-checked-generation 1)
   (set! opt-inline-caller-checked-blocks 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0))
+  (set! opt-inline-static-selected-count 0)
+  (set! opt-inline-caller-large-sb-sites 0)
+  (set! opt-inline-caller-large-sb-instrs 0))
 
 (define (opt-inline-static-callee-site-count [callee-name : i64]) : i64
   (for [i (iterator.range 0 opt-inline-static-caller-callee-count)]
@@ -117754,6 +117957,48 @@
       256
       120)))
 
+;; Large-program (icache-scale >= 4) order-independent size/frequency-aware
+;; admission budget: admits <=48-64B post-cleanup acyclic leaves, tiny
+;; single-loop leaves, and cold-tail grow-guards at hot depth-0/loop callers
+;; while bounding duplication purely by census `refs` and site `frequency`
+;; (zero cross-caller mutable quota, so declaration order never changes
+;; admission and cold callers can never starve hot callers).
+(define (opt-inline-static-large-budget-ok?
+  [summary : (& OptInlineCalleeSummary)]
+  [refs : i64]
+  [site-depth : i64]
+  [frequency : i64]
+  [added-instrs : i64]) : bool
+  (and
+    (= opt-inline-checked-generation 1)
+    (if (= site-depth 0)
+      (cond
+        [(opt-inline-tiny-call-wrapper-summary? summary)
+          (and (>= frequency 1024) (or (<= refs 80) (>= frequency 8192)))]
+        [(opt-inline-cold-tail-guard-summary? summary)
+          (and (>= frequency 8192) (or (<= refs 256) (>= frequency 65536)))]
+        [(> summary.non-trap-call-count 0) false]
+        [(and summary.acyclic? (<= added-instrs 16) (<= summary.block-count 5))
+          (>= frequency 1024)]
+        [else false])
+      (cond
+        [(opt-inline-tiny-call-wrapper-summary? summary)
+          (or (<= refs 80) (>= frequency 1024))]
+        [(opt-inline-cold-tail-guard-summary? summary)
+          (and (>= frequency 128) (or (<= refs 256) (>= frequency 2048)))]
+        [(> summary.non-trap-call-count 0) false]
+        [(and summary.acyclic? (<= added-instrs 16) (<= summary.block-count 5))
+          true]
+        [(and summary.acyclic? (<= added-instrs 24) (<= summary.block-count 7))
+          (<= refs 16)]
+        [else
+          (and
+            (<= added-instrs 48)
+            (or
+              (<= refs 1)
+              (and summary.acyclic? (<= refs 4))
+              (and (>= site-depth 2) (<= refs 4))))]))))
+
 ;; Order-independent site admission budget: bounds program-wide callee
 ;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
 ;; scales residual body/depth/generation thresholds smoothly with whole-program
@@ -117767,50 +118012,43 @@
   [added-instrs : i64]) : bool
   (let
     [scale : i64 (opt-inline-static-icache-scale)]
-    [raw-copy-cap : i64 (/ 2048 (+ 1 scale))]
-    [copy-cap : i64
-      (if (< raw-copy-cap 128)
-        128
-        raw-copy-cap)]
-    [copy-ok? : bool (or (<= refs 1) (<= (* refs added-instrs) copy-cap))]
-    [cold-d0-ok? : bool
-      (not (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
-    [scale-ok? : bool
-      (cond
-        [(<= scale 0) true]
-        [(< scale 4)
-          (let
-            [raw-body : i64 (/ 512 (+ 1 scale))]
-            [body-cap : i64
-              (if (< raw-body 24)
-                24
-                raw-body)]
-            [raw-deep : i64 (/ 512 (+ 1 (/ scale 2)))]
-            [deep-cap : i64
-              (if (< raw-deep 64)
-                64
-                raw-deep)]
-            (<=
-              added-instrs
-              (if (or (>= site-depth 2) (= refs 1) (>= lit-credit 6))
-                deep-cap
-                body-cap)))]
-        [else
-          (let
-            [raw-body : i64 (/ 512 (+ 1 scale))]
-            [body-cap : i64
-              (if (< raw-body 24)
-                24
-                raw-body)]
-            (and
-              (= opt-inline-checked-generation 1)
-              (>= site-depth 1)
-              (= summary.non-trap-call-count 0)
-              (or
-                (and (= refs 1) (<= added-instrs 64))
-                (and (>= site-depth 2) (<= added-instrs 64) (<= refs 4))
-                (and summary.acyclic? (<= added-instrs body-cap) (<= refs 4)))))])]
-    (and copy-ok? cold-d0-ok? scale-ok?)))
+    (if (>= scale 4)
+      (opt-inline-static-large-budget-ok?
+        summary
+        refs
+        site-depth
+        frequency
+        added-instrs)
+      (let
+        [raw-copy-cap : i64 (/ 2048 (+ 1 scale))]
+        [copy-cap : i64
+          (if (< raw-copy-cap 128)
+            128
+            raw-copy-cap)]
+        [copy-ok? : bool (or (<= refs 1) (<= (* refs added-instrs) copy-cap))]
+        [cold-d0-ok? : bool
+          (not
+            (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
+        [scale-ok? : bool
+          (if (<= scale 0)
+            true
+            (let
+              [raw-body : i64 (/ 512 (+ 1 scale))]
+              [body-cap : i64
+                (if (< raw-body 24)
+                  24
+                  raw-body)]
+              [raw-deep : i64 (/ 512 (+ 1 (/ scale 2)))]
+              [deep-cap : i64
+                (if (< raw-deep 64)
+                  64
+                  raw-deep)]
+              (<=
+                added-instrs
+                (if (or (>= site-depth 2) (= refs 1) (>= lit-credit 6))
+                  deep-cap
+                  body-cap))))]
+        (and copy-ok? cold-d0-ok? scale-ok?)))))
 
 ;; Sort candidates canonically and select all that fit explicit per-caller
 ;; instruction, block, live-pressure, frame-var, and distinct-callee budgets.
@@ -117842,8 +118080,19 @@
         ;; raw block count (band-inlined diamonds) outruns its instruction
         ;; count, and the instruction, live and var caps still bound it.
         [max-blocks : i64
-          (opt-inline-static-max-caller-blocks
-            (or specializing? (and cand.acyclic? (>= cand.site-depth 1))))]
+          (let
+            [base-blocks : i64
+              (opt-inline-static-max-caller-blocks
+                (or specializing? (and cand.acyclic? (>= cand.site-depth 1))))]
+            (if (>= (opt-inline-static-icache-scale) 4)
+              (cond
+                [(= cand.site-depth 0)
+                  (if (>= caller-blocks 512)
+                    0
+                    (opt-inline-cost-min base-blocks 12))]
+                [(>= caller-blocks 256) (opt-inline-cost-min base-blocks 16)]
+                [else (opt-inline-cost-min base-blocks 24)])
+              base-blocks))]
         [max-instrs : i64 (opt-inline-static-max-caller-instrs specializing?)]
         [max-live : i64
           (opt-inline-static-live-pressure-cap cand.site-depth cand.acyclic?)]
@@ -117854,6 +118103,16 @@
         ;; cloning large string/copy loops multiple times into one caller.
         [dup-loop-ok? : bool
           (cond
+            [(and
+                (>= (opt-inline-static-icache-scale) 4)
+                cand.acyclic?
+                (>= cand.site-depth 1)
+                (>= cand.added-blocks 12))
+              (<
+                prev-copies
+                (if (>= cand.site-depth 2)
+                  3
+                  2))]
             [(and
                 (= cand.site-depth 0)
                 (not cand.acyclic?)
@@ -118051,6 +118310,8 @@
 ;; which also removes the wrapper's frame setup and transfer.
 (define (opt-inline-single-block-site-admitted?
   [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
+  [slot : i64]
+  [callee : (& ir.CompilerIrFunction)]
   [callee-name : i64]
   [cargs : (& cargs ir.CompilerIrCallArgs)]
   [np : i64]
@@ -118059,11 +118320,21 @@
   [cblocks : (& cblocks ir.CompilerIrBlockList)]
   [callee-ret : (& ast.AstType)]
   [ctx : (& OptInlineSpanSiteCtx)]) : bool
-  (when
-    (or inputs.census.optimize-for-size (opt-inline-current-site-cold?))
-    (return
-      (let
-        [body-cost : i64 (opt-inline-single-block-cost-instrs cblocks)]
+  (let
+    [summary : OptInlineCalleeSummary
+      (if (and
+        opt-inline-callee-summaries-active?
+        (>= slot 0)
+        (< slot opt-inline-callee-summary-count))
+        (array-ref opt-inline-callee-summaries slot)
+        (opt-inline-callee-summary-compute
+          callee
+          (opt-inline-tailrec-converted-slot? inputs.index callee-name)
+          0))]
+    [body-cost : i64 (opt-inline-single-block-cost-instrs cblocks)]
+    (when
+      (or inputs.census.optimize-for-size (opt-inline-current-site-cold?))
+      (return
         (or
           (and
             (opt-inline-size-absorption-cost-ok?
@@ -118077,41 +118348,77 @@
             (not (opt-inline-cold-site-retained? inputs.index callee-name)))
           (and
             (< body-cost (opt-inline-cost-call-bonus))
-            (opt-inline-blocks-call-free? cblocks)
-            (not (opt-inline-blocks-have-bounds-check? cblocks)))))))
-  (let
-    [added-blocks : i64 0]
-    [body-instrs : ir.CompilerIrInstrSeq
-      (opt-inline-single-block-instrs cblocks)]
-    [const-args : i64 (opt-inline-args-const-count cargs)]
-    [absorbable? : bool
-      (opt-inline-census-absorbable?
-        inputs.index
-        inputs.census
-        ctx.func-name
-        callee-name)]
-    [has-bounds? : bool
-      (opt-inline-instr-seq-has-bounds-check? (& body-instrs))]
-    [bounds-leaf? : bool (opt-inline-bounds-leaf-ok? cblocks np callee-ret)]
-    [callee-instrs : i64
-      (+ captures (opt-inline-single-block-cost-instrs cblocks))]
-    (or
-      (and
-        (opt-inline-bounds-inline-ok? has-bounds? absorbable? const-args np)
-        (opt-inline-cost-inline?
-          callee-instrs
-          added-blocks
-          const-args
-          absorbable?
-          ctx.caller-blocks
-          ctx.added-so-far))
-      (and
-        bounds-leaf?
-        (opt-inline-bounds-leaf-cost-inline?
-          callee-instrs
-          added-blocks
-          ctx.caller-blocks
-          ctx.added-so-far)))))
+            (= summary.call-count 0)
+            (not summary.has-bounds?)))))
+    (let
+      [added-blocks : i64 0]
+      [const-args : i64 (opt-inline-args-const-count cargs)]
+      [absorbable? : bool
+        (opt-inline-census-absorbable?
+          inputs.index
+          inputs.census
+          ctx.func-name
+          callee-name)]
+      [has-bounds? : bool summary.has-bounds?]
+      [bounds-leaf? : bool
+        (and has-bounds? (opt-inline-bounds-leaf-ok? cblocks np callee-ret))]
+      [callee-instrs : i64 (+ captures body-cost)]
+      [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
+      (when
+        (and large-scale? summary.has-alloc? (> ctx.caller-blocks 24))
+        (return false))
+      (when
+        (or
+          (and
+            (opt-inline-bounds-inline-ok? has-bounds? absorbable? const-args np)
+            (opt-inline-cost-inline?
+              callee-instrs
+              added-blocks
+              const-args
+              absorbable?
+              ctx.caller-blocks
+              ctx.added-so-far))
+          (and
+            bounds-leaf?
+            (opt-inline-bounds-leaf-cost-inline?
+              callee-instrs
+              added-blocks
+              ctx.caller-blocks
+              ctx.added-so-far)))
+        (return true))
+      (when
+        (and
+          large-scale?
+          (<= ctx.caller-blocks 512)
+          (< opt-inline-caller-large-sb-sites 16)
+          (<= (+ opt-inline-caller-large-sb-instrs callee-instrs) 256)
+          (not (opt-inline-caller-is-cold? inputs.index ctx.func-name))
+          (let
+            [refs : i64
+              (opt-inline-census-refcount
+                inputs.index
+                inputs.census
+                callee-name)]
+            [caller-freq : i64
+              (opt-inline-checked-caller-count inputs.index inputs.census)]
+            (or
+              (and
+                (= summary.call-count 0)
+                (or
+                  (<= callee-instrs 16)
+                  (and
+                    (<= callee-instrs 28)
+                    (or (<= refs 64) (>= caller-freq 16)))))
+              (and
+                (<= callee-instrs 16)
+                (<= refs 80)
+                (or (<= refs 16) (>= caller-freq 16))
+                (not summary.has-tail-call?)
+                (<= summary.non-trap-call-count 1)))))
+        (+= opt-inline-caller-large-sb-sites 1)
+        (+= opt-inline-caller-large-sb-instrs callee-instrs)
+        (return true))
+      false)))
 
 ;; The exit policy binds a direct call's result or forwards a direct tail
 ;; call's terminator. Both paths use the same SCC and shape admission.
@@ -118144,58 +118451,62 @@
     false)
     [(None) false]
     [(Some slot)
-      (match (& (array-ref inputs.index.values slot))
-        [(Function callee-name params callee-ret vars blocks _ _)
-          (let
-            [np : i64 (opt-inline-param-count params)]
-            (unless (opt-inline-arity-ok? args np) (return false))
+      (let
+        [callee (& (array-ref inputs.index.values slot))]
+        (match callee
+          [(Function callee-name params callee-ret vars blocks _ _)
             (let
-              [staging : OptInlineMaybeArgStaging
-                (opt-inline-call-staging params args blocks)]
-              [staged-count : i64
-                (match (& staging)
-                  [(Staging plan) plan.count]
-                  [(Unstaged) 0])]
-              (unless
-                (opt-inline-single-block-site-admitted?
-                  inputs
-                  callee-name
-                  args
-                  np
-                  staged-count
-                  vars
-                  blocks
-                  callee-ret
-                  ctx)
-                (return false))
+              [np : i64 (opt-inline-param-count params)]
+              (unless (opt-inline-arity-ok? args np) (return false))
               (let
-                [prefix : String
-                  (opt-inline-site-prefix ctx.block-label ctx.pos)]
-                [instrs : ir.CompilerIrInstrSeq
-                  (opt-inline-single-block-instrs blocks)]
-                (+= opt-inline-caller-site-count 1)
+                [staging : OptInlineMaybeArgStaging
+                  (opt-inline-call-staging params args blocks)]
+                [staged-count : i64
+                  (match (& staging)
+                    [(Staging plan) plan.count]
+                    [(Unstaged) 0])]
+                (unless
+                  (opt-inline-single-block-site-admitted?
+                    inputs
+                    slot
+                    callee
+                    callee-name
+                    args
+                    np
+                    staged-count
+                    vars
+                    blocks
+                    callee-ret
+                    ctx)
+                  (return false))
                 (let
-                  [base : i64
-                    (opt-inline-expand-site!
-                      (& instrs)
-                      site.exit
-                      (OptInlineExpansion
-                        ret
-                        (OptInlineCloneCtx
-                          ctx.func-name
-                          site.callee
-                          np
-                          ctx.vars)
-                        (& prefix)
-                        inputs.source-spans
-                        instr)
-                      args
-                      params
-                      (& staging)
-                      spans
-                      builder)]
-                  (set! ctx.vars (+ base (opt-inline-frame-growth vars np)))
-                  true))))])]))
+                  [prefix : String
+                    (opt-inline-site-prefix ctx.block-label ctx.pos)]
+                  [instrs : ir.CompilerIrInstrSeq
+                    (opt-inline-single-block-instrs blocks)]
+                  (+= opt-inline-caller-site-count 1)
+                  (let
+                    [base : i64
+                      (opt-inline-expand-site!
+                        (& instrs)
+                        site.exit
+                        (OptInlineExpansion
+                          ret
+                          (OptInlineCloneCtx
+                            ctx.func-name
+                            site.callee
+                            np
+                            ctx.vars)
+                          (& prefix)
+                          inputs.source-spans
+                          instr)
+                        args
+                        params
+                        (& staging)
+                        spans
+                        builder)]
+                    (set! ctx.vars (+ base (opt-inline-frame-growth vars np)))
+                    true))))]))]))
 
 (define (opt-inline-walk-instr-seq-with-spans-from
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
@@ -118617,6 +118928,7 @@
                 (& admit)
                 (& staging)
                 (& cblocks))]
+            [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
             [bounds-ok? : bool
               (or
                 (opt-inline-bounds-inline-ok?
@@ -118674,13 +118986,18 @@
                 (<= callee-instrs 72)
                 (<= summary.block-count 12)
                 (opt-inline-bounds-loop-site-in-loop?))]
-            [one-block-callee? : bool (<= summary.block-count 1)]
             [tail-only-callee? : bool
               (and (<= summary.return-count 0) summary.has-tail-call?)]
+            [one-block-band-excluded? : bool
+              (and
+                (<= summary.block-count 1)
+                (or
+                  (not large-scale?)
+                  (and (<= summary.instr-count 28) (= summary.call-count 0))))]
             [band-admits? : bool
               (and
                 (not tail-site?)
-                (not one-block-callee?)
+                (not one-block-band-excluded?)
                 (not tail-only-callee?)
                 bounds-ok?
                 (or bounds-loop-ok? converted-leaf-ok?)
@@ -118889,9 +119206,16 @@
                   (array-ref opt-inline-callee-summaries slot)]
                 (or
                   s.tailrec-converted?
-                  (> s.non-trap-call-count 0)
-                  (> s.instr-count 64)
-                  (> s.block-count (opt-inline-checked-max-blocks)))))]
+                  (> s.instr-count 48)
+                  (> s.block-count (opt-inline-checked-max-blocks))
+                  (and
+                    (<= s.block-count 1)
+                    (<= s.instr-count 16)
+                    (= s.call-count 0))
+                  (and
+                    (> s.non-trap-call-count 0)
+                    (not (opt-inline-cold-tail-guard-summary? (& s)))
+                    (not (opt-inline-tiny-call-wrapper-summary? (& s)))))))]
           (unless
             large-skip?
             (let
@@ -118969,9 +119293,19 @@
                             (< (opt-inline-static-icache-scale) 4)
                             (and
                               (= opt-inline-checked-generation 1)
-                              (= summary.non-trap-call-count 0)
-                              (<= summary.instr-count 64)
-                              (<= refs 4))))
+                              (or
+                                (and
+                                  (= summary.non-trap-call-count 0)
+                                  (<= summary.instr-count 48))
+                                (and
+                                  (opt-inline-cold-tail-guard-summary?
+                                    (& summary))
+                                  (match callee
+                                    [(Function _ _ _ _ cblocks _ _)
+                                      (opt-inline-cold-tail-guard-blocks?
+                                        (& cblocks))]))
+                                (opt-inline-tiny-call-wrapper-summary?
+                                  (& summary))))))
                         (opt-inline-checked-record-literals! cargs)
                         (let
                           [lit-count : i64
@@ -119301,7 +119635,15 @@
         (or
           (> opt-inline-checked-generation 1)
           (and
+            (<= (ir.compiler-ir-block-list-count blocks) 8)
+            (>=
+              (opt-inline-census-refcount inputs.index inputs.census func-name)
+              32))
+          (and
             opt-inline-callee-summaries-active?
+            (<
+              (opt-inline-checked-caller-count inputs.index inputs.census)
+              1024)
             (match (opt-function-index-slot inputs.index func-name)
               [(Some cslot)
                 (and
@@ -120077,6 +120419,8 @@
       (= opt-inline-checked-generation 1)
       (set! opt-inline-static-caller-initial-blocks caller-blocks))
     (set! opt-inline-caller-site-count 0)
+    (set! opt-inline-caller-large-sb-sites 0)
+    (set! opt-inline-caller-large-sb-instrs 0)
     (opt-inline-caller-facts-install!
       inputs.index
       inputs.census
@@ -120647,6 +120991,265 @@
     (for [slot (iterator.range 0 (opt-function-index-count index))]
       (opt_i64_i64_map.insert-ref! (&mut census.addrtaken) slot 1))))
 
+;; Pre-inline micro-cleanup for small non-cold callees on large programs
+;; (icache-scale >= 4): runs cheap local fold, constructor/slot forwarding,
+;; local aggregate split + SSA repair when split fires, CFG simplification /
+;; straightening / block merging, and DCE before summary sizing so tiny
+;; helpers show their true post-cleanup instruction/block counts and dead
+;; `Alloc`s (e.g. `reference-shared-view` single-element arrays) disappear.
+(defenum OptInlinePreCleanupResult
+  (Cleaned ir.CompilerIrFunction)
+  (Unchanged))
+
+(define (opt-inline-instr-alloc? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Alloc _ _) true]
+    [_ false]))
+
+(defstruct OptInlinePreCleanupScan
+  (total-instrs i64)
+  (called opt_i64_i64_map.Map))
+
+(define (opt-inline-pre-cleanup-scan [functions : (& ir.CompilerIrFunctionSeq)]) : OptInlinePreCleanupScan
+  (let
+    [total-instrs : i64 0]
+    [called : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity functions.len)]
+    (for [i (iterator.range 0 functions.len)]
+      (match (& (array-ref functions.slots i))
+        [(Function _ _ _ _ blocks _ _)
+          (match (& blocks)
+            [(Array bseq)
+              (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
+                (match (ir.compiler-ir-block-seq-borrow bseq bi)
+                  [(Block _ iseq)
+                    (for [ii
+                      (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
+                      (match (ir.compiler-ir-instr-seq-borrow iseq ii)
+                        [(Return _) unit]
+                        [(or (Call _ cname _ _) (TailCall cname _ _))
+                          (+= total-instrs 1)
+                          (unless
+                            (opt_i64_i64_map.contains-borrowed?
+                              (& called)
+                              cname)
+                            (opt_i64_i64_map.insert-ref! (&mut called) cname 1))]
+                        [_ (+= total-instrs 1)]))]))])]))
+    (OptInlinePreCleanupScan total-instrs called)))
+
+(define (opt-inline-pre-cleanup-run-function
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [orig-block-count : i64]
+  [orig-instr-count : i64]
+  [had-alloc? : bool]
+  [const-fold? : bool]) : OptInlinePreCleanupResult
+  (let
+    [sret-var : i64 (opt-exclusive-sret-var func)]
+    [work : ir.CompilerIrFunction (ir.compiler-ir-clone-function pools func)]
+    (match work
+      [(Function name params ret frame blocks function-abi cold2?)
+        (let
+          [b1 : ir.CompilerIrBlockList
+            (if had-alloc?
+              (opt-ctor-fwd-function-blocks
+                type-segment-bases
+                frame
+                (ir.compiler-ir-clone-param-seq pools (& params))
+                blocks)
+              blocks)]
+          [b2 : ir.CompilerIrBlockList
+            (if (and had-alloc? (>= sret-var 0))
+              (opt-slot-fwd-function-blocks frame sret-var b1)
+              b1)]
+          [f-split : ir.CompilerIrFunction
+            (if had-alloc?
+              (opt-aggregate-split-function
+                type-segment-bases
+                (Function name params ret frame b2 function-abi cold2?))
+              (Function name params ret frame b2 function-abi cold2?))]
+          [split-changed? : bool
+            (match (& f-split)
+              [(Function _ _ _ sf _ _ _) (> sf frame)])]
+          [f-ssa : ir.CompilerIrFunction
+            (if (or split-changed? const-fold?)
+              (opt-ssa-construct-function type-segment-bases (& f-split))
+              f-split)]
+          (match f-ssa
+            [(Function n2 p2 r2 fr2 bl2 abi2 c2?)
+              (let
+                [b3 : ir.CompilerIrBlockList
+                  (if const-fold?
+                    (opt-sccp-blocks type-segment-bases (& p2) (& bl2))
+                    bl2)]
+                [b3m : ir.CompilerIrBlockList
+                  (if const-fold?
+                    (match (opt-cfg-merge-blocks-try (& b3) fr2 false 2)
+                      [(Some next) next]
+                      [(No) b3])
+                    b3)]
+                [b4 : ir.CompilerIrBlockList
+                  (opt-dce-block-list-array-fixpoint
+                    fr2
+                    (& b3m)
+                    (if (or had-alloc? split-changed?)
+                      2
+                      1))]
+                [new-block-count : i64 (ir.compiler-ir-block-list-count (& b4))]
+                [new-instr-count : i64
+                  (opt-inline-multiblock-cost-instrs (& b4))]
+                [still-alloc? : bool
+                  (and
+                    had-alloc?
+                    (opt-blocks-any-borrowed? b4 opt-inline-instr-alloc?))]
+                (if (and
+                  (or
+                    (< new-instr-count orig-instr-count)
+                    (< new-block-count orig-block-count)
+                    (and had-alloc? (not still-alloc?)))
+                  (opt-inline-structure-ok-reclaiming? (& b4)))
+                  (OptInlinePreCleanupResult.Cleaned
+                    (Function n2 p2 r2 fr2 b4 abi2 c2?))
+                  (OptInlinePreCleanupResult.Unchanged)))]))])))
+
+(defstruct OptInlinePreCleanupPlan
+  (eligible? bool)
+  (orig-block-count i64)
+  (orig-instr-count i64)
+  (had-alloc? bool)
+  (const-fold? bool))
+
+(define (opt-inline-pre-cleanup-plan
+  [called : (& opt_i64_i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupPlan
+  (match func
+    [(Function name orig-params _ _ orig-blocks _ cold?)
+      (let
+        [orig-block-count : i64 (ir.compiler-ir-block-list-count orig-blocks)]
+        (when
+          (or
+            cold?
+            (<= orig-block-count 0)
+            (> orig-block-count 6)
+            (not (opt_i64_i64_map.contains-borrowed? called name)))
+          (return (OptInlinePreCleanupPlan false 0 0 false false)))
+        (let
+          [orig-instr-count : i64 0]
+          [has-alloc? : bool false]
+          [has-foldable? : bool false]
+          (match orig-blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 orig-block-count)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ iseq)
+                    (for [ii
+                      (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
+                      (match (ir.compiler-ir-instr-seq-borrow iseq ii)
+                        [(Return _) unit]
+                        [(Alloc _ _)
+                          (+= orig-instr-count 1)
+                          (set! has-alloc? true)]
+                        [_
+                          (+= orig-instr-count 1)
+                          (when
+                            (opt-cfg-foldable-branch-instr?
+                              (ir.compiler-ir-instr-seq-borrow iseq ii))
+                            (set! has-foldable? true))]))]))])
+          (when
+            (or (<= orig-instr-count 0) (> orig-instr-count 20))
+            (return (OptInlinePreCleanupPlan false 0 0 false false)))
+          (let
+            [np : i64 (opt-inline-param-count orig-params)]
+            [had-alloc? : bool (and (<= orig-block-count 2) has-alloc?)]
+            [const-fold? : bool
+              (and
+                (>= orig-block-count 2)
+                (<= orig-instr-count 16)
+                (or (= np 0) has-foldable?))]
+            (when
+              (or
+                (and (not had-alloc?) (not const-fold?))
+                (and
+                  (> orig-block-count 1)
+                  (not
+                    (opt-inline-tiny-predicate-acyclic-reclaiming? orig-blocks))))
+              (return (OptInlinePreCleanupPlan false 0 0 false false)))
+            (OptInlinePreCleanupPlan
+              true
+              orig-block-count
+              orig-instr-count
+              had-alloc?
+              const-fold?))))]))
+
+(define (opt-inline-pre-cleanup-function
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [called : (& opt_i64_i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupResult
+  (let
+    [plan : OptInlinePreCleanupPlan (opt-inline-pre-cleanup-plan called func)]
+    (if plan.eligible?
+      (opt-inline-pre-cleanup-run-function
+        pools
+        type-segment-bases
+        func
+        plan.orig-block-count
+        plan.orig-instr-count
+        plan.had-alloc?
+        plan.const-fold?)
+      (OptInlinePreCleanupResult.Unchanged))))
+
+(define (opt-inline-pre-cleanup-program!
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [functions : ir.CompilerIrFunctionSeq]
+  [speed? : bool]) : ir.CompilerIrFunctionSeq
+  (when (or (not speed?) (<= functions.len 0)) (return functions))
+  (let
+    [count : i64 functions.len]
+    [scratch : arena.Arena (arena.make)]
+    [scan : OptInlinePreCleanupScan
+      (in-arena scratch (opt-inline-pre-cleanup-scan (& functions)))]
+    (when
+      (< scan.total-instrs 262144)
+      (arena.destroy-safe! scratch)
+      (return functions))
+    (let
+      [prev-suppressed? : bool compiler-opt-debug-suppressed?]
+      (set! compiler-opt-debug-suppressed? true)
+      (for [i (iterator.range 0 count)]
+        (let
+          [plan : OptInlinePreCleanupPlan
+            (opt-inline-pre-cleanup-plan
+              (& scan.called)
+              (& (array-ref functions.slots i)))]
+          (when
+            plan.eligible?
+            (let
+              [phase : arena.ArenaPhase (arena.phase scratch)]
+              (match (in-arena
+                scratch
+                (unsafe
+                  ;; unsafe: per-function addr-taken global is invalidated below before rewind
+                  (opt-inline-pre-cleanup-run-function
+                    pools
+                    type-segment-bases
+                    (& (array-ref functions.slots i))
+                    plan.orig-block-count
+                    plan.orig-instr-count
+                    plan.had-alloc?
+                    plan.const-fold?)))
+                [(Cleaned cleaned)
+                  (set!
+                    (array-ref functions.slots i)
+                    (ir.compiler-ir-clone-function pools (& cleaned)))]
+                [(Unchanged) unit])
+              (opt-function-addr-taken-invalidate!)
+              (arena.rewind-safe! phase)))))
+      (set! compiler-opt-debug-suppressed? prev-suppressed?)
+      (arena.destroy-safe! scratch)
+      functions)))
+
 ;; Full optimization uses the census and SCC walk. Level 1 uses only the
 ;; call-free tiny-leaf pass above.
 (define (opt-inline-program-functions-with-spans
@@ -120674,9 +121277,13 @@
           pools
           type-segment-bases
           (&
-            (opt-tailrec-function-seq!
+            (opt-inline-pre-cleanup-program!
+              pools
               type-segment-bases
-              (opt-devirt-known-function-seq functions))))]
+              (opt-tailrec-function-seq!
+                type-segment-bases
+                (opt-devirt-known-function-seq functions))
+              (opt_level.opt-level-speed? level))))]
       [index : OptFunctionIndex (opt-function-index-build devirt)]
       [_input-chunks : bool
         (opt-inline-input-chunks-begin! (& input-names) (& index))]

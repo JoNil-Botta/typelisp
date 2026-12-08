@@ -105,10 +105,28 @@
       (cdiag.compiler-diagnostic-with-help
         (& (cdiag.compiler-diagnostic-with-category (& coded) "lint"))
         suggestion)]
+    [labeled : cdiag.CompilerDiagnostic diagnostic]
+    ;; Prepending reverses, so walk the finding's labels last to first.
+    (for [offset (iterator.range 0 finding.secondary.len)]
+      (let
+        [label : cdiag.CompilerDiagnosticLabel
+          (cdiag.compiler-diagnostic-label-list-get
+            (& finding.secondary)
+            (- (- finding.secondary.len 1) offset))]
+        (set!
+          labeled
+          (cdiag.compiler-diagnostic-with-secondary
+            (& labeled)
+            (cdiag.CompilerDiagnosticSpan
+              (string.copy path)
+              label.span.start-line
+              label.span.start-col
+              label.span.end-line
+              label.span.end-col)
+            (cdiag.compiler-diagnostic-copy-maybe-string-ref (& label.label))))))
     (match (& finding.fix)
-      [(LintFixAvailable fix)
-        (cdiag.compiler-diagnostic-with-fix diagnostic fix)]
-      [(LintFixUnavailable _ _) diagnostic])))
+      [(LintFixAvailable fix) (cdiag.compiler-diagnostic-with-fix labeled fix)]
+      [(LintFixUnavailable _ _) labeled])))
 
 (define (lint-result-diagnostic
   [path : (& str)]

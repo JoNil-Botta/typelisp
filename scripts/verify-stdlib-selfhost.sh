@@ -175,6 +175,8 @@ reject_diag() {
             printf 'format: duplicate named argument name' ;;
         stdlib/tests/format_debug_nominal_reject.tl)
             printf 'format: Debug is not implemented for nominal type' ;;
+        stdlib/tests/format_debug_unordered_reject.tl)
+            printf 'format: Debug is not implemented for nominal type stdlib.hashmap.generated.i64.' ;;
         stdlib/tests/format_debug_pointer_safe_reject.tl)
             printf 'requires unsafe context' ;;
         stdlib/tests/format_debug_tuple_reject.tl)

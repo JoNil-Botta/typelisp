@@ -7,16 +7,108 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.vector)
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.crypto_sha256 as sha256)
 (import doc_html)
 (import doc_render)
 (import doc_site_search_asset as search_asset)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
+(import (vector.vector String) as doc_alias_vec)
 
 (define (doc-local-site-package-identity
   [package-name : (& str)]
   [package-version : (& str)])
   (:cold) : String
   (string.concat3-borrowed package-name "@" package-version))
+
+(define (doc-local-site-dependency-identity
+  [package-name : (& str)]
+  [package-version : (& str)]
+  [source : (& str)])
+  (:cold) : String
+  (str_cat.str-cat
+    (doc-local-site-package-identity package-name package-version)
+    " "
+    (string.copy source)))
+
+;; A dependency site directory under the root site, named by the exact package
+;; identity so that same-named packages from other sources never share one.
+(define (doc-local-site-dependency-dir
+  [package-name : (& str)]
+  [package-version : (& str)]
+  [identity : (& str)])
+  (:cold) : String
+  (match (sha256.digest (byte_buf.str-as-bytes identity))
+    [(Sha256FinalizeOk digest)
+      (str_cat.str-cat
+        "deps/"
+        (string.concat3-borrowed package-name "-" package-version)
+        "-"
+        (string.substring (& (sha256.to-hex (& digest))) 0 16))]
+    [_ (io.panic "doc: could not hash a package identity")]))
+
+(define (doc-local-site-dependency-records
+  [sites : (& sites (__tl_dyn-array doc_html.DocDepSite))])
+  (:cold) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [first? : bool true]
+    (for [site sites]
+      (for [i (iterator.range 0 (doc_alias_vec.len (& site.aliases)))]
+        (unless first? (text_buf.append! out ","))
+        (set! first? false)
+        (text_buf.append!
+          out
+          (str_cat.str-cat
+            "{\"alias\":"
+            (doc_html.doc-html-json-string
+              (& (doc_alias_vec.get (& site.aliases) i "")))
+            ",\"packageIdentity\":"
+            (doc_html.doc-html-json-string (& site.identity))
+            ",\"href\":"
+            (if (= (string.string-length (& site.href)) 0)
+              "null"
+              (doc_html.doc-html-json-string (& site.href)))
+            "}"))))
+    (text_buf.render out)))
+
+(define (doc-local-site-dependency-nav
+  [sites : (& sites (__tl_dyn-array doc_html.DocDepSite))])
+  (:cold) : String
+  (when (= (array-length sites) 0) (return ""))
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (text_buf.append!
+      out
+      "<nav class=\"tl-doc-module-nav\" aria-label=\"Dependencies\">\n<h2>Dependencies</h2>\n<ul>\n")
+    (for [site sites]
+      (for [i (iterator.range 0 (doc_alias_vec.len (& site.aliases)))]
+        (let
+          [alias : String
+            (doc_html.doc-html-escape
+              (& (doc_alias_vec.get (& site.aliases) i "")))]
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              "<li data-dependency-alias=\""
+              (string.copy (& alias))
+              "\" data-package-identity=\""
+              (doc_html.doc-html-escape (& site.identity))
+              "\">"
+              (if (= (string.string-length (& site.href)) 0)
+                (str_cat.str-cat "<code>" alias "</code> (site not generated)")
+                (str_cat.str-cat
+                  "<a href=\""
+                  (doc_html.doc-html-escape (& site.href))
+                  "\"><code>"
+                  alias
+                  "</code></a> <code>"
+                  (doc_html.doc-html-escape (& site.identity))
+                  "</code>"))
+              "</li>\n")))))
+    (text_buf.append! out "</ul>\n</nav>\n")
+    (text_buf.render out)))
 
 (define (doc-local-site-source-identity [source-digest : i64])
   (:cold) : String
@@ -49,7 +141,8 @@
   [compiler-identity : (& compiler-identity str)]
   [source-identity : (& source-identity str)]
   [package-identity : (& package-identity str)]
-  [modules : (& modules doc_module_vec.Vec)])
+  [modules : (& modules doc_module_vec.Vec)]
+  [sites : (& sites (__tl_dyn-array doc_html.DocDepSite))])
   (:cold) : String
   (str_cat.str-cat
     "globalThis.TYPELISP_DOC_SEARCH=Object.freeze({\"schema\":1,\"compilerIdentity\":"
@@ -58,7 +151,9 @@
     (doc_html.doc-html-json-string source-identity)
     ",\"packageIdentity\":"
     (doc_html.doc-html-json-string package-identity)
-    ",\"records\":Object.freeze(["
+    ",\"dependencies\":Object.freeze(["
+    (doc-local-site-dependency-records sites)
+    "]),\"records\":Object.freeze(["
     (doc-local-site-search-records modules)
     "])});\n"))
 
@@ -67,7 +162,8 @@
   [compiler-identity : String]
   [source-identity : String]
   [package-identity : String]
-  [modules : (& modules doc_module_vec.Vec)])
+  [modules : (& modules doc_module_vec.Vec)]
+  [sites : (& sites (__tl_dyn-array doc_html.DocDepSite))])
   (:cold) : String
   (let
     [title : String (string.concat3-borrowed package-name " API" "")]
@@ -86,8 +182,9 @@
       (doc_html.doc-html-escape source-identity)
       "</code></p>\n"
       "<div class=\"tl-doc-search\" role=\"search\">\n<label for=\"tl-doc-search-input\">Search documentation <small>(press /)</small></label>\n<input id=\"tl-doc-search-input\" data-doc-search-input type=\"search\" autocomplete=\"off\" aria-controls=\"tl-doc-search-results\" aria-describedby=\"tl-doc-search-status\">\n<p id=\"tl-doc-search-status\" class=\"tl-doc-search-status\" data-doc-search-status aria-live=\"polite\"></p>\n<ul id=\"tl-doc-search-results\" class=\"tl-doc-search-results\" data-doc-search-results hidden></ul>\n</div>\n"
+      (doc-local-site-dependency-nav sites)
       (doc_html.doc-html-module-nav modules)
       "<main>\n"
-      (doc_html.doc-html-module-sections modules)
+      (doc_html.doc-html-module-sections modules sites)
       "</main>\n"
       (doc_html.doc-html-page-close))))

@@ -1,0 +1,4 @@
+# Native integration cases: compile-time f32 folding matches runtime binary32 (#10942).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+ctfe_f32_runtime_parity|all|0,2|tests/integration/ctfe_f32_runtime_parity.tl|0|-|-|-|-

@@ -229,9 +229,10 @@ exit 1
 stdout empty
 stderr contains expand: cannot read 'missing.tl'
 step missing-position
+# Without --at, every invocation of the source is listed.
 run expand plain.tl
-exit 1
-stderr contains expand: --at <line>:<column> is required
+stderr empty
+stdout contains invocations: none
 step missing-source
 run expand --at 1:1
 exit 1
@@ -265,6 +266,9 @@ run expand plain.tl --at 2:4 --max-bytes 0
 exit 1
 stderr contains expand: --max-bytes expects a positive byte count
 step unknown-flag
+run expand plain.tl --at 2:4 --max-depth 2 --max-depth 3
+exit 1
+stderr contains expand: --max-depth was provided more than once
 run expand plain.tl --at 2:4 --types
 exit 1
 stderr contains expand: unknown flag --types
@@ -316,3 +320,300 @@ stdout contains macro: inspection_lib/imported
 stdout contains inspection_lib.tl
 stdout after ^expansion:$
 next-line ^33$
+
+# `--message-format json` answers with one schema-1 `macro-expansion` record
+# (#6952). Paths are relative to the invocation directory or the import root
+# that holds them, so the record is byte-identical for any input spelling,
+# checkout location and host.
+case expand-json-nested
+file nested.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 3)]
+      (when (> i 0)
+        (set! total (+ total i))))
+    total))
+end-file
+file nested.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"nested.tl","line":7,"column":8},"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}},"frames":[{"depth":1,"macro":"stdlib.core_macros/for","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":6,"column":5,"byte_offset":78},"end":{"line":8,"column":35,"byte_offset":162}}},{"depth":2,"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}}}],"expansion":"(if (> i 0)\n  (begin\n    (set! total (+ total i)))\n  unit)","segments":[{"start":0,"end":4,"origin":"generated","source":null},{"start":4,"end":11,"origin":"call-site","source":{"path":"nested.tl","start":{"line":7,"column":13,"byte_offset":120},"end":{"line":7,"column":20,"byte_offset":127}}},{"start":11,"end":25,"origin":"generated","source":null},{"start":25,"end":49,"origin":"call-site","source":{"path":"nested.tl","start":{"line":8,"column":9,"byte_offset":136},"end":{"line":8,"column":33,"byte_offset":160}}},{"start":49,"end":58,"origin":"generated","source":null}],"generated_names":[],"truncated":false,"max_bytes":65536,"depth_truncated":false,"max_depth":256}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand nested.tl --at 7:8 --message-format json
+stderr empty
+same "{{dir}}/nested.ndjson" "{{stdout}}"
+run expand --message-format json "{{dir}}/nested.tl" --at 7:8
+stderr empty
+same "{{dir}}/nested.ndjson" "{{stdout}}"
+# The readable report is unchanged by an explicit human format.
+run expand nested.tl --at 7:8 --message-format human
+stderr empty
+stdout contains   2. stdlib.core_macros/when at nested.tl:7:7-8:34
+
+# An imported macro: its defining source is reported below the import root,
+# whether the root is spelled relative or absolute. Rendered string literals
+# keep their escapes and non-ASCII text.
+case expand-json-imported
+file library/inspection_lib.tl
+(defmacro (label [x : Expr]) : Expr
+  `(if ,x "tab\t \"é\"" "none"))
+end-file
+file roots.tl
+(import inspection_lib)
+(define (greeting) : String (inspection_lib.label true))
+(define (main) : i64 0)
+end-file
+file roots.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"roots.tl","line":2,"column":30},"macro":"inspection_lib/label","defined_in":"library/inspection_lib.tl","call_site":{"path":"roots.tl","start":{"line":2,"column":29,"byte_offset":52},"end":{"line":2,"column":56,"byte_offset":79}},"frames":[{"depth":1,"macro":"inspection_lib/label","defined_in":"library/inspection_lib.tl","call_site":{"path":"roots.tl","start":{"line":2,"column":29,"byte_offset":52},"end":{"line":2,"column":56,"byte_offset":79}}}],"expansion":"(if true\n  \"tab\\t \\\"é\\\"\"\n  \"none\")","segments":[{"start":0,"end":4,"origin":"generated","source":null},{"start":4,"end":8,"origin":"call-site","source":{"path":"roots.tl","start":{"line":2,"column":51,"byte_offset":74},"end":{"line":2,"column":52,"byte_offset":75}}},{"start":8,"end":35,"origin":"generated","source":null}],"generated_names":[],"truncated":false,"max_bytes":65536,"depth_truncated":false,"max_depth":256}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand roots.tl --at 2:30 --stdlib-root library --message-format json
+stderr empty
+same "{{dir}}/roots.ndjson" "{{stdout}}"
+run expand "{{dir}}/roots.tl" --at 2:30 --stdlib-root "{{dir}}/library" --message-format json
+stderr empty
+same "{{dir}}/roots.ndjson" "{{stdout}}"
+# From a sibling directory, paths climb with `..`; never absolute.
+sh mkdir -p "{{dir}}/sub"
+cwd {{dir}}/sub
+run expand ../roots.tl --at 2:30 --stdlib-root ../library --message-format json
+stderr empty
+sh jq -e -s '.[0].query.path == "../roots.tl" and .[0].call_site.path == "../roots.tl" and .[0].defined_in == "inspection_lib.tl" and ([.[0].frames[].call_site.path, (.[0].segments[] | select(.source) | .source.path)] | unique) == ["../roots.tl"]' "{{stdout}}" >/dev/null
+run expand "{{dir}}/roots.tl" --stdlib-root ../library --message-format json
+stderr empty
+sh jq -e -s '.[0].kind == "macro-invocations" and .[0].query.path == "../roots.tl" and (.[0].invocations | map(.call_site.path)) == ["../roots.tl"]' "{{stdout}}" >/dev/null
+cwd {{dir}}
+# Truncation at --max-bytes is explicit.
+run expand roots.tl --at 2:30 --stdlib-root library --max-bytes 8 --message-format json
+stderr empty
+sh jq -e -s 'map(.kind) == ["macro-expansion","command-status"] and .[0].truncated == true and .[0].max_bytes == 8 and .[0].expansion == "(if true" and .[1].exit_code == 0' "{{stdout}}" >/dev/null
+
+# Diagnostics of an expansion that does not typecheck follow the record, and
+# refusals are command errors; stdout carries only the event stream.
+case expand-json-refusals
+file bad.tl
+(defmacro (add-text [n : Expr]) : Expr
+  `(+ ,n "text"))
+
+(define (main) : i64
+  (add-text 1))
+end-file
+file plain.tl
+(define (main) : i64
+  (+ 1 2))
+end-file
+cwd {{dir}}
+run expand bad.tl --at 5:4 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["macro-expansion","diagnostic","command-status"] and all(.[]; .schema_version == 1) and .[0].macro == "add-text" and .[0].defined_in == "bad.tl" and .[0].expansion == "(+ 1 \"text\")" and .[1].severity == "error" and .[2].exit_code == 1' "{{stdout}}" >/dev/null
+run expand plain.tl --at 2:4 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "expand: no macro invocation at plain.tl:2:4\n"' "{{stdout}}" >/dev/null
+run expand missing.tl --at 1:1 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | startswith("expand: cannot read '"'"'missing.tl'"'"'"))' "{{stdout}}" >/dev/null
+run expand bad.tl --at 5:4 --max-depth 0 --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "expand: --max-depth expects a positive nesting depth\n"' "{{stdout}}" >/dev/null
+run expand bad.tl --at 5:4 --message-format json --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "typelisp: duplicate --message-format\n"' "{{stdout}}" >/dev/null
+run expand bad.tl --at 5:4 --message-format yaml
+exit 1
+stderr contains typelisp: --message-format requires human or json
+
+# Without --at, every invocation of the source is listed, outer before inner,
+# within --max-depth.
+case expand-list-invocations
+file nested.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 3)]
+      (when (> i 0)
+        (set! total (+ total i))))
+    total))
+end-file
+file list.ndjson
+{"schema_version":1,"kind":"macro-invocations","position_encoding":"utf-8","query":{"path":"nested.tl","line":null,"column":null},"invocations":[{"depth":1,"macro":"stdlib.core_macros/for","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":6,"column":5,"byte_offset":78},"end":{"line":8,"column":35,"byte_offset":162}}},{"depth":2,"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}}}],"truncated":false,"max_depth":256,"limit":4096}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand nested.tl
+stderr empty
+stdout after ^invocations:$
+next-line ^  stdlib.core_macros/for at nested.tl:6:5-8:35$
+stdout contains     stdlib.core_macros/when at nested.tl:7:7-8:34
+run expand nested.tl --message-format json
+stderr empty
+same "{{dir}}/list.ndjson" "{{stdout}}"
+run expand nested.tl --max-depth 1 --message-format json
+stderr empty
+sh jq -e -s '.[0].kind == "macro-invocations" and (.[0].invocations | map(.macro)) == ["stdlib.core_macros/for"] and .[0].truncated == true and .[0].max_depth == 1' "{{stdout}}" >/dev/null
+run expand nested.tl --max-depth 1
+stderr empty
+stdout contains ; truncated: more than 4096 invocations, or invocations nested deeper than 1 levels
+
+# --max-depth bounds the nesting of the rendered expansion: deeper forms show
+# as `...`, and the record says so.
+case expand-max-depth
+file nested.tl
+(import stdlib.iterator)
+
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (for [i (iterator.range 0 3)]
+      (when (> i 0)
+        (set! total (+ total i))))
+    total))
+end-file
+file depth.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"nested.tl","line":7,"column":8},"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}},"frames":[{"depth":1,"macro":"stdlib.core_macros/for","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":6,"column":5,"byte_offset":78},"end":{"line":8,"column":35,"byte_offset":162}}},{"depth":2,"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"nested.tl","start":{"line":7,"column":7,"byte_offset":114},"end":{"line":8,"column":34,"byte_offset":161}}}],"expansion":"(if ...\n  ...\n  unit)","segments":[{"start":0,"end":4,"origin":"generated","source":null},{"start":4,"end":7,"origin":"call-site","source":{"path":"nested.tl","start":{"line":7,"column":13,"byte_offset":120},"end":{"line":7,"column":20,"byte_offset":127}}},{"start":7,"end":21,"origin":"generated","source":null}],"generated_names":[],"truncated":false,"max_bytes":65536,"depth_truncated":true,"max_depth":1}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand nested.tl --at 7:8 --max-depth 1 --message-format json
+stderr empty
+same "{{dir}}/depth.ndjson" "{{stdout}}"
+run expand nested.tl --at 7:8 --max-depth 1
+stderr empty
+stdout after ^expansion:$
+next-line ^[(]if [.][.][.]$
+stdout contains ; truncated: forms nested deeper than 1 levels are shown as ...
+
+# A template binder is a generated name, and the expansion text is cut into
+# consecutive segments: generated by the macro, or written at the call site
+# with that syntax's source span. Segment offsets index the `expansion` text.
+case expand-generated-names
+file hyg.tl
+(defmacro (with-tmp [body : Expr]) : Expr
+  `(let [tmp : i64 1] (+ tmp ,body)))
+
+(define (main) : i64
+  (with-tmp 2))
+end-file
+file hyg.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"hyg.tl","line":5,"column":4},"macro":"with-tmp","defined_in":"hyg.tl","call_site":{"path":"hyg.tl","start":{"line":5,"column":3,"byte_offset":104},"end":{"line":5,"column":15,"byte_offset":116}},"frames":[{"depth":1,"macro":"with-tmp","defined_in":"hyg.tl","call_site":{"path":"hyg.tl","start":{"line":5,"column":3,"byte_offset":104},"end":{"line":5,"column":15,"byte_offset":116}}}],"expansion":"(let\n  [tmp : i64 1]\n  (+ tmp 2))","segments":[{"start":0,"end":30,"origin":"generated","source":null},{"start":30,"end":31,"origin":"call-site","source":{"path":"hyg.tl","start":{"line":5,"column":13,"byte_offset":114},"end":{"line":5,"column":14,"byte_offset":115}}},{"start":31,"end":33,"origin":"generated","source":null}],"generated_names":[{"name":"tmp","kind":"hygienic-local"}],"truncated":false,"max_bytes":65536,"depth_truncated":false,"max_depth":256}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand hyg.tl --at 5:4 --message-format json
+stderr empty
+same "{{dir}}/hyg.ndjson" "{{stdout}}"
+sh jq -e -s '.[0] as $r | ($r.segments | map(.end - .start) | add) == ($r.expansion | utf8bytelength) and ($r.segments | map(select(.origin == "call-site")) | map($r.expansion[.start:.end])) == ["2"]' "{{stdout}}" >/dev/null
+run expand hyg.tl --at 5:4
+stderr empty
+stdout after ^generated names:$
+next-line ^  tmp [(]hygienic-local[)]$
+
+# Call-site segments come from the typechecker's caller-origin markers, not
+# from span arithmetic: this `when` spans lines 120-130, which numerically
+# hold its template's own spans in stdlib/core_macros.tl, and still only its
+# operands are call-site syntax.
+case expand-segments-template-overlap
+file tail.tl
+(define (main) : i64
+  (let [total : i64 0]
+    (when (> total -1)
+
+      (set! total (+ total 1))
+
+
+
+
+      (set! total (+ total 2))
+
+      )
+    total))
+end-file
+file big.ndjson
+{"schema_version":1,"kind":"macro-expansion","position_encoding":"utf-8","query":{"path":"big.tl","line":120,"column":6},"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"big.tl","start":{"line":120,"column":5,"byte_offset":399},"end":{"line":129,"column":8,"byte_offset":493}},"frames":[{"depth":1,"macro":"stdlib.core_macros/when","defined_in":"stdlib/core_macros.tl","call_site":{"path":"big.tl","start":{"line":120,"column":5,"byte_offset":399},"end":{"line":129,"column":8,"byte_offset":493}}}],"expansion":"(if (> total -1)\n  (begin\n    (set! total (+ total 1))\n    (set! total (+ total 2)))\n  unit)","segments":[{"start":0,"end":4,"origin":"generated","source":null},{"start":4,"end":16,"origin":"call-site","source":{"path":"big.tl","start":{"line":120,"column":11,"byte_offset":405},"end":{"line":120,"column":23,"byte_offset":417}}},{"start":16,"end":30,"origin":"generated","source":null},{"start":30,"end":54,"origin":"call-site","source":{"path":"big.tl","start":{"line":122,"column":7,"byte_offset":425},"end":{"line":122,"column":31,"byte_offset":449}}},{"start":54,"end":59,"origin":"generated","source":null},{"start":59,"end":83,"origin":"call-site","source":{"path":"big.tl","start":{"line":127,"column":7,"byte_offset":460},"end":{"line":127,"column":31,"byte_offset":484}}},{"start":83,"end":92,"origin":"generated","source":null}],"generated_names":[],"truncated":false,"max_bytes":65536,"depth_truncated":false,"max_depth":256}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+sh { for CCV_line in $(seq 117); do echo ';;'; done; cat "{{dir}}/tail.tl"; } > "{{dir}}/big.tl"
+run expand big.tl --at 120:6 --message-format json
+stderr empty
+same "{{dir}}/big.ndjson" "{{stdout}}"
+
+# --generated-declarations lists the declarations invocations generated, with
+# their invocation; defstruct and defenum output is not attributed yet.
+case expand-generated-declarations
+file decls.tl
+(import stdlib.clone as clone_gen)
+(defstruct Point
+  (x i64)
+  (y i64))
+(clone_gen.gen-clone Point)
+(define (main) : i64 0)
+end-file
+file decls.ndjson
+{"schema_version":1,"kind":"macro-declarations","position_encoding":"utf-8","query":{"path":"decls.tl","line":null,"column":null},"declarations":[{"kind":"function","name":"clone-point","macro":"stdlib.clone/gen-clone-named","defined_in":"stdlib/clone.tl","call_site":{"path":"decls.tl","start":{"line":5,"column":1,"byte_offset":73},"end":{"line":5,"column":28,"byte_offset":100}}}],"note":"defstruct and defenum output has no expansion provenance yet and is not listed"}
+{"schema_version":1,"kind":"command-status","command":"expand","exit_code":0}
+end-file
+cwd {{dir}}
+run expand decls.tl --generated-declarations --message-format json
+stderr empty
+same "{{dir}}/decls.ndjson" "{{stdout}}"
+run expand decls.tl --generated-declarations --at 5:3
+stderr empty
+stdout contains   function clone-point from stdlib.clone/gen-clone-named at decls.tl:5:1-5:28
+stdout contains ; defstruct and defenum output has no expansion provenance yet and is not listed
+run expand decls.tl --generated-declarations --at 2:3
+stderr empty
+stdout contains generated declarations: none
+
+# `inspect --message-format json` answers with one `tlci-image` record holding
+# the facts of the readable report. Module interfaces and sysroots keep a
+# readable report only and refuse the machine format.
+case inspect-json
+file typelisp.pkg
+(package
+  (name "inspect_json")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(define answer : i64 42)
+(defmacro (twice [e : Expr]) : Expr `(+ ,e ,e))
+end-file
+cwd {{dir}}
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+test -s "{{dir}}/target/dev/inspect_json.tlci"
+test -s "{{dir}}/target/dev/inspect_json.tli"
+step tlci
+exec "{{compiler}}" inspect target/dev/inspect_json.tlci --message-format json > "{{dir}}/relative.ndjson"
+exec "{{compiler}}" inspect --message-format json "{{dir}}/target/dev/inspect_json.tlci" > "{{dir}}/absolute.ndjson"
+same "{{dir}}/relative.ndjson" "{{dir}}/absolute.ndjson"
+sh jq -e -s 'map(.kind) == ["tlci-image","command-status"] and all(.[]; .schema_version == 1) and .[0].path == "target/dev/inspect_json.tlci" and (.[0].host_platform | startswith("x86_64-")) and .[0].image_classification == "code-bearing" and .[0].package_name == "inspect_json" and .[0].package_version == "0.1.0" and .[0].metadata_version == "v1" and .[0].source_set_binding.state == "bound" and .[0].source_set_binding.schema_version == 1 and (.[0].source_set_binding.digest | test("^-?[0-9]+$")) and (.[0].content_hash | test("^-?[0-9]+$")) and (.[0].surface_sections | map(.name)) == ["package-identity","frontend-ast","frontend-facts"] and (.[0].sections | map(.name)) == ["compiler-build-hash","metadata","rodata","code","fixups","entries","symbols","imports"] and (.[0].sections | map(has("records"))) == [false,false,false,false,true,true,true,true] and .[0].embedded_loader_macro_count == null and .[1].exit_code == 0' "{{dir}}/relative.ndjson" >/dev/null
+# Every JSON fact matches the readable report.
+run inspect target/dev/inspect_json.tlci
+stderr empty
+sh cd "{{dir}}" && jq -r 'select(.kind == "tlci-image") | "host-platform: \(.host_platform) (\(.host_platform_id))", "image-classification: \(.image_classification)", "package-name: \(.package_name)", "producer-compiler-identity: \(.producer_compiler_identity)", "source-set-digest: \(.source_set_binding.digest)", "content-hash: \(.content_hash)", "file-size: \(.file_size)", (.sections[] | "  \(.name): offset=\(.offset)\(if has("records") then " records=\(.records)" else "" end) bytes=\(.bytes)")' relative.ndjson > facts.raw && tr -d '\r' < facts.raw > facts.txt && while IFS= read -r line; do grep -qxF -- "$line" "{{stdout}}" || exit 1; done < facts.txt
+step refusals
+run inspect target/dev/inspect_json.tli --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[0].message == "inspect: --message-format json supports .tlci images; .tli and sysroot inspection are human-only\n" and .[1].exit_code == 1' "{{stdout}}" >/dev/null
+run inspect sysroot --message-format json
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("human-only"))' "{{stdout}}" >/dev/null
+run inspect target/dev/inspect_json.tli --message-format human
+stderr empty
+stdout contains inspect_json

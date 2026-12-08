@@ -9,18 +9,24 @@
 ;; position, reports the ordered frames from the outermost invocation to it,
 ;; and renders its checked expansion as source text. It reuses the production
 ;; expansion pipeline and never evaluates a transformer of its own.
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.byte_buf_core as byte_buf)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import stdlib.set)
+(import (set.set String) as sset)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as smap)
 (import sym_i64_env)
 (import token)
 (import read as reader)
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_load as cload)
 (import compiler_parse_core as parse_core)
@@ -31,24 +37,27 @@
 (import doc_expand)
 
 ;: One macro invocation on the path to the selected one: the macro's name, the
-;: source path that defines it, and the invocation's span (1-based, exclusive
-;: end) in the inspected source.
+;: source path that defines it, the invocation's span (1-based, exclusive
+;: end) in the inspected source, and its nesting depth (1 for an invocation
+;: no other invocation encloses).
 (defstruct CompilerExpandFrame
   (macro-name String)
   (module-path String)
   (start-line i64)
   (start-col i64)
   (end-line i64)
-  (end-col i64))
+  (end-col i64)
+  (depth i64))
 
-;: Frames from the outermost invocation to the selected, innermost one, six
-;: words each: macro name id, provenance id and the span's four coordinates.
+;: Frames from the outermost invocation to the selected, innermost one, seven
+;: words each: macro name id, provenance id, the span's four coordinates and
+;: the depth.
 (defstruct CompilerExpandFrames
   (slots (__tl_dyn-array i64))
   (len i64))
 
 (define compiler-expand-frame-words : i64
-  6)
+  7)
 
 ;: `Expanded` carries the frames, the rendered expansion, and whether the
 ;: rendering stopped at the byte limit. Diagnostics of a source that does not
@@ -63,6 +72,30 @@
 (define compiler-expand-default-max-bytes : i64
   65536)
 
+;; --- packed rows -----------------------------------------------------------
+;; Frames and argument segments are rows of i64 words packed in one growable
+;; array; these two helpers are its only storage code.
+;; The first `words` words of `slots` in a fresh array of `capacity` words.
+(define (compiler-expand-rows-copy
+  [slots : (& slots (__tl_dyn-array i64))]
+  [words : i64]
+  [capacity : i64])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [copy : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
+    (for [index (iterator.range 0 words)]
+      (set! (array-ref copy index) (array-ref slots index)))
+    copy))
+
+;; Whether a row of `width` words fits after the first `used` of `slots`;
+;; when not, the rows move to `compiler-expand-rows-copy` with twice the room.
+(define (compiler-expand-rows-fit?
+  [slots : (& slots (__tl_dyn-array i64))]
+  [used : i64]
+  [width : i64])
+  (:cold) : bool
+  (<= (+ used width) (array-length slots)))
+
 (define (compiler-expand-frames-new)
   (:cold) : CompilerExpandFrames
   (CompilerExpandFrames
@@ -73,38 +106,38 @@
   [frames : (&mut frames CompilerExpandFrames)]
   [name-id : i64]
   [provenance : i64]
-  [span : ast.AstSourceSpan])
+  [span : ast.AstSourceSpan]
+  [depth : i64])
   (:cold) : unit
   (let
     [base : i64 (* frames.len compiler-expand-frame-words)]
-    (when
-      (> (+ base compiler-expand-frame-words) (array-length frames.slots))
-      (let
-        [grown : (__tl_dyn-array i64)
-          (__tl_make-array i64 (* 2 (array-length frames.slots)))]
-        [index : i64 0]
-        (while (< index base)
-          (set! (array-ref grown index) (array-ref frames.slots index))
-          (set! index (+ index 1)))
-        (set! frames.slots grown)))
+    (unless
+      (compiler-expand-rows-fit?
+        (& frames.slots)
+        base
+        compiler-expand-frame-words)
+      (set!
+        frames.slots
+        (compiler-expand-rows-copy
+          (& frames.slots)
+          base
+          (* 2 (+ base compiler-expand-frame-words)))))
     (set! (array-ref frames.slots base) name-id)
     (set! (array-ref frames.slots (+ base 1)) provenance)
     (set! (array-ref frames.slots (+ base 2)) (cast span.start-line : i64))
     (set! (array-ref frames.slots (+ base 3)) (cast span.start-col : i64))
     (set! (array-ref frames.slots (+ base 4)) (cast span.end-line : i64))
     (set! (array-ref frames.slots (+ base 5)) (+ (cast span.end-col : i64) 1))
+    (set! (array-ref frames.slots (+ base 6)) depth)
     (set! frames.len (+ frames.len 1))))
 
 (define (compiler-expand-frames-copy [frames : (& frames CompilerExpandFrames)])
   (:cold) : CompilerExpandFrames
   (let
     [words : i64 (* frames.len compiler-expand-frame-words)]
-    [slots : (__tl_dyn-array i64) (__tl_make-array i64 (+ words 1))]
-    [index : i64 0]
-    (while (< index words)
-      (set! (array-ref slots index) (array-ref frames.slots index))
-      (set! index (+ index 1)))
-    (CompilerExpandFrames slots frames.len)))
+    (CompilerExpandFrames
+      (compiler-expand-rows-copy (& frames.slots) words (+ words 1))
+      frames.len)))
 
 ;: Frame `index`, 0 being the outermost.
 (define (compiler-expand-frame-ref
@@ -123,7 +156,8 @@
       (array-ref frames.slots (+ base 2))
       (array-ref frames.slots (+ base 3))
       (array-ref frames.slots (+ base 4))
-      (array-ref frames.slots (+ base 5)))))
+      (array-ref frames.slots (+ base 5))
+      (array-ref frames.slots (+ base 6)))))
 
 ;; AST spans include their final byte; reported frame ends are exclusive.
 (define (compiler-expand-span-covers?
@@ -141,6 +175,19 @@
       (or (< line end-line) (and (= line end-line) (<= col end-col))))))
 
 ;; --- finding the invocation ------------------------------------------------
+;: The declarations macro invocations of the inspected source generated, in
+;: program order: each one's invocation frame, kind and name ("" for the
+;: declarations of a `MacroDecls` import). `defstruct` and `defenum` output
+;: carries no expansion provenance yet and is not listed.
+(defstruct CompilerExpandDecls
+  (frames CompilerExpandFrames)
+  (kinds svec.Vec)
+  (names svec.Vec))
+
+;; `list?` collects every call-site invocation of the inspected source, to
+;; `max-depth` levels and `compiler-expand-list-limit` entries, instead of
+;; selecting the one at the position. `declarations?` collects the generated
+;; declarations into `decls` instead of walking expressions.
 (defstruct CompilerExpandWalk
   (expr-bases i64)
   (path-id i64)
@@ -148,17 +195,31 @@
   (col i64)
   (frames CompilerExpandFrames)
   (best CompilerExpandFrames)
-  (best-produced i64))
+  (best-produced i64)
+  (list? bool)
+  (max-depth i64)
+  (listed CompilerExpandFrames)
+  (list-truncated bool)
+  (declarations? bool)
+  (decls CompilerExpandDecls))
+
+;; The most invocations a listing reports.
+(define compiler-expand-list-limit : i64
+  4096)
 
 ;; Walk expression `id`. A call-site `Spanned(MacroExpansion ...)` node of the
 ;; inspected source that covers the position pushes a frame for its subtree;
 ;; the deepest one seen is the selection. Argument syntax a macro splices back
 ;; keeps its own invocations, so a covering nested invocation is found inside
-;; the produced expression.
+;; the produced expression. A listing stops once it is known to be truncated
+;; at the entry limit.
 (define (compiler-expand-walk!
   [walk : (&mut walk CompilerExpandWalk)]
   [id : i64])
   (:cold) : unit
+  (when
+    (and walk.list-truncated (>= walk.listed.len compiler-expand-list-limit))
+    (return unit))
   (let
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get walk.expr-bases id)]
     [pushed? : bool false]
@@ -172,17 +233,35 @@
                 (=
                   (tc.macro-expansion-invocation-path-id provenance)
                   walk.path-id)
-                (compiler-expand-span-covers? span walk.line walk.col))
+                (or
+                  walk.list?
+                  (compiler-expand-span-covers? span walk.line walk.col)))
               (compiler-expand-frames-push!
                 (&mut walk.frames)
                 name-id
                 provenance
-                span)
+                span
+                (+ walk.frames.len 1))
               (set! pushed? true)
-              (when
-                (> walk.frames.len walk.best.len)
-                (set! walk.best (compiler-expand-frames-copy (& walk.frames)))
-                (set! walk.best-produced produced)))]
+              (cond
+                [(not walk.list?)
+                  (when
+                    (> walk.frames.len walk.best.len)
+                    (set!
+                      walk.best
+                      (compiler-expand-frames-copy (& walk.frames)))
+                    (set! walk.best-produced produced))]
+                [(or
+                    (> walk.frames.len walk.max-depth)
+                    (>= walk.listed.len compiler-expand-list-limit))
+                  (set! walk.list-truncated true)]
+                [else
+                  (compiler-expand-frames-push!
+                    (&mut walk.listed)
+                    name-id
+                    provenance
+                    span
+                    walk.frames.len)]))]
           [_ unit])]
       [_ unit])
     (let
@@ -195,37 +274,305 @@
         (set! index (+ index 1))))
     (when pushed? (set! walk.frames.len (- walk.frames.len 1)))))
 
+;; Record a generated declaration whose `MacroExpansion` frame is `wrapper`,
+;; when the frame belongs to the inspected source and covers the position
+;; (any position when `walk.line` is negative).
+(define (compiler-expand-decl-push!
+  [walk : (&mut walk CompilerExpandWalk)]
+  [names : doc_expand.DocExpandContext]
+  [wrapper : i64]
+  [span : ast.AstSourceSpan]
+  [kind : String]
+  [name-id : i64])
+  (:cold) : unit
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-segment-bases-get walk.expr-bases wrapper)]
+    (match (& expr)
+      [(MacroExpansion _ provenance macro-id)
+        (when
+          (and
+            (>= macro-id 0)
+            (= (tc.macro-expansion-invocation-path-id provenance) walk.path-id)
+            (or
+              (< walk.line 0)
+              (compiler-expand-span-covers? span walk.line walk.col)))
+          (compiler-expand-frames-push!
+            (&mut walk.decls.frames)
+            macro-id
+            provenance
+            span
+            1)
+          (svec.push-ref! (&mut walk.decls.kinds) kind)
+          (svec.push-ref!
+            (&mut walk.decls.names)
+            (if (< name-id 0)
+              ""
+              (doc_expand.doc-expand-name-text names name-id))))]
+      [_ unit])))
+
+;; A generated declaration's body is `Spanned(MacroExpansion ...)` at the
+;; invocation.
+(define (compiler-expand-decl-body!
+  [walk : (&mut walk CompilerExpandWalk)]
+  [names : doc_expand.DocExpandContext]
+  [body : i64]
+  [kind : String]
+  [name-id : i64])
+  (:cold) : unit
+  (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
+    [(Spanned inner span)
+      (compiler-expand-decl-push! walk names inner span kind name-id)]
+    [_ unit]))
+
+;; Walk declaration `decl`: its body's invocations, or in a declarations walk
+;; the declaration itself when a macro generated it.
 (define (compiler-expand-walk-decl!
   [walk : (&mut walk CompilerExpandWalk)]
+  [names : doc_expand.DocExpandContext]
   [decl : ast.AstDecl])
   (:cold) : unit
-  (match decl
-    [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (Test _ body _ _))
-      (compiler-expand-walk! walk body)]
-    [(Unsafe inner) (compiler-expand-walk-decl! walk (deref inner))]
-    [(ModuleBody _ inner)
-      (compiler-expand-walk-decls!
-        walk
-        (ast.ast-decl-list-box-shared-view inner))]
-    [_ unit]))
+  (let
+    [generated? : bool
+      (and
+        walk.declarations?
+        (match (ast.ast-decl-generated-meta (& decl))
+          [(No) false]
+          [_ true]))]
+    (match decl
+      [(Unsafe inner) (compiler-expand-walk-decl! walk names (deref inner))]
+      [(ModuleBody _ inner)
+        (compiler-expand-walk-decls!
+          walk
+          names
+          (ast.ast-decl-list-box-shared-view inner))]
+      [(Import _ (Spec (MacroDecls call _) _ _ _ span))
+        (when
+          walk.declarations?
+          (compiler-expand-decl-push!
+            walk
+            names
+            call
+            (deref span)
+            "declarations"
+            -1))]
+      [(Def _ name _ body)
+        (cond
+          [generated?
+            (compiler-expand-decl-body! walk names body "define" name)]
+          [(not walk.declarations?) (compiler-expand-walk! walk body)]
+          [else unit])]
+      [(DefFn _ name _ _ body _)
+        (cond
+          [generated?
+            (compiler-expand-decl-body! walk names body "function" name)]
+          [(not walk.declarations?) (compiler-expand-walk! walk body)]
+          [else unit])]
+      [(DefMacro _ name _ _ body)
+        (when
+          generated?
+          (compiler-expand-decl-body! walk names body "macro" name))]
+      [(Test name body _ _)
+        (cond
+          [generated? (compiler-expand-decl-body! walk names body "test" name)]
+          [(not walk.declarations?) (compiler-expand-walk! walk body)]
+          [else unit])]
+      [_ unit])))
 
 (define (compiler-expand-walk-decls!
   [walk : (&mut walk CompilerExpandWalk)]
+  [names : doc_expand.DocExpandContext]
   [decls : ast.AstDeclList])
   (:cold) : unit
-  (let
-    [index : i64 0]
-    (while (< index (ast.ast-decl-list-len (& decls)))
-      (compiler-expand-walk-decl!
-        walk
-        (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))
-      (set! index (+ index 1)))))
+  (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+    (compiler-expand-walk-decl!
+      walk
+      names
+      (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))))
 
 ;; --- rendering -------------------------------------------------------------
+;: Byte ranges of the rendered expansion that are argument syntax written at
+;: the call site, with that syntax's span in the inspected source: six words
+;: each, the start and exclusive end offsets and the span's four coordinates
+;: (1-based, exclusive end). Every other byte is generated by the macro.
+(defstruct CompilerExpandSegments
+  (slots (__tl_dyn-array i64))
+  (len i64))
+
+(define compiler-expand-segment-words : i64
+  6)
+
+(define (compiler-expand-segments-push!
+  [segments : (&mut segments CompilerExpandSegments)]
+  [start : i64]
+  [end : i64]
+  [span : token.SourceSpan])
+  (:cold) : unit
+  (let
+    [base : i64 (* segments.len compiler-expand-segment-words)]
+    (unless
+      (compiler-expand-rows-fit?
+        (& segments.slots)
+        base
+        compiler-expand-segment-words)
+      (set!
+        segments.slots
+        (compiler-expand-rows-copy
+          (& segments.slots)
+          base
+          (* 2 (+ base compiler-expand-segment-words)))))
+    (set! (array-ref segments.slots base) start)
+    (set! (array-ref segments.slots (+ base 1)) end)
+    (set! (array-ref segments.slots (+ base 2)) span.start-line)
+    (set! (array-ref segments.slots (+ base 3)) span.start-col)
+    (set! (array-ref segments.slots (+ base 4)) span.end-line)
+    (set! (array-ref segments.slots (+ base 5)) (+ span.end-col 1))
+    (set! segments.len (+ segments.len 1))))
+
+;: Word `word` of segment `index`.
+(define (compiler-expand-segment-word
+  [segments : (& segments CompilerExpandSegments)]
+  [index : i64]
+  [word : i64])
+  (:cold) : i64
+  (array-ref segments.slots (+ (* index compiler-expand-segment-words) word)))
+
+;; A set key for a span's four coordinates.
+(define (compiler-expand-span-key
+  [start-line : i64]
+  [start-col : i64]
+  [end-line : i64]
+  [end-col : i64])
+  (:cold) : String
+  (str_cat.str-cat
+    (string.int->string start-line)
+    ":"
+    (string.int->string start-col)
+    ":"
+    (string.int->string end-line)
+    ":"
+    (string.int->string end-col)))
+
+;; Record the call-site syntax under expression `id`. The typechecker wraps
+;; every operand it splices into a template in a caller-origin marker
+;; (`MacroExpansion` with a negative macro name) whose provenance names the
+;; file the operand was written in, so a marker of the inspected source
+;; (`path-id`) inside the invocation's span `call` is argument syntax.
+;; Template nodes carry spans of the macro's own source, which can fall
+;; numerically anywhere, so spans alone cannot tell the two apart. The marker's
+;; span becomes a row of `out.markers`; the rendered operand carries the
+;; innermost span of the marker's wrapper chain, so every span on that chain
+;; keys the row in `out.arguments`. Nothing below a marker needs walking.
+(define (compiler-expand-collect-arguments!
+  [out : (&mut out CompilerExpandText)]
+  [bases : i64]
+  [path-id : i64]
+  [call : ast.AstSourceSpan]
+  [id : i64])
+  (:cold) : unit
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
+    (match (& expr)
+      [(Spanned inner span)
+        (match (ast.ast-expr-segment-bases-get bases inner)
+          [(MacroExpansion _ provenance name-id)
+            (when
+              (and
+                (< name-id 0)
+                (= (tc.macro-expansion-origin-path-id provenance) path-id)
+                (compiler-expand-span-covers?
+                  call
+                  (cast span.start-line : i64)
+                  (cast span.start-col : i64))
+                (compiler-expand-span-covers?
+                  call
+                  (cast span.end-line : i64)
+                  (cast span.end-col : i64)))
+              (compiler-expand-frames-push! (&mut out.markers) -1 -1 span 0)
+              (compiler-expand-argument-chain!
+                out
+                bases
+                id
+                (- out.markers.len 1))
+              (return unit))]
+          [_ unit])]
+      [_ unit])
+    (let
+      [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+      (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
+        (compiler-expand-collect-arguments!
+          out
+          bases
+          path-id
+          call
+          (ast.ast-expr-list-get (& children) index -1))))))
+
+;; Key marker row `row` by every span on the wrapper chain from `id`.
+(define (compiler-expand-argument-chain!
+  [out : (&mut out CompilerExpandText)]
+  [bases : i64]
+  [id : i64]
+  [row : i64])
+  (:cold) : unit
+  (match (ast.ast-expr-segment-bases-get bases id)
+    [(Spanned inner span)
+      (smap.insert-ref!
+        (&mut out.arguments)
+        (compiler-expand-span-key
+          (cast span.start-line : i64)
+          (cast span.start-col : i64)
+          (cast span.end-line : i64)
+          (cast span.end-col : i64))
+        row)
+      (compiler-expand-argument-chain! out bases inner row)]
+    [(MacroExpansion inner _ _)
+      (compiler-expand-argument-chain! out bases inner row)]
+    [_ unit]))
+
+;; The rendering state: the text, its byte budget, the list nesting depth and
+;; its bound, and with `provenance?` the argument syntax (marker spans and
+;; the rendered spans that key them), the open argument's marker row, the
+;; argument segments, and the macro-introduced names seen, with kinds.
 (defstruct CompilerExpandText
   (buf text_buf.TextBuf)
   (remaining i64)
-  (truncated bool))
+  (truncated bool)
+  (limit i64)
+  (depth i64)
+  (max-depth i64)
+  (depth-truncated bool)
+  (provenance? bool)
+  (markers CompilerExpandFrames)
+  (arguments smap.Map)
+  (in-argument bool)
+  (argument-row i64)
+  (segments CompilerExpandSegments)
+  (names-seen sset.Set)
+  (generated-names svec.Vec)
+  (generated-kinds svec.Vec))
+
+(define (compiler-expand-text-new
+  [max-bytes : i64]
+  [max-depth : i64]
+  [provenance? : bool])
+  (:cold) : CompilerExpandText
+  (CompilerExpandText
+    (text_buf.empty)
+    max-bytes
+    false
+    max-bytes
+    0
+    max-depth
+    false
+    provenance?
+    (compiler-expand-frames-new)
+    (smap.new)
+    false
+    -1
+    (CompilerExpandSegments (__tl_make-array i64 0) 0)
+    (sset.new)
+    (svec.new)
+    (svec.new)))
 
 (define (compiler-expand-text-append!
   [out : (&mut out CompilerExpandText)]
@@ -283,17 +630,26 @@
 (define (compiler-expand-sexpr-items!
   [out : (&mut out CompilerExpandText)]
   [names : doc_expand.DocExpandContext]
+  [session : cis.InternStructuralSessionHandle]
   [items : (& program (Slice reader.SpannedSexpr))]
   [open : String]
   [close : String])
   (:cold) : unit
-  (compiler-expand-text-append! out open)
-  (compiler-expand-sexpr-each! out names items false)
-  (compiler-expand-text-append! out close))
+  (if (>= out.depth out.max-depth)
+    (begin
+      (compiler-expand-text-append! out "...")
+      (set! out.depth-truncated true))
+    (begin
+      (compiler-expand-text-append! out open)
+      (+= out.depth 1)
+      (compiler-expand-sexpr-each! out names session items false)
+      (-= out.depth 1)
+      (compiler-expand-text-append! out close))))
 
 (define (compiler-expand-sexpr-each!
   [out : (&mut out CompilerExpandText)]
   [names : doc_expand.DocExpandContext]
+  [session : cis.InternStructuralSessionHandle]
   [items : (& program (Slice reader.SpannedSexpr))]
   [separate? : bool])
   (:cold) : unit
@@ -303,8 +659,95 @@
       (unless
         out.truncated
         (when separate? (compiler-expand-text-append! out " "))
-        (compiler-expand-sexpr! out names item)
-        (compiler-expand-sexpr-each! out names rest true))]))
+        (compiler-expand-sexpr! out names session item)
+        (compiler-expand-sexpr-each! out names session rest true))]))
+
+;; Open an argument segment at the outermost node of argument syntax: its
+;; start offset, or -1.
+(define (compiler-expand-segment-open!
+  [out : (&mut out CompilerExpandText)]
+  [span : (& span token.SourceSpan)])
+  (:cold) : i64
+  (when (or out.in-argument (= out.markers.len 0)) (return -1))
+  (let
+    [row : i64
+      (smap.get-value-or
+        (& out.arguments)
+        (compiler-expand-span-key
+          span.start-line
+          span.start-col
+          span.end-line
+          span.end-col)
+        -1)]
+    (if (< row 0)
+      -1
+      (begin
+        (set! out.in-argument true)
+        (set! out.argument-row row)
+        (- out.limit out.remaining)))))
+
+;; Close the segment opened at `start` with its marker's source span.
+(define (compiler-expand-segment-close!
+  [out : (&mut out CompilerExpandText)]
+  [start : i64])
+  (:cold) : unit
+  (when
+    (>= start 0)
+    (set! out.in-argument false)
+    (unless
+      out.truncated
+      (let
+        [base : i64 (* out.argument-row compiler-expand-frame-words)]
+        [slots : (& out (__tl_dyn-array i64)) (& out.markers.slots)]
+        (compiler-expand-segments-push!
+          (&mut out.segments)
+          start
+          (- out.limit out.remaining)
+          (token.SourceSpan
+            (array-ref slots (+ base 2))
+            (array-ref slots (+ base 3))
+            (array-ref slots (+ base 4))
+            (- (array-ref slots (+ base 5)) 1)))))))
+
+;; How the expansion came by name `name-id`: "template" for a name written in
+;; the macro's template, "hygienic-local" for a binder hygiene renamed,
+;; "macro-module-global" for a global of the macro's module, or "" for a name
+;; written at the call site.
+(define (compiler-expand-generated-name-kind
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64])
+  (:cold) : String
+  (cond
+    [(tc.macro-hygiene-global-id? session name-id) "macro-module-global"]
+    [(tc.tc-structural-local-name-id? session name-id) "hygienic-local"]
+    [(cis.intern-structural-session-template-source-id? session name-id)
+      "template"]
+    [else ""]))
+
+;; Record the rendered name `name-id` once when the macro introduced it. It
+;; shares the rendering's budget: a name past the byte bound is not seen.
+(define (compiler-expand-generated-name!
+  [out : (&mut out CompilerExpandText)]
+  [names : doc_expand.DocExpandContext]
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64])
+  (:cold) : unit
+  (let
+    [kind : String (compiler-expand-generated-name-kind session name-id)]
+    (unless
+      (or out.truncated (string.eq (& kind) ""))
+      (let
+        [text : String
+          (doc_expand.doc-expand-name-text
+            names
+            (tc.macro-output-source-identity-id-at session name-id "expr-var"))]
+        [key : String
+          (str_cat.str-cat (string.copy (& kind)) " " (string.copy (& text)))]
+        (unless
+          (sset.contains-borrowed? (& out.names-seen) (& key))
+          (sset.insert-ref! (&mut out.names-seen) key)
+          (svec.push-ref! (&mut out.generated-names) text)
+          (svec.push-ref! (&mut out.generated-kinds) kind))))))
 
 ;; Write `s` in reader syntax: the text reads back as the same form. Names
 ;; resolve through the checked session, so hygiene-renamed and structural names
@@ -312,53 +755,167 @@
 (define (compiler-expand-sexpr!
   [out : (&mut out CompilerExpandText)]
   [names : doc_expand.DocExpandContext]
+  [session : cis.InternStructuralSessionHandle]
   [s : reader.SpannedSexpr])
   (:cold) : unit
   (match (reader.spanned-sexpr-view s)
-    [(Int n text _)
-      (compiler-expand-text-append!
-        out
-        (if (> (string.string-length (& text)) 0)
-          text
-          (string.int->string n)))]
-    [(Sym name _)
-      (compiler-expand-text-append!
-        out
-        (doc_expand.doc-expand-name-text names (ci.intern-syntax-id-value name)))]
-    [(List items _) (compiler-expand-sexpr-items! out names items "(" ")")]
-    [(BracketList items _)
-      (compiler-expand-sexpr-items! out names items "[" "]")]
-    [(Str text-id _)
-      (compiler-expand-text-append!
-        out
-        (compiler-expand-string-literal (ci.intern-id-str text-id)))]
-    [(Char c _)
-      (compiler-expand-text-append! out (compiler-expand-char-literal c))]
-    [(Float text _) (compiler-expand-text-append! out text)]))
+    [(Int n text span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-text-append!
+          out
+          (if (> (string.string-length (& text)) 0)
+            text
+            (string.int->string n)))
+        (compiler-expand-segment-close! out start))]
+    [(Sym name span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        [name-id : i64 (ci.intern-syntax-id-value name)]
+        (compiler-expand-text-append!
+          out
+          (doc_expand.doc-expand-name-text names name-id))
+        (when
+          out.provenance?
+          (compiler-expand-generated-name! out names session name-id))
+        (compiler-expand-segment-close! out start))]
+    [(List items span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-sexpr-items! out names session items "(" ")")
+        (compiler-expand-segment-close! out start))]
+    [(BracketList items span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-sexpr-items! out names session items "[" "]")
+        (compiler-expand-segment-close! out start))]
+    [(Str text-id span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-text-append!
+          out
+          (compiler-expand-string-literal (ci.intern-id-str text-id)))
+        (compiler-expand-segment-close! out start))]
+    [(Char c span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-text-append! out (compiler-expand-char-literal c))
+        (compiler-expand-segment-close! out start))]
+    [(Float text span)
+      (let
+        [start : i64 (compiler-expand-segment-open! out (& span))]
+        (compiler-expand-text-append! out text)
+        (compiler-expand-segment-close! out start))]))
 
-;; The expansion `produced` as source text no longer than `max-bytes`. The
-;; formatter's layout is used only when it fits too: its line breaks and
-;; indentation make it longer than the one-line rendering, which is kept
-;; otherwise.
+;; Offsets of the non-whitespace bytes of `text`. The formatter changes only
+;; whitespace, so equal sequences map the one-line rendering onto its layout.
+(define (compiler-expand-ink [text : (& text str)])
+  (:cold) : (__tl_dyn-array i64)
+  (let
+    [count : i64 (string.string-length text)]
+    [ink : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [len : i64 0]
+    (for [index (iterator.range 0 count)]
+      (let
+        [c : char (string.char-at text index)]
+        (unless
+          (or (= c ' ') (= c '\n') (= c '\t') (= c '\r'))
+          (set! (array-ref ink len) index)
+          (+= len 1))))
+    (let
+      [out : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+      (for [index (iterator.range 0 len)]
+        (set! (array-ref out index) (array-ref ink index)))
+      out)))
+
+;; The index in `ink` of the byte at `offset`.
+(define (compiler-expand-ink-index
+  [ink : (& ink (__tl_dyn-array i64))]
+  [offset : i64])
+  (:cold) : i64
+  (let
+    [low : i64 0]
+    [high : i64 (array-length ink)]
+    (while (< low high)
+      (let
+        [mid : i64 (/ (+ low high) 2)]
+        (if (< (array-ref ink mid) offset)
+          (set! low (+ mid 1))
+          (set! high mid))))
+    low))
+
+;; `segments` re-based from `flat` onto `laid`, or false when the two texts
+;; differ in more than whitespace.
+(define (compiler-expand-segments-relayout!
+  [segments : (&mut segments CompilerExpandSegments)]
+  [flat : (& flat str)]
+  [laid : (& laid str)])
+  (:cold) : bool
+  (let
+    [from : (__tl_dyn-array i64) (compiler-expand-ink flat)]
+    [to : (__tl_dyn-array i64) (compiler-expand-ink laid)]
+    (when (!= (array-length from) (array-length to)) (return false))
+    (for [index (iterator.range 0 (array-length from))]
+      (when
+        (!=
+          (string.char-at flat (array-ref from index))
+          (string.char-at laid (array-ref to index)))
+        (return false)))
+    (for [index (iterator.range 0 segments.len)]
+      (let
+        [base : i64 (* index compiler-expand-segment-words)]
+        [first : i64
+          (compiler-expand-ink-index (& from) (array-ref segments.slots base))]
+        [last : i64
+          (compiler-expand-ink-index
+            (& from)
+            (- (array-ref segments.slots (+ base 1)) 1))]
+        (set! (array-ref segments.slots base) (array-ref to first))
+        (set! (array-ref segments.slots (+ base 1)) (+ (array-ref to last) 1))))
+    true))
+
+;; Names as the checked session spells them, for rendering and declarations.
+(define (compiler-expand-names [ctx : (& ctx tc.TcContext)])
+  (:cold) : doc_expand.DocExpandContext
+  (doc_expand.DocExpandContext
+    (tc.tc-context-expr-bases (deref ctx))
+    (ast.ast-node-pool-context-type-segment-bases (tc.tc-context-pools-ref ctx))
+    (tc.tc-context-source-names (deref ctx))))
+
+;; The expansion `produced` as source text no longer than `max-bytes`, its
+;; lists nested at most `max-depth` deep. The formatter's layout is used only
+;; when it fits too: its line breaks and indentation make it longer than the
+;; one-line rendering, which is kept otherwise. With `provenance?`, argument
+;; segments index the text returned and the generated names are collected;
+;; without it, neither is computed.
 (define (compiler-expand-render
   [ctx : tc.TcContext]
+  [path-id : i64]
   [produced : i64]
   [frame : CompilerExpandFrame]
-  [max-bytes : i64])
+  [request : (& request CompilerExpandRequest)])
   (:cold) : CompilerExpandText
   (let
     [owner : tc.MacroSexprOwner
       (tc.macro-sexpr-owner
         (tc.tc-context-expr-bases ctx)
         (tc.tc-context-structural-session ctx))]
-    [names : doc_expand.DocExpandContext
-      (doc_expand.DocExpandContext
-        (tc.tc-context-expr-bases ctx)
-        (ast.ast-node-pool-context-type-segment-bases
-          (tc.tc-context-pools-ref (& ctx)))
-        (tc.tc-context-source-names ctx))]
+    [names : doc_expand.DocExpandContext (compiler-expand-names (& ctx))]
+    [max-bytes : i64 request.max-bytes]
     [out : CompilerExpandText
-      (CompilerExpandText (text_buf.empty) max-bytes false)]
+      (compiler-expand-text-new max-bytes request.max-depth request.provenance?)]
+    (when
+      request.provenance?
+      (compiler-expand-collect-arguments!
+        (&mut out)
+        (tc.tc-context-expr-bases ctx)
+        path-id
+        (ast.AstSourceSpan
+          (cast frame.start-line : i32)
+          (cast frame.start-col : i32)
+          (cast frame.end-line : i32)
+          (cast (- frame.end-col 1) : i32))
+        produced))
     (match (tc.macro-child-to-spanned-sexpr
       (& owner)
       produced
@@ -369,22 +926,36 @@
         (- frame.end-col 1))
       (ast.ast-expr-segment-bases-get (tc.tc-context-expr-bases ctx) produced))
       [(Ok sexpr)
-        (compiler-expand-sexpr! (&mut out) names sexpr)
+        (compiler-expand-sexpr!
+          (&mut out)
+          names
+          (cis.intern-structural-session-handle-from-source-names
+            (tc.tc-context-source-names ctx))
+          sexpr)
         (if out.truncated
           out
-          (match (format_rules.format-rules-render-source-width-result
-            (text_buf.render (text_buf.clone-text-buf (& out.buf)))
-            80)
-            [(Ok formatted)
-              (let
-                [length : i64 (string.string-length (& formatted))]
-                (if (> length max-bytes)
-                  out
-                  (CompilerExpandText
-                    (text_buf.append (text_buf.empty) formatted)
-                    (- max-bytes length)
-                    false)))]
-            [(Err _) out]))]
+          (let
+            [flat : String
+              (text_buf.render (text_buf.clone-text-buf (& out.buf)))]
+            (match (format_rules.format-rules-render-source-width-result
+              (string.copy (& flat))
+              80)
+              [(Ok formatted)
+                (let
+                  [length : i64 (string.string-length (& formatted))]
+                  (when
+                    (and
+                      (<= length max-bytes)
+                      (or
+                        (not out.provenance?)
+                        (compiler-expand-segments-relayout!
+                          (&mut out.segments)
+                          (& flat)
+                          (& formatted))))
+                    (set! out.buf (text_buf.append (text_buf.empty) formatted))
+                    (set! out.remaining (- max-bytes length)))
+                  out)]
+              [(Err _) out])))]
       [(Err diag)
         (compiler-expand-text-append!
           (&mut out)
@@ -394,42 +965,108 @@
         out])))
 
 ;; --- the query -------------------------------------------------------------
-(define (compiler-expand-select
+;: What to answer: the invocation at `line`:`col`, every invocation of the
+;: source, or the declarations its invocations generated (those covering
+;: `line`:`col`, or all when `line` is negative).
+(defenum CompilerExpandMode
+  (SelectAt)
+  (ListAll)
+  (GeneratedDeclarations))
+
+;: `provenance?` asks a selection for its argument segments and generated
+;: names.
+(defstruct CompilerExpandRequest
+  (mode CompilerExpandMode)
+  (line i64)
+  (col i64)
+  (max-bytes i64)
+  (max-depth i64)
+  (provenance? bool))
+
+;; The default bound on rendered list nesting and listed invocation depth.
+(define compiler-expand-default-max-depth : i64
+  256)
+
+;: The selected invocation: its frames, the rendered expansion, whether the
+;: rendering stopped at the byte or depth bound, its argument segments, and
+;: the names the macro introduced with their kinds.
+(defstruct CompilerExpandSelection
+  (frames CompilerExpandFrames)
+  (text String)
+  (truncated bool)
+  (depth-truncated bool)
+  (segments CompilerExpandSegments)
+  (generated-names svec.Vec)
+  (generated-kinds svec.Vec))
+
+;: The answer to a request. Diagnostics of a source that does not fully check
+;: travel with it.
+(defenum CompilerExpandReport
+  (Selection CompilerExpandSelection cdiag.CompilerDiagnosticList)
+  (Invocations CompilerExpandFrames bool cdiag.CompilerDiagnosticList)
+  (Declarations CompilerExpandDecls cdiag.CompilerDiagnosticList)
+  (NoInvocation cdiag.CompilerDiagnosticList)
+  (QueryFailed cdiag.CompilerDiagnosticList))
+
+(define (compiler-expand-answer
   [ctx : tc.TcContext]
   [path : String]
-  [line : i64]
-  [col : i64]
-  [max-bytes : i64]
+  [request : (& request CompilerExpandRequest)]
   [diagnostics : cdiag.CompilerDiagnosticList])
-  (:cold) : CompilerExpandQueryResult
+  (:cold) : CompilerExpandReport
   (let
+    [list? : bool
+      (match (& request.mode)
+        [(ListAll) true]
+        [_ false])]
+    [declarations? : bool
+      (match (& request.mode)
+        [(GeneratedDeclarations) true]
+        [_ false])]
+    [path-id : i64 (ci.intern path)]
     [walk : CompilerExpandWalk
       (CompilerExpandWalk
         (tc.tc-context-expr-bases ctx)
-        (ci.intern path)
-        line
-        col
+        path-id
+        request.line
+        request.col
         (compiler-expand-frames-new)
         (compiler-expand-frames-new)
-        -1)]
+        -1
+        list?
+        request.max-depth
+        (compiler-expand-frames-new)
+        false
+        declarations?
+        (CompilerExpandDecls (compiler-expand-frames-new) (svec.new) (svec.new)))]
     (compiler-expand-walk-decls!
       (&mut walk)
+      (compiler-expand-names (& ctx))
       (match (tc.tc-context-program ctx)
         [(Program decls-box) (deref decls-box)]))
-    (if (= walk.best.len 0)
-      (NotFound diagnostics)
-      (let
-        [rendered : CompilerExpandText
-          (compiler-expand-render
-            ctx
-            walk.best-produced
-            (compiler-expand-frame-ref (& walk.best) (- walk.best.len 1))
-            max-bytes)]
-        (Expanded
-          walk.best
-          (text_buf.render rendered.buf)
-          rendered.truncated
-          diagnostics)))))
+    (cond
+      [declarations? (Declarations walk.decls diagnostics)]
+      [list? (Invocations walk.listed walk.list-truncated diagnostics)]
+      [(= walk.best.len 0) (NoInvocation diagnostics)]
+      [else
+        (let
+          [rendered : CompilerExpandText
+            (compiler-expand-render
+              ctx
+              path-id
+              walk.best-produced
+              (compiler-expand-frame-ref (& walk.best) (- walk.best.len 1))
+              request)]
+          (Selection
+            (CompilerExpandSelection
+              walk.best
+              (text_buf.render rendered.buf)
+              rendered.truncated
+              rendered.depth-truncated
+              rendered.segments
+              rendered.generated-names
+              rendered.generated-kinds)
+            diagnostics))])))
 
 (define (compiler-expand-loaded
   [path : String]
@@ -438,10 +1075,8 @@
   [loaded : cload.ResultCompilerLoadWithPaths]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [line : i64]
-  [col : i64]
-  [max-bytes : i64])
-  (:cold) : CompilerExpandQueryResult
+  [request : (& request CompilerExpandRequest)])
+  (:cold) : CompilerExpandReport
   (match loaded
     [(Ok entry-decls entry-paths entry-modules _)
       (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
@@ -454,35 +1089,26 @@
         cfgs
         "typecheck-prefix-expand")
         [(Ok _ ctx _ _)
-          (compiler-expand-select
+          (compiler-expand-answer
             ctx
             path
-            line
-            col
-            max-bytes
+            request
             (cdiag.compiler-diagnostic-list-empty))]
         [(Partial diagnostics ctx _ _)
-          (compiler-expand-select
-            ctx
-            path
-            line
-            col
-            max-bytes
-            (deref diagnostics))]
-        [(Err diagnostics) (Failed (deref diagnostics))])]
-    [(Err diag) (Failed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
+          (compiler-expand-answer ctx path request (deref diagnostics))]
+        [(Err diagnostics) (QueryFailed (deref diagnostics))])]
+    [(Err diag)
+      (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
 
-;: Check `source` (read from `path`) with the core macro prelude and select the
-;: innermost macro invocation in it that covers 1-based `line`:`col`.
-(define (compiler-expand-source-at
+;: Check `source` (read from `path`) with the core macro prelude and answer
+;: `request` over the checked program.
+(define (compiler-expand-source-query
   [path : String]
   [source : String]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [line : i64]
-  [col : i64]
-  [max-bytes : i64])
-  (:cold) : CompilerExpandQueryResult
+  [request : CompilerExpandRequest])
+  (:cold) : CompilerExpandReport
   (check_core.compiler-check-reset-pools!)
   (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
     (sym_i64_env.sym-i64-empty)
@@ -493,10 +1119,10 @@
         (owned_view.compiler-owned-shared-view path)
         (& source)
         cfgs)
-        [(Fatal diagnostics) (Failed (deref diagnostics))]
+        [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
         [(Parsed program diagnostics)
           (if (> (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)
-            (Failed (deref diagnostics))
+            (QueryFailed (deref diagnostics))
             (compiler-expand-loaded
               (owned_view.compiler-owned-shared-view path)
               prelude-decls
@@ -517,7 +1143,38 @@
                   No))
               stdlib-roots
               cfgs
-              line
-              col
-              max-bytes))])]
-    [(Err diag) (Failed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
+              (& request)))])]
+    [(Err diag)
+      (QueryFailed (cdiag.compiler-diagnostic-list-single (deref diag)))]))
+
+;: The invocation at 1-based `line`:`col`, in the shape the language
+;: server's `tl/expandMacro` reads: no depth bound, and no segments or
+;: generated names. This wrapper goes away when `lsp_frame_core` calls
+;: `compiler-expand-source-query` directly.
+(define (compiler-expand-source-at
+  [path : String]
+  [source : String]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [line : i64]
+  [col : i64]
+  [max-bytes : i64])
+  (:cold) : CompilerExpandQueryResult
+  (match (compiler-expand-source-query
+    path
+    source
+    stdlib-roots
+    cfgs
+    (CompilerExpandRequest
+      SelectAt
+      line
+      col
+      max-bytes
+      9223372036854775807
+      false))
+    [(Selection selection diagnostics)
+      (Expanded selection.frames selection.text selection.truncated diagnostics)]
+    [(NoInvocation diagnostics) (NotFound diagnostics)]
+    [(QueryFailed diagnostics) (Failed diagnostics)]
+    [(Invocations _ _ diagnostics) (Failed diagnostics)]
+    [(Declarations _ diagnostics) (Failed diagnostics)]))

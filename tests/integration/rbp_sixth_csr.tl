@@ -16,7 +16,8 @@
 ;; as an imul operand + no pushq %rbp in churn6 (FAILS pre-stage-2 with one
 ;; region-split entry reload per iteration: proven forcing).
 ;; Recursive on purpose so the leaf inliner cannot delete the call: probe6(x) = x.
-(define (probe6 [x : i64]) : i64
+(define (probe6 [x : i64])
+  (:export-symbol "tl_rbp_sixth_csr_probe6") : i64
   (if (<= x 0)
     0
     (+ 1 (probe6 (- x 1)))))

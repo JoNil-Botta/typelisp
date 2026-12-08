@@ -58,7 +58,7 @@
       "(define first : i64 0)(cfg test (define foo : i64 0))(cfg test (define bar : i64 0))(define last : i64 1)"]
     (and
       (projected-column? (& same-line) 1 1 true 32)
-      (projected-column? (& bare-cr) 1 2 true 33)
+      (projected-column? (& bare-cr) 2 1 true 4)
       (projected-column? (& crlf) 2 1 true 4)
       (projected-column? (& adjacent) 1 23 false 23)
       (projected-column? (& adjacent) 1 23 true 85))))

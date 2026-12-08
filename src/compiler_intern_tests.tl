@@ -374,10 +374,9 @@
 ;; capacity takes the full clear. A pair cached before a reset must not answer
 ;; after it: the record columns keep their old contents, so a surviving cache
 ;; slot would return the previous owner's raw.
-(define (intern-structural-table-cleared?) : bool
+(define (intern-structural-table-cleared?
+  [table : (& ci.InternStructuralTable)]) : bool
   (let
-    [table : ci.InternStructuralTable
-      (ci.intern-array-shared-view ci.intern-structural-table-cell 0)]
     [clear? : bool (= table.len 0)]
     (for [index (iterator.range 0 (array-length table.map-slots))]
       (if (= (array-ref table.map-slots index) 0)
@@ -407,15 +406,13 @@
         unit)
       unit)))
 
-(define (intern-structural-table-by-record-reset?) : bool
-  (let
-    [table : ci.InternStructuralTable
-      (ci.intern-array-shared-view ci.intern-structural-table-cell 0)]
-    (<
-      (* table.len 8)
-      (+
-        (array-length table.map-slots)
-        (array-length table.structural-cache-raws)))))
+(define (intern-structural-table-by-record-reset?
+  [table : (& ci.InternStructuralTable)]) : bool
+  (<
+    (* table.len 8)
+    (+
+      (array-length table.map-slots)
+      (array-length table.structural-cache-raws))))
 
 ;; Colliding primary slots retain their other placement. Exercise promotion,
 ;; cold-table fallback, kind separation, and reset of both placements.
@@ -570,7 +567,8 @@
     (ci.intern-reset!)
     (and
       ok
-      (intern-structural-table-cleared?)
+      (intern-structural-table-cleared?
+        (& (array-ref ci.intern-structural-table-cell 0)))
       (not (= (ci.intern-composite-pair-id left right) pair))
       (not (= (ci.intern-composite-triple-id left 0 right) triple)))))
 
@@ -580,14 +578,25 @@
   (let
     [pair : i64 (ci.intern-composite-pair-id 1000005 2000005)]
     [triple : i64 (ci.intern-composite-triple-id 3000006 6 4000006)]
-    [table : ci.InternStructuralTable
-      (ci.intern-array-shared-view ci.intern-structural-table-cell 0)]
-    [grown? : bool (>= (array-length table.map-slots) 1024)]
-    [by-record? : bool (intern-structural-table-by-record-reset?)]
-    [used? : bool (not (intern-structural-table-cleared?))]
+    [grown? : bool
+      (>=
+        (array-length
+          (__tl-project-field
+            (array-ref ci.intern-structural-table-cell 0)
+            map-slots))
+        1024)]
+    [by-record? : bool
+      (intern-structural-table-by-record-reset?
+        (& (array-ref ci.intern-structural-table-cell 0)))]
+    [used? : bool
+      (not
+        (intern-structural-table-cleared?
+          (& (array-ref ci.intern-structural-table-cell 0))))]
     (ci.intern-reset!)
     (let
-      [small-clear? : bool (intern-structural-table-cleared?)]
+      [small-clear? : bool
+        (intern-structural-table-cleared?
+          (& (array-ref ci.intern-structural-table-cell 0)))]
       [pair-again : i64 (ci.intern-composite-pair-id 1000005 2000005)]
       [triple-again : i64 (ci.intern-composite-triple-id 3000006 6 4000006)]
       (ci.intern-reset!)
@@ -596,7 +605,10 @@
       (intern-structural-reset-fill!
         (+ (/ (* (ci.intern-structural-cache-capacity) 3) 16) 40000))
       (let
-        [full? : bool (not (intern-structural-table-by-record-reset?))]
+        [full? : bool
+          (not
+            (intern-structural-table-by-record-reset?
+              (& (array-ref ci.intern-structural-table-cell 0))))]
         (ci.intern-reset!)
         (and
           grown?
@@ -606,7 +618,8 @@
           (not (= pair-again pair))
           (not (= triple-again triple))
           full?
-          (intern-structural-table-cleared?))))))
+          (intern-structural-table-cleared?
+            (& (array-ref ci.intern-structural-table-cell 0))))))))
 
 (define (intern-structural-generation-tests-ok?) : bool
   (let

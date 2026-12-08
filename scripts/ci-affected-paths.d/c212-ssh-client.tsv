@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/ssh_client.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	SSH client composition exercised by the loopback corpus test, the inline vector tests and the OpenSSH loopback fixtures.
+stdlib/ssh_key_login.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	OpenSSH key answers for ssh_client userauth steps, exercised by the same tests and fixtures.
+stdlib/tests/ssh_client_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Loopback TCP peers for dial, deadline, cancellation and transport failures.
+stdlib/tests/ssh_client_inline.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Recorded-vector known_hosts decisions and Ed25519 userauth through ssh_client.
+tests/integration/manifest.d/c212-ssh-client.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Corpus row for the SSH client loopback test.

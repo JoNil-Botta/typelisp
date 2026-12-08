@@ -145,7 +145,7 @@ hash_generated_float_reject|check-fail|tests/safety/hash_generated_float_reject.
 hash_generated_box_reject|check-fail|tests/safety/hash_generated_box_reject.tl|-|hash: unsupported type box_3_i64 at value.indirect
 hashmap_generated_float_key_reject|check-fail|tests/safety/hashmap_generated_float_key_reject.tl|-|hash: unsupported type f64 at value
 hashmap_generated_nested_box_key_reject|check-fail|tests/safety/hashmap_generated_nested_box_key_reject.tl|-|eq: unsupported type box_3_i64
-array_take_removed_reject|check-fail|tests/safety/array_take_removed_reject.tl|-|error[E0100]: parse: array-take! was removed; use (replace! (array-ref array index) replacement)
+array_take_removed_reject|check-fail|tests/safety/array_take_removed_reject.tl|-|error[E0107]: parse: array-take! was removed; use (replace! (array-ref array index) replacement)
 slice_rest_element_update_ok|check-ok|tests/safety/slice_rest_element_update_ok.tl|-|-
 slice_element_borrow_with_mut_slice_reject|check-fail|tests/safety/slice_element_borrow_with_mut_slice_reject.tl|-|cannot mutably borrow borrowed place `rest`
 slice_element_borrow_with_mut_param_reject|check-fail|tests/safety/slice_element_borrow_with_mut_param_reject.tl|-|cannot mutably borrow borrowed place `xs`

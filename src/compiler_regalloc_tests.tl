@@ -155,6 +155,8 @@
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [weights : (__tl_dyn-array i64)
           (reg.compiler-reg-function-block-weights (& blocks))]
+        [empty-in-loop : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [empty-depths : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         [allow-invariant-loads : bool
           (reg.compiler-reg-remat-invariant-loads-ok? (& func))]
         (reg.compiler-reg-fill-i64-array (&mut counts) 0)
@@ -164,8 +166,10 @@
           (&mut counts)
           (&mut def-status)
           (&mut rebates)
+          (&mut empty-in-loop)
           (& blocks)
           (& weights)
+          (& empty-depths)
           0
           allow-invariant-loads)
         (reg.compiler-reg-remat-discount-single-def-spill-weights!
@@ -5960,10 +5964,12 @@
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
-          (reg.compiler-reg-function-spill-weights-combined
-            (& func)
-            coalesce-map
-            vars))])))
+          [combined : reg.CompilerRegSpillWeights
+            (reg.compiler-reg-function-spill-weights-combined
+              (& func)
+              coalesce-map
+              vars)]
+          combined.weights)])))
 
 (cfg
   test
@@ -8872,9 +8878,9 @@
   test
   (define (compiler-reg-color-phi-web-slot-sharing-ok?) : bool
     (match (compiler-reg-color-phi-web-coloring false)
-      [(Remap share-remap share-slots _ _)
+      [(Remap share-remap share-slots _ _ _)
         (match (compiler-reg-color-phi-web-coloring true)
-          [(Remap live-remap live-slots _ _)
+          [(Remap live-remap live-slots _ _ _)
             (and
               (= share-slots 1)
               (= (array-ref share-remap 0) (array-ref share-remap 1))
@@ -8973,9 +8979,9 @@
   test
   (define (compiler-reg-color-web-merge-ok?) : bool
     (match (compiler-reg-color-web-merge-coloring false)
-      [(Remap merged-remap merged-slots _ _)
+      [(Remap merged-remap merged-slots _ _ _)
         (match (compiler-reg-color-web-merge-coloring true)
-          [(Remap overlap-remap overlap-slots _ _)
+          [(Remap overlap-remap overlap-slots _ _ _)
             (and
               ;; Disjoint chain: entry constant, header phi, mid phi and latch
               ;; phi all share ONE slot.
@@ -9098,9 +9104,9 @@
     (and
       (compiler-reg-color-web-segments-strict-ok?)
       (match (compiler-reg-color-web-segments-coloring false)
-        [(Remap merged-remap merged-slots _ _)
+        [(Remap merged-remap merged-slots _ _ _)
           (match (compiler-reg-color-web-segments-coloring true)
-            [(Remap overlap-remap overlap-slots _ _)
+            [(Remap overlap-remap overlap-slots _ _ _)
               (and
                 ;; %1's late arm no longer splits the carry: one slot for all.
                 (= merged-slots 1)
@@ -9190,9 +9196,9 @@
   test
   (define (compiler-reg-color-step-witness-ok?) : bool
     (match (compiler-reg-color-step-witness-coloring false)
-      [(Remap step-remap step-slots _ _)
+      [(Remap step-remap step-slots _ _ _)
         (match (compiler-reg-color-step-witness-coloring true)
-          [(Remap live-remap live-slots _ _)
+          [(Remap live-remap live-slots _ _ _)
             (and
               ;; Counter, its step and the entry seed all share ONE slot, so the
               ;; back-edge phi copy is a same-home no-op.
@@ -9296,9 +9302,9 @@
   test
   (define (compiler-reg-color-witness-chain-ok?) : bool
     (match (compiler-reg-color-witness-chain-coloring false)
-      [(Remap chain-remap chain-slots _ _)
+      [(Remap chain-remap chain-slots _ _ _)
         (match (compiler-reg-color-witness-chain-coloring true)
-          [(Remap live-remap live-slots _ _)
+          [(Remap live-remap live-slots _ _ _)
             (and
               ;; Seed, carry, both steps and the back-edge copy share ONE slot.
               (= chain-slots 1)
@@ -9376,7 +9382,7 @@
   test
   (define (compiler-reg-color-carry-priority-ok?) : bool
     (match (compiler-reg-color-carry-priority-coloring)
-      [(Remap remap _ _ _)
+      [(Remap remap _ _ _ _)
         (and
           ;; The merge phi lands in the loop carry's web ...
           (= (array-ref remap 2) (array-ref remap 0))
@@ -9795,6 +9801,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -9802,7 +9809,8 @@
             cabi.compiler-reg-id-r12
             (reg.compiler-reg-id-seq-empty)))
         0
-        1))
+        1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (= (array-ref weights 0) 3)
@@ -9884,6 +9892,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -9892,7 +9901,8 @@
             (reg.compiler-reg-id-seq-empty)))
         1
         1
-        (& excluded)))
+        (& excluded)
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (compiler-reg-location-spill-offset?
@@ -12024,6 +12034,7 @@
       [scan : reg.CompilerRegPlanScan
         (reg.compiler-reg-plan-scan-function
           (ast.ast-node-pool-reader-type-segment-bases)
+          Linux
           (& func)
           false)]
       [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
@@ -13133,7 +13144,7 @@
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [scan : reg.CompilerRegPlanScan
-      (reg.compiler-reg-plan-scan-function bases (& func) false)]
+      (reg.compiler-reg-plan-scan-function bases Linux (& func) false)]
     (and
       ;; Kind 0 stays conservative: every call is counted.
       (=
@@ -13596,6 +13607,7 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (&
@@ -13605,7 +13617,8 @@
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
             (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match state
       [(State _ assignments) assignments])))
 
@@ -13684,11 +13697,13 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (& (reg.compiler-reg-id-seq-empty))
           1
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match scalar-state
       [(State _ scalar-assignments)
         (match (let
@@ -13714,11 +13729,13 @@
             copy-hints
             (& arg-prefs)
             (& call-points)
+            (& (reg.compiler-reg-call-clobbers-empty))
             div-points
             shift-points
             (& (reg.compiler-reg-id-seq-empty))
             14
-            -1))
+            -1
+            (& (__tl_make-array bool 0))))
           [(State _ assignments)
             (let
               [items : reg.CompilerRegAssignmentTable assignments]
@@ -13770,11 +13787,13 @@
         copy-hints
         (& arg-prefs)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (& (reg.compiler-reg-id-seq-empty))
         14
-        -1))
+        -1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (reg.compiler-reg-location-register?
           (& (reg.compiler-reg-assignment-table-lookup out 0))
@@ -14083,7 +14102,7 @@
     3
     3
     (live.compiler-live-set-empty))
-    [(Remap share-remap share-slots _ _)
+    [(Remap share-remap share-slots _ _ _)
       (match (compiler-reg-color-stack-slots
         (ast.ast-node-pool-reader-type-segment-bases)
         (Plan
@@ -14098,7 +14117,7 @@
         2
         2
         (live.compiler-live-set-empty))
-        [(Remap split-remap split-slots _ _)
+        [(Remap split-remap split-slots _ _ _)
           (and
             (= share-slots 2)
             (= (array-ref share-remap 0) (array-ref share-remap 1))
@@ -14148,10 +14167,10 @@
 ;; pair keeps sharing exactly as it did before.
 (define (compiler-reg-color-fusion-pin-slots-ok?) : bool
   (match (compiler-reg-color-fusion-pin-coloring (live.compiler-live-set-empty))
-    [(Remap merged-remap merged-slots _ _)
+    [(Remap merged-remap merged-slots _ _ _)
       (match (compiler-reg-color-fusion-pin-coloring
         (live_tests.compiler-live-set2 0 1))
-        [(Remap pin-remap pin-slots _ _)
+        [(Remap pin-remap pin-slots _ _ _)
           (and
             (= merged-slots 1)
             (= (array-ref merged-remap 0) (array-ref merged-remap 1))
@@ -14184,7 +14203,7 @@
     3
     3
     (live.compiler-live-set-empty))
-    [(Remap remap slots _ _)
+    [(Remap remap slots _ _ _)
       (and
         (= slots 2)
         (= (array-ref remap 1) 1)
@@ -14226,7 +14245,7 @@
       false
       false
       true)
-      [(Remap remap slots group-off0 group-off1)
+      [(Remap remap slots group-off0 group-off1 _)
         (let
           [active : i64 (array-ref remap 0)]
           [varying : i64 (array-ref remap 1)]
@@ -14301,7 +14320,7 @@
            return
          }"
       (= index 0))
-      [(Remap remap slots _ _)
+      [(Remap remap slots _ _ _)
         (unless (= slots 12) (return false))
         (for [a (iterator.range 0 3)]
           ;; The remapped id names the high word of a four-word home.
@@ -14323,7 +14342,7 @@
             "function @unused_scalar(x=%0:i64) -> unit vars 1 {\nentry:\nreturn\n}")
           (= index 0))
           [(None) true]
-          [(Remap _ _ _ _) false])
+          [(Remap _ _ _ _ _) false])
         (return false))))
   true)
 
@@ -14446,7 +14465,7 @@
                   vars
                   vars
                   (live.compiler-live-set-empty))
-                  [(Remap remap slots _ _)
+                  [(Remap remap slots _ _ _)
                     (for [var (iterator.range 0 4)]
                       (let
                         [end : i64 (array-ref remap var)]
@@ -14517,7 +14536,7 @@
     10
     10
     (live.compiler-live-set-empty))
-    [(Remap remap slots _ _)
+    [(Remap remap slots _ _ _)
       (and
         (= slots 1)
         (= (array-ref remap 0) 0)
@@ -14546,7 +14565,7 @@
       2
       1
       (live.compiler-live-set-empty))
-      [(Remap remap slots _ _)
+      [(Remap remap slots _ _ _)
         (and (= slots 1) (= (array-ref remap 0) 0) (= (array-ref remap 1) 1))]
       [(None) false])))
 
@@ -14585,7 +14604,7 @@
         vars
         vars
         (live.compiler-live-set-empty))
-        [(Remap remap slots _ _)
+        [(Remap remap slots _ _ _)
           (and
             (= (array-ref remap 0) 3)
             (= (array-ref remap 1) 11)
@@ -14657,7 +14676,7 @@
         false
         false
         share-slots?)
-        [(Remap remap _ _ _) remap]
+        [(Remap remap _ _ _ _) remap]
         [(None) (__tl_make-array i64 0)])]))
 
 ;; A remapped vector id names the top word of its [id - 1, id] range.
@@ -14795,7 +14814,7 @@
         vars
         vars
         (live.compiler-live-set-empty))
-        [(Remap remap slots _ _)
+        [(Remap remap slots _ _ _)
           (and
             (= slots 2)
             (= (array-ref remap 0) 0)
@@ -15616,7 +15635,7 @@
           vars
           vars
           (live.compiler-live-set-empty))
-          [(Remap remap slots _ _)
+          [(Remap remap slots _ _ _)
             (and
               (= assignment-count 0)
               (= ineligible-count 4)
@@ -15655,7 +15674,7 @@
           false
           true
           true)
-          [(Remap remap slots _ _)
+          [(Remap remap slots _ _ _)
             (let
               [private? : bool true]
               (for [var (iterator.range 0 vars)]
@@ -15738,7 +15757,7 @@
           vars
           vars
           (live.compiler-live-set-empty))
-          [(Remap remap _ _ _)
+          [(Remap remap _ _ _ _)
             (and
               (= assignment-count 0)
               (= interval-count vars)
@@ -15772,7 +15791,7 @@
         (+ group-var 1)
         (live.compiler-live-set-empty))]
     (match coloring
-      [(Remap remap slots group-off0 group-off1)
+      [(Remap remap slots group-off0 group-off1 _)
         (let
           [rebuilt : reg.CompilerRegAssignmentTable
             (reg.compiler-reg-color-rebuild-assignments
@@ -19033,7 +19052,7 @@
           false
           false
           true)
-          [(Remap remap slots _ _)
+          [(Remap remap slots _ _ _)
             (let
               [r6 : i64 (array-ref remap 6)]
               [r7 : i64 (array-ref remap 7)]
@@ -19108,7 +19127,7 @@
           false
           false
           true)
-          [(Remap remap slots _ _)
+          [(Remap remap slots _ _ _)
             (let
               [r0 : i64 (array-ref remap 0)]
               [r6 : i64 (array-ref remap 6)]
@@ -19269,7 +19288,7 @@
         (cabi.CompilerRegTargetAbi.Linux)
         (& const-func))]
     (match disjoint-coloring
-      [(Remap _ slots off0 off1)
+      [(Remap _ slots off0 off1 _)
         (test.assert-true
           (and
             (= slots 2)
@@ -19282,7 +19301,7 @@
       [(None)
         (test.assert-true false "expected remap for disjoint group coloring")])
     (match overlap-coloring
-      [(Remap _ slots off0 off1)
+      [(Remap _ slots off0 off1 _)
         (test.assert-true
           (and
             (= slots 4)
@@ -19294,7 +19313,7 @@
       [(None)
         (test.assert-true false "expected remap for overlapping group coloring")])
     (match regpair-coloring
-      [(Remap _ slots off0 off1)
+      [(Remap _ slots off0 off1 _)
         (test.assert-true
           (and (= slots 0) (= (array-length off0) 0) (= (array-length off1) 0))
           "RegisterPair-allocated group must reserve zero stack slots")]
@@ -19324,7 +19343,7 @@
           false
           false
           true)
-          [(Remap _ slots off0 off1)
+          [(Remap _ slots off0 off1 _)
             (test.assert-true
               (and
                 (= slots 0)
@@ -19431,7 +19450,7 @@
           false
           false
           true)
-          [(Remap _ _ off0 off1)
+          [(Remap _ _ off0 off1 _)
             (let
               [a0 : i64 (array-ref off0 0)]
               [a1 : i64 (array-ref off1 0)]
@@ -19564,7 +19583,7 @@
         false
         false
         true)
-        [(Remap _ _ off0 off1)
+        [(Remap _ _ off0 off1 _)
           (test.assert-true
             (and
               (< (array-ref off0 1) 0)
@@ -19953,7 +19972,7 @@
       false
       false
       true)
-      [(Remap remap _ off0 off1)
+      [(Remap remap _ off0 off1 _)
         (let
           [slot1 : i64 (array-ref remap 1)]
           [slot2 : i64 (array-ref remap 2)]
@@ -20321,3 +20340,1012 @@
   (test.assert-true
     (compiler-reg-pack-word-redefined-dst-ok?)
     "a redefined pack destination never takes its word's register"))
+
+;; ---------------------------------------------------------------------------
+;; Lever 6: nocapture runtime/interprocedural summary, multi-AddrOf interval
+;; merging, and spilled AddrOf rematerialization slot elimination.
+;; ---------------------------------------------------------------------------
+(test
+  regalloc-nocapture-runtime-and-interproc-summary
+  (test.assert-true
+    (and
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_memcpy"))
+        3)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_memcpy_fresh"))
+        3)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_memcmp"))
+        3)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_mem_fill8"))
+        1)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_array_zero"))
+        1)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_memchr"))
+        1)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_mem_fill16"))
+        0)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "tl_copy_chunks_9"))
+        0)
+      (=
+        (reg.compiler-reg-color-nocapture-runtime-helper-mask
+          (ir.compiler-ir-test-symbol "ext_unknown_helper"))
+        0))
+    "runtime nocapture helper bitmask matches exact symbols and per-arg masks only")
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "function @nc_leaf(p=%0:(Ptr i64), q=%1:(MutPtr i64)) -> i64 vars 6 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = eq %0, %1 : u64
+           store_ptr %1, %3 : i64
+           return %3
+         }
+         function @nc_fwd(a=%0:(Ptr i64), b=%1:(MutPtr i64)) -> i64 vars 4 {
+         entry:
+           %2 = gep %0, 0 : i64
+           %3 = call nc_leaf(%2, %1) : i64
+           return %3
+         }
+         function @nc_ret(p=%0:(Ptr i64)) -> (Ptr i64) vars 2 {
+         entry:
+           return %0
+         }
+         function @nc_store(p=%0:(Ptr i64), dst=%1:(MutPtr (Ptr i64))) -> unit vars 3 {
+         entry:
+           store_ptr %1, %0 : (Ptr i64)
+           return
+         }
+         function @nc_trans(p=%0:(Ptr i64)) -> i64 vars 3 {
+         entry:
+           %1 = call nc_ret(%0) : (Ptr i64)
+           %2 = load %1 : i64
+           return %2
+         }
+         function @nc_ext(p=%0:(Ptr i64)) -> i64 vars 2 {
+         entry:
+           %1 = call ext_unknown(%0) : i64
+           return %1
+         }
+         function @nc_fill_val(buf=%0:(MutPtr u8), addr=%1:u64) -> unit vars 3 {
+         entry:
+           %2 = call tl_mem_fill8(%0, 2, %1) : unit
+           return
+         }
+         function @nc_scalar_only(x=%0:i64, flag=%1:bool) -> i64 vars 3 {
+         entry:
+           %2 = add %0, 1 : i64
+           return %2
+         }")]
+    [empty-fn : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (ir.compiler-ir-test-symbol "nc_empty_blocks")
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param "p" (ast.AstType.U64) 0)
+          (ir.compiler-ir-param-seq-empty))
+        (ast.AstType.Unit)
+        1
+        (ir.compiler-ir-block-list-empty)
+        ir.CompilerIrFunctionAbi.Ordinary
+        false)]
+    (match (& program)
+      [(Program _ functions _ _)
+        (let
+          [all-functions : ir.CompilerIrFunctionSeq
+            (ir.compiler-ir-function-seq-prepend (& empty-fn) functions)]
+          (reg.compiler-reg-nocapture-build-program! (& all-functions)))
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_leaf")
+            2)
+          3
+          "leaf deref/gep/compare/store-dst params are nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_fwd")
+            2)
+          3
+          "forwarding to nocapture callee preserves nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_ret")
+            1)
+          0
+          "returning pointer param captures it")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_store")
+            2)
+          2
+          "storing param as value captures value param while dereferenced dst stays nocapture")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_trans")
+            1)
+          0
+          "transitive capture through internal callee clears nocapture bit")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_ext")
+            1)
+          0
+          "unknown/extern call fails closed as capturing")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_fill_val")
+            2)
+          1
+          "tl_mem_fill8 keeps arg 0 nocapture while capturing arg 2 value written to memory")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_scalar_only")
+            2)
+          0
+          "functions with no pointer/u64-capable params are skipped with mask 0")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_empty_blocks")
+            1)
+          0
+          "functions with block-count <= 0 fail closed to mask 0")
+        (test.assert-i64-eq
+          (reg.compiler-reg-nocapture-mask-for-call
+            (ir.compiler-ir-test-symbol "nc_leaf")
+            1)
+          0
+          "arg-count mismatch fails closed")
+        (let
+          [disjoint-fn : ir.CompilerIrFunction
+            (irt.func
+              "function @nc_disjoint(cond=%0:bool) -> i64 vars 16 {
+               entry:
+                 branch %0, left, right
+               left:
+                 %1 = alloc BigBuf
+                 %2 = alloc BigBuf
+                 %3 = addr_of %2 storage 2
+                 %4 = call tl_mem_fill8(%3, 2, 0) : unit
+                 %5 = call nc_fwd(%3, %3) : i64
+                 jump join
+               right:
+                 %6 = alloc BigBuf
+                 %7 = alloc BigBuf
+                 %8 = addr_of %7 storage 2
+                 %9 = call tl_array_zero(%8, 16) : unit
+                 %10 = call nc_fwd(%8, %8) : i64
+                 jump join
+               join:
+                 %11 = phi [%5, left], [%10, right] : i64
+                 return %11
+               }")]
+          [escape-fn : ir.CompilerIrFunction
+            (irt.func
+              "function @nc_escape(cond=%0:bool) -> i64 vars 14 {
+               entry:
+                 branch %0, left, right
+               left:
+                 %1 = alloc BigBuf
+                 %2 = alloc BigBuf
+                 %3 = addr_of %2 storage 2
+                 %4 = call nc_trans(%3) : i64
+                 jump join
+               right:
+                 %5 = alloc BigBuf
+                 %6 = alloc BigBuf
+                 %7 = addr_of %6 storage 2
+                 %8 = call nc_fwd(%7, %7) : i64
+                 jump join
+               join:
+                 %9 = phi [%4, left], [%8, right] : i64
+                 return %9
+               }")]
+          [fill-escape-fn : ir.CompilerIrFunction
+            (irt.func
+              "function @nc_fill_escape(cond=%0:bool, out=%1:(MutPtr u8)) -> i64 vars 16 {
+               entry:
+                 branch %0, left, right
+               left:
+                 %2 = alloc BigBuf
+                 %3 = alloc BigBuf
+                 %4 = addr_of %3 storage 2
+                 %5 = cast %4 : (Array i64 2) to u64
+                 %6 = call tl_mem_fill8(%1, 2, %5) : unit
+                 jump join
+               right:
+                 %7 = alloc BigBuf
+                 %8 = alloc BigBuf
+                 %9 = addr_of %8 storage 2
+                 %10 = call tl_array_zero(%9, 16) : unit
+                 %11 = call nc_fwd(%9, %9) : i64
+                 jump join
+               join:
+                 %12 = phi [0, left], [%11, right] : i64
+                 return %12
+               }")]
+          [disjoint-intervals : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals (& disjoint-fn))]
+          [escape-intervals : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals (& escape-fn))]
+          [fill-escape-intervals : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals (& fill-escape-fn))]
+          [slots-a : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+          [remap-a : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+          [slots-b : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+          [remap-b : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+          [slots-c : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+          [remap-c : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+          (for [i (iterator.range 0 32)]
+            (set! (array-ref slots-a i) -1)
+            (set! (array-ref slots-b i) -1)
+            (set! (array-ref slots-c i) -1))
+          (for [i (iterator.range 0 16)]
+            (set! (array-ref remap-a i) -1)
+            (set! (array-ref remap-c i) -1))
+          (for [i (iterator.range 0 14)]
+            (set! (array-ref remap-b i) -1))
+          (match disjoint-fn
+            [(Function _ params _ vars blocks _ _)
+              (reg.compiler-reg-color-inline-storage
+                (ast.ast-node-pool-reader-type-segment-bases)
+                params
+                (ir.compiler-ir-representation-index-empty)
+                (& blocks)
+                (& disjoint-intervals)
+                (&mut slots-a)
+                (&mut remap-a)
+                vars
+                0)])
+          (match escape-fn
+            [(Function _ params _ vars blocks _ _)
+              (reg.compiler-reg-color-inline-storage
+                (ast.ast-node-pool-reader-type-segment-bases)
+                params
+                (ir.compiler-ir-representation-index-empty)
+                (& blocks)
+                (& escape-intervals)
+                (&mut slots-b)
+                (&mut remap-b)
+                vars
+                0)])
+          (match fill-escape-fn
+            [(Function _ params _ vars blocks _ _)
+              (reg.compiler-reg-color-inline-storage
+                (ast.ast-node-pool-reader-type-segment-bases)
+                params
+                (ir.compiler-ir-representation-index-empty)
+                (& blocks)
+                (& fill-escape-intervals)
+                (&mut slots-c)
+                (&mut remap-c)
+                vars
+                0)])
+          (test.assert-true
+            (and
+              (>= (array-ref remap-a 1) 0)
+              (= (array-ref remap-a 1) (array-ref remap-a 6))
+              (= (array-ref remap-a 2) (array-ref remap-a 7)))
+            "disjoint arms calling nocapture runtime/internal helpers share storage slots")
+          (test.assert-true
+            (and
+              (< (array-ref remap-b 1) 0)
+              (< (array-ref remap-b 2) 0)
+              (>= (array-ref remap-b 5) 0))
+            "capturing internal call invalidates its storage range while nocapture arm stays colorable")
+          (test.assert-true
+            (and
+              (< (array-ref remap-c 2) 0)
+              (< (array-ref remap-c 3) 0)
+              (>= (array-ref remap-c 7) 0))
+            "casting AddrOf to u64 and passing as arg 2 of tl_mem_fill8 captures/invalidates the range"))
+        (reg.compiler-reg-nocapture-clear!)])))
+
+(test
+  regalloc-multi-addr-of-storage-interval-merge
+  (let
+    [disjoint-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_disjoint() -> i64 vars 12 {
+         entry:
+           %0 = alloc MultiBuf
+           %1 = alloc MultiBuf
+           %2 = addr_of %1 storage 2
+           store_ptr %2, 11 : i64
+           %3 = addr_of %1
+           %4 = load %3 : i64
+           %5 = alloc MultiBuf
+           %6 = alloc MultiBuf
+           %7 = addr_of %6 storage 2
+           store_ptr %7, 22 : i64
+           %8 = addr_of %6
+           %9 = load %8 : i64
+           %10 = add %4, %9 : i64
+           return %10
+         }")]
+    [overlap-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_overlap() -> i64 vars 12 {
+         entry:
+           %0 = alloc MultiBuf
+           %1 = alloc MultiBuf
+           %2 = addr_of %1 storage 2
+           store_ptr %2, 11 : i64
+           %5 = alloc MultiBuf
+           %6 = alloc MultiBuf
+           %7 = addr_of %6 storage 2
+           store_ptr %7, 22 : i64
+           %3 = addr_of %1
+           %4 = load %3 : i64
+           %9 = load %7 : i64
+           %10 = add %4, %9 : i64
+           return %10
+         }")]
+    [loop-overlap-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_loop(n=%0:i64) -> i64 vars 14 {
+         entry:
+           %1 = alloc MultiBuf
+           %2 = alloc MultiBuf
+           %3 = addr_of %2 storage 2
+           store_ptr %3, 7 : i64
+           jump loop
+         loop:
+           %4 = phi [0, entry], [%12, loop] : i64
+           %5 = addr_of %2
+           %6 = load %5 : i64
+           store_ptr %5, %6 : i64
+           %7 = alloc MultiBuf
+           %8 = alloc MultiBuf
+           %9 = addr_of %8 storage 2
+           store_ptr %9, 99 : i64
+           %12 = add %4, 1 : i64
+           %13 = lt %12, %0 : i64
+           branch %13, loop, done
+         done:
+           return %6
+         }")]
+    [iv-d : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& disjoint-fn))]
+    [iv-o : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& overlap-fn))]
+    [iv-l : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& loop-overlap-fn))]
+    [slots-d : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-d : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [slots-o : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-o : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [slots-l : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-l : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref slots-d i) -1)
+      (set! (array-ref slots-o i) -1)
+      (set! (array-ref slots-l i) -1))
+    (for [i (iterator.range 0 12)]
+      (set! (array-ref remap-d i) -1)
+      (set! (array-ref remap-o i) -1))
+    (for [i (iterator.range 0 14)]
+      (set! (array-ref remap-l i) -1))
+    (match disjoint-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-d)
+          (&mut slots-d)
+          (&mut remap-d)
+          vars
+          0)])
+    (match overlap-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-o)
+          (&mut slots-o)
+          (&mut remap-o)
+          vars
+          0)])
+    (match loop-overlap-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-l)
+          (&mut slots-l)
+          (&mut remap-l)
+          vars
+          0)])
+    (test.assert-true
+      (and
+        (>= (array-ref remap-d 0) 0)
+        (= (array-ref remap-d 0) (array-ref remap-d 5))
+        (= (array-ref remap-d 1) (array-ref remap-d 6)))
+      "multiple AddrOfs of one Alloc run merge and still reuse disjoint storage")
+    (test.assert-true
+      (!= (array-ref remap-o 0) (array-ref remap-o 5))
+      "interleaved storage between two AddrOfs of the first run does not alias")
+    (test.assert-true
+      (!= (array-ref remap-l 1) (array-ref remap-l 7))
+      "loop-carried multi-AddrOf storage extends across the backedge and does not alias"))
+  ;; Regression (a): Alloc s at pos 0 of loop header B0 (`range-starts == hdr-start == 0`)
+  ;; with Alloc t in B1 -> B0 must extend s across the backedge so s and t do not alias.
+  ;; Regression (b): Alloc t in B0, Alloc s + p1=AddrOf s in B1 -> B0, p2=AddrOf s in B2
+  ;; must extend s backward to hdr-start so s and t do not alias.
+  (let
+    [hdr-zero-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_hdr_zero(n=%0:i64) -> i64 vars 12 {
+         b0:
+           %1 = alloc MultiBuf
+           %2 = alloc MultiBuf
+           %3 = addr_of %2 storage 2
+           store_ptr %3, 7 : i64
+           %4 = addr_of %2
+           %5 = load %4 : i64
+           %6 = lt %5, %0 : i64
+           branch %6, b1, b2
+         b1:
+           %7 = alloc MultiBuf
+           %8 = alloc MultiBuf
+           %9 = addr_of %8 storage 2
+           store_ptr %9, 99 : i64
+           jump b0
+         b2:
+           return %5
+         }")]
+    [backward-hdr-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @multi_addr_backward_hdr(n=%0:i64) -> i64 vars 14 {
+         b0:
+           %1 = alloc MultiBuf
+           %2 = alloc MultiBuf
+           %3 = addr_of %2 storage 2
+           store_ptr %3, 11 : i64
+           %4 = load %3 : i64
+           %5 = lt %4, %0 : i64
+           branch %5, b1, b2
+         b1:
+           %6 = alloc MultiBuf
+           %7 = alloc MultiBuf
+           %8 = addr_of %7 storage 2
+           store_ptr %8, 22 : i64
+           jump b0
+         b2:
+           %9 = addr_of %7
+           %10 = load %9 : i64
+           return %10
+         }")]
+    [iv-hz : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& hdr-zero-fn))]
+    [iv-bh : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& backward-hdr-fn))]
+    [slots-hz : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-hz : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [slots-bh : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [remap-bh : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref slots-hz i) -1)
+      (set! (array-ref slots-bh i) -1))
+    (for [i (iterator.range 0 12)]
+      (set! (array-ref remap-hz i) -1))
+    (for [i (iterator.range 0 14)]
+      (set! (array-ref remap-bh i) -1))
+    (match hdr-zero-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-hz)
+          (&mut slots-hz)
+          (&mut remap-hz)
+          vars
+          0)])
+    (match backward-hdr-fn
+      [(Function _ params _ vars blocks _ _)
+        (reg.compiler-reg-color-inline-storage
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& iv-bh)
+          (&mut slots-bh)
+          (&mut remap-bh)
+          vars
+          0)])
+    (test.assert-true
+      (!= (array-ref remap-hz 1) (array-ref remap-hz 7))
+      "multi-AddrOf Alloc at pos 0 of loop header extends across backedge and does not alias latch Alloc")
+    (test.assert-true
+      (!= (array-ref remap-bh 1) (array-ref remap-bh 6))
+      "multi-AddrOf spanning latch to exit extends backward to loop header and does not alias header Alloc")))
+
+(test
+  regalloc-spilled-addr-of-remat-drops-slot
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @spilled_addr_remat() -> i64 vars 6 {
+         entry:
+           %0 = alloc i64
+           %1 = addr_of %0
+           store_ptr %1, 41 : i64
+           %2 = load %1 : i64
+           %3 = add %2, 1 : i64
+           return %3
+         }")]
+    [assignments : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-insert
+        (reg.compiler-reg-assignment-insert
+          (reg.compiler-reg-assignment-table-empty)
+          1
+          (& (Spill -16)))
+        2
+        (& (Register cabi.compiler-reg-id-rax)))]
+    [intervals : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& func))]
+    (match func
+      [(Function _ params _ vars blocks _ _)
+        (match (compiler-reg-color-stack-slots
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (Plan
+            assignments
+            (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+            intervals
+            (reg.compiler-reg-var-types-empty)
+            (reg.compiler-reg-call-split-empty))
+          (live.compiler-live-set-empty)
+          params
+          blocks
+          vars
+          vars
+          (live.compiler-live-set-empty))
+          [(Remap remap slots _ _ remat-src)
+            (let
+              [r0 : i64 (array-ref remap 0)]
+              [r1 : i64 (array-ref remap 1)]
+              (test.assert-true
+                (and
+                  (= r0 0)
+                  (>= r1 slots)
+                  (< slots 3)
+                  (< r1 (array-length remat-src))
+                  (= (array-ref remat-src r1) r0))
+                "spilled multi-use AddrOf takes no frame slot, keeps a unique remapped id, and exports its remat source"))]
+          [(None) (test.assert-true false "expected stack coloring remap")])]))
+  ;; Regression: remat-addr-of alongside an AddrOf'd 4-word vector where
+  ;; frame-slots >= vars must stay >= frame-slots and never land on vector
+  ;; sub-slots [0..2], and exported remat-src must match the remapped target.
+  (let
+    [vec-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @remat_vec_subslot() -> i64 vars 4 {
+         entry:
+           %0 = vector_load 0, 0 lanes 4 : i64
+           %1 = addr_of %0
+           store_ptr %1, 41 : i64
+           %2 = load %1 : i64
+           %3 = load %1 : i64
+           return %2
+         }")]
+    [vec-assignments : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-insert
+        (reg.compiler-reg-assignment-insert
+          (reg.compiler-reg-assignment-insert
+            (reg.compiler-reg-assignment-table-empty)
+            1
+            (& (Spill -16)))
+          2
+          (& (Register cabi.compiler-reg-id-rax)))
+        3
+        (& (Register cabi.compiler-reg-id-rcx)))]
+    [vec-intervals : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& vec-fn))]
+    (match vec-fn
+      [(Function _ params _ vars blocks _ _)
+        (let
+          [coloring : reg.CompilerRegColoring
+            (compiler-reg-color-stack-slots
+              (ast.ast-node-pool-reader-type-segment-bases)
+              (Plan
+                vec-assignments
+                (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+                vec-intervals
+                (reg.compiler-reg-var-types-empty)
+                (reg.compiler-reg-call-split-empty))
+              (live.compiler-live-set-empty)
+              params
+              blocks
+              vars
+              vars
+              (live.compiler-live-set-empty))]
+          (match (& coloring)
+            [(Remap remap slots _ _ remat-src)
+              (let
+                [r0 : i64 (array-ref remap 0)]
+                [r1 : i64 (array-ref remap 1)]
+                [r2 : i64 (array-ref remap 2)]
+                [r3 : i64 (array-ref remap 3)]
+                [total-vars : i64
+                  (reg.compiler-reg-coloring-var-count (& coloring) vars)]
+                (test.assert-true
+                  (and
+                    (>= slots vars)
+                    (= r0 3)
+                    (>= r1 slots)
+                    (>= r2 slots)
+                    (>= r3 slots)
+                    (!= r1 r2)
+                    (!= r1 r3)
+                    (!= r2 r3)
+                    (< r1 (array-length remat-src))
+                    (= (array-ref remat-src r1) r0)
+                    (> total-vars r1)
+                    (> total-vars r2)
+                    (> total-vars r3))
+                  "remat-addr-of alongside 4-word vector where frame-slots >= vars never collides with vector sub-slots"))]
+            [(None) (test.assert-true false "expected vector remat coloring")]))]))
+  ;; Regression: remat-addr-of alongside two 2-slot color-groups (one AddrOf'd)
+  ;; where frame-slots >= vars stays strictly >= frame-slots and never collides
+  ;; with group slots or group var ids.
+  (let
+    [grp-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @remat_color_group() -> i64 vars 4 {
+         entry:
+           %0 = alloc i64
+           %1 = alloc i64
+           %2 = addr_of %0
+           store_ptr %2, 11 : i64
+           %3 = load %2 : i64
+           return %3
+         }")]
+    [grp-vars : live.CompilerLiveI64Set
+      (live.compiler-live-set-insert
+        (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+        1)]
+    [grp-assignments : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-insert
+        (reg.compiler-reg-assignment-insert
+          (reg.compiler-reg-assignment-table-empty)
+          2
+          (& (Spill -24)))
+        3
+        (& (Register cabi.compiler-reg-id-rax)))]
+    [grp-intervals : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-stack-only-block-intervals (& grp-fn))]
+    (match grp-fn
+      [(Function _ params _ vars blocks _ _)
+        (let
+          [coloring : reg.CompilerRegColoring
+            (compiler-reg-color-stack-slots
+              (ast.ast-node-pool-reader-type-segment-bases)
+              (Plan
+                grp-assignments
+                (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)
+                grp-intervals
+                (reg.compiler-reg-var-types-empty)
+                (reg.compiler-reg-call-split-empty))
+              grp-vars
+              params
+              blocks
+              vars
+              vars
+              (live.compiler-live-set-empty))]
+          (match (& coloring)
+            [(Remap remap slots _ _ remat-src)
+              (let
+                [r0 : i64 (array-ref remap 0)]
+                [r1 : i64 (array-ref remap 1)]
+                [r2 : i64 (array-ref remap 2)]
+                [r3 : i64 (array-ref remap 3)]
+                [total-vars : i64
+                  (reg.compiler-reg-coloring-var-count (& coloring) vars)]
+                (test.assert-true
+                  (and
+                    (>= slots vars)
+                    (>= r0 slots)
+                    (>= r1 slots)
+                    (>= r2 slots)
+                    (>= r3 slots)
+                    (!= r2 r0)
+                    (!= r2 r1)
+                    (!= r2 r3)
+                    (< r2 (array-length remat-src))
+                    (= (array-ref remat-src r2) r0)
+                    (> total-vars r2))
+                  "remat-addr-of alongside 2-slot color-groups where frame-slots >= vars stays >= frame-slots with unique id"))]
+            [(None)
+              (test.assert-true false "expected color-group remat coloring")]))])))
+
+;; ---------------------------------------------------------------------------
+;; Bottom-up IPRA per-call GP & XMM clobber masks (Linux SysV + Win64).
+;; ---------------------------------------------------------------------------
+(define (compiler-reg-ipra-gp-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_gp_caller(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = add %1, 7 : i64
+       %3 = call ipra_leaf_i64(%0) : i64
+       %4 = add %3, %2 : i64
+       %5 = add %4, %1 : i64
+       return %5
+     }"))
+
+(define (compiler-reg-ipra-xmm-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_xmm_caller(x=%0:f64, n=%1:i64) -> f64 vars 5 {
+     entry:
+       %2 = add %0, %0 : f64
+       %3 = call ipra_leaf_i64(%1) : i64
+       %4 = add %2, %0 : f64
+       return %4
+     }"))
+
+(define (compiler-reg-ipra-gp-untouched-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [expected-b-reg : i64
+      (match target-abi
+        [(Linux) cabi.compiler-reg-id-rsi]
+        [(Windows) cabi.compiler-reg-id-rdx])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (and
+            ;; Param %1 stays ABI-pinned across the leaf call in %rsi (Linux) / %rdx (Win64).
+            (reg.compiler-reg-location-register?
+              (& (reg.compiler-reg-assignment-lookup assignments 1))
+              expected-b-reg)
+            ;; Local %2 spanning the leaf call stays in an untouched caller-saved GP reg.
+            (match (reg.compiler-reg-assignment-lookup assignments 2)
+              [(Some loc)
+                (match loc
+                  [(Register rid)
+                    (and
+                      (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                      (= (bit-and forbidden-mask (shl 1 rid)) 0))]
+                  [_ false])]
+              [(No) false]))]))))
+
+(define (compiler-reg-ipra-fail-closed-mismatch-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    (reg.compiler-reg-ipra-begin! 8)
+    ;; Wrong param-count (2 != 1) must fail closed to full ABI clobber mask (CSR-only).
+    (reg.compiler-reg-ipra-record! callee-id 1 0 129 0 2)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some loc)
+              (match loc
+                [(Register rid)
+                  (not
+                    (cabi.compiler-abi-caller-saved-gp-register?
+                      target-abi
+                      (Internal)
+                      rid))]
+                [_ false])]
+            [(No) false])]))))
+
+(define (compiler-reg-ipra-xmm-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-xmm-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    ;; Integer-only leaf: body-xmm=0, site-xmm=0.
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan-int : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      ;; Partial-XMM leaf: body-xmm={xmm0..xmm3}=15, site-xmm=0.
+      (reg.compiler-reg-ipra-record! callee-id 1 15 site-gp 0 1)
+      (let
+        [plan-part : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        ;; Win64 full caller-saved XMM clobber ({xmm0..xmm5}=63) must use CSR xmm6..15.
+        (reg.compiler-reg-ipra-record! callee-id 1 63 site-gp 0 1)
+        (let
+          [plan-full : reg.CompilerRegPlan
+            (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+          (reg.compiler-reg-ipra-clear!)
+          (and
+            ;; Int-only callee: %2 (non-param float spanning call) takes caller-saved XMM
+            ;; (no spill on Linux, no Win64 nonvolatile xmm6..15 needed).
+            (match plan-int
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (<
+                            (- rid cabi.compiler-reg-id-xmm-base)
+                            (cabi.compiler-abi-caller-saved-xmm-register-count
+                              target-abi
+                              (Internal))))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Partial-XMM callee ({xmm0..xmm3}): %2 takes XMM >= %xmm4 (never clobbered 0..3).
+            (match plan-part
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 4))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Full caller-saved XMM clobber on Win64 uses nonvolatile xmm6..15;
+            ;; on Linux (0 CSR XMMs) %2 takes an XMM >= xmm6 (since only 0..5 clobbered).
+            (match plan-full
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 6))]
+                      [_ false])]
+                  [(No) false])])))))))
+
+(define (compiler-reg-ipra-loop-csr-first-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_loop_csr_first(n=%0:i64, p=%1:i64) -> i64 vars 29 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = add %1, 2 : i64
+       %4 = add %1, 3 : i64
+       %5 = add %1, 4 : i64
+       %6 = add %1, 5 : i64
+       %7 = add %1, 6 : i64
+       %8 = add %1, 7 : i64
+       %9 = add %1, 8 : i64
+       %10 = add %1, 9 : i64
+       %11 = add %1, 10 : i64
+       jump loop
+     loop:
+       %12 = phi [0, entry], [%22, loop] : i64
+       %13 = phi [0, entry], [%21, loop] : i64
+       %14 = call ipra_leaf_i64(%12) : i64
+       %15 = add %14, %2 : i64
+       %16 = add %15, %3 : i64
+       %17 = add %16, %4 : i64
+       %18 = add %17, %5 : i64
+       %19 = add %18, %6 : i64
+       %20 = add %19, %7 : i64
+       %21 = add %20, %13 : i64
+       %22 = add %12, 1 : i64
+       %23 = lt %22, %0 : bool
+       branch %23, loop, exit
+     exit:
+       %24 = add %21, %8 : i64
+       %25 = add %24, %9 : i64
+       %26 = add %25, %10 : i64
+       %27 = add %26, %11 : i64
+       %28 = add %27, %1 : i64
+       return %28
+     }"))
+
+(define (compiler-reg-ipra-loop-csr-first-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-loop-csr-first-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (let
+            [csr-count : i64 0]
+            [caller-fallback-count : i64 0]
+            [valid-loop-regs? : bool true]
+            ;; Loop-resident call-spanning vars %2..%7 + %12/%13/%0 must fill
+            ;; CSRs first and then fall back to untouched caller-saved regs
+            ;; rather than spilling.
+            (for [v (iterator.range 2 8)]
+              (match (reg.compiler-reg-assignment-lookup assignments v)
+                [(Some loc)
+                  (match loc
+                    [(Register rid)
+                      (if (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                        (begin
+                          (when
+                            (!= (bit-and forbidden-mask (shl 1 rid)) 0)
+                            (set! valid-loop-regs? false))
+                          (+= caller-fallback-count 1))
+                        (+= csr-count 1))]
+                    [_ (set! valid-loop-regs? false)])]
+                [(No) (set! valid-loop-regs? false)]))
+            (and valid-loop-regs? (> csr-count 0) (> caller-fallback-count 0)))]))))
+
+(test
+  regalloc-ipra-per-call-clobber-masks
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Linux)
+    "Linux GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Windows)
+    "Win64 GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Linux)
+    "Linux IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Windows)
+    "Win64 IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Linux)
+    "Linux XMM values spanning int-only or partial-XMM calls stay in untouched XMM regs")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Windows)
+    "Win64 XMM values respect xmm0..xmm5 volatile vs xmm6..xmm15 nonvolatile split")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Linux)
+    "Linux high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Windows)
+    "Win64 high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs"))

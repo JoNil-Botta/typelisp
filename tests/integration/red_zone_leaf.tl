@@ -30,7 +30,8 @@
 ;; landing on a live slot, shows up as a wrong answer.
 ;; red_zone_abort_trap.tl runs the abort edge itself.
 ;; Recursive on purpose so the leaf inliner cannot delete the call.
-(define (rzl-probe [x : i64]) : i64
+(define (rzl-probe [x : i64])
+  (:export-symbol "_tl_red_zone_leaf_rzl_probe") : i64
   (if (<= x 0)
     0
     (+ 1 (rzl-probe (- x 1)))))

@@ -12,6 +12,7 @@
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_symbols as csym)
+(import compiler_diagnostic as cdiag)
 
 (define (compiler-registry-handle-kind [handle : i64]) : i64
   (csym.compiler-symbol-handle-kind handle))
@@ -537,6 +538,138 @@
       (compiler-symbols-root-after-imported-variants-kind
         "(define Err : i64 1)")
       (csym.compiler-symbol-kind-value-define))))
+
+;; #8586: an unaliased import binds module `lib`'s `ResB` under the entry
+;; module's bare key before the entry module's own declarations register. A
+;; root struct or enum spelled the same takes over the bare key, because the
+;; imported type is owned by a non-root module, while `lib/ResB` keeps naming
+;; the imported type. ROOT-KIND is the kind wanted under the bare key, or -1
+;; when the root declarations must be rejected.
+(define (compiler-symbols-root-type-over-imported-ok?
+  [lib-src : String]
+  [lib-kind : i64]
+  [root-src : String]
+  [root-kind : i64]) : bool
+  (match (build-compiler-symbols-from-source lib-src)
+    [(Ok lib-symbols)
+      (let
+        [name-id : i64
+          (csym.compiler-symbols-decl-name-id-at-index lib-symbols 0)]
+        [lib-module-id : i64
+          (compiler-symbols-owner-module-id-at-index lib-symbols 0)]
+        [imported : csym.CompilerSymbols
+          (csym.compiler-symbols-add-type-alias-key-id
+            lib-symbols
+            (csym.compiler-symbol-name-id-key name-id)
+            (csym.compiler-symbols-lookup-type-in-module-id-or
+              lib-symbols
+              lib-module-id
+              name-id
+              -1))]
+        (match (parser.parse-ast-source (& root-src))
+          [(Ok (Program root-box))
+            (match (csym.compiler-symbols-insert-decls
+              (& imported)
+              (& (deref root-box))
+              (& (ast.ast-decl-path-list-new))
+              (csym.compiler-symbol-root-module-id))
+              [(Ok symbols)
+                (and
+                  (=
+                    (compiler-symbol-lookup-score
+                      (csym.compiler-symbols-lookup-type-id symbols name-id)
+                      root-kind
+                      1)
+                    1)
+                  (=
+                    (compiler-symbol-lookup-score
+                      (csym.compiler-symbols-lookup-type-in-module-id
+                        symbols
+                        lib-module-id
+                        name-id)
+                      lib-kind
+                      0)
+                    1))]
+              [(Err message)
+                (and
+                  (< root-kind 0)
+                  (string.eq
+                    message
+                    (csym.compiler-symbols-duplicate-type-message "ResB")))])]
+          [_ false]))]
+    [(Err _) false]))
+
+(define (compiler-symbols-root-type-shadows-imported-type-ok?) : bool
+  (let
+    [lib-enum : String "(module lib)
+(defenum ResB (Err i64) (Ok i64))"]
+    [lib-struct : String "(module lib)
+(defstruct ResB (v i64))"]
+    (and
+      (compiler-symbols-root-type-over-imported-ok?
+        (string.copy (& lib-enum))
+        (csym.compiler-symbol-kind-defenum)
+        "(defstruct ResB (v i64))"
+        (csym.compiler-symbol-kind-defstruct))
+      (compiler-symbols-root-type-over-imported-ok?
+        lib-struct
+        (csym.compiler-symbol-kind-defstruct)
+        "(defenum ResB (A) (B))"
+        (csym.compiler-symbol-kind-defenum))
+      ;; Two root types of one name stay a duplicate after the takeover.
+      (compiler-symbols-root-type-over-imported-ok?
+        (string.copy (& lib-enum))
+        (csym.compiler-symbol-kind-defenum)
+        "(defstruct ResB (v i64))
+(defenum ResB (A))"
+        -1))))
+
+;; #8587: a duplicate definition is reported at the duplicate declaration's
+;; form (line 2, column 1), as a duplicate `defstruct` is, not at its body.
+(define (compiler-symbols-duplicate-decl-span-ok? [src : String]) : bool
+  (match (parser.parse-ast-source (& src))
+    [(Ok program)
+      (let
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        (for [_ (iterator.range 0 3)]
+          (ast.ast-decl-path-list-push-with-owner-id
+            (&mut paths)
+            "dup.tl"
+            cbi.compiler-builtin-id-fix-empty))
+        (match (csym.build-compiler-symbols-diagnostic-with-paths
+          (& program)
+          (& paths))
+          [(Err diag-box)
+            (let
+              [diag : cdiag.CompilerDiagnostic (deref diag-box)]
+              (and
+                (= (cdiag.compiler-diagnostic-line (& diag)) 2)
+                (= (cdiag.compiler-diagnostic-col (& diag)) 1)))]
+          [(Ok _) false]))]
+    [(Err _) false]))
+
+(define (compiler-symbols-duplicate-decl-spans-ok?) : bool
+  (and
+    (compiler-symbols-duplicate-decl-span-ok?
+      "(define (f [v : i64]) : i64 (+ v 1))
+(define (f [v : i64]) : i64 (+ v 2))
+(define (main) : i64 (f 1))")
+    (compiler-symbols-duplicate-decl-span-ok?
+      "(define x : i64 1)
+(define x : i64 2)
+(define (main) : i64 x)")
+    (compiler-symbols-duplicate-decl-span-ok?
+      "(extern (getpid) : i32)
+(extern (getpid) : i32)
+(define (main) : i64 0)")
+    (compiler-symbols-duplicate-decl-span-ok?
+      "(defmacro (m) : Expr `1)
+(defmacro (m) : Expr `2)
+(define (main) : i64 (m))")
+    (compiler-symbols-duplicate-decl-span-ok?
+      "(defstruct P (x i64))
+(defstruct P (x i64))
+(define (main) : i64 0)")))
 
 (define (compiler-symbols-struct-value-collisions-ok?) : bool
   (and
@@ -2608,6 +2741,8 @@
                     (compiler-symbols-module-duplicate-with-paths-ok?)
                     (compiler-symbols-variant-value-collisions-ok?)
                     (compiler-symbols-root-shadows-imported-variant-ok?)
+                    (compiler-symbols-root-type-shadows-imported-type-ok?)
+                    (compiler-symbols-duplicate-decl-spans-ok?)
                     (compiler-symbols-struct-value-collisions-ok?)
                     (compiler-registries-duplicate-variant-ok?)
                     (compiler-registries-cross-enum-variant-ok?)

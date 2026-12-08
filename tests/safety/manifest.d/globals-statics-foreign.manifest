@@ -57,7 +57,7 @@ global_call_temporary_cleanup_ended_ok|run-exit|tests/safety/global_call_tempora
 global_call_temporary_cleanup_same_call_ok|run-exit|tests/safety/global_call_temporary_cleanup_same_call_ok.tl|1|-
 global_mut_borrow_field_overlap_reject|check-fail|tests/safety/global_mut_borrow_field_overlap_reject.tl|-|cannot mutably borrow borrowed place `state.x`
 global_shared_borrow_field_write_reject|check-fail|tests/safety/global_shared_borrow_field_write_reject.tl|-|cannot assign to borrowed place `state.x`
-foreign_abi_metadata_reject|check-fail|tests/safety/foreign_abi_metadata_reject.tl|-|error[E0100]: parse: unknown extern ABI stdcall
+foreign_abi_metadata_reject|check-fail|tests/safety/foreign_abi_metadata_reject.tl|-|error[E0105]: parse: unknown extern ABI stdcall
 global_noncopy_access_ok|check-ok|tests/safety/global_noncopy_access_ok.tl|-|-
 global_move_let_reject|check-fail|tests/safety/global_move_let_reject.tl|-|cannot move out of global `global-text`
 global_move_initializer_reject|check-fail|tests/safety/global_move_initializer_reject.tl|-|cannot move out of global `global-source`

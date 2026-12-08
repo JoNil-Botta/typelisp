@@ -13899,11 +13899,23 @@
                               "tl_copy_chunks_"
                               "tl_abort_thunk.")
                             (return false)]
+                          ;; IPRA always marks %rax clobbered at every callsite,
+                          ;; so a direct `_tl_` call still kills %rax.
                           [(and
                               opt2-ext?
-                              (or (= reg 0) (= reg 9))
+                              (= reg 0)
                               (asm-prefix? data (+ me 1) rend "_tl_"))
                             (set! walking false)]
+                          ;; Under bottom-up IPRA, a direct `_tl_` callee that
+                          ;; leaves %r11 untouched preserves it across the call,
+                          ;; so treat the call as transparent rather than a kill
+                          ;; and keep walking to catch post-call reads (%r11 is
+                          ;; never a `_tl_` argument register).
+                          [(and
+                              opt2-ext?
+                              (= reg 9)
+                              (asm-prefix? data (+ me 1) rend "_tl_"))
+                            (+= pc 1)]
                           [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
                             (+= pc 1)]
                           [else (return false)])]

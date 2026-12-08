@@ -378,6 +378,15 @@
 (define (compiler-diagnostic-code-parse-invalid-pattern) : String
   "E0104")
 
+(define (compiler-diagnostic-code-parse-unknown-keyword) : String
+  "E0105")
+
+(define (compiler-diagnostic-code-parse-duplicate-metadata) : String
+  "E0106")
+
+(define (compiler-diagnostic-code-parse-removed-syntax) : String
+  "E0107")
+
 (define (compiler-diagnostic-code-load-source-read) : String
   "E0301")
 
@@ -436,7 +445,10 @@
   (UnbalancedDelimiter)
   (MalformedToken)
   (MalformedForm)
-  (InvalidPattern))
+  (InvalidPattern)
+  (UnknownKeyword)
+  (DuplicateMetadata)
+  (RemovedSyntax))
 
 (define (compiler-diagnostic-code-for-parse-kind [kind : CompilerParseKind]) : String
   (match kind
@@ -445,7 +457,10 @@
       (compiler-diagnostic-code-parse-unbalanced-delimiter)]
     [(MalformedToken) (compiler-diagnostic-code-parse-malformed-token)]
     [(MalformedForm) (compiler-diagnostic-code-parse-malformed-form)]
-    [(InvalidPattern) (compiler-diagnostic-code-parse-invalid-pattern)]))
+    [(InvalidPattern) (compiler-diagnostic-code-parse-invalid-pattern)]
+    [(UnknownKeyword) (compiler-diagnostic-code-parse-unknown-keyword)]
+    [(DuplicateMetadata) (compiler-diagnostic-code-parse-duplicate-metadata)]
+    [(RemovedSyntax) (compiler-diagnostic-code-parse-removed-syntax)]))
 
 (define (compiler-diagnostic-parse-kind-of-source-error
   [kind : token.SourceErrorKind]) : CompilerParseKind
@@ -665,7 +680,8 @@
     [else
       ;; Tool, driver, emission and link codes carry their category in their
       ;; command registry row.
-      (for [index (iterator.range 41 (compiler-diagnostic-code-registry-count))]
+      (for [index
+        (iterator.range 41 (compiler-diagnostic-command-registry-end))]
         (let
           [entry (compiler-diagnostic-command-registry-entry index)]
           (when (string.eq code (& entry.code)) (return entry.category))))
@@ -730,7 +746,10 @@
     [(UnbalancedDelimiter) "__tl_tc_kind:E0101:"]
     [(MalformedToken) "__tl_tc_kind:E0102:"]
     [(MalformedForm) "__tl_tc_kind:E0103:"]
-    [(InvalidPattern) "__tl_tc_kind:E0104:"]))
+    [(InvalidPattern) "__tl_tc_kind:E0104:"]
+    [(UnknownKeyword) "__tl_tc_kind:E0105:"]
+    [(DuplicateMetadata) "__tl_tc_kind:E0106:"]
+    [(RemovedSyntax) "__tl_tc_kind:E0107:"]))
 
 ;; `message` tagged with `kind`.
 (define (compiler-diagnostic-parse-tagged
@@ -1253,6 +1272,11 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
+  84)
+
+;; Rows 41 up to here are the command registry; the parse rows added after it
+;; follow.
+(define (compiler-diagnostic-command-registry-end) : i64
   81)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
@@ -1301,6 +1325,9 @@
     [(= index 39)
       (compiler-diagnostic-code-for-macro-kind (ComptimeEvaluation))]
     [(= index 40) (compiler-diagnostic-code-for-macro-kind (ComptimeFuel))]
+    [(= index 81) (compiler-diagnostic-code-parse-unknown-keyword)]
+    [(= index 82) (compiler-diagnostic-code-parse-duplicate-metadata)]
+    [(= index 83) (compiler-diagnostic-code-parse-removed-syntax)]
     [else (compiler-diagnostic-command-registry-entry index).code]))
 
 (define (compiler-diagnostic-code-registry-title [index : i64])
@@ -1347,6 +1374,9 @@
     [(= index 38) "explicit compile-time error"]
     [(= index 39) "compile-time evaluation failed"]
     [(= index 40) "compile-time evaluation limit exceeded"]
+    [(= index 81) "unknown metadata or keyword"]
+    [(= index 82) "duplicate metadata"]
+    [(= index 83) "removed or deferred syntax"]
     [else (compiler-diagnostic-command-registry-entry index).title]))
 
 (define (compiler-diagnostic-code-or-empty [diag : (& diag CompilerDiagnostic)]) : String

@@ -3902,7 +3902,9 @@
             (Ok UnsafeNonNull)]
           [else
             (Err
-              "parse: CFunc mode must be nullable, non-null, unsafe-nullable, or unsafe-non-null")]))]
+              (parse-kind-message
+                (UnknownKeyword)
+                "parse: CFunc mode must be nullable, non-null, unsafe-nullable, or unsafe-non-null"))]))]
     [_
       (Err
         (parse-kind-message
@@ -4009,7 +4011,11 @@
         (ast.ast-node-pool-context-expr-push
           pools
           (BinaryData (compiler-parse-dispatch-copy-id-str dispatch bytes))))]
-    [_ (Err "parse: malformed internal binary data")]))
+    [_
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: malformed internal binary data"))]))
 
 (define (parse-ast-resolved-nominal-type
   [dispatch : sym_i64_env.SymI64Env]
@@ -4030,7 +4036,9 @@
                     dispatch
                     pools
                     lifetimes-box
-                    "parse: malformed internal resolved type lifetime list"))]
+                    (parse-kind-message
+                      (MalformedForm)
+                      "parse: malformed internal resolved type lifetime list")))]
               (Ok
                 (if is-struct
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
@@ -4040,20 +4048,42 @@
                     (Enum raw-name-id)
                     (ast.ast-ty-enum-args raw-name-id lifetimes)))))]
           [(Str _)
-            (Err "parse: malformed internal resolved type name was string")]
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: malformed internal resolved type name was string"))]
           [(Int _ _)
-            (Err "parse: malformed internal resolved type name was integer")]
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: malformed internal resolved type name was integer"))]
           [(List items)
             (match items
               [(slice)
-                (Err "parse: malformed internal resolved type name was nil")]
+                (Err
+                  (parse-kind-message
+                    (MalformedForm)
+                    "parse: malformed internal resolved type name was nil"))]
               [(slice _ & _)
-                (Err "parse: malformed internal resolved type name was list")])]
+                (Err
+                  (parse-kind-message
+                    (MalformedForm)
+                    "parse: malformed internal resolved type name was list"))])]
           [(Char _)
-            (Err "parse: malformed internal resolved type name was char")]
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: malformed internal resolved type name was char"))]
           [(Float _)
-            (Err "parse: malformed internal resolved type name was float")]))]
-    [_ (Err "parse: malformed internal resolved type shape")]))
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: malformed internal resolved type name was float"))]))]
+    [_
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: malformed internal resolved type shape"))]))
 
 (define (parse-ast-reference-type
   [dispatch : sym_i64_env.SymI64Env]
@@ -4157,7 +4187,9 @@
             (parse-ast-resolved-nominal-type dispatch pools rest false)]
           [(= head-id (cbi.compiler-builtin-ctfe ":consume"))
             (Err
-              "parse: :consume has been removed; by-value parameters move non-Copy values")]
+              (parse-kind-message
+                (RemovedSyntax)
+                "parse: :consume has been removed; by-value parameters move non-Copy values"))]
           [(= head-id (cbi.compiler-builtin-ctfe ":invalidate"))
             (parse-ast-invalidate-type dispatch pools rest)]
           [(= tag (compiler-parse-tag-ty-c-func))
@@ -4174,7 +4206,9 @@
             (match (reader.sexpr-view rest)
               [(List (slice _))
                 (Err
-                  "parse: unsized (Array T) was removed; use (Array T N), stdlib.vector, or a borrowed Slice")]
+                  (parse-kind-message
+                    (RemovedSyntax)
+                    "parse: unsized (Array T) was removed; use (Array T N), stdlib.vector, or a borrowed Slice"))]
               [(List (slice elem (Int size _ _)))
                 (let
                   [elem-ty (try (parse-ast-type dispatch pools elem))]
@@ -4445,7 +4479,11 @@
               (match (parse-ast-param-invalidate-metadata next)
                 [(Other)
                   (Err (parse-ast-param-metadata-error dispatch metadata-rest))]
-                [_ (Err "parse: duplicate :invalidate parameter metadata")])])]
+                [_
+                  (Err
+                    (parse-kind-message
+                      (DuplicateMetadata)
+                      "parse: duplicate :invalidate parameter metadata"))])])]
         [(Malformed)
           (Err
             (parse-kind-message
@@ -4484,11 +4522,15 @@
             [(=
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe ":consume"))
-              "parse: :consume has been removed; by-value parameters move non-Copy values"]
+              (parse-kind-message
+                (RemovedSyntax)
+                "parse: :consume has been removed; by-value parameters move non-Copy values")]
             [(=
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe ":invalidate"))
-              "parse: :invalidate requires a runtime parameter"]
+              (parse-kind-message
+                (MalformedForm)
+                "parse: :invalidate requires a runtime parameter")]
             [else
               (let
                 [key-text : String
@@ -4496,9 +4538,11 @@
                 (if (and
                   (> (string.string-length key-text) 0)
                   (= (string.string-ref key-text 0) ':'))
-                  (str_cat.str-cat
-                    "parse: unknown parameter metadata "
-                    key-text)
+                  (parse-kind-message
+                    (UnknownKeyword)
+                    (str_cat.str-cat
+                      "parse: unknown parameter metadata "
+                      key-text))
                   (parse-kind-message
                     (MalformedForm)
                     "parse: malformed parameter metadata")))])]
@@ -4663,23 +4707,29 @@
                 tail))]
           (if (parse-ast-macro-type-kind-sexpr-contains-id? tail kind-name)
             (Err
-              (parse-ast-macro-type-kind-error
-                operand-name
-                (str_cat.str-cat
-                  "has duplicate kind "
-                  (compiler-parse-dispatch-syntax-id-text dispatch kind-name))))
+              (parse-kind-message
+                (DuplicateMetadata)
+                (parse-ast-macro-type-kind-error
+                  operand-name
+                  (str_cat.str-cat
+                    "has duplicate kind "
+                    (compiler-parse-dispatch-syntax-id-text dispatch kind-name)))))
             (Ok (+ count 1))))
         (Err
-          (parse-ast-macro-type-kind-error
-            operand-name
-            (str_cat.str-cat
-              "has unknown kind "
-              (compiler-parse-dispatch-syntax-id-text dispatch kind-name)))))]
+          (parse-kind-message
+            (UnknownKeyword)
+            (parse-ast-macro-type-kind-error
+              operand-name
+              (str_cat.str-cat
+                "has unknown kind "
+                (compiler-parse-dispatch-syntax-id-text dispatch kind-name))))))]
     [(slice _ & _)
       (Err
-        (parse-ast-macro-type-kind-error
-          operand-name
-          "expects unquoted kind names"))]))
+        (parse-kind-message
+          (MalformedForm)
+          (parse-ast-macro-type-kind-error
+            operand-name
+            "expects unquoted kind names")))]))
 
 (define (parse-ast-macro-type-kind-list-fill!
   [out : (&mut out ast.AstMacroTypeKindList)]
@@ -4717,18 +4767,26 @@
         (match tail
           [(slice)
             (Err
-              (parse-ast-macro-type-kind-error
-                operand-name
-                "requires at least one kind"))]
+              (parse-kind-message
+                (MalformedForm)
+                (parse-ast-macro-type-kind-error
+                  operand-name
+                  "requires at least one kind")))]
           [(slice _ & _)
             (parse-ast-macro-type-kind-list dispatch operand-name tail)])
         (Err
-          (str_cat.str-cat
-            "parse: macro type operand "
-            operand-name
-            " has unknown constraint form "
-            (compiler-parse-dispatch-syntax-id-text dispatch tag))))]
-    [_ (Err (parse-ast-macro-type-kind-error operand-name "is malformed"))]))
+          (parse-kind-message
+            (UnknownKeyword)
+            (str_cat.str-cat
+              "parse: macro type operand "
+              operand-name
+              " has unknown constraint form "
+              (compiler-parse-dispatch-syntax-id-text dispatch tag)))))]
+    [_
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          (parse-ast-macro-type-kind-error operand-name "is malformed")))]))
 
 (define (parse-ast-macro-type-operand? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -4789,23 +4847,31 @@
                       [(slice) true]
                       [_ false]))
                     (Err
-                      (parse-ast-macro-type-kind-error
-                        name-text
-                        "is not legal on variadic operands"))
+                      (parse-kind-message
+                        (MalformedForm)
+                        (parse-ast-macro-type-kind-error
+                          name-text
+                          "is not legal on variadic operands")))
                     (Err
-                      (parse-ast-macro-type-kind-error
-                        name-text
-                        "allows only one constraint form")))]
+                      (parse-kind-message
+                        (MalformedForm)
+                        (parse-ast-macro-type-kind-error
+                          name-text
+                          "allows only one constraint form"))))]
                 [_
                   (Err
-                    (parse-ast-macro-type-kind-error
-                      name-text
-                      "allows only one constraint form"))])
+                    (parse-kind-message
+                      (MalformedForm)
+                      (parse-ast-macro-type-kind-error
+                        name-text
+                        "allows only one constraint form")))])
               (Err
-                (str_cat.str-cat
-                  "parse: macro operand "
-                  name-text
-                  " constraint :kind is only legal on fixed type operands")))]
+                (parse-kind-message
+                  (MalformedForm)
+                  (str_cat.str-cat
+                    "parse: macro operand "
+                    name-text
+                    " constraint :kind is only legal on fixed type operands"))))]
           [_
             (Err
               (parse-kind-message
@@ -4821,7 +4887,10 @@
       (if (=
         (ci.intern-syntax-id-value name)
         cbi.compiler-builtin-id-fix-comptime)
-        (Err "parse: defmacro operands are already compile-time")
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: defmacro operands are already compile-time"))
         (match rest
           [(slice colon ty & rest3)
             (if (sexpr-colon? colon)
@@ -4877,7 +4946,9 @@
                   (ast.ast-macro-param-list-push out parsed-head)
                   (parse-ast-macro-param-list-into dispatch pools tail out))
                 (Err
-                  "parse: only ExprBindingClause macro operands may be variadic before a later operand"))])
+                  (parse-kind-message
+                    (MalformedForm)
+                    "parse: only ExprBindingClause macro operands may be variadic before a later operand")))])
           (begin
             (ast.ast-macro-param-list-push out parsed-head)
             (parse-ast-macro-param-list-into dispatch pools tail out))))]))
@@ -5003,9 +5074,11 @@
                   "parse: malformed field :owned metadata"))])]
         [(compiler-parse-metadata-key? dispatch key)
           (Err
-            (str_cat.str-cat
-              "parse: unknown field metadata "
-              (compiler-parse-dispatch-syntax-id-text dispatch key)))]
+            (parse-kind-message
+              (UnknownKeyword)
+              (str_cat.str-cat
+                "parse: unknown field metadata "
+                (compiler-parse-dispatch-syntax-id-text dispatch key))))]
         [else
           (Err
             (parse-kind-message
@@ -5046,9 +5119,11 @@
                   "parse: malformed enum payload :owned metadata"))])]
         [(compiler-parse-metadata-key? dispatch key)
           (Err
-            (str_cat.str-cat
-              "parse: unknown enum payload metadata "
-              (compiler-parse-dispatch-syntax-id-text dispatch key)))]
+            (parse-kind-message
+              (UnknownKeyword)
+              (str_cat.str-cat
+                "parse: unknown enum payload metadata "
+                (compiler-parse-dispatch-syntax-id-text dispatch key))))]
         [else
           (Err
             (parse-kind-message
@@ -5116,7 +5191,9 @@
                 (parse-ast-field-metadata-error
                   dispatch
                   meta
-                  "parse: duplicate field :opaque metadata")
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate field :opaque metadata"))
                 (parse-ast-field-metadata
                   dispatch
                   name
@@ -5132,19 +5209,25 @@
               (parse-ast-field-metadata-error
                 dispatch
                 meta
-                "parse: field :opaque expects no arguments")])]
+                (parse-kind-message
+                  (MalformedForm)
+                  "parse: field :opaque expects no arguments"))])]
         [(parse-ast-align-metadata? meta)
           (cond
             [(not allow-align)
               (parse-ast-field-metadata-error
                 dispatch
                 meta
-                "parse: field :align metadata requires struct (:repr c) metadata")]
+                (parse-kind-message
+                  (MalformedForm)
+                  "parse: field :align metadata requires struct (:repr c) metadata"))]
             [(> align 0)
               (parse-ast-field-metadata-error
                 dispatch
                 meta
-                "parse: duplicate field :align metadata")]
+                (parse-kind-message
+                  (DuplicateMetadata)
+                  "parse: duplicate field :align metadata"))]
             [else
               (match (parse-ast-declared-align-form
                 meta
@@ -5167,8 +5250,14 @@
           (cond
             [(not allow-cleanup)
               (Err
-                "parse: field cleanup metadata requires struct :cleanup metadata")]
-            [seen-cleanup (Err "parse: duplicate field cleanup metadata")]
+                (parse-kind-message
+                  (MalformedForm)
+                  "parse: field cleanup metadata requires struct :cleanup metadata"))]
+            [seen-cleanup
+              (Err
+                (parse-kind-message
+                  (DuplicateMetadata)
+                  "parse: duplicate field cleanup metadata"))]
             [else
               (let
                 [parsed-cleanup (try (parse-ast-field-cleanup dispatch meta))]
@@ -5211,7 +5300,10 @@
     [(List (slice _ (Int value _ _)))
       (if (ast.ast-declared-align-valid? value)
         (Ok value)
-        (Err "parse: :align value must be a power of two from 1 through 4096"))]
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: :align value must be a power of two from 1 through 4096")))]
     [_ (Err (parse-kind-message (MalformedForm) malformed))]))
 
 ;; The aggregate marker word bit of a zero-argument marker KEY: 1 for
@@ -5253,11 +5345,16 @@
         (if (=
           (ci.intern-syntax-id-value name)
           (cbi.compiler-builtin-ctfe "packed"))
-          (Err "parse: packed repr is reserved")
           (Err
-            (str_cat.str-cat
-              "parse: unknown struct repr "
-              (compiler-parse-dispatch-syntax-id-text dispatch name)))))]
+            (parse-kind-message
+              (RemovedSyntax)
+              "parse: packed repr is reserved"))
+          (Err
+            (parse-kind-message
+              (UnknownKeyword)
+              (str_cat.str-cat
+                "parse: unknown struct repr "
+                (compiler-parse-dispatch-syntax-id-text dispatch name))))))]
     [_
       (Err
         (parse-kind-message (MalformedForm) "parse: malformed :repr metadata"))]))
@@ -5378,7 +5475,9 @@
 ;; `(:repr c)` only once every metadata form before the fields has been read.
 ;; A pending alignment of 0 leaves the repr unchanged.
 (define (parse-ast-defstruct-align-needs-repr-c) : String
-  "parse: defstruct :align metadata requires (:repr c) metadata")
+  (parse-kind-message
+    (MalformedForm)
+    "parse: defstruct :align metadata requires (:repr c) metadata"))
 
 ;; Note the span of the first `(:align ...)` item before the fields.
 (define (parse-ast-defstruct-note-align-form!
@@ -5441,7 +5540,10 @@
                       (MalformedForm)
                       "parse: defstruct metadata must appear before fields"))
                   (if seen-lifetimes
-                    (Err "parse: duplicate defstruct :lifetimes metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate defstruct :lifetimes metadata"))
                     (let
                       [next-lifetimes
                         (try
@@ -5472,7 +5574,10 @@
                       (MalformedForm)
                       "parse: defstruct metadata must appear before fields"))
                   (if seen-repr
-                    (Err "parse: duplicate defstruct :repr metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate defstruct :repr metadata"))
                     (let
                       [next-repr
                         (try (parse-ast-defstruct-repr-tail dispatch after-key))]
@@ -5480,7 +5585,9 @@
                         (ast.ast-struct-repr-c? (& next-repr))
                         (ast.ast-struct-cleanup? cleanup))
                         (Err
-                          "parse: defstruct cannot combine :repr c with :cleanup metadata")
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: defstruct cannot combine :repr c with :cleanup metadata"))
                         (parse-ast-defstruct-items
                           dispatch
                           pools
@@ -5504,13 +5611,18 @@
                       (MalformedForm)
                       "parse: defstruct metadata must appear before fields"))
                   (if seen-cleanup
-                    (Err "parse: duplicate defstruct :cleanup metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate defstruct :cleanup metadata"))
                     (let
                       [next-cleanup
                         (try (parse-ast-defstruct-cleanup-tail after-key))]
                       (if (ast.ast-struct-repr-c? repr)
                         (Err
-                          "parse: defstruct cannot combine :repr c with :cleanup metadata")
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: defstruct cannot combine :repr c with :cleanup metadata"))
                         (parse-ast-defstruct-items
                           dispatch
                           pools
@@ -5540,7 +5652,9 @@
                     (parse-ast-defstruct-align-error
                       dispatch
                       head
-                      "parse: duplicate defstruct :align metadata")]
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate defstruct :align metadata"))]
                   [else
                     (match (parse-ast-declared-align-form
                       head
@@ -5572,10 +5686,14 @@
                         "parse: defstruct metadata must appear before fields"))
                     (if (not (= (bit-and markers bit) 0))
                       (Err
-                        (str_cat.str-cat
-                          "parse: duplicate defstruct "
-                          (compiler-parse-dispatch-syntax-id-text dispatch key)
-                          " metadata"))
+                        (parse-kind-message
+                          (DuplicateMetadata)
+                          (str_cat.str-cat
+                            "parse: duplicate defstruct "
+                            (compiler-parse-dispatch-syntax-id-text
+                              dispatch
+                              key)
+                            " metadata")))
                       (match (reader.sexpr-view after-key)
                         [(List (slice))
                           (parse-ast-defstruct-items
@@ -5609,11 +5727,16 @@
                   (if (=
                     (ci.intern-syntax-id-value key)
                     (cbi.compiler-builtin-ctfe ":packed"))
-                    (Err "parse: packed repr is reserved")
                     (Err
-                      (str_cat.str-cat
-                        "parse: unknown defstruct metadata "
-                        (compiler-parse-dispatch-syntax-id-text dispatch key)))))]
+                      (parse-kind-message
+                        (RemovedSyntax)
+                        "parse: packed repr is reserved"))
+                    (Err
+                      (parse-kind-message
+                        (UnknownKeyword)
+                        (str_cat.str-cat
+                          "parse: unknown defstruct metadata "
+                          (compiler-parse-dispatch-syntax-id-text dispatch key))))))]
               [else
                 (parse-ast-defstruct-field-item
                   dispatch
@@ -5667,7 +5790,9 @@
         [rest-form : reader.SpannedSexpr rest]
         (if (compiler-parse-metadata-sexpr? dispatch ty-form)
           (Err
-            "parse: enum payload cleanup metadata must follow a payload type")
+            (parse-kind-message
+              (MalformedForm)
+              "parse: enum payload cleanup metadata must follow a payload type"))
           (let
             [parsed-ty (try (parse-ast-type dispatch pools ty-form))]
             (match (reader.sexpr-view rest-form)
@@ -5708,7 +5833,9 @@
                                 (& cleanup-rest)))]
                           [(Err message) (Err message)]))
                       (Err
-                        "parse: enum payload cleanup metadata requires enum :cleanup metadata"))
+                        (parse-kind-message
+                          (MalformedForm)
+                          "parse: enum payload cleanup metadata requires enum :cleanup metadata")))
                     (match (parse-ast-variant-payload-parts
                       dispatch
                       pools
@@ -5753,9 +5880,11 @@
                 (MalformedForm)
                 "parse: defenum metadata must appear before variants"))
             (Err
-              (str_cat.str-cat
-                "parse: unknown defenum metadata "
-                (compiler-parse-dispatch-syntax-id-text dispatch name))))
+              (parse-kind-message
+                (UnknownKeyword)
+                (str_cat.str-cat
+                  "parse: unknown defenum metadata "
+                  (compiler-parse-dispatch-syntax-id-text dispatch name)))))
           (match (parse-ast-variant-payload-parts
             dispatch
             pools
@@ -5785,9 +5914,11 @@
       [(= name-id (cbi.compiler-builtin-ctfe "avx512")) (Ok (Avx512))]
       [else
         (Err
-          (str_cat.str-cat
-            "parse: unknown defdispatch ISA "
-            (compiler-parse-dispatch-syntax-id-text dispatch name)))])))
+          (parse-kind-message
+            (UnknownKeyword)
+            (str_cat.str-cat
+              "parse: unknown defdispatch ISA "
+              (compiler-parse-dispatch-syntax-id-text dispatch name))))])))
 
 (define (parse-ast-dispatch-variant
   [dispatch : sym_i64_env.SymI64Env]
@@ -5928,7 +6059,10 @@
                   (ci.intern-syntax-id-value key)
                   (cbi.compiler-builtin-ctfe ":lifetimes"))
                 (if seen-lifetimes
-                  (Err "parse: duplicate defenum :lifetimes metadata")
+                  (Err
+                    (parse-kind-message
+                      (DuplicateMetadata)
+                      "parse: duplicate defenum :lifetimes metadata"))
                   (let
                     [next-lifetimes
                       (try
@@ -5950,7 +6084,10 @@
                   (ci.intern-syntax-id-value key)
                   (cbi.compiler-builtin-ctfe ":cleanup"))
                 (if seen-cleanup
-                  (Err "parse: duplicate defenum :cleanup metadata")
+                  (Err
+                    (parse-kind-message
+                      (DuplicateMetadata)
+                      "parse: duplicate defenum :cleanup metadata"))
                   (let
                     [next-cleanup
                       (try (parse-ast-defenum-cleanup-tail after-key))]
@@ -5969,10 +6106,12 @@
                   [bit : i64 (compiler-parse-aggregate-marker-bit key)]
                   (if (not (= (bit-and markers bit) 0))
                     (Err
-                      (str_cat.str-cat
-                        "parse: duplicate defenum "
-                        (compiler-parse-dispatch-syntax-id-text dispatch key)
-                        " metadata"))
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        (str_cat.str-cat
+                          "parse: duplicate defenum "
+                          (compiler-parse-dispatch-syntax-id-text dispatch key)
+                          " metadata")))
                     (match (reader.sexpr-view after-key)
                       [(List (slice))
                         (parse-ast-defenum-items
@@ -5995,9 +6134,11 @@
                             " metadata takes no arguments"))])))]
               [else
                 (Err
-                  (str_cat.str-cat
-                    "parse: unknown defenum metadata "
-                    (compiler-parse-dispatch-syntax-id-text dispatch key)))]))]
+                  (parse-kind-message
+                    (UnknownKeyword)
+                    (str_cat.str-cat
+                      "parse: unknown defenum metadata "
+                      (compiler-parse-dispatch-syntax-id-text dispatch key))))]))]
         [_
           (parse-ast-defenum-variant-item
             dispatch
@@ -6746,7 +6887,9 @@
                 [(TupleRef receiver-box index)
                   (if (< index 0)
                     (Err
-                      "parse: tuple-ref assignment index must be non-negative")
+                      (parse-kind-message
+                        (MalformedForm)
+                        "parse: tuple-ref assignment index must be non-negative"))
                     (Ok
                       (ast.ast-expr-struct-set-id-with-pools
                         pools
@@ -6964,13 +7107,18 @@
           (parse-ast-error-span-note!
             dispatch
             (reader.spanned-sexpr-span bindings))
-          (Err "parse: (let () body...) was removed; write (let [] body...)")]
+          (Err
+            (parse-kind-message
+              (RemovedSyntax)
+              "parse: (let () body...) was removed; write (let [] body...)"))]
         [(List (slice _ & _) _)
           (parse-ast-error-span-note!
             dispatch
             (reader.spanned-sexpr-span bindings))
           (Err
-            "parse: parenthesized let bindings were removed; write leading [name [: type] init] bindings without parentheses")]
+            (parse-kind-message
+              (RemovedSyntax)
+              "parse: parenthesized let bindings were removed; write leading [name [: type] init] bindings without parentheses"))]
         [_
           (Err
             (parse-kind-message
@@ -7350,12 +7498,14 @@
     [(= name-id (cbi.compiler-builtin-ctfe "any")) (Ok (Any))]
     [else
       (Err
-        (str_cat.str-cat
-          "parse: unsupported "
-          form-name
-          " operator `"
-          (compiler-parse-dispatch-name-text dispatch name-id)
-          "`; expected one of sum, min, max, all, any"))]))
+        (parse-kind-message
+          (UnknownKeyword)
+          (str_cat.str-cat
+            "parse: unsupported "
+            form-name
+            " operator `"
+            (compiler-parse-dispatch-name-text dispatch name-id)
+            "`; expected one of sum, min, max, all, any")))]))
 
 ;; Parse only the shared binding grammar and type here. Expression parsing
 ;; stays in each form-specific caller so start/end/init/value/body retain their
@@ -7678,7 +7828,11 @@
                   pools
                   parsed-binding.name
                   body)))]
-          [_ (Err "parse: foreach-active lane binding must have type i64")]))]
+          [_
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: foreach-active lane binding must have type i64"))]))]
     [_
       (Err
         (parse-kind-message
@@ -7769,7 +7923,9 @@
 ;; naming the replacement. `(init arg ...)` is an ordinary call.
 (define (parse-ast-retired-init-error) : ResultAstExpr
   (Err
-    "parse: init was removed; use (T ...), (make-array T n), (__tl_make-array), or pass a T in"))
+    (parse-kind-message
+      (RemovedSyntax)
+      "parse: init was removed; use (T ...), (make-array T n), (__tl_make-array), or pass a T in")))
 
 ;; `(ptr-null? p)` - a single pointer operand.
 (define-one-operand-parser
@@ -7846,17 +8002,23 @@
 (define-one-operand-parser
   parse-ast-string-data
   ast.ast-expr-string-data-with-pools
-  "parse: string-data expects exactly one expression")
+  (parse-kind-message
+    (MalformedForm)
+    "parse: string-data expects exactly one expression"))
 
 (define-two-operand-parser
   parse-ast-string-from-bytes
   ast.ast-expr-string-from-bytes-with-pools
-  "parse: string-from-bytes expects exactly two expressions")
+  (parse-kind-message
+    (MalformedForm)
+    "parse: string-from-bytes expects exactly two expressions"))
 
 (define-one-operand-parser
   parse-ast-array-data
   ast.ast-expr-array-data-with-pools
-  "parse: __tl_array-data expects exactly one expression")
+  (parse-kind-message
+    (MalformedForm)
+    "parse: __tl_array-data expects exactly one expression"))
 
 (define (parse-ast-no-arg-low-level
   [rest : reader.SpannedSexpr]
@@ -7864,7 +8026,11 @@
   [expr : i64]) : ResultAstExpr
   (match (reader.spanned-sexpr-view rest)
     [(List (slice) _) (Ok expr)]
-    [_ (Err (str_cat.str-cat "parse: " name " expects no arguments"))]))
+    [_
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          (str_cat.str-cat "parse: " name " expects no arguments")))]))
 
 (define (parse-ast-with-region
   [dispatch : sym_i64_env.SymI64Env]
@@ -7892,7 +8058,9 @@
                   (compiler-parse-dispatch-syntax-id-text dispatch region)
                   "program")
                   (Err
-                    "parse: with-arena region cannot be the reserved lifetime 'program'")
+                    (parse-kind-message
+                      (MalformedForm)
+                      "parse: with-arena region cannot be the reserved lifetime 'program'"))
                   (match (reader.spanned-sexpr-view body)
                     [(List (slice) _)
                       (Err
@@ -8374,7 +8542,9 @@
                   [(Ok inner inner-ty inner-start inner-end)
                     (if (= outer inner)
                       (Err
-                        "parse: foreach domain bindings must use distinct names")
+                        (parse-kind-message
+                          (DuplicateMetadata)
+                          "parse: foreach domain bindings must use distinct names"))
                       (let
                         [body
                           (try
@@ -8394,7 +8564,10 @@
                   [(Err message) (Err message)])]
               [(Err message) (Err message)]))]
         [(List (slice _ _ & _) _)
-          (Err "parse: foreach supports at most two domain bindings (rank 2)")]
+          (Err
+            (parse-kind-message
+              (MalformedForm)
+              "parse: foreach supports at most two domain bindings (rank 2)"))]
         [_
           (Err (parse-kind-message (MalformedForm) "parse: malformed foreach"))])]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed foreach"))]))
@@ -8580,32 +8753,50 @@
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-struct-get dispatch pools rest)
         (Err
-          "parse: struct-get was removed; use dotted field projection value.field"))]
+          (parse-kind-message
+            (RemovedSyntax)
+            "parse: struct-get was removed; use dotted field projection value.field")))]
     [compiler-parse-tag-expr-retired-array-set
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-array-set dispatch pools rest)
         (Err
-          "parse: array-set! was removed; use (set! (array-ref array index) value)"))]
+          (parse-kind-message
+            (RemovedSyntax)
+            "parse: array-set! was removed; use (set! (array-ref array index) value)")))]
     [compiler-parse-tag-expr-retired-box-get
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-box-like dispatch pools rest true false)
-        (Err "parse: box-get was removed; use (deref box)"))]
+        (Err
+          (parse-kind-message
+            (RemovedSyntax)
+            "parse: box-get was removed; use (deref box)")))]
     [compiler-parse-tag-expr-retired-box-take
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-box-like dispatch pools rest false true)
-        (Err "parse: box-take was removed; use (deref box)"))]
+        (Err
+          (parse-kind-message
+            (RemovedSyntax)
+            "parse: box-take was removed; use (deref box)")))]
     [compiler-parse-tag-expr-retired-struct-set
       (Err
-        "parse: struct-set/struct-set! was removed; use (set! value.field replacement)")]
+        (parse-kind-message
+          (RemovedSyntax)
+          "parse: struct-set/struct-set! was removed; use (set! value.field replacement)"))]
     [compiler-parse-tag-expr-retired-array-push
       (Err
-        "parse: bare array-push! was removed; use a generated vector mutator")]
+        (parse-kind-message
+          (RemovedSyntax)
+          "parse: bare array-push! was removed; use a generated vector mutator"))]
     [compiler-parse-tag-expr-retired-array-data
       (Err
-        "parse: array-data was removed; raw dynamic-buffer storage is compiler-private")]
+        (parse-kind-message
+          (RemovedSyntax)
+          "parse: array-data was removed; raw dynamic-buffer storage is compiler-private"))]
     [compiler-parse-tag-expr-retired-array-take
       (Err
-        "parse: array-take! was removed; use (replace! (array-ref array index) replacement)")]
+        (parse-kind-message
+          (RemovedSyntax)
+          "parse: array-take! was removed; use (replace! (array-ref array index) replacement)"))]
     [compiler-parse-tag-expr-struct-get parse-ast-struct-get]
     [compiler-parse-tag-expr-comptime parse-ast-comptime]
     [compiler-parse-tag-expr-type-literal parse-ast-type-literal]
@@ -8714,7 +8905,10 @@
                 (if (parse-ast-removed-declaration-name?
                   dispatch
                   (ci.intern-syntax-id-value op))
-                  (Err (parse-ast-removed-declaration-message))
+                  (Err
+                    (parse-kind-message
+                      (RemovedSyntax)
+                      (parse-ast-removed-declaration-message)))
                   (parse-ast-list-expr-tag dispatch pools tag head rest))]))])]
     [_ (parse-ast-call dispatch pools head rest)]))
 
@@ -8855,9 +9049,15 @@
             (begin
               (ast.ast-spmd-param-class-list-push (&mut next) Varying)
               (parse-ast-spmd-param-classes rest next))
-            (Err "parse: :spmd-callable args expects only uniform or varying"))))]
+            (Err
+              (parse-kind-message
+                (UnknownKeyword)
+                "parse: :spmd-callable args expects only uniform or varying")))))]
     [(slice _ & _)
-      (Err "parse: :spmd-callable args expects only uniform or varying")]))
+      (Err
+        (parse-kind-message
+          (UnknownKeyword)
+          "parse: :spmd-callable args expects only uniform or varying"))]))
 
 (define (parse-ast-spmd-result-class
   [tail : (& program (Slice reader.SpannedSexpr))]) : ResultAstSpmdResultClass
@@ -8875,9 +9075,15 @@
             (cbi.compiler-builtin-ctfe "varying"))
           (Ok Varying)]
         [else
-          (Err "parse: :spmd-callable result expects unit, uniform, or varying")])]
+          (Err
+            (parse-kind-message
+              (UnknownKeyword)
+              "parse: :spmd-callable result expects unit, uniform, or varying"))])]
     [(slice _)
-      (Err "parse: :spmd-callable result expects unit, uniform, or varying")]
+      (Err
+        (parse-kind-message
+          (UnknownKeyword)
+          "parse: :spmd-callable result expects unit, uniform, or varying"))]
     [(slice _ & _)
       (Err
         (parse-kind-message
@@ -8898,15 +9104,21 @@
         (cbi.compiler-builtin-ctfe "none"))
         (Ok -1)
         (Err
-          "parse: :spmd-callable index-param expects none or a non-negative integer"))]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: :spmd-callable index-param expects none or a non-negative integer")))]
     [(slice (Int value _ _))
       (if (>= value 0)
         (Ok value)
         (Err
-          "parse: :spmd-callable index-param expects none or a non-negative integer"))]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: :spmd-callable index-param expects none or a non-negative integer")))]
     [(slice _)
       (Err
-        "parse: :spmd-callable index-param expects none or a non-negative integer")]
+        (parse-kind-message
+          (MalformedForm)
+          "parse: :spmd-callable index-param expects none or a non-negative integer"))]
     [(slice _ & _)
       (Err
         (parse-kind-message
@@ -8932,7 +9144,10 @@
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe "lanes"))
               (if state.seen-lanes
-                (Err "parse: duplicate :spmd-callable lanes field")
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate :spmd-callable lanes field"))
                 (match value-tail
                   [(slice (Int lanes _ _))
                     (if (> lanes 1)
@@ -8949,7 +9164,9 @@
                           state.seen-result
                           state.seen-index-param))
                       (Err
-                        "parse: :spmd-callable lanes must be greater than one"))]
+                        (parse-kind-message
+                          (MalformedForm)
+                          "parse: :spmd-callable lanes must be greater than one")))]
                   [_
                     (Err
                       (parse-kind-message
@@ -8959,7 +9176,10 @@
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe "args"))
               (if state.seen-args
-                (Err "parse: duplicate :spmd-callable args field")
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate :spmd-callable args field"))
                 (let
                   [args
                     (try
@@ -8982,7 +9202,10 @@
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe "result"))
               (if state.seen-result
-                (Err "parse: duplicate :spmd-callable result field")
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate :spmd-callable result field"))
                 (let
                   [result (try (parse-ast-spmd-result-class value-tail))]
                   (parse-ast-spmd-specialization-fields
@@ -9001,7 +9224,10 @@
                 (ci.intern-syntax-id-value key)
                 (cbi.compiler-builtin-ctfe "index-param"))
               (if state.seen-index-param
-                (Err "parse: duplicate :spmd-callable index-param field")
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate :spmd-callable index-param field"))
                 (let
                   [index-param (try (parse-ast-spmd-index-param value-tail))]
                   (parse-ast-spmd-specialization-fields
@@ -9018,9 +9244,11 @@
                       true))))]
             [else
               (Err
-                (str_cat.str-cat
-                  "parse: unknown :spmd-callable specialization field "
-                  (compiler-parse-dispatch-syntax-id-text dispatch key)))])]
+                (parse-kind-message
+                  (UnknownKeyword)
+                  (str_cat.str-cat
+                    "parse: unknown :spmd-callable specialization field "
+                    (compiler-parse-dispatch-syntax-id-text dispatch key))))])]
         [(List (slice _ & _))
           (Err
             (parse-kind-message
@@ -9074,9 +9302,14 @@
             "parse: :spmd-callable specialization is missing index-param"))]
       [(not (= (ast.ast-spmd-param-class-list-len (& state.args)) param-count))
         (Err
-          "parse: :spmd-callable args must contain one class per ordinary parameter")]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: :spmd-callable args must contain one class per ordinary parameter"))]
       [(>= state.index-param param-count)
-        (Err "parse: :spmd-callable index-param is outside the parameter list")]
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: :spmd-callable index-param is outside the parameter list"))]
       [else
         (Ok
           (ast.AstSpmdSpecialization
@@ -9155,7 +9388,10 @@
               (if (parse-ast-spmd-specialization-present-at?
                 (& out)
                 (& specialization))
-                (Err "parse: duplicate :spmd-callable specialization")
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate :spmd-callable specialization"))
                 (let
                   [next : ast.AstSpmdSpecializationList out]
                   (ast.ast-spmd-specialization-list-push
@@ -9203,7 +9439,10 @@
             value-id))
         0)
         (Ok (ast.ast-fn-export-id value-id))
-        (Err "parse: define :export-symbol must not be empty"))]
+        (Err
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :export-symbol must not be empty")))]
     [_
       (Err
         (parse-kind-message
@@ -9238,13 +9477,19 @@
     (cond
       [(and export? callable?)
         (Err
-          "parse: define :spmd-callable cannot be combined with :export-symbol")]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :spmd-callable cannot be combined with :export-symbol"))]
       [(and comptime? export?)
         (Err
-          "parse: define :export-symbol cannot be used on functions with comptime parameters")]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :export-symbol cannot be used on functions with comptime parameters"))]
       [(and comptime? callable?)
         (Err
-          "parse: define :spmd-callable cannot be used on functions with comptime parameters")]
+          (parse-kind-message
+            (MalformedForm)
+            "parse: define :spmd-callable cannot be used on functions with comptime parameters"))]
       [else
         (Ok
           (ast.ast-decl-def-fn-metadata-id
@@ -9310,7 +9555,10 @@
                       (ci.intern-syntax-id-value key)
                       (cbi.compiler-builtin-ctfe ":export-symbol"))
                     (if seen-export
-                      (Err "parse: duplicate define :export-symbol metadata")
+                      (Err
+                        (parse-kind-message
+                          (DuplicateMetadata)
+                          "parse: duplicate define :export-symbol metadata"))
                       (let
                         [parsed-export
                           (try
@@ -9330,7 +9578,10 @@
                       (ci.intern-syntax-id-value key)
                       (cbi.compiler-builtin-ctfe ":spmd-callable"))
                     (if seen-spmd-callable
-                      (Err "parse: duplicate define :spmd-callable metadata")
+                      (Err
+                        (parse-kind-message
+                          (DuplicateMetadata)
+                          "parse: duplicate define :spmd-callable metadata"))
                       (let
                         [parsed-callable
                           (try
@@ -9353,9 +9604,16 @@
                       (compiler-parse-dispatch-syntax-id-text dispatch key)
                       ":cold")
                     (cond
-                      [cold? (Err "parse: duplicate define :cold metadata")]
+                      [cold?
+                        (Err
+                          (parse-kind-message
+                            (DuplicateMetadata)
+                            "parse: duplicate define :cold metadata"))]
                       [(!= (length after-key) 0)
-                        (Err "parse: define :cold expects no arguments")]
+                        (Err
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: define :cold expects no arguments"))]
                       [else
                         (parse-ast-define-fn-rest
                           dispatch
@@ -9370,9 +9628,11 @@
                           tail)])]
                   [(compiler-parse-metadata-key? dispatch key)
                     (Err
-                      (str_cat.str-cat
-                        "parse: unknown define metadata "
-                        (compiler-parse-dispatch-syntax-id-text dispatch key)))]
+                      (parse-kind-message
+                        (UnknownKeyword)
+                        (str_cat.str-cat
+                          "parse: unknown define metadata "
+                          (compiler-parse-dispatch-syntax-id-text dispatch key))))]
                   [else
                     (Err
                       (parse-kind-message
@@ -9563,7 +9823,10 @@
     (match param
       [(Param _ ty comptime?)
         (if comptime?
-          (Err "parse: extern parameters cannot be comptime")
+          (Err
+            (parse-kind-message
+              (MalformedForm)
+              "parse: extern parameters cannot be comptime"))
           (Ok (Param ty)))])))
 
 (define (parse-ast-extern-head-bracket-item
@@ -9705,20 +9968,30 @@
         (if (=
           (ci.intern-syntax-id-value name)
           (cbi.compiler-builtin-ctfe "c-varargs"))
-          (Err (parse-ast-extern-c-varargs-legacy-message))
           (Err
-            (str_cat.str-cat
-              "parse: unknown extern ABI "
-              (compiler-parse-dispatch-syntax-id-text dispatch name)))))]
+            (parse-kind-message
+              (RemovedSyntax)
+              (parse-ast-extern-c-varargs-legacy-message)))
+          (Err
+            (parse-kind-message
+              (UnknownKeyword)
+              (str_cat.str-cat
+                "parse: unknown extern ABI "
+                (compiler-parse-dispatch-syntax-id-text dispatch name))))))]
     [(slice (Sym name _) (Int _ _ _))
       (if (=
         (ci.intern-syntax-id-value name)
         (cbi.compiler-builtin-ctfe "c-varargs"))
-        (Err (parse-ast-extern-c-varargs-legacy-message))
         (Err
-          (str_cat.str-cat
-            "parse: unknown extern ABI "
-            (compiler-parse-dispatch-syntax-id-text dispatch name))))]
+          (parse-kind-message
+            (RemovedSyntax)
+            (parse-ast-extern-c-varargs-legacy-message)))
+        (Err
+          (parse-kind-message
+            (UnknownKeyword)
+            (str_cat.str-cat
+              "parse: unknown extern ABI "
+              (compiler-parse-dispatch-syntax-id-text dispatch name)))))]
     [_
       (Err
         (parse-kind-message
@@ -9735,7 +10008,10 @@
         [value : String (compiler-parse-dispatch-copy-id-str dispatch value-id)]
         (if (> (string.string-length value) 0)
           (Ok value value-id)
-          (Err (str_cat.str-cat "parse: extern " key " must not be empty"))))]
+          (Err
+            (parse-kind-message
+              (MalformedForm)
+              (str_cat.str-cat "parse: extern " key " must not be empty")))))]
     [_
       (Err
         (str_cat.str-cat
@@ -9768,7 +10044,11 @@
           [(= id (cbi.compiler-builtin-ctfe ":abi"))
             (when
               state.seen-abi
-              (return (Err "parse: duplicate extern :abi metadata")))
+              (return
+                (Err
+                  (parse-kind-message
+                    (DuplicateMetadata)
+                    "parse: duplicate extern :abi metadata"))))
             (let
               [parsed (try (parse-ast-extern-abi-tail dispatch tail))]
               (if (ast.ast-extern-abi-c-varargs? (& state.abi))
@@ -9777,13 +10057,18 @@
                   [_
                     (return
                       (Err
-                        "parse: extern varargs tail cannot be combined with another ABI"))])
+                        (parse-kind-message
+                          (MalformedForm)
+                          "parse: extern varargs tail cannot be combined with another ABI")))])
                 (set! state.abi parsed))
               (set! state.seen-abi true)
               (Ok state))]
           [(= id (cbi.compiler-builtin-ctfe ":symbol"))
             (if state.seen-symbol
-              (Err "parse: duplicate extern :symbol metadata")
+              (Err
+                (parse-kind-message
+                  (DuplicateMetadata)
+                  "parse: duplicate extern :symbol metadata"))
               (match (parse-ast-extern-string-tail dispatch ":symbol" tail)
                 [(Ok _ symbol)
                   (set! state.symbol symbol)
@@ -9815,9 +10100,11 @@
                 [(Err message) (Err message)]))]
           [(compiler-parse-metadata-key? dispatch key)
             (Err
-              (str_cat.str-cat
-                "parse: unknown extern metadata "
-                (compiler-parse-dispatch-syntax-id-text dispatch key)))]
+              (parse-kind-message
+                (UnknownKeyword)
+                (str_cat.str-cat
+                  "parse: unknown extern metadata "
+                  (compiler-parse-dispatch-syntax-id-text dispatch key))))]
           [else (Err (parse-kind-message (MalformedForm) malformed))]))]
     [_ (Err (parse-kind-message (MalformedForm) malformed))]))
 
@@ -10403,7 +10690,10 @@
     [module-name : String
       (compiler-parse-name-text-with-state intern-state module-name-id)]
     (if (not (module_name.compiler-module-name-valid? module-name))
-      (Err "parse: invalid dotted import module name")
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: invalid dotted import module name"))
       (if (parse-ast-dotted-import-wildcard? module-name)
         (match (reader.spanned-sexpr-view tail)
           [(List (slice) _)
@@ -10423,7 +10713,9 @@
                 span))]
           [_
             (Err
-              "parse: wildcard import cannot use as; import a selected item instead")])
+              (parse-kind-message
+                (MalformedForm)
+                "parse: wildcard import cannot use as; import a selected item instead"))])
         (match (reader.spanned-sexpr-view tail)
           [(List (slice) _)
             (parse-ast-import-spec
@@ -10462,7 +10754,9 @@
         (match (reader.spanned-sexpr-view path-node)
           [(Str _ _)
             (Err
-              "parse: string-path imports are no longer supported; use a dotted module identity")]
+              (parse-kind-message
+                (RemovedSyntax)
+                "parse: string-path imports are no longer supported; use a dotted module identity"))]
           [(Sym module-name module-span)
             (let
               [module-start-line : i64 module-span.start-line]
@@ -10749,7 +11043,10 @@
                     (ci.intern-syntax-id-value key)
                     (cbi.compiler-builtin-ctfe ":ignore"))
                   (if seen-ignore
-                    (Err "parse: duplicate test :ignore metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate test :ignore metadata"))
                     (match after-key
                       [(slice (Str reason-id _))
                         (let
@@ -10758,7 +11055,10 @@
                               dispatch
                               reason-id)]
                           (if (= (string.string-length reason) 0)
-                            (Err "parse: test :ignore reason must not be empty")
+                            (Err
+                              (parse-kind-message
+                                (MalformedForm)
+                                "parse: test :ignore reason must not be empty"))
                             (parse-ast-test-metadata-forms
                               dispatch
                               tail
@@ -10777,7 +11077,10 @@
                     (ci.intern-syntax-id-value key)
                     (cbi.compiler-builtin-ctfe ":slow"))
                   (if seen-slow
-                    (Err "parse: duplicate test :slow metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate test :slow metadata"))
                     (match after-key
                       [(slice)
                         (parse-ast-test-metadata-forms
@@ -10798,7 +11101,10 @@
                     (ci.intern-syntax-id-value key)
                     (cbi.compiler-builtin-ctfe ":should-fail"))
                   (if (> (string.string-length should-fail) 0)
-                    (Err "parse: duplicate test :should-fail metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate test :should-fail metadata"))
                     (match after-key
                       [(slice (Str reason-id _))
                         (let
@@ -10808,7 +11114,9 @@
                               reason-id)]
                           (if (= (string.string-length reason) 0)
                             (Err
-                              "parse: test :should-fail rationale must not be empty")
+                              (parse-kind-message
+                                (MalformedForm)
+                                "parse: test :should-fail rationale must not be empty"))
                             (parse-ast-test-metadata-forms
                               dispatch
                               tail
@@ -10827,7 +11135,10 @@
                     (ci.intern-syntax-id-value key)
                     (cbi.compiler-builtin-ctfe ":timeout-ms"))
                   (if (> timeout-ms 0)
-                    (Err "parse: duplicate test :timeout-ms metadata")
+                    (Err
+                      (parse-kind-message
+                        (DuplicateMetadata)
+                        "parse: duplicate test :timeout-ms metadata"))
                     (match after-key
                       [(slice (Int value spelling-id _))
                         (let
@@ -10847,15 +11158,21 @@
                               milliseconds
                               should-fail)
                             (Err
-                              "parse: test :timeout-ms requires a positive signed 64-bit decimal integer")))]
+                              (parse-kind-message
+                                (MalformedForm)
+                                "parse: test :timeout-ms requires a positive signed 64-bit decimal integer"))))]
                       [_
                         (Err
-                          "parse: test :timeout-ms expects one positive integer")]))]
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: test :timeout-ms expects one positive integer"))]))]
                 [else
                   (Err
-                    (str_cat.str-cat
-                      "parse: unknown test metadata "
-                      (compiler-parse-dispatch-syntax-id-text dispatch key)))])]
+                    (parse-kind-message
+                      (UnknownKeyword)
+                      (str_cat.str-cat
+                        "parse: unknown test metadata "
+                        (compiler-parse-dispatch-syntax-id-text dispatch key))))])]
             [_
               (Err
                 (parse-kind-message
@@ -11051,7 +11368,10 @@
               [(= tag (compiler-parse-tag-decl-include-str-lzss))
                 (parse-ast-include-str-lzss dispatch rest)]
               [(= tag (compiler-parse-tag-decl-removed-compressed-include))
-                (Err (compiler-parse-removed-compressed-include-message))]
+                (Err
+                  (parse-kind-message
+                    (RemovedSyntax)
+                    (compiler-parse-removed-compressed-include-message)))]
               [(= tag (compiler-parse-tag-decl-include-bin))
                 (parse-ast-include-bin dispatch rest)]
               [(= tag (compiler-parse-tag-decl-module))
@@ -11059,7 +11379,10 @@
               [(parse-ast-removed-declaration-name?
                   dispatch
                   (ci.intern-syntax-id-value head))
-                (Err (parse-ast-removed-declaration-message))]
+                (Err
+                  (parse-kind-message
+                    (RemovedSyntax)
+                    (parse-ast-removed-declaration-message)))]
               [(= tag (compiler-parse-tag-expr-unsafe))
                 (parse-ast-unsafe-decl dispatch pools rest)]
               [(= tag (compiler-parse-tag-decl-test))
@@ -11070,7 +11393,10 @@
                   (ast-source-span-from-source-span
                     (reader.spanned-sexpr-span s)))]
               [(compiler-parse-policy-form? (ci.intern-syntax-id-value head))
-                (Err (compiler-parse-abstraction-policy-message))]
+                (Err
+                  (parse-kind-message
+                    (RemovedSyntax)
+                    (compiler-parse-abstraction-policy-message)))]
               [else (parse-ast-module-macro-call dispatch pools s)]))]
         [_
           (Err
@@ -11614,7 +11940,9 @@
               (reader.sp-node-pool-truncate! mark)
               (parse-ast-repl-error
                 (token.SourceSpan 1 1 1 1)
-                "parse: expected REPL input"))
+                (parse-kind-message
+                  (MalformedForm)
+                  "parse: expected REPL input")))
             (match (reader.form-spanned-result (& toks) (&mut cur))
               [(Ok form)
                 (let
@@ -11646,7 +11974,9 @@
                       (parse-ast-repl-error
                         (token.spanned-token-span
                           (& (array-ref toks (array-ref cur 0))))
-                        "parse: trailing tokens after REPL input"))))]
+                        (parse-kind-message
+                          (MalformedForm)
+                          "parse: trailing tokens after REPL input")))))]
               [(Err err)
                 (reader.sp-node-pool-truncate! mark)
                 (parse-ast-repl-source-error (& err))])))]

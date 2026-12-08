@@ -1665,13 +1665,17 @@
   [text : (& str)]
   [findings : lint_core.LintFindings]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
-  (let
-    [indexed : cdiag.CompilerDiagnosticSource
-      (cdiag.compiler-diagnostic-source-index (string.copy text))]
-    (lint_result.lint-result-compose
-      (& findings)
-      (& (selfhost-lint-allow-flags (& indexed) (& findings)))
-      policy)))
+  ;; `lint-allow` comments are read only for a finding, so a clean file
+  ;; skips indexing its source.
+  (lint_result.lint-result-compose
+    (& findings)
+    (&
+      (if (= findings.len 0)
+        (__tl_make-array bool 0)
+        (selfhost-lint-allow-flags
+          (& (cdiag.compiler-diagnostic-source-index (string.copy text)))
+          (& findings))))
+    policy))
 
 ;: Report a composed result for another command in lint's order: emitted as
 ;: machine events, otherwise rendered against the source and returned.
@@ -1679,6 +1683,7 @@
   [path : (& str)]
   [text : (& str)]
   [result : (& lint_result.LintResult)]) : String
+  (when (= result.len 0) (return ""))
   (let
     [source : cdiag.CompilerDiagnosticSource
       (cdiag.compiler-diagnostic-source-index (string.copy text))]

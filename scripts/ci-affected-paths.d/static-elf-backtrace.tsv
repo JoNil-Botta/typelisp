@@ -1,3 +1,3 @@
 path	required	advisory	reason
 tests/integration/fatal_backtrace.tl	stage2-static-elf-link	-	The ELF oracle compares source frames and recursive repeats with GNU ld.
-tools/linker-bench/driver.tl	stage2-static-elf-link	-	The ELF oracle exercises both explicit driver modes and the strip-debug option.
+tools/linker-bench/driver.tl	stage2-static-elf-link,stage2-elf-partial-link	-	The ELF oracle exercises both explicit driver modes and the strip-debug option.

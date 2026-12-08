@@ -1,0 +1,30 @@
+# Partial-link fixture A: merged .text/.data, PC32/PLT32/64 relocations,
+# section-symbol addends, a COMDAT group, a link-order section, a common.
+	.file	"a.s"
+	.text
+	.p2align 4
+	.globl	entry_a
+	.type	entry_a, @function
+entry_a:
+	call	shared_fn
+	leaq	local(%rip), %rax
+	call	inline_fn
+	ret
+local:
+	ret
+	.data
+	.p2align 3
+	.globl	table_a
+table_a:
+	.quad	entry_a
+	.quad	.text + 4
+	.section .text.inline,"axG",@progbits,inline_fn,comdat
+	.weak	inline_fn
+	.type	inline_fn, @function
+inline_fn:
+	movl	$1, %eax
+	ret
+	.section .rodata.order,"ao",@progbits,.text
+	.quad	local
+	.comm	common_buf,16,8
+	.section .note.GNU-stack,"",@progbits

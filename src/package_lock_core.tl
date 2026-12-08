@@ -48,26 +48,32 @@
   (Some PackageLockEntry))
 
 (defenum ResultPackageLockString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultPackageLockPinKind
+  (:must-use)
   (Ok package_cache_core.PackageCachePinKind)
   (Err String))
 
 (defenum ResultPackageLockPin
+  (:must-use)
   (Ok PackageLockPin)
   (Err String))
 
 (defenum ResultPackageLockEntry
+  (:must-use)
   (Ok PackageLockEntry)
   (Err String))
 
 (defenum ResultPackageLockEntryList
+  (:must-use)
   (Ok package_lock_entry_vec.Vec)
   (Err String))
 
 (defenum ResultPackageLockFile
+  (:must-use)
   (Ok PackageLockFile)
   (Err String))
 
@@ -77,6 +83,7 @@
   (existed bool))
 
 (defenum ResultPackageLockSnapshot
+  (:must-use)
   (Ok PackageLockSnapshot)
   (Err String))
 
@@ -86,6 +93,7 @@
   (Replaced String))
 
 (defenum ResultPackageLockCommit
+  (:must-use)
   (Ok PackageLockCommitOutcome)
   (Err String))
 
@@ -965,6 +973,17 @@
       (Err
         (package-lock-transaction-error "cleanup" path (io.error-message error)))]))
 
+(define (package-lock-stage-failed
+  [path : String]
+  [phase : String]
+  [detail : String])
+  (:cold) : ResultPackageLockString
+  ;; First error wins: the stage write already failed, and a failed removal
+  ;; only leaves an unreferenced stage file, so it must not replace that error.
+  (let
+    [_cleanup (package-lock-remove-stage (string.copy path))]
+    (Err (package-lock-transaction-error phase path detail))))
+
 (define (package-lock-stage-write-opened
   [controls : (& lock_controls.PackageLockTestControls)]
   [path : String]
@@ -974,40 +993,26 @@
   (if (string.eq (& controls.fault) "during-stage")
     (begin
       (io.file-close handle)
-      (package-lock-remove-stage (string.copy path))
-      (Err
-        (package-lock-transaction-error
-          "during-stage"
-          path
-          "injected test failure")))
+      (package-lock-stage-failed path "during-stage" "injected test failure"))
     (match (io.file-write handle (byte_buf.str-as-bytes source))
       [(ErrIoUnit error)
         (io.file-close handle)
-        (package-lock-remove-stage (string.copy path))
-        (Err
-          (package-lock-transaction-error
-            "stage-write"
-            path
-            (io.error-message error)))]
+        (package-lock-stage-failed path "stage-write" (io.error-message error))]
       [(OkIoUnit)
         (match (io.file-flush handle)
           [(ErrIoUnit error)
             (io.file-close handle)
-            (package-lock-remove-stage (string.copy path))
-            (Err
-              (package-lock-transaction-error
-                "stage-flush"
-                path
-                (io.error-message error)))]
+            (package-lock-stage-failed
+              path
+              "stage-flush"
+              (io.error-message error))]
           [(OkIoUnit)
             (match (io.file-close handle)
               [(ErrIoUnit error)
-                (package-lock-remove-stage (string.copy path))
-                (Err
-                  (package-lock-transaction-error
-                    "stage-close"
-                    path
-                    (io.error-message error)))]
+                (package-lock-stage-failed
+                  path
+                  "stage-close"
+                  (io.error-message error))]
               [(OkIoUnit) (Ok path)])])])))
 
 (define (package-lock-transaction-ensure-dir [path : String])
@@ -1083,6 +1088,7 @@
   (lock PackageLockSnapshot))
 
 (defenum ResultPackageEditSnapshot
+  (:must-use)
   (Ok PackageEditSnapshot)
   (Err String))
 
@@ -1473,6 +1479,7 @@
         (package-edit-rmdir (package-edit-claim guard)))]))
 
 (defenum ResultPackageEditGuard
+  (:must-use)
   (Ok fs.FsFileLock)
   (Err String))
 

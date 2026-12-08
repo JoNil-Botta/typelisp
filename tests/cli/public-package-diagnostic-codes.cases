@@ -309,3 +309,70 @@ stdout empty
 stderr contains error[E0200]: typecheck: unknown qualified name io.println
 stderr after ^error\[E0200\]:
 next-line .*src/report.tl:5:3$
+
+# Package build renders a rich typecheck diagnostic as check does: the
+# declaring file, both source excerpts and the inline label (#8836).
+case package-build-rich-diagnostic-sources
+file borrow/typelisp.pkg
+(package (name "borrow_diag") (version "0.1.0") (kind "bin"))
+end-file
+file borrow/src/main.tl
+(define g : i64 1)
+(define (read [r : (& r i64)] [n : i64]) : i64 (deref r))
+(define (main) : i64
+  (read (& g) (begin (set! g 9) 0)))
+end-file
+file probe/typelisp.pkg
+(package (name "diag-probe") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file probe/src/main.tl
+(import src.helper)
+(define (main) : i64 0)
+end-file
+file probe/src/helper.tl
+(define (consume [text : String]) : unit unit)
+(define (probe) : unit
+  (let [payload : String "fabric"]
+    (while true (consume payload))))
+end-file
+cwd {{dir}}/borrow
+step entry-check
+run check --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr after ^error\[E0207\]: typecheck: cannot assign to borrowed place `g`$
+next-line ^  --> src/main\.tl:4:28$
+stderr count = 1 ^  --> src/main\.tl:4:9$
+stderr count = 2 ^ 4 \|   \(read \(& g\) \(begin \(set! g 9\) 0\)\)\)$
+stderr count = 1 ^ +\| +\^ borrow of `g` remains live because a later reference use may still depend on it$
+stderr not-contains = label:
+step entry-build
+run build --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr after ^error\[E0207\]: typecheck: cannot assign to borrowed place `g`$
+next-line ^  --> src/main\.tl:4:28$
+stderr count = 1 ^  --> src/main\.tl:4:9$
+stderr count = 2 ^ 4 \|   \(read \(& g\) \(begin \(set! g 9\) 0\)\)\)$
+stderr count = 1 ^ +\| +\^ borrow of `g` remains live because a later reference use may still depend on it$
+stderr not-contains = label:
+cwd {{dir}}/probe
+step imported-check
+run check --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr after ^error\[E0211\]: typecheck: cannot move loop-carried owner value `payload`$
+next-line ^  --> src/helper\.tl:4:26$
+stderr count = 2 ^  --> src/helper\.tl:4:26$
+stderr count = 2 ^ 4 \|     \(while true \(consume payload\)\)\)\)$
+stderr count = 1 ^ +\| +\^ owner value `payload` is loop-carried into a repeated body$
+step imported-build
+run build --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr after ^error\[E0211\]: typecheck: cannot move loop-carried owner value `payload`$
+next-line ^  --> src/helper\.tl:4:26$
+stderr count = 2 ^  --> src/helper\.tl:4:26$
+stderr count = 2 ^ 4 \|     \(while true \(consume payload\)\)\)\)$
+stderr count = 1 ^ +\| +\^ owner value `payload` is loop-carried into a repeated body$
+stderr not-contains diag-probe/

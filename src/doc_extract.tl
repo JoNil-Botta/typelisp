@@ -718,6 +718,7 @@
     (Extraction module-doc (doc-item-array-to-list items))))
 
 (defenum ResultDocText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -737,6 +738,7 @@
             "\n")))]))
 
 (defenum ResultDocExtraction
+  (:must-use)
   (Ok DocExtraction)
   (Err String))
 

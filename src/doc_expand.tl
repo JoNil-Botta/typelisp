@@ -48,6 +48,7 @@
 (import (vector.vector DocGeneratedTargetExample core) as doc_generated_target_example_vec)
 
 (defenum ResultDocExpandedModules
+  (:must-use)
   (Ok doc_module_vec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -61,6 +62,7 @@
   (ExpansionError DocExampleDiagnostic))
 
 (defenum ResultDocSourceExpansion
+  (:must-use)
   (Ok doc_module_vec.Vec)
   (Err DocSourceError))
 

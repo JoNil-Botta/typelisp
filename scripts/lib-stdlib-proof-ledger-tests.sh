@@ -2,6 +2,11 @@
 # Production samples have been checked and reported. Evidence mutations can
 # parse additional fixtures through the same resolver; give them a fresh tally.
 total_allocated=0
+# The self-tests are hermetic. The compiler and job count are already
+# resolved, so no CI or caller TYPELISP_* setting may reach a fixture.
+for _hermetic_var in $(env | sed -n 's/^\(TYPELISP_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$_hermetic_var"
+done
 expect_row() {
     grep -Fxq -- "$2" "$1" || die "missing expected row in $1: $2"
 }
@@ -65,39 +70,64 @@ test_census
 
 test_policy_snapshot() (
     pinned=$w/pinned-join; generated=$w/generated-join; rows=$w/join-fixture
-    mkdir "$pinned" "$generated" "$rows"
+    graph=$w/join-fixture.graph
+    mkdir -p "$pinned/profiles.d/nested" "$rows"
+    printf 'decl\tfunction:%s\tfunction\t%s\t1\t1\tordinary\t-\t-\t-\n' \
+        zero stdlib/zero.tl other stdlib/nested/other.tl root "$tool/roots.tl" > "$graph"
     printf 'authority-columns\tid\tsafety\n' > "$rows/linux-0.rows"
     printf 'authority\tsurface:+\tsafe\noperation\tfunction:zero\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
     printf 'missing-policy\toperation\tfunction:zero\tsurface:missing\n' >> "$rows/linux-0.rows"
+    printf 'operation\tfunction:other\tsurface:+\tsafe\noperation\tfunction:root\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
 
-    # Precomputed from the literal LF fixture, including its final newline.
-    printf 'profile\tlinux-0\t4\t6387ead9eff3970e6e4757f92d48f9f463da19fa98b238b84b9b192bb6ae6d81\n' > "$pinned/profiles.tsv"
+    # Precomputed from the literal LF slices, including their final newlines.
+    printf 'profile\tlinux-0\t3182d372b3794f1fc47e8fa8164de3170c220f5cb31a80286c34edc3b7bb227a\n' > "$pinned/profiles.d/authority.tsv"
+    printf 'profile\tlinux-0\t74e7ccaf70d4d17a7d9af5946d385d079efaed89ecadc71695b2fc543228cea8\n' > "$pinned/profiles.d/zero.tl.tsv"
+    printf 'profile\tlinux-0\te0c71de15edf1b5af9f6de882061c7fcc7e4234410fba02137337523874ccf0c\n' > "$pinned/profiles.d/nested/other.tl.tsv"
+    printf 'profile\tlinux-0\t90f5a7e569c98c3cfe4d5cc7eee5040cec944d1c8c07f6dfab0e4aa98a45af92\n' > "$pinned/profiles.d/roots.tsv"
     printf 'authority\tsurface:+\tsafe\nauthority-columns\tid\tsafety\nmissing-id\tsurface:missing\n' > "$pinned/authority.tsv"
     check_join_fixture() {
+        rm -rf "$generated" "$w/join-slices"
+        mkdir "$generated" "$w/join-slices"
         write_policy_authority "$rows" > "$generated/authority.tsv"
-        write_policy_commitments "$rows" > "$generated/profiles.tsv"
+        for body in "$rows"/*.rows; do
+            profile=${body##*/}; profile=${profile%.rows}
+            write_policy_slices "$graph" "$body" "$profile" "$w/join-slices/$profile" \
+                > "$w/join-slices/$profile.rows" || return 1
+        done
+        write_policy_snapshot "$generated" "$w/join-slices"/*.rows || return 1
         check_policy_snapshot "$pinned" "$generated"
     }
     check_join_fixture
-    mv "$pinned/profiles.tsv" "$w/saved-commitment"
+    shard=$pinned/profiles.d/nested/other.tl.tsv
+    mv "$shard" "$w/saved-commitment"
     expect_failure 'missing or orphan policy snapshot file' check_join_fixture
-    mv "$w/saved-commitment" "$pinned/profiles.tsv"
-    cp "$pinned/profiles.tsv" "$pinned/orphan.tsv"
+    cp "$w/saved-commitment" "$pinned/profiles.d/orphan.tl.tsv"
     expect_failure 'missing or orphan policy snapshot file' check_join_fixture
-    rm "$pinned/orphan.tsv"
+    mv "$pinned/profiles.d/orphan.tl.tsv" "$shard"
+    sed 's/[0-9a-f]$/0/' "$w/saved-commitment" > "$shard"
+    expect_failure 'boundary projection drift' check_join_fixture
+    mv "$w/saved-commitment" "$shard"
+    check_join_fixture
     cp "$rows/linux-0.rows" "$w/policy-original"
-    for mutation in missing extra duplicate owner; do
+    for mutation in missing extra duplicate owner unowned; do
+        message='boundary projection drift'
         case "$mutation" in
-            missing) sed '/^operation/d' "$w/policy-original" > "$rows/linux-0.rows" ;;
+            missing) sed '/^operation.function:zero/d' "$w/policy-original" > "$rows/linux-0.rows" ;;
             extra)
                 cp "$w/policy-original" "$rows/linux-0.rows"
-                printf 'operation\tfunction:extra\tsurface:+\tsafe\n' >> "$rows/linux-0.rows" ;;
+                printf 'operation\tfunction:other\tsurface:-\tsafe\n' >> "$rows/linux-0.rows" ;;
             duplicate)
                 cp "$w/policy-original" "$rows/linux-0.rows"
                 sed -n '/^operation/p' "$w/policy-original" >> "$rows/linux-0.rows" ;;
-            owner) sed 's/function:zero/function:other/' "$w/policy-original" > "$rows/linux-0.rows" ;;
+            owner)
+                message='missing or orphan policy snapshot file'
+                sed 's/function:zero/function:other/' "$w/policy-original" > "$rows/linux-0.rows" ;;
+            unowned)
+                message='unassigned production coverage row'
+                cp "$w/policy-original" "$rows/linux-0.rows"
+                printf 'operation\tfunction:extra\tsurface:+\tsafe\n' >> "$rows/linux-0.rows" ;;
         esac
-        expect_failure 'boundary projection drift' check_join_fixture
+        expect_failure "$message" check_join_fixture
     done
     sed 's/safe/conditional/g' "$w/policy-original" > "$rows/linux-0.rows"
     expect_failure 'boundary authority drift' check_join_fixture

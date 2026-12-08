@@ -244,9 +244,23 @@ comments are discarded:
   `defstruct`.
 - `;#` and `;:` are the only public documentation comment syntaxes.
 - `;` and `;;` are ordinary comments and are not public documentation.
-- Outer item doc lines must be contiguous. A blank line, ordinary comment,
-  module doc, unsupported top-level form, or unrelated source text clears the
-  pending item doc block. A pending block at EOF is ignored.
+- A documentation line is a line outside any top-level form whose first
+  characters after any spaces and tabs are `;#` or `;:`. Lines inside a
+  top-level form, including its comments and string literals, belong to that
+  form and are never documentation lines. Lines end at LF, CRLF, or a lone CR,
+  and the line break is not part of the line. The text after the marker, minus one leading space, is
+  that line of documentation. A marker after code on the same line is an
+  ordinary trailing comment.
+- Successive `;:` lines collect into one pending item doc block, one
+  documentation line per `;:` line. A line containing only spaces and tabs
+  is skipped: it neither adds text to nor clears the pending block, whether it
+  falls between two `;:` lines or between the block and its item. An empty
+  `;:` line adds an empty documentation line, such as a paragraph break.
+  `typelisp fmt` deletes blank lines inside a comment run before a form, so
+  formatting never changes which item a block attaches to or its text.
+- An ordinary comment line, a `;#` line, an unsupported top-level form, or
+  other source text clears the pending block without attaching it. A pending
+  block at EOF is ignored.
 
 Documentation tests are fenced examples inside public documentation comments.
 `typelisp doc --test <file.tl>` recognizes Markdown code fences whose info
@@ -282,9 +296,18 @@ cannot be combined with `--open`. Rendering
 `typelisp doc input.tl -o output.md` loads the entry file with the normal
 import resolver and emits one deterministic Markdown document for the entry
 plus each reachable imported module once, including module navigation and
-source/module sections. Package documentation uses the package source
-discovery path selected by `--manifest-path <typelisp.pkg>`, or the nearest
-manifest when no explicit input is supplied.
+source/module sections. A generated module instantiated by a concrete macro
+import, in loaded source or in a module-doc example, is documented under its
+generated module identity, and its synthetic generated-import records list
+every distinct concrete import form that contributed declarations to that
+module in first-seen order. A vector import and a sort extension that adds
+declarations to the same generated vector module therefore both appear, and
+two aliases or spellings for one target keep both forms, while an exact
+repeated target/form pair appears once. Each form is paired with its expanded
+target through the module that wrote the import, so an alias reused in another
+module never takes that module's form. Package documentation uses the package
+source discovery path selected by `--manifest-path <typelisp.pkg>`, or the
+nearest manifest when no explicit input is supplied.
 
 The composed static documentation site emits a deterministic
 `typelisp-docs-search-index.js` beside its pages. The index records modules,

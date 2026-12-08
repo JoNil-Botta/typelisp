@@ -282,6 +282,7 @@
                 (& (str_cat.str-cat "\"summary\":\"" title "\",")))
               (or
                 (< index 41)
+                (>= index (cdiag.compiler-diagnostic-command-registry-end))
                 (string.contains
                   (& record)
                   (&

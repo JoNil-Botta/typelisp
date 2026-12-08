@@ -1266,75 +1266,86 @@
   [nonneg-globals : (& opt_i64_i64_map.Map)]
   [mask : (& ir.CompilerIrValue)]
   [on-true : (& ir.CompilerIrValue)]
-  [on-false : (& ir.CompilerIrValue)]) : OptRangeVal
+  [on-false : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : OptRangeVal
   (let
     [mr : OptRangeVal (opt-range-value-get st nonneg-globals mask)]
-    [tr : OptRangeVal (opt-range-value-get st nonneg-globals on-true)]
-    [fr : OptRangeVal (opt-range-value-get st nonneg-globals on-false)]
-    (cond
-      [(and (opt-range-is-const? (& mr)) (!= mr.lo 0)) tr]
-      [(and (opt-range-is-const? (& mr)) (= mr.lo 0)) fr]
-      [else
-        ;; Check scalar min/max select idiom: `select (lt/le x y) x y` -> min(x, y),
-        ;; `select (gt/ge x y) x y` -> max(x, y).
-        (let
-          [special : OptRangeVal (opt-range-join (& tr) (& fr))]
-          (match mask
-            [(Var mv)
-              (let
-                [rmv : i64 (opt-range-resolve-copy st mv)]
-                (if (and
-                  (>= rmv 0)
-                  (< rmv st.frame)
-                  (= (array-ref st.def-kind rmv) 2))
-                  (let
-                    [db : i64 (array-ref st.def-block rmv)]
-                    [dp : i64 (array-ref st.def-pos rmv)]
-                    (match (& (array-ref block-dense db))
-                      [(Block _ instrs)
-                        (match (ir.compiler-ir-instr-seq-borrow instrs dp)
-                          [(BinOp _ cop cl cr cty)
-                            (if (and
-                              (opt-range-type-signed? (& cty))
-                              (opt-range-val-matches-type? st on-true (& cty))
-                              (opt-range-val-matches-type? st on-false (& cty))
-                              (!= tr.kind opt-range-kind-bottom)
-                              (!= fr.kind opt-range-kind-bottom))
-                              (let
-                                [is-lt? : bool
-                                  (match (& cop)
-                                    [(or (Lt) (Le)) true]
-                                    [_ false])]
-                                [is-gt? : bool
-                                  (match (& cop)
-                                    [(or (Gt) (Ge)) true]
-                                    [_ false])]
-                                [same-dir? : bool
-                                  (and
-                                    (opt-range-val-same? st (& cl) on-true)
-                                    (opt-range-val-same? st (& cr) on-false))]
-                                [swap-dir? : bool
-                                  (and
-                                    (opt-range-val-same? st (& cl) on-false)
-                                    (opt-range-val-same? st (& cr) on-true))]
-                                (cond
-                                  [(or
-                                      (and is-lt? same-dir?)
-                                      (and is-gt? swap-dir?))
-                                    (opt-range-interval
-                                      (opt-range-min-i64 tr.lo fr.lo)
-                                      (opt-range-min-i64 tr.hi fr.hi))]
-                                  [(or
-                                      (and is-gt? same-dir?)
-                                      (and is-lt? swap-dir?))
-                                    (opt-range-interval
-                                      (opt-range-max-i64 tr.lo fr.lo)
-                                      (opt-range-max-i64 tr.hi fr.hi))]
-                                  [else special]))
-                              special)]
-                          [_ special])]))
-                  special))]
-            [_ special]))])))
+    [raw-tr : OptRangeVal (opt-range-value-get st nonneg-globals on-true)]
+    [raw-fr : OptRangeVal (opt-range-value-get st nonneg-globals on-false)]
+    [tr : OptRangeVal (opt-range-clamp-to-type (& raw-tr) ty)]
+    [fr : OptRangeVal (opt-range-clamp-to-type (& raw-fr) ty)]
+    [res : OptRangeVal
+      (cond
+        [(and (opt-range-is-const? (& mr)) (!= mr.lo 0)) tr]
+        [(and (opt-range-is-const? (& mr)) (= mr.lo 0)) fr]
+        [else
+          ;; Check scalar min/max select idiom: `select (lt/le x y) x y` -> min(x, y),
+          ;; `select (gt/ge x y) x y` -> max(x, y).
+          (let
+            [special : OptRangeVal (opt-range-join (& tr) (& fr))]
+            (match mask
+              [(Var mv)
+                (let
+                  [rmv : i64 (opt-range-resolve-copy st mv)]
+                  (if (and
+                    (>= rmv 0)
+                    (< rmv st.frame)
+                    (= (array-ref st.def-kind rmv) 2))
+                    (let
+                      [db : i64 (array-ref st.def-block rmv)]
+                      [dp : i64 (array-ref st.def-pos rmv)]
+                      (match (& (array-ref block-dense db))
+                        [(Block _ instrs)
+                          (match (ir.compiler-ir-instr-seq-borrow instrs dp)
+                            [(BinOp _ cop cl cr cty)
+                              (if (and
+                                (opt-range-type-signed? (& cty))
+                                (=
+                                  (opt-range-type-int-width (& cty))
+                                  (opt-range-type-int-width ty))
+                                (opt-range-val-matches-type? st on-true (& cty))
+                                (opt-range-val-matches-type?
+                                  st
+                                  on-false
+                                  (& cty))
+                                (!= tr.kind opt-range-kind-bottom)
+                                (!= fr.kind opt-range-kind-bottom))
+                                (let
+                                  [is-lt? : bool
+                                    (match (& cop)
+                                      [(or (Lt) (Le)) true]
+                                      [_ false])]
+                                  [is-gt? : bool
+                                    (match (& cop)
+                                      [(or (Gt) (Ge)) true]
+                                      [_ false])]
+                                  [same-dir? : bool
+                                    (and
+                                      (opt-range-val-same? st (& cl) on-true)
+                                      (opt-range-val-same? st (& cr) on-false))]
+                                  [swap-dir? : bool
+                                    (and
+                                      (opt-range-val-same? st (& cl) on-false)
+                                      (opt-range-val-same? st (& cr) on-true))]
+                                  (cond
+                                    [(or
+                                        (and is-lt? same-dir?)
+                                        (and is-gt? swap-dir?))
+                                      (opt-range-interval
+                                        (opt-range-min-i64 tr.lo fr.lo)
+                                        (opt-range-min-i64 tr.hi fr.hi))]
+                                    [(or
+                                        (and is-gt? same-dir?)
+                                        (and is-lt? swap-dir?))
+                                      (opt-range-interval
+                                        (opt-range-max-i64 tr.lo fr.lo)
+                                        (opt-range-max-i64 tr.hi fr.hi))]
+                                    [else special]))
+                                special)]
+                            [_ special])]))
+                    special))]
+              [_ special]))])]
+    (opt-range-clamp-to-type (& res) ty)))
 
 (define (opt-range-eval-instr
   [st : (& OptRangeState)]
@@ -1493,7 +1504,8 @@
           nonneg-globals
           (& payload.mask)
           (& payload.on-true)
-          (& payload.on-false))
+          (& payload.on-false)
+          (& payload.ty))
         (opt-range-top))]
     [_ (opt-range-top)]))
 

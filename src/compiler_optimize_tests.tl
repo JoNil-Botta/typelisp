@@ -3024,7 +3024,7 @@
 ;; `next` in every number.
 (define (opt-dense-test-global-fact [kind : i64] [next : i64]) : opt.OptGlobalFact
   (cond
-    [(= kind 0) (Copy next (I64 next) 0 next)]
+    [(= kind 0) (Copy next (I64 next) 0 0 next)]
     [(= kind 1) (Expr (MovKey (I64 next) (I64)) next 0 next)]
     [else (PackWord next next (I64 next) 0 next)]))
 
@@ -3057,7 +3057,7 @@
   (let
     [items : opt_global_fact_vec.Vec facts.items]
     (match (& (array-ref items.slots index))
-      [(Copy dst src _ _)
+      [(Copy dst src _ _ _)
         (and
           (= dst expected)
           (match src
@@ -3417,8 +3417,8 @@
           (opt-global-facts-push
             (opt-global-facts-push
               (opt.opt-global-facts-new)
-              (Copy 7 (I64 2) 0 2))
-            (Copy 7 (I64 1) 0 1))))]
+              (Copy 7 (I64 2) 0 0 2))
+            (Copy 7 (I64 1) 0 0 1))))]
     [expr-key : opt.OptGlobalExprKey (MovKey (I64 9) (I64))]
     [expr-precedence : opt.OptGlobalFactTable
       (opt.opt-global-fact-table
@@ -3475,7 +3475,7 @@
       [(match (opt.opt-global-fact-lookup
           0
           copy-precedence
-          (& (Copy 7 (Unit) 0 0))
+          (& (Copy 7 (Unit) 0 0 0))
           doms
           0
           3)
@@ -98041,7 +98041,66 @@ inl.entry.0.cont:
         2)]
     (test.assert-true
       (string.contains (& thread-ir) "return 42")
-      "narrow u8 eq fact must not eliminate reachable i64 eq 257 branch")))
+      "narrow u8 eq fact must not eliminate reachable i64 eq 257 branch"))
+  ;; Transitive narrow Mov in opt-global-copy: `%0 = mov 65537 : i64; %1 = mov %0 : u16`
+  ;; must normalize across `%1` before substituting into BinOp/Phi/Call/Return.
+  (let
+    [gc-func : ir.CompilerIrFunction
+      (irt.func
+        "function @gc_narrow_mov(flag=%0:bool) -> u16 vars 8 {
+         entry:
+           %1 = mov 65537 : i64
+           %2 = mov %1 : u16
+           %3 = add %2, 1 : u16
+           %4 = call @ext_u16(%2) : i64
+           branch %0, t, f
+         t:
+           jump join
+         f:
+           jump join
+         join:
+           %5 = phi [%2, t], [2, f] : u16
+           return %5
+         }")]
+    [gc-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& gc-func))]
+    [gc-doms : opt.OptDomInfo
+      (opt-cfg-dominators (opt.opt-function-blocks (& gc-func)))]
+    [gc-addr : (__tl_dyn-array bool) (__tl_make-array bool 8)]
+    [gc-facts : opt.OptGlobalFactTable
+      (opt.opt-global-fact-table
+        0
+        (& (opt.opt-global-facts-from-blocks (Copy) (& gc-addr) (& gc-blocks))))]
+    [gc-packs : opt.OptGlobalFactTable
+      (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
+    [gc-uses : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 8 (& gc-blocks))]
+    [gc-out : ir.CompilerIrBlockList
+      (opt.opt-global-copy-blocks
+        (& gc-facts)
+        (& gc-packs)
+        (& gc-doms)
+        (& gc-uses)
+        (& gc-blocks))]
+    [gc-out-fn : ir.CompilerIrFunction
+      (match gc-func
+        [(Function name params ret-ty frame _ kind inline?)
+          (Function name params ret-ty frame gc-out kind inline?)])]
+    [gc-ir : String (opt-test-render-func (& gc-out-fn))]
+    (test.assert-false
+      (string.contains (& gc-ir) "add 65537")
+      "opt-global-copy must normalize transitive narrow Mov in BinOp")
+    (test.assert-false
+      (string.contains (& gc-ir) "ext_u16(65537)")
+      "opt-global-copy must normalize transitive narrow Mov in Call")
+    (test.assert-false
+      (string.contains (& gc-ir) "[65537, t]")
+      "opt-global-copy must normalize transitive narrow Mov in Phi")
+    (test.assert-true
+      (string.contains (& gc-ir) "ext_u16(1)")
+      "opt-global-copy substitutes truncated u16 literal 1 in Call")
+    (test.assert-true
+      (string.contains (& gc-ir) "add 1, 1 : u16")
+      "opt-global-copy substitutes truncated u16 literal 1 in BinOp")))
 
 (test
   cvp-range-narrow-truncation-and-refiners
@@ -98140,7 +98199,37 @@ inl.entry.0.cont:
          }")]
     (test.assert-false
       (string.contains (& div-ir) "safe_div")
-      "cvp_range must not mark u8 div safe when truncated divisor can be 0")))
+      "cvp_range must not mark u8 div safe when truncated divisor can be 0"))
+  ;; 5. Narrow Select must clamp its result range to payload.ty so wide inputs
+  ;;    [256, 260] / [257, 261] wrap to [0, 5] rather than staying [256, 261].
+  (let
+    [sel-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_select_clamp(x=%0:i64, y=%1:i64, flag=%2:bool) -> i64 vars 12 {
+         entry:
+           %3 = ge %0, 256 : i64
+           branch %3, b1, out
+         b1:
+           %4 = le %0, 260 : i64
+           branch %4, b2, out
+         b2:
+           %5 = ge %1, 257 : i64
+           branch %5, b3, out
+         b3:
+           %6 = le %1, 261 : i64
+           branch %6, b4, out
+         b4:
+           %7 = select %2, %0, %1 lanes 0 : u8
+           %8 = eq %7, 1 : u8
+           branch %8, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& sel-ir) "return 1")
+      "cvp_range must clamp narrow Select result to u8 and keep hit reachable")))
 
 (test
   opt-switch-narrow-and-span-overflow
@@ -98345,4 +98434,141 @@ inl.entry.0.cont:
       [(Result rewritten _)
         (test.assert-true
           (opt-gm-verified? (& rewritten))
-          "bit_test inside huge-span chain verifies cleanly")])))
+          "bit_test inside huge-span chain verifies cleanly")]))
+  ;; 6. Promotable local Load (`addr_of` + `load : u8`), signed->unsigned
+  ;;    widening Cast (`i8 -> u16`), and narrow `Select` (`i32`) must NOT be
+  ;;    trusted as normalized by `opt-narrow-norm-tags-build`.
+  (let
+    [local-load-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_local_load(x=%0:i64) -> i64 vars 12 {
+           entry:
+             %1 = alloc u8
+             %2 = addr_of %1
+             store_ptr %2, %0 : u8
+             %3 = load %2 : u8
+             %4 = eq %3, 0 : u8
+             branch %4, a0, n1
+           n1:
+             %5 = eq %3, 1 : u8
+             branch %5, a1, n2
+           n2:
+             %6 = eq %3, 2 : u8
+             branch %6, a2, n3
+           n3:
+             %7 = eq %3, 3 : u8
+             branch %7, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [local-load-ir : String (opt-test-render-func (& local-load-fn))]
+    (test.assert-true
+      (string.contains (& local-load-ir) "cast %3 : u8 to u64")
+      "promotable local Load must widen before 64-bit switch"))
+  (let
+    [s2u-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i8_to_u16(x=%0:i8) -> i64 vars 8 {
+           entry:
+             %1 = cast %0 : i8 to u16
+             %2 = eq %1, 65532 : u16
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 65533 : u16
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 65534 : u16
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 65535 : u16
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [s2u-ir : String (opt-test-render-func (& s2u-fn))]
+    (test.assert-true
+      (string.contains (& s2u-ir) "cast %1 : u16 to u64")
+      "signed-to-unsigned widening cast i8->u16 must widen before 64-bit switch"))
+  (let
+    [sel-sw-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i32_select(flag=%0:bool) -> i64 vars 8 {
+           entry:
+             %1 = select %0, -1, 0 lanes 0 : i32
+             %2 = eq %1, -2 : i32
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, -1 : i32
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 0 : i32
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 1 : i32
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [sel-sw-ir : String (opt-test-render-func (& sel-sw-fn))]
+    (test.assert-true
+      (string.contains (& sel-sw-ir) "cast %1 : i32 to i64")
+      "narrow i32 Select must widen before 64-bit switch")))
+
+(test
+  opt-bounds-dom-narrow-guard-keeps-check
+  ;; A loop counter guarded by `(< (cast i : u8) (cast len : u8))` must NOT
+  ;; drop the 64-bit bounds check on `i`.
+  (let
+    [bd-ir : String
+      (opt-test-render-program-at-level
+        "function @narrow_lt_loop(len=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = lt 0, %0 : i64
+           branch %1, loop, done
+         loop:
+           %2 = phi [0, entry], [%7, body] : i64
+           %3 = phi [0, entry], [%6, body] : i64
+           jump body
+         body:
+           bounds_check %2, %0 message \"oob\"
+           %6 = add %3, %2 : i64
+           %7 = add %2, 256 : i64
+           %8 = mov %7 : u8
+           %9 = mov %0 : u8
+           %10 = lt %8, %9 : u8
+           branch %10, loop, done
+         done:
+           %11 = phi [0, entry], [%6, body] : i64
+           return %11
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& bd-ir) "bounds_check")
+      "bounds_dom must not drop OOB bounds_check under narrow u8 < guard")))

@@ -17391,7 +17391,7 @@
 ;; and the Pack in turn dominates any Word fact the lookup accepts.
 (defenum OptGlobalFact
   (Expr OptGlobalExprKey i64 i64 i64)
-  (Copy i64 ir.CompilerIrValue i64 i64)
+  (Copy i64 ir.CompilerIrValue i64 i64 i64)
   (PackWord i64 i64 ir.CompilerIrValue i64 i64))
 
 (import (vector.vector OptGlobalFact core) as opt_global_fact_vec)
@@ -17710,15 +17710,20 @@
             (not (opt-value-is-var? src dst))
             (not (opt-addr-taken-var? addr-taken dst))
             (not (opt-addr-taken-value? addr-taken src)))
-            (opt_global_fact_vec.push-ref!
-              items
-              (OptGlobalFact.Copy
-                dst
-                (opt-normalize-value-for-type
-                  (ir.compiler-ir-clone-value src)
-                  (& ty))
-                block-id
-                pos))
+            (let
+              [tag : i64 (opt-switch-type-tag (& ty))]
+              (opt_global_fact_vec.push-ref!
+                items
+                (OptGlobalFact.Copy
+                  dst
+                  (opt-normalize-value-for-type
+                    (ir.compiler-ir-clone-value src)
+                    (& ty))
+                  (if (opt-switch-tag-narrow? tag)
+                    tag
+                    0)
+                  block-id
+                  pos)))
             unit)]
         [_ unit])]))
 
@@ -17789,7 +17794,7 @@
   (match fact
     [(Expr key _ _ _)
       (bit-and (opt-global-expr-key-hash type-segment-bases key) (- capacity 1))]
-    [(Copy dst _ _ _) dst]
+    [(Copy dst _ _ _ _) dst]
     [(PackWord group _ _ _ _) group]))
 
 (define (opt-global-fact-table-add!
@@ -17821,7 +17826,7 @@
     (for [index (iterator.range 0 count)]
       (match (& (array-ref facts.items.slots index))
         [(Expr _ _ _ _) (set! hashed? true)]
-        [(Copy dst _ _ _)
+        [(Copy dst _ _ _ _)
           (if (>= dst capacity)
             (set! capacity (+ dst 1))
             unit)]
@@ -17870,9 +17875,9 @@
             (Some (Var fact-dst))
             (No))]
         [_ (No)])]
-    [(Copy var _ _ _)
+    [(Copy var _ _ _ _)
       (match fact
-        [(Copy dst src def-block-id def-pos)
+        [(Copy dst src _ def-block-id def-pos)
           (if (and
             (= dst var)
             (opt-global-fact-available?
@@ -17938,12 +17943,20 @@
       unit)
     result))
 
+(defenum OptGlobalCopyHit
+  (No)
+  (Some ir.CompilerIrValue i64))
+
+(defenum OptGlobalCopyResolved
+  (Done ir.CompilerIrValue)
+  (Truncated ir.CompilerIrValue))
+
 (define (opt-global-copy-fact
   [table : (& table OptGlobalFactTable)]
   [doms : (& OptDomInfo)]
   [use-block-id : i64]
   [use-pos : i64]
-  [var : i64]) : ir.CompilerIrMaybeValue
+  [var : i64]) : OptGlobalCopyHit
   (when (or (< var 0) (>= var (array-length table.buckets))) (return (No)))
   (let
     [items (& (array-ref table.buckets var).items)]
@@ -17953,7 +17966,7 @@
         items.len)]
     (for [index (iterator.range 0 count)]
       (match (& (array-ref items.slots index))
-        [(Copy dst src def-block-id def-pos)
+        [(Copy dst src narrow-tag def-block-id def-pos)
           (when
             (and
               (= dst var)
@@ -17963,7 +17976,7 @@
                 use-block-id
                 use-pos
                 doms))
-            (return (Some (ir.compiler-ir-clone-value src))))]
+            (return (Some (ir.compiler-ir-clone-value src) narrow-tag)))]
         [_ unit]))
     (No)))
 
@@ -17973,22 +17986,35 @@
   [use-block-id : i64]
   [use-pos : i64]
   [value : (& value ir.CompilerIrValue)]
-  [remaining : i64]) : ir.CompilerIrValue
+  [remaining : i64]) : OptGlobalCopyResolved
   (if (<= remaining 0)
-    (ir.compiler-ir-clone-value value)
+    (Truncated (ir.compiler-ir-clone-value value))
     (match value
       [(Var id)
         (match (opt-global-copy-fact facts doms use-block-id use-pos id)
-          [(Some replacement)
-            (opt-global-copy-resolve-depth
+          [(Some replacement narrow-tag)
+            (match (opt-global-copy-resolve-depth
               facts
               doms
               use-block-id
               use-pos
-              replacement
-              (- remaining 1))]
-          [(No) (ir.compiler-ir-clone-value value)])]
-      [_ (ir.compiler-ir-clone-value value)])))
+              (& replacement)
+              (- remaining 1))
+              [(Done resolved)
+                (Done
+                  (if (opt-switch-tag-narrow? narrow-tag)
+                    (opt-normalize-value-for-type
+                      resolved
+                      (& (opt-switch-tag-to-type narrow-tag)))
+                    resolved))]
+              [(Truncated resolved)
+                (if (opt-switch-tag-narrow? narrow-tag)
+                  ;; Never bypass a narrow Mov without finishing resolution,
+                  ;; or a later pass could substitute an untruncated literal.
+                  (Done (ir.compiler-ir-clone-value value))
+                  (Truncated resolved))])]
+          [(No) (Done (ir.compiler-ir-clone-value value))])]
+      [_ (Done (ir.compiler-ir-clone-value value))])))
 
 (define (opt-global-copy-resolve
   [facts : (& facts OptGlobalFactTable)]
@@ -17996,7 +18022,9 @@
   [use-block-id : i64]
   [use-pos : i64]
   [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrValue
-  (opt-global-copy-resolve-depth facts doms use-block-id use-pos value 8))
+  (match (opt-global-copy-resolve-depth facts doms use-block-id use-pos value 8)
+    [(Done resolved) resolved]
+    [(Truncated resolved) resolved]))
 
 (define (opt-global-copy-resolve-mask
   [facts : (& OptGlobalFactTable)]
@@ -18125,12 +18153,13 @@
           (opt-global-copy-resolve facts doms block-id pos (& lhs))]
         [resolved-rhs : ir.CompilerIrValue
           (opt-global-copy-resolve facts doms block-id pos (& rhs))]
-        (BinOp
-          dst
-          op
-          (opt-global-copy-keep-wide-left lhs resolved-lhs (& resolved-rhs))
-          resolved-rhs
-          ty))]
+        (opt-normalize-narrow-instr-literal
+          (BinOp
+            dst
+            op
+            (opt-global-copy-keep-wide-left lhs resolved-lhs (& resolved-rhs))
+            resolved-rhs
+            ty)))]
     [(Phi dst inputs ty)
       (Phi
         dst
@@ -33735,13 +33764,15 @@
       [(Block _ instrs)
         (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
           (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-            [(Mov dst src _)
+            [(Mov dst src ty)
               (when
                 (= dst var)
                 (return
-                  (match src
-                    [(Var src-var) (Some src-var)]
-                    [_ (None)])))]
+                  (if (not (opt-narrow-int-or-char-type? ty))
+                    (match src
+                      [(Var src-var) (Some src-var)]
+                      [_ (None)])
+                    (None))))]
             [_ unit]))]))
   (None))
 
@@ -48536,16 +48567,6 @@
     [(Char _) (= tag 2)]
     [_ false]))
 
-(define (opt-switch-lit-in-nonneg-tag?
-  [val : (& ir.CompilerIrValue)]
-  [tag : i64]) : bool
-  (match val
-    [(I64 m)
-      (let
-        [hi : i64 (opt-switch-tag-nonneg-max tag)]
-        (and (>= hi 0) (>= m 0) (<= m hi)))]
-    [_ false]))
-
 (define (opt-switch-32-or-64-int-type? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I32) (U32) (I64) (U64)) true]
@@ -48565,6 +48586,9 @@
   (var-tags (__tl_dyn-array i64))
   (bitand-max (__tl_dyn-array i64)))
 
+(define (opt-narrow-norm-tags-empty) : OptNarrowNormTags
+  (OptNarrowNormTags 0 (__tl_make-array i64 0) (__tl_make-array i64 0)))
+
 (define (opt-narrow-tag-join [cur : i64] [next : i64]) : i64
   (cond
     [(= cur -1) -1]
@@ -48574,12 +48598,21 @@
     [(= cur next) cur]
     [else -1]))
 
-(define (opt-narrow-lit-nonneg-u32 [val : (& ir.CompilerIrValue)]) : i64
+(define (opt-narrow-lit-nonneg-for-mov
+  [val : (& ir.CompilerIrValue)]
+  [mov-ty : (& ast.AstType)]) : i64
   (match val
     [(I64 m)
-      (if (and (>= m 0) (<= m 4294967295))
-        m
-        -1)]
+      (match mov-ty
+        [(I32)
+          (if (and (>= m 0) (<= m 2147483647))
+            m
+            -1)]
+        [(or (U32) (I64) (U64))
+          (if (and (>= m 0) (<= m 4294967295))
+            m
+            -1)]
+        [_ -1])]
     [_ -1]))
 
 ;; Returns:
@@ -48590,8 +48623,6 @@
   [frame : i64]
   [var-tags : (& (__tl_dyn-array i64))]
   [bitand-max : (& (__tl_dyn-array i64))]
-  [global-tags : (& opt_i64_i64_map.Map)]
-  [has-global-tags? : bool]
   [val : (& ir.CompilerIrValue)]
   [tag : i64]) : i64
   (if (not (opt-switch-tag-narrow? tag))
@@ -48599,17 +48630,6 @@
     (match val
       [(or (I64 _) (Char _))
         (if (opt-switch-lit-normalized-for-tag? val tag)
-          tag
-          -1)]
-      [(Global gname)
-        (if (and
-          has-global-tags?
-          (=
-            (opt_i64_i64_map.get-value-or
-              global-tags
-              (ir.compiler-ir-symbol-id gname)
-              0)
-            tag))
           tag
           -1)]
       [(Var u)
@@ -48629,18 +48649,14 @@
   [tags : (& OptNarrowNormTags)]
   [val : (& ir.CompilerIrValue)]
   [tag : i64]) : bool
-  (let
-    [empty-globals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
-    (=
-      (opt-narrow-val-tag-for
-        tags.frame
-        (& tags.var-tags)
-        (& tags.bitand-max)
-        (& empty-globals)
-        false
-        val
-        tag)
-      tag)))
+  (=
+    (opt-narrow-val-tag-for
+      tags.frame
+      (& tags.var-tags)
+      (& tags.bitand-max)
+      val
+      tag)
+    tag))
 
 (define (opt-narrow-resolve-nonneg-u32
   [frame : i64]
@@ -48657,40 +48673,38 @@
         -1)]
     [_ -1]))
 
+(define (opt-narrow-val-is-local-ptr?
+  [frame : i64]
+  [local-ptr : (& (__tl_dyn-array bool))]
+  [val : (& ir.CompilerIrValue)]) : bool
+  (match val
+    [(Var v) (and (>= v 0) (< v frame) (array-ref local-ptr v))]
+    [_ false]))
+
 (define (opt-narrow-norm-tags-build
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [param-mask : i64]
-  [ret-norm-map : (& opt_i64_i64_map.Map)]
-  [global-tags : (& opt_i64_i64_map.Map)]) : OptNarrowNormTags
+  [blocks : (& ir.CompilerIrBlockList)]) : OptNarrowNormTags
   (let
     [var-tags : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [bitand-max : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [lit-u32 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [has-ret-norm? : bool (> (opt_i64_i64_map.len ret-norm-map) 0)]
-    [has-global-tags? : bool (> (opt_i64_i64_map.len global-tags) 0)]
+    [local-ptr : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+    [has-local-ptr? : bool false]
     (for [v (iterator.range 0 frame)]
       (set! (array-ref bitand-max v) -2)
       (set! (array-ref lit-u32 v) -2))
     (for [p (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params p)
-        [(Param _ ty var)
+        [(Param _ _ var)
           (when
             (and (>= var 0) (< var frame))
-            (let
-              [ptag : i64 (opt-switch-type-tag (& ty))]
-              (set!
-                (array-ref var-tags var)
-                (if (and
-                  (< p 60)
-                  (opt-switch-tag-narrow? ptag)
-                  (!= (bit-and param-mask (shl 1 p)) 0))
-                  ptag
-                  -1))
-              (set! (array-ref bitand-max var) -1)
-              (set! (array-ref lit-u32 var) -1)))]))
-    ;; Pass 1: collect single-constant non-negative u32 literals and addr-taken vars.
+            (set! (array-ref var-tags var) -1)
+            (set! (array-ref bitand-max var) -1)
+            (set! (array-ref lit-u32 var) -1))]))
+    ;; Pass 1: collect single-constant non-negative u32 literals, addr-taken
+    ;; vars, and local/alloc pointer roots that SROA or loop_promote could
+    ;; later replace with a dirty Mov from a narrowed StorePtr.
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -48700,21 +48714,44 @@
                 [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
                 (for [si (iterator.range 0 ic)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs si)
-                    [(AddrOf _ src _)
+                    [(AddrOf dst src _)
                       (when
                         (and (>= src 0) (< src frame))
                         (set! (array-ref var-tags src) -1)
                         (set! (array-ref bitand-max src) -1)
-                        (set! (array-ref lit-u32 src) -1))]
+                        (set! (array-ref lit-u32 src) -1))
+                      (when
+                        (and (>= dst 0) (< dst frame))
+                        (set! (array-ref local-ptr dst) true)
+                        (set! has-local-ptr? true)
+                        (set! (array-ref lit-u32 dst) -1))]
+                    [(Alloc dst _)
+                      (when
+                        (and (>= dst 0) (< dst frame))
+                        (set! (array-ref local-ptr dst) true)
+                        (set! has-local-ptr? true)
+                        (set! (array-ref lit-u32 dst) -1))]
+                    [(Call dst name _ _)
+                      (when
+                        (and (>= dst 0) (< dst frame))
+                        (set! (array-ref lit-u32 dst) -1)
+                        (when
+                          (or
+                            (ir.compiler-ir-symbol-eq?
+                              name
+                              cbi.compiler-builtin-id-tl-alloc)
+                            (ir.compiler-ir-symbol-eq?
+                              name
+                              cbi.compiler-builtin-id-tl-alloc-global))
+                          (set! (array-ref local-ptr dst) true)
+                          (set! has-local-ptr? true)))]
                     [(Mov dst src mov-ty)
                       (when
                         (and (>= dst 0) (< dst frame))
                         (let
                           [cur : i64 (array-ref lit-u32 dst)]
                           [m : i64
-                            (if (opt-switch-32-or-64-int-type? (& mov-ty))
-                              (opt-narrow-lit-nonneg-u32 (& src))
-                              -1)]
+                            (opt-narrow-lit-nonneg-for-mov (& src) (& mov-ty))]
                           (set!
                             (array-ref lit-u32 dst)
                             (cond
@@ -48730,6 +48767,100 @@
                             (and (>= dst 0) (< dst frame))
                             (set! (array-ref lit-u32 dst) -1))]
                         [(None) unit])])))]))])
+    ;; Close `local-ptr` under pointer-deriving operations so no Load from a
+    ;; promotable local/alloc storage can be trusted as normalized.
+    (when
+      has-local-ptr?
+      (let
+        [ptr-changed : bool true]
+        [ptr-round : i64 0]
+        (while (and ptr-changed (< ptr-round 16))
+          (set! ptr-changed false)
+          (+= ptr-round 1)
+          (match blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ instrs)
+                    (let
+                      [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                      (for [si (iterator.range 0 ic)]
+                        (match (ir.compiler-ir-instr-seq-borrow instrs si)
+                          [(or (Gep dst src _ _) (Mov dst src _)
+                               (Cast dst src _ _) (Bitcast dst src _ _)
+                               (Word dst src _ _))
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst frame)
+                                (not (array-ref local-ptr dst))
+                                (opt-narrow-val-is-local-ptr?
+                                  frame
+                                  (& local-ptr)
+                                  (& src)))
+                              (set! (array-ref local-ptr dst) true)
+                              (set! ptr-changed true))]
+                          [(Pack dst words _)
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst frame)
+                                (not (array-ref local-ptr dst)))
+                              (for [wi (iterator.range 0 words.len)]
+                                (when
+                                  (and
+                                    (not (array-ref local-ptr dst))
+                                    (opt-narrow-val-is-local-ptr?
+                                      frame
+                                      (& local-ptr)
+                                      (ir.compiler-ir-value-seq-borrow words wi)))
+                                  (set! (array-ref local-ptr dst) true)
+                                  (set! ptr-changed true))))]
+                          [(Select payload)
+                            (let
+                              [dst : i64 (deref payload).dst]
+                              (when
+                                (and
+                                  (>= dst 0)
+                                  (< dst frame)
+                                  (not (array-ref local-ptr dst))
+                                  (or
+                                    (opt-narrow-val-is-local-ptr?
+                                      frame
+                                      (& local-ptr)
+                                      (& (deref payload).on-true))
+                                    (opt-narrow-val-is-local-ptr?
+                                      frame
+                                      (& local-ptr)
+                                      (& (deref payload).on-false))))
+                                (set! (array-ref local-ptr dst) true)
+                                (set! ptr-changed true)))]
+                          [(Phi dst inputs _)
+                            (when
+                              (and
+                                (>= dst 0)
+                                (< dst frame)
+                                (not (array-ref local-ptr dst)))
+                              (for [pi (iterator.range 0 inputs.len)]
+                                (when
+                                  (not (array-ref local-ptr dst))
+                                  (match (ir.compiler-ir-phi-input-seq-borrow
+                                    inputs
+                                    pi)
+                                    [(ir.CompilerIrPhiInput ival _)
+                                      (when
+                                        (opt-narrow-val-is-local-ptr?
+                                          frame
+                                          (& local-ptr)
+                                          ival)
+                                        (set! (array-ref local-ptr dst) true)
+                                        (set! ptr-changed true))]))))]
+                          [_ unit])))]))]))
+        (when
+          ptr-changed
+          ;; Unconverged pointer closure: fail closed by treating all vars as local.
+          (for [v (iterator.range 0 frame)]
+            (set! (array-ref local-ptr v) true)))))
     ;; Pass 2: collect BitAnd non-negative upper bounds (resolving literal temps).
     (match blocks
       [(Array seq)
@@ -48811,32 +48942,65 @@
                                 (match (ir.compiler-ir-instr-seq-borrow
                                   instrs
                                   si)
-                                  [(Load _ _ load-ty)
+                                  [(Load _ ptr load-ty)
                                     (let
                                       [t : i64
                                         (opt-switch-type-tag (& load-ty))]
-                                      (if (opt-switch-tag-narrow? t)
+                                      [safe-ptr? : bool
+                                        (match (& ptr)
+                                          [(Var pv)
+                                            (and
+                                              (>= pv 0)
+                                              (< pv frame)
+                                              (not (array-ref local-ptr pv)))]
+                                          [_ true])]
+                                      (if (and
+                                        safe-ptr?
+                                        (opt-switch-tag-narrow? t))
                                         t
                                         -1))]
                                   [(Cast _ src from-ty to-ty)
                                     (let
                                       [t : i64 (opt-switch-type-tag (& to-ty))]
-                                      (if (not (opt-switch-tag-narrow? t))
+                                      (if (or
+                                        (not (opt-switch-tag-narrow? t))
+                                        (not
+                                          (opt-int-or-char-type? (& from-ty))))
                                         -1
-                                        (if (and
-                                          (opt-int-or-char-type? (& from-ty))
-                                          (<
-                                            (opt-int-width (& from-ty))
-                                            (opt-int-width (& to-ty))))
-                                          t
-                                          (opt-narrow-val-tag-for
-                                            frame
-                                            (& var-tags)
-                                            (& bitand-max)
-                                            global-tags
-                                            has-global-tags?
-                                            (& src)
-                                            t))))]
+                                        (let
+                                          [fw : i64 (opt-int-width (& from-ty))]
+                                          [tw : i64 (opt-int-width (& to-ty))]
+                                          (if (< fw tw)
+                                            ;; Widening: backend emits movsbq/movswq
+                                            ;; for signed sources, which sign-extends
+                                            ;; negatives to 64 bits (wrong for unsigned
+                                            ;; targets like i8->u16). Only accept when
+                                            ;; from-ty is unsigned/char or to-ty is signed.
+                                            (if (or
+                                              (=
+                                                (opt-int-sign-class (& from-ty))
+                                                2)
+                                              (opt-signed-integer-type?
+                                                (& to-ty)))
+                                              t
+                                              -1)
+                                            (if (or
+                                              (= fw 64)
+                                              (=
+                                                (opt-int-sign-class (& from-ty))
+                                                (opt-int-sign-class (& to-ty)))
+                                              (and
+                                                (> fw tw)
+                                                (=
+                                                  (opt-int-sign-class (& to-ty))
+                                                  2)))
+                                              (opt-narrow-val-tag-for
+                                                frame
+                                                (& var-tags)
+                                                (& bitand-max)
+                                                (& src)
+                                                t)
+                                              -1)))))]
                                   [(Mov _ src mov-ty)
                                     (let
                                       [t : i64 (opt-switch-type-tag (& mov-ty))]
@@ -48845,50 +49009,8 @@
                                           frame
                                           (& var-tags)
                                           (& bitand-max)
-                                          global-tags
-                                          has-global-tags?
                                           (& src)
                                           t)
-                                        -1))]
-                                  [(Call _ callee _ ret-ty)
-                                    (let
-                                      [t : i64 (opt-switch-type-tag (& ret-ty))]
-                                      (if (and
-                                        has-ret-norm?
-                                        (opt-switch-tag-narrow? t)
-                                        (=
-                                          (opt_i64_i64_map.get-value-or
-                                            ret-norm-map
-                                            (ir.compiler-ir-symbol-id callee)
-                                            0)
-                                          t))
-                                        t
-                                        -1))]
-                                  [(Select payload)
-                                    (let
-                                      [t : i64
-                                        (opt-switch-type-tag
-                                          (& (deref payload).ty))]
-                                      (if (and
-                                        (= (deref payload).lanes 0)
-                                        (opt-switch-tag-narrow? t))
-                                        (opt-narrow-tag-join
-                                          (opt-narrow-val-tag-for
-                                            frame
-                                            (& var-tags)
-                                            (& bitand-max)
-                                            global-tags
-                                            has-global-tags?
-                                            (& (deref payload).on-true)
-                                            t)
-                                          (opt-narrow-val-tag-for
-                                            frame
-                                            (& var-tags)
-                                            (& bitand-max)
-                                            global-tags
-                                            has-global-tags?
-                                            (& (deref payload).on-false)
-                                            t))
                                         -1))]
                                   [(Phi _ inputs phi-ty)
                                     (let
@@ -48921,8 +49043,6 @@
                                                             frame
                                                             (& var-tags)
                                                             (& bitand-max)
-                                                            global-tags
-                                                            has-global-tags?
                                                             ival
                                                             t)))))])))
                                           acc)))]
@@ -50143,8 +50263,8 @@
 (define (opt-switch-rewrite-blocks-from!
   [out : (&mut ir.CompilerIrBlockBuilder)]
   [remaining : (& remaining (Slice ir.CompilerIrBlock))]
+  [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
-  [norm-tags : (& OptNarrowNormTags)]
   [next-frame : (&mut i64)]
   [index : (& OptCfgIndex)]
   [uses : (& (__tl_dyn-array i64))]
@@ -50153,6 +50273,8 @@
   (let
     [copies : OptSwitchCopyEnv (Empty)]
     [changed? : bool false]
+    [has-norm-tags? : bool false]
+    [norm-tags : OptNarrowNormTags (opt-narrow-norm-tags-empty)]
     (for [block remaining]
       (match block
         [(Block label _)
@@ -50172,11 +50294,19 @@
                 default-label
                 items
                 head-prefix)
+                (when
+                  (and
+                    (not (opt-switch-tag-64bit? cmp-tag))
+                    (not has-norm-tags?))
+                  (set!
+                    norm-tags
+                    (opt-narrow-norm-tags-build params frame blocks))
+                  (set! has-norm-tags? true))
                 (set! skip (opt-switch-skip-candidate-labels items label skip))
                 (ir.compiler-ir-block-builder-push!
                   out
                   (opt-switch-rewrite-block
-                    norm-tags
+                    (& norm-tags)
                     next-frame
                     block
                     (&
@@ -50218,9 +50348,7 @@
           [_ false])
         false)]))
 
-(define (opt-switch-form-function-plan-with-param-mask
-  [func : (& ir.CompilerIrFunction)]
-  [param-mask : i64]) : OptBlockRewriteResult
+(define (opt-switch-form-function-plan [func : (& ir.CompilerIrFunction)]) : OptBlockRewriteResult
   (match func
     [(Function _ params _ frame blocks _ _)
       (if (not
@@ -50230,16 +50358,6 @@
           [uses : (__tl_dyn-array i64)
             (opt-collect-blocks-uses-array frame blocks)]
           [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
-          [empty-ret-norm : opt_i64_i64_map.Map
-            (opt_i64_i64_map.with-capacity 1)]
-          [norm-tags : OptNarrowNormTags
-            (opt-narrow-norm-tags-build
-              params
-              frame
-              blocks
-              param-mask
-              (& empty-ret-norm)
-              (& empty-ret-norm))]
           [next-frame : i64 frame]
           [rewritten-out : ir.CompilerIrBlockBuilder
             (ir.compiler-ir-block-builder-with-capacity
@@ -50248,8 +50366,8 @@
             (opt-switch-rewrite-blocks-from!
               (&mut rewritten-out)
               (ir.compiler-ir-block-list-view blocks)
+              params
               blocks
-              (& norm-tags)
               (&mut next-frame)
               index
               uses
@@ -50265,9 +50383,6 @@
                   rewritten)
                 next-frame
                 changed)])))]))
-
-(define (opt-switch-form-function-plan [func : (& ir.CompilerIrFunction)]) : OptBlockRewriteResult
-  (opt-switch-form-function-plan-with-param-mask func 0))
 
 (define (opt-switch-form-function-pass [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (let
@@ -53235,8 +53350,9 @@
   [copies : (&mut copies OptBoundsDomVarRows)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
-    [(Mov dst (Var src) _)
+    [(Mov dst (Var src) ty)
       (if (and
+        (not (opt-narrow-int-or-char-type? ty))
         (opt-gvn-stable-var? sources dst)
         (opt-gvn-stable-var? sources src))
         (opt-bounds-dom-row-put! copies dst src)
@@ -54060,6 +54176,7 @@
             [(BinOp _ op lhs rhs ty)
               (and
                 (opt-integer-type? ty)
+                (= (opt-int-width ty) 64)
                 (opt-value-eq (& (opt-bounds-dom-resolve env.copies lhs)) len)
                 (or
                   (and
@@ -54223,6 +54340,7 @@
                               (and
                                 (opt-binop-eq (& op) (& (Lt)))
                                 (opt-integer-type? ty)
+                                (= (opt-int-width ty) 64)
                                 (opt-value-eq
                                   (& (opt-bounds-dom-resolve env.copies lhs))
                                   stepped)
@@ -54273,6 +54391,7 @@
                 (and
                   (opt-binop-eq (& op) (& (Add)))
                   (opt-integer-type? ty)
+                  (= (opt-int-width ty) 64)
                   (match (opt-bounds-dom-resolve env.copies lhs)
                     [(Var base) (= base self)]
                     [_ false])
@@ -54326,6 +54445,7 @@
             [(Phi dst inputs ty)
               (and
                 (opt-integer-type? ty)
+                (= (opt-int-width ty) 64)
                 (opt-bounds-dom-counter-inputs-ok?
                   env
                   cmp-facts
@@ -60010,10 +60130,7 @@
   ;; never-resized literal-sized array global, and the initializer functions
   ;; the fold stays out of. Empty below level 2.
   (const-lengths opt_i64_i64_map.Map)
-  (init-functions opt_i64_i64_map.Map)
-  ;; Whole-program bitmask of narrow integer parameters (index < 60) proven
-  ;; sign/zero-normalized in 64-bit register form at every direct call site.
-  (normalized-params opt_i64_i64_map.Map))
+  (init-functions opt_i64_i64_map.Map))
 
 (define (opt-program-summaries-empty) : OptProgramSummaries
   (opt-program-summaries-empty-for false))
@@ -60029,7 +60146,6 @@
     (opt_i64_i64_map.with-capacity 8)
     (opt-global-cell-summary-empty)
     (ir.compiler-ir-representation-index-empty)
-    (opt_i64_i64_map.with-capacity 1)
     (opt_i64_i64_map.with-capacity 1)
     (opt_i64_i64_map.with-capacity 1)))
 
@@ -63254,16 +63370,18 @@
       (if (< def-index 0)
         var
         (match (array-ref slots def-index)
-          [(Mov _ src _)
-            (match src
-              [(Var src-id)
-                (opt-unroll-resolve-copy
-                  instrs
-                  phi-count
-                  last
-                  src-id
-                  (- fuel 1))]
-              [_ var])]
+          [(Mov _ src ty)
+            (if (not (opt-narrow-int-or-char-type? (& ty)))
+              (match src
+                [(Var src-id)
+                  (opt-unroll-resolve-copy
+                    instrs
+                    phi-count
+                    last
+                    src-id
+                    (- fuel 1))]
+                [_ var])
+              var)]
           [_ var])))))
 
 (define (opt-unroll-split-phi-inputs
@@ -63982,85 +64100,92 @@
           [(No) (No)]
           [(Some instr)
             (match instr
-              [(Phi _ inputs _)
-                (opt-unroll-phi-max
-                  blocks
-                  (opt-unroll-def-block
-                    (ir.compiler-ir-block-list-view blocks)
-                    (opt-bce-mb-resolve blocks id 16))
-                  (& inputs)
-                  0
-                  (- 0 (opt-unroll-literal-cap))
-                  fuel)]
-              [(Mov _ src _) (opt-unroll-value-max blocks (& src) (- fuel 1))]
-              [(BinOp _ op lhs rhs _)
-                (match (& op)
-                  [(BitAnd)
-                    (cond
-                      [(match (& rhs)
-                          [(I64 mask)
-                            (and (>= mask 0) (opt-unroll-small-literal? mask))]
-                          [_ false])
-                        (match (& rhs)
-                          [(I64 mask) (Some mask)]
-                          [_ (No)])]
-                      [(match (& lhs)
-                          [(I64 mask)
-                            (and (>= mask 0) (opt-unroll-small-literal? mask))]
-                          [_ false])
-                        (match (& lhs)
-                          [(I64 mask) (Some mask)]
-                          [_ (No)])]
-                      [else (No)])]
-                  [(Add)
-                    (cond
-                      [(match (& rhs)
-                          [(I64 shift) (opt-unroll-small-literal? shift)]
-                          [_ false])
-                        (match (& rhs)
-                          [(I64 shift)
+              [(Phi _ inputs ty)
+                (if (= (opt-int-width (& ty)) 64)
+                  (opt-unroll-phi-max
+                    blocks
+                    (opt-unroll-def-block
+                      (ir.compiler-ir-block-list-view blocks)
+                      (opt-bce-mb-resolve blocks id 16))
+                    (& inputs)
+                    0
+                    (- 0 (opt-unroll-literal-cap))
+                    fuel)
+                  (No))]
+              [(Mov _ src ty)
+                (if (= (opt-int-width (& ty)) 64)
+                  (opt-unroll-value-max blocks (& src) (- fuel 1))
+                  (No))]
+              [(BinOp _ op lhs rhs ty)
+                (if (!= (opt-int-width (& ty)) 64)
+                  (No)
+                  (match (& op)
+                    [(BitAnd)
+                      (cond
+                        [(match (& rhs)
+                            [(I64 mask)
+                              (and (>= mask 0) (opt-unroll-small-literal? mask))]
+                            [_ false])
+                          (match (& rhs)
+                            [(I64 mask) (Some mask)]
+                            [_ (No)])]
+                        [(match (& lhs)
+                            [(I64 mask)
+                              (and (>= mask 0) (opt-unroll-small-literal? mask))]
+                            [_ false])
+                          (match (& lhs)
+                            [(I64 mask) (Some mask)]
+                            [_ (No)])]
+                        [else (No)])]
+                    [(Add)
+                      (cond
+                        [(match (& rhs)
+                            [(I64 shift) (opt-unroll-small-literal? shift)]
+                            [_ false])
+                          (match (& rhs)
+                            [(I64 shift)
+                              (match (opt-unroll-value-max
+                                blocks
+                                (& lhs)
+                                (- fuel 1))
+                                [(Some high)
+                                  (if (opt-unroll-small-literal? (+ high shift))
+                                    (Some (+ high shift))
+                                    (No))]
+                                [(No) (No)])]
+                            [_ (No)])]
+                        [(match (& lhs)
+                            [(I64 shift) (opt-unroll-small-literal? shift)]
+                            [_ false])
+                          (match (& lhs)
+                            [(I64 shift)
+                              (match (opt-unroll-value-max
+                                blocks
+                                (& rhs)
+                                (- fuel 1))
+                                [(Some high)
+                                  (if (opt-unroll-small-literal? (+ high shift))
+                                    (Some (+ high shift))
+                                    (No))]
+                                [(No) (No)])]
+                            [_ (No)])]
+                        [else (No)])]
+                    [(Sub)
+                      (match (& rhs)
+                        [(I64 shift)
+                          (if (not (opt-unroll-small-literal? shift))
+                            (No)
                             (match (opt-unroll-value-max
                               blocks
                               (& lhs)
                               (- fuel 1))
                               [(Some high)
-                                (if (opt-unroll-small-literal? (+ high shift))
-                                  (Some (+ high shift))
+                                (if (opt-unroll-small-literal? (- high shift))
+                                  (Some (- high shift))
                                   (No))]
-                              [(No) (No)])]
-                          [_ (No)])]
-                      [(match (& lhs)
-                          [(I64 shift) (opt-unroll-small-literal? shift)]
-                          [_ false])
-                        (match (& lhs)
-                          [(I64 shift)
-                            (match (opt-unroll-value-max
-                              blocks
-                              (& rhs)
-                              (- fuel 1))
-                              [(Some high)
-                                (if (opt-unroll-small-literal? (+ high shift))
-                                  (Some (+ high shift))
-                                  (No))]
-                              [(No) (No)])]
-                          [_ (No)])]
-                      [else (No)])]
-                  [(Sub)
-                    (match (& rhs)
-                      [(I64 shift)
-                        (if (not (opt-unroll-small-literal? shift))
-                          (No)
-                          (match (opt-unroll-value-max
-                            blocks
-                            (& lhs)
-                            (- fuel 1))
-                            [(Some high)
-                              (if (opt-unroll-small-literal? (- high shift))
-                                (Some (- high shift))
-                                (No))]
-                            [(No) (No)]))]
-                      [_ (No)])]
-                  [_ (No)])]
+                              [(No) (No)]))]
+                        [_ (No)])]
+                    [_ (No)]))]
               [_ (No)])]))]
     [_ (No)]))
 
@@ -64661,7 +64786,10 @@
       (< cond-index 0)
       (return (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))))
     (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
-      [(BinOp _ cmp-op lhs rhs _)
+      [(BinOp _ cmp-op lhs rhs ty)
+        (when
+          (not (or (= (opt-int-width (& ty)) 64) (opt-bool-type? (& ty))))
+          (return (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))))
         (let
           [defs
             (opt-unroll-block-defs
@@ -65180,8 +65308,10 @@
   [instr : (& ir.CompilerIrInstr)]
   [fuel : i64]) : bool
   (match instr
-    [(Mov _ src _)
-      (opt-unroll-nonneg-value? type-segment-bases header blocks src fuel)]
+    [(Mov _ src ty)
+      (and
+        (= (opt-int-width ty) 64)
+        (opt-unroll-nonneg-value? type-segment-bases header blocks src fuel))]
     [(Load _ src ty)
       (and
         (opt-type-eq type-segment-bases ty (& (I64)))
@@ -65190,40 +65320,52 @@
           header
           blocks
           (& src)))]
-    [(BinOp _ op lhs rhs _)
-      (cond
-        [(opt-unroll-divide-op? op)
-          (match rhs
-            [(I64 divisor)
-              (and
-                (> divisor 0)
-                (opt-unroll-nonneg-value?
-                  type-segment-bases
-                  header
-                  blocks
-                  lhs
-                  fuel))]
-            [_ false])]
-        [(ir.compiler-ir-binop-shr? (& op))
-          (match rhs
-            [(I64 count)
-              (and
-                (>= count 0)
-                (< count 64)
-                (opt-unroll-nonneg-value?
-                  type-segment-bases
-                  header
-                  blocks
-                  lhs
-                  fuel))]
-            [_ false])]
-        [(match op
-            [(BitAnd) true]
-            [_ false])
-          (or
-            (opt-unroll-nonneg-value? type-segment-bases header blocks lhs fuel)
-            (opt-unroll-nonneg-value? type-segment-bases header blocks rhs fuel))]
-        [else false])]
+    [(BinOp _ op lhs rhs ty)
+      (and
+        (= (opt-int-width ty) 64)
+        (cond
+          [(opt-unroll-divide-op? op)
+            (match rhs
+              [(I64 divisor)
+                (and
+                  (> divisor 0)
+                  (opt-unroll-nonneg-value?
+                    type-segment-bases
+                    header
+                    blocks
+                    lhs
+                    fuel))]
+              [_ false])]
+          [(ir.compiler-ir-binop-shr? (& op))
+            (match rhs
+              [(I64 count)
+                (and
+                  (>= count 0)
+                  (< count 64)
+                  (opt-unroll-nonneg-value?
+                    type-segment-bases
+                    header
+                    blocks
+                    lhs
+                    fuel))]
+              [_ false])]
+          [(match op
+              [(BitAnd) true]
+              [_ false])
+            (or
+              (opt-unroll-nonneg-value?
+                type-segment-bases
+                header
+                blocks
+                lhs
+                fuel)
+              (opt-unroll-nonneg-value?
+                type-segment-bases
+                header
+                blocks
+                rhs
+                fuel))]
+          [else false]))]
     [_ false]))
 
 (define (opt-unroll-nonneg-value?
@@ -76958,7 +77100,9 @@
       (opt-bce-trace-refuse-shape (opt-bce-reason-latch-form))
       (match (ir.compiler-ir-instr-seq-borrow scan.instrs cond-index)
         [(BinOp _ cmp-op cmp-lhs cmp-rhs ty)
-          (if (and negated? (not (opt-i64-type? (& ty))))
+          (if (if negated?
+            (not (opt-i64-type? (& ty)))
+            (not (or (opt-i64-type? (& ty)) (opt-bool-type? (& ty)))))
             (opt-bce-trace-refuse-shape (opt-bce-reason-latch-form))
             (let
               [mode : i64 (opt-bce-version-latch-mode (& cmp-op) negated?)]
@@ -78000,10 +78144,12 @@
       [(No) var]
       [(Some instr)
         (match instr
-          [(Mov _ src _)
-            (match src
-              [(Var src-id) (opt-bce-mb-resolve blocks src-id (- fuel 1))]
-              [_ var])]
+          [(Mov _ src ty)
+            (if (not (opt-narrow-int-or-char-type? (& ty)))
+              (match src
+                [(Var src-id) (opt-bce-mb-resolve blocks src-id (- fuel 1))]
+                [_ var])
+              var)]
           [(Cast _ src from-ty to-ty)
             (if (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
               (match src
@@ -78894,7 +79040,9 @@
     [(Some instr)
       (match instr
         [(BinOp _ cmp-op cmp-lhs cmp-rhs ty)
-          (if (and negated? (not (opt-i64-type? (& ty))))
+          (if (if negated?
+            (not (opt-i64-type? (& ty)))
+            (not (or (opt-i64-type? (& ty)) (opt-bool-type? (& ty)))))
             (No)
             (let
               [direction : OptBceMbCounterDirection
@@ -108022,14 +108170,7 @@
               "switch"
               (opt-pass-func s)
               (opt-pass-ctx (& s))
-              (opt-switch-form-function-plan-with-param-mask
-                (& s.func)
-                (match (& s.func)
-                  [(Function fn-name _ _ _ _ _ _)
-                    (opt_i64_i64_map.get-value-or
-                      (& summaries.normalized-params)
-                      (ir.compiler-ir-symbol-id fn-name)
-                      0)]))))
+              (opt-switch-form-function-plan (& s.func))))
           s))]
     ;; Thread one OptCfgContext per block-state through the preheaders ->
     ;; rotate_ssa -> scratch_reset -> licm -> induction -> unroll -> global_gvn
@@ -126670,7 +126811,6 @@
       (opt-global-cell-summary-empty)
       (ir.compiler-ir-representation-index-empty)
       (opt_i64_i64_map.with-capacity 1)
-      (opt_i64_i64_map.with-capacity 1)
       (opt_i64_i64_map.with-capacity 1))))
 
 ;; CL-1 builds in a scratch arena of its own: its working storage (per-function
@@ -126767,331 +126907,6 @@
               (opt_i64_i64_map.insert-ref! (&mut out) id 1)))]))
     out))
 
-(define (opt-blocks-have-narrow-eq? [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (match blocks
-    [(Array seq)
-      (for [bi (iterator.range 0 seq.len)]
-        (match (ir.compiler-ir-block-seq-borrow seq bi)
-          [(Block _ instrs)
-            (let
-              [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
-              (for [si (iterator.range 0 ic)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs si)
-                  [(BinOp _ (Eq) _ _ ty)
-                    (when
-                      (opt-switch-tag-narrow? (opt-switch-type-tag (& ty)))
-                      (return true))]
-                  [_ unit])))]))])
-  false)
-
-(define (opt-functions-have-narrow-param-switch?
-  [functions : (& ir.CompilerIrFunctionSeq)]) : bool
-  (for [fi (iterator.range 0 functions.len)]
-    (match (ir.compiler-ir-function-seq-borrow functions fi)
-      [(Function _ params _ _ blocks _ _)
-        (let
-          [has-narrow? : bool false]
-          (for [p (iterator.range 0 params.len)]
-            (when
-              (and (not has-narrow?) (< p 60))
-              (match (ir.compiler-ir-param-seq-borrow params p)
-                [(Param _ ty _)
-                  (when
-                    (opt-switch-tag-narrow? (opt-switch-type-tag (& ty)))
-                    (set! has-narrow? true))])))
-          (when
-            (and has-narrow? (opt-blocks-have-narrow-eq? blocks))
-            (return true)))]))
-  false)
-
-(define (opt-narrow-global-tags-build [globals : (& ir.CompilerIrGlobalSeq)]) : opt_i64_i64_map.Map
-  (let
-    [out : opt_i64_i64_map.Map
-      (opt_i64_i64_map.with-capacity
-        (opt-function-index-capacity (ir.compiler-ir-global-seq-count globals)))]
-    (for [gi (iterator.range 0 globals.len)]
-      (match (ir.compiler-ir-global-seq-borrow globals gi)
-        [(Global name ty _ _)
-          (let
-            [t : i64 (opt-switch-type-tag (& ty))]
-            (when
-              (opt-switch-tag-narrow? t)
-              (opt_i64_i64_map.insert-ref!
-                (&mut out)
-                (ir.compiler-ir-symbol-id name)
-                t)))]))
-    out))
-
-(define (opt-function-calls-any-masked?
-  [blocks : (& ir.CompilerIrBlockList)]
-  [fn-index : (& OptFunctionIndex)]
-  [masks : (& (__tl_dyn-array i64))]) : bool
-  (match blocks
-    [(Array seq)
-      (for [bi (iterator.range 0 seq.len)]
-        (match (ir.compiler-ir-block-seq-borrow seq bi)
-          [(Block _ instrs)
-            (let
-              [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
-              (for [si (iterator.range 0 ic)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs si)
-                  [(or (Call _ callee _ _) (TailCall callee _ _))
-                    (match (opt-function-index-slot fn-index callee)
-                      [(Some ci)
-                        (when (!= (array-ref masks ci) 0) (return true))]
-                      [(None) unit])]
-                  [_ unit])))]))])
-  false)
-
-(define (opt-normalized-returns-build
-  [functions : (& ir.CompilerIrFunctionSeq)]
-  [global-tags : (& opt_i64_i64_map.Map)]
-  [capacity : i64]) : opt_i64_i64_map.Map
-  (let
-    [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity capacity)]
-    [empty-map : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
-    (for [fi (iterator.range 0 functions.len)]
-      (match (ir.compiler-ir-function-seq-borrow functions fi)
-        [(Function name params ret-ty frame blocks _ _)
-          (let
-            [rtag : i64 (opt-switch-type-tag (& ret-ty))]
-            (when
-              (opt-switch-tag-narrow? rtag)
-              (let
-                [tags : OptNarrowNormTags
-                  (opt-narrow-norm-tags-build
-                    params
-                    frame
-                    blocks
-                    0
-                    (& empty-map)
-                    global-tags)]
-                [saw-ret : bool false]
-                [all-ok : bool true]
-                (match blocks
-                  [(Array seq)
-                    (for [bi (iterator.range 0 seq.len)]
-                      (when
-                        all-ok
-                        (match (ir.compiler-ir-block-seq-borrow seq bi)
-                          [(Block _ instrs)
-                            (let
-                              [ic : i64 (ir.compiler-ir-instr-seq-count instrs)]
-                              (for [si (iterator.range 0 ic)]
-                                (when
-                                  all-ok
-                                  (match (ir.compiler-ir-instr-seq-borrow
-                                    instrs
-                                    si)
-                                    [(Return (Some rv))
-                                      (set! saw-ret true)
-                                      (unless
-                                        (opt-narrow-val-normalized-to-tag?
-                                          (& tags)
-                                          (& rv)
-                                          rtag)
-                                        (set! all-ok false))]
-                                    [(TailCall _ _ _) (set! all-ok false)]
-                                    [_ unit]))))])))])
-                (when
-                  (and saw-ret all-ok)
-                  (opt_i64_i64_map.insert-ref!
-                    (&mut out)
-                    (ir.compiler-ir-symbol-id name)
-                    rtag)))))]))
-    out))
-
-(define (opt-normalized-params-check-arg
-  [caller-tags : (& OptNarrowNormTags)]
-  [cparams : (& ir.CompilerIrParamSeq)]
-  [p : i64]
-  [arg : (& ir.CompilerIrValue)]
-  [cm : i64]) : i64
-  (if (or (>= p 60) (= (bit-and cm (shl 1 p)) 0))
-    cm
-    (let
-      [ptag : i64
-        (match (ir.compiler-ir-param-seq-borrow cparams p)
-          [(Param _ pty _) (opt-switch-type-tag (& pty))])]
-      (if (opt-narrow-val-normalized-to-tag? caller-tags arg ptag)
-        cm
-        (bit-and cm (bit-not (shl 1 p)))))))
-
-(define (opt-normalized-params-check-site
-  [caller-tags : (& OptNarrowNormTags)]
-  [cparams : (& ir.CompilerIrParamSeq)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [cm : i64]) : i64
-  (if (!= cparams.len (ir.compiler-ir-call-args-count args))
-    0
-    (match args
-      [(Nil) cm]
-      [(One value)
-        (opt-normalized-params-check-arg caller-tags cparams 0 value cm)]
-      [(Two pair)
-        (let
-          [m1 : i64
-            (opt-normalized-params-check-arg
-              caller-tags
-              cparams
-              0
-              (& pair.first)
-              cm)]
-          (opt-normalized-params-check-arg
-            caller-tags
-            cparams
-            1
-            (& pair.second)
-            m1))]
-      [(Array values)
-        (let
-          [cur : i64 cm]
-          (for [p (iterator.range 0 cparams.len)]
-            (set!
-              cur
-              (opt-normalized-params-check-arg
-                caller-tags
-                cparams
-                p
-                (& (array-ref values p))
-                cur)))
-          cur)]
-      [(Sret _ _) 0])))
-
-(define (opt-normalized-params-build
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [functions : (& ir.CompilerIrFunctionSeq)]
-  [fn-index : (& OptFunctionIndex)]
-  [roots : (& OptArgGlobalScan)]
-  [capacity : i64]) : opt_i64_i64_map.Map
-  (let
-    [n : i64 functions.len]
-    [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
-    (if (or (= n 0) (> n (opt-program-summary-function-limit)))
-      out
-      (let
-        [masks : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [called : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [any-candidate : bool false]
-        (for [fi (iterator.range 0 n)]
-          (match (ir.compiler-ir-function-seq-borrow functions fi)
-            [(Function name params _ _ _ _ _)
-              (let
-                [sym-id : i64 (ir.compiler-ir-symbol-id name)]
-                (unless
-                  (or
-                    (< sym-id 0)
-                    (opt_i64_i64_map.contains? (& roots.opaque) sym-id))
-                  (let
-                    [m : i64 0]
-                    (for [p (iterator.range 0 params.len)]
-                      (when
-                        (< p 60)
-                        (match (ir.compiler-ir-param-seq-borrow params p)
-                          [(Param _ ty _)
-                            (when
-                              (opt-switch-tag-narrow?
-                                (opt-switch-type-tag (& ty)))
-                              (set! m (bit-or m (shl 1 p))))])))
-                    (when
-                      (!= m 0)
-                      (set! (array-ref masks fi) m)
-                      (set! any-candidate true)))))]))
-        (if (not any-candidate)
-          out
-          (let
-            [global-tags : opt_i64_i64_map.Map
-              (opt-narrow-global-tags-build globals)]
-            [ret-norm : opt_i64_i64_map.Map
-              (opt-normalized-returns-build functions (& global-tags) capacity)]
-            [changed : bool true]
-            [round : i64 0]
-            (while (and changed (< round 16))
-              (set! changed false)
-              (+= round 1)
-              (for [fi (iterator.range 0 n)]
-                (match (ir.compiler-ir-function-seq-borrow functions fi)
-                  [(Function _ params _ frame blocks _ _)
-                    (when
-                      (opt-function-calls-any-masked? blocks fn-index (& masks))
-                      (let
-                        [caller-mask : i64 (array-ref masks fi)]
-                        [caller-tags : OptNarrowNormTags
-                          (opt-narrow-norm-tags-build
-                            params
-                            frame
-                            blocks
-                            caller-mask
-                            (& ret-norm)
-                            (& global-tags))]
-                        (match blocks
-                          [(Array seq)
-                            (for [bi (iterator.range 0 seq.len)]
-                              (match (ir.compiler-ir-block-seq-borrow seq bi)
-                                [(Block _ instrs)
-                                  (let
-                                    [ic : i64
-                                      (ir.compiler-ir-instr-seq-count instrs)]
-                                    (for [si (iterator.range 0 ic)]
-                                      (match (ir.compiler-ir-instr-seq-borrow
-                                        instrs
-                                        si)
-                                        [(or (Call _ callee args _)
-                                             (TailCall callee args _))
-                                          (match (opt-function-index-slot
-                                            fn-index
-                                            callee)
-                                            [(Some ci)
-                                              (let
-                                                [cm : i64 (array-ref masks ci)]
-                                                (set!
-                                                  (array-ref called ci)
-                                                  true)
-                                                (when
-                                                  (!= cm 0)
-                                                  (match (ir.compiler-ir-function-seq-borrow
-                                                    functions
-                                                    ci)
-                                                    [(Function
-                                                        _
-                                                        cparams
-                                                        _
-                                                        _
-                                                        _
-                                                        _
-                                                        _)
-                                                      (let
-                                                        [next-cm : i64
-                                                          (opt-normalized-params-check-site
-                                                            (& caller-tags)
-                                                            cparams
-                                                            args
-                                                            cm)]
-                                                        (when
-                                                          (!= next-cm cm)
-                                                          (set!
-                                                            (array-ref masks ci)
-                                                            next-cm)
-                                                          (set! changed true)))])))]
-                                            [(None) unit])]
-                                        [_ unit])))]))])))])))
-            (if changed
-              ;; Unconverged whole-program fixpoint: fail closed.
-              out
-              (let
-                [result : opt_i64_i64_map.Map
-                  (opt_i64_i64_map.with-capacity capacity)]
-                (for [fi (iterator.range 0 n)]
-                  (when
-                    (and (array-ref called fi) (!= (array-ref masks fi) 0))
-                    (match (ir.compiler-ir-function-seq-borrow functions fi)
-                      [(Function name _ _ _ _ _ _)
-                        (opt_i64_i64_map.insert-ref!
-                          (&mut result)
-                          (ir.compiler-ir-symbol-id name)
-                          (array-ref masks fi))])))
-                result))))))))
-
 ;; Build the per-program summaries: the function-count-gated call maps
 ;; plus the const-divisor, constant-length and global-cell tables. Only the
 ;; level-2 pipeline reads any of them (the level-1 pipeline reads the profile
@@ -127145,20 +126960,14 @@
         ;; IAG-2's storage table and GAP-1's call-site facts both start from
         ;; the functions no IR call site accounts for; the walk that finds
         ;; them runs only when one of the two tables is built.
-        [has-narrow-param? : bool
-          (and
-            (<= count (opt-program-summary-function-limit))
-            (opt-functions-have-narrow-param-switch? reachable-functions))]
         [roots : OptArgGlobalScan
-          (if (or
-            has-narrow-param?
-            (and
-              (<= count (opt-summary-function-limit))
-              (or
-                (and
-                  (= (opt_i64_i64_map.len (& cell.addr-taken)) 0)
-                  (> (ir.compiler-ir-global-seq-count globals) 0))
-                (> (opt_i64_i64_map.len (& cell.len-eq)) 0))))
+          (if (and
+            (<= count (opt-summary-function-limit))
+            (or
+              (and
+                (= (opt_i64_i64_map.len (& cell.addr-taken)) 0)
+                (> (ir.compiler-ir-global-seq-count globals) 0))
+              (> (opt_i64_i64_map.len (& cell.len-eq)) 0)))
             (opt-arg-global-roots globals externs reachable-functions capacity)
             (OptArgGlobalScan
               (opt_i64_i64_map.with-capacity 1)
@@ -127166,16 +126975,6 @@
               (opt_i64_i64_map.with-capacity 1)))]
         (set! summaries.const-lengths lengths.lengths)
         (set! summaries.init-functions lengths.inits)
-        (set!
-          summaries.normalized-params
-          (if has-narrow-param?
-            (opt-normalized-params-build
-              globals
-              reachable-functions
-              (& facts.index.functions)
-              (& roots)
-              capacity)
-            (opt_i64_i64_map.with-capacity 1)))
         (set!
           cell.obj-mod-ref
           (opt-global-obj-build

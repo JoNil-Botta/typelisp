@@ -161,6 +161,32 @@
     (return 37))
   0)
 
+(define (narrow-select-cvp [x : i64] [y : i64] [flag : bool]) : i64
+  (if (and (>= x 256) (<= x 260) (>= y 257) (<= y 261))
+    (let
+      [sel : u8
+        (if flag
+          (cast x : u8)
+          (cast y : u8))]
+      (if (= sel (cast 1 : u8))
+        1
+        0))
+    -1))
+
+(define (sink-u16 [v : u16]) : i64
+  (cast v : i64))
+
+(define (global-copy-narrow-mov [flag : bool]) : i64
+  (let
+    [wide : i64 65537]
+    [narrow : u16 (cast wide : u16)]
+    [sum : u16 (+ narrow (cast 1 : u16))]
+    [joined : u16
+      (if flag
+        narrow
+        (cast 2 : u16))]
+    (+ (+ (cast sum : i64) (sink-u16 narrow)) (cast joined : i64))))
+
 (define (main) : i64
   (let
     [r1 : i64 (test-10917-loops)]
@@ -180,4 +206,17 @@
   ;; i=260 (u8=4):  q=6,  r=0, s16=130, a8=4 => 140
   ;; total = 573
   (when (!= (narrow-arith-loop) 573) (return 40))
+  (let
+    [xs : (Array i64 2) (array 257 258)]
+    [flags : (Array bool 2) (array true false)]
+    (when
+      (!=
+        (narrow-select-cvp
+          (array-ref xs 0)
+          (array-ref xs 1)
+          (array-ref flags 0))
+        1)
+      (return 41))
+    (when (!= (global-copy-narrow-mov (array-ref flags 0)) 4) (return 43))
+    (when (!= (global-copy-narrow-mov (array-ref flags 1)) 5) (return 44)))
   42)

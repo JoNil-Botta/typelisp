@@ -1,8 +1,8 @@
-(define g_u32 : u32
+(define g-u32 : u32
   0)
-(define g_i64 : i64
+(define g-i64 : i64
   0)
-(define g_u64 : u64
+(define g-u64 : u64
   0)
 
 (define (match-u32 [x : u32]) : i64
@@ -62,13 +62,13 @@
     [_ 5]))
 
 (define (main) : i64
-  (set! g_u32 (- g_u32 (cast 2 : u32)))
-  (set! g_i64 (- (- 0 9223372036854775807) 1))
-  (set! g_u64 (cast g_i64 : u64))
+  (set! g-u32 (- g-u32 (cast 2 : u32)))
+  (set! g-i64 (- (- 0 9223372036854775807) 1))
+  (set! g-u64 (cast g-i64 : u64))
   (let
     [ok : bool
       (and
-        (= (match-u32 g_u32) 3)
+        (= (match-u32 g-u32) 3)
         (= (match-u32 (cast 4294967292 : u32)) 1)
         (= (match-u32 (cast 4294967295 : u32)) 4)
         (= (match-u32 (cast 4294967291 : u32)) 0)
@@ -86,14 +86,14 @@
         (= (match-i64-neg -2147483646) 4)
         (= (match-i64-neg -2147483650) 8)
         (= (match-i64-neg 0) 8)
-        (= (match-i64-min g_i64) 1)
-        (= (match-i64-min (+ g_i64 2)) 3)
-        (= (match-i64-min (+ g_i64 4)) 6)
+        (= (match-i64-min g-i64) 1)
+        (= (match-i64-min (+ g-i64 2)) 3)
+        (= (match-i64-min (+ g-i64 4)) 6)
         (= (match-i64-min 0) 6)
         (= (match-i64-min 9223372036854775807) 6)
-        (= (match-u64-high g_u64) 1)
-        (= (match-u64-high (+ g_u64 (cast 3 : u64))) 4)
-        (= (match-u64-high (+ g_u64 (cast 4 : u64))) 5)
+        (= (match-u64-high g-u64) 1)
+        (= (match-u64-high (+ g-u64 (cast 3 : u64))) 4)
+        (= (match-u64-high (+ g-u64 (cast 4 : u64))) 5)
         (= (match-u64-high (cast 0 : u64)) 5))]
     (if ok
       42

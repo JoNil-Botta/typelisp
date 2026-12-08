@@ -1,16 +1,20 @@
-(define g_flag : i64
+(define g-flag : i64
   1)
 
 (define (blackbox [x : i64]) : i64
-  (if (= g_flag 99)
+  (if (= g-flag 99)
     (+ x 1)
     x))
 
 (define (merge-dead-and-live-phis [n : i64] [k : i64]) : i64
   (let
+    ;; lint-allow: unused-variable -- dead loop-header phis exercise parallel phi anchoring.
     [a : i64 0]
+    ;; lint-allow: unused-variable -- dead loop-header phis exercise parallel phi anchoring.
     [b : i64 0]
+    ;; lint-allow: unused-variable -- dead loop-header phis exercise parallel phi anchoring.
     [c : i64 0]
+    ;; lint-allow: unused-variable -- dead loop-header phis exercise parallel phi anchoring.
     [d : i64 0]
     [live1 : i64 (blackbox (+ n 10))]
     [live2 : i64 (blackbox (+ n 20))]

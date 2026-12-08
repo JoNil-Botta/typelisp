@@ -1563,9 +1563,8 @@
       (compiler-parse-expr-maybe-span pool inner)]
     [_ None]))
 
-;; Definitions and tests record no declaration origin
-;; (`compiler-parse-decl-origin-needs-record?`): a definition is located by
-;; its value or body and a test by its own span.
+;; A declaration without a recorded origin is located by its own span (a test)
+;; or, for a generated definition, by its value or body.
 (define (compiler-parse-decl-body-span-in-pool
   [pool : (& pool ast.AstExprNodePoolState)]
   [decl : (& ast.AstDecl)]) : CompilerParseMaybeDeclSpan
@@ -11241,10 +11240,12 @@
       (parse-ast-decl-vec-get items index (parse-ast-decl-vec-fallback)))
     (parse-ast-decl-vec-copy-to-list items (+ index 1) out)))
 
+;; Every declaration but a test, which carries its own span, records where its
+;; form starts, so a declaration diagnostic such as a duplicate definition
+;; points at the declaration rather than its body (#8587).
 (define (compiler-parse-decl-origin-needs-record? [decl : (& ast.AstDecl)]) : bool
   (match decl
-    [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (DefMacro _ _ _ _ _) (Test _ _ _ _))
-      false]
+    [(Test _ _ _ _) false]
     [(Unsafe inner-box)
       (compiler-parse-decl-origin-needs-record? (& (deref inner-box)))]
     [_ true]))

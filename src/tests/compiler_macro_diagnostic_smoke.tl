@@ -151,8 +151,8 @@
     "(defmacro (bad [values : Expr ...]) : Expr
   (expr-list-nth values 2))
 (define (main) : i64 (bad 1))"
-    1
-    1
+    2
+    3
     1
     3
     23

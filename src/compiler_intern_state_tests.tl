@@ -3,7 +3,6 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import stdlib.test)
-(import compiler_owned_view as owned_view)
 (import compiler_allocation_profile as allocation_profile)
 (import stdlib.arena)
 
@@ -342,10 +341,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table : ci.InternStructuralTable
-        (owned_view.compiler-owned-array-element-shared-view
-          session.structural-table-cell
-          0)]
+      [table (& (array-ref session.structural-table-cell 0))]
       (array-ref table.middles (cis.intern-structural-session-key-index key)))
     (ci.tl_oob_abort)))
 
@@ -356,10 +352,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table : ci.InternStructuralTable
-        (owned_view.compiler-owned-array-element-shared-view
-          session.structural-table-cell
-          0)]
+      [table (& (array-ref session.structural-table-cell 0))]
       table.len)))
 
 (define (intern-structural-session-record-capacity
@@ -369,10 +362,7 @@
     (let
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
-      [table : ci.InternStructuralTable
-        (owned_view.compiler-owned-array-element-shared-view
-          session.structural-table-cell
-          0)]
+      [table (& (array-ref session.structural-table-cell 0))]
       (array-length table.kinds))))
 
 (define (intern-structural-session-record-reserved-bytes

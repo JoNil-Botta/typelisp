@@ -349,9 +349,37 @@
         (str_cat.str-cat-scoped
           "cache publish race: could not validate winner: "
           reason))]
-    [(PartialOrCorrupt _ reason)
+    [(PartialOrCorrupt path reason)
+      ;; A live lease means another process may still be reading the entry,
+      ;; so it is never moved from under that reader.
       (let
-        [quarantined : String (quarantine destination component cancel)]
+        [lease : fs.FsFileLock
+          (match (fs.file-lock-try-acquire
+            (& (cache.package-cache-lease-path (& path))))
+            [(LockedFsFileTryLock lock) lock]
+            [(BusyFsFileTryLock)
+              (return
+                (Err
+                  (str_cat.str-cat-scoped
+                    "cache entry is corrupt and in use by another process: "
+                    reason)))]
+            [(ErrFsFileTryLock error)
+              (return
+                (Err
+                  (str_cat.str-cat-scoped
+                    "lease cache entry: "
+                    (io.error-message error))))])]
+        [moved : String (quarantine destination component cancel)]
+        [quarantined : String
+          (match (fs.file-lock-release lease)
+            [(OkIoUnit) moved]
+            [(ErrIoUnit error)
+              (join-errors
+                (& moved)
+                (&
+                  (str_cat.str-cat-scoped
+                    "release cache lease: "
+                    (io.error-message error))))])]
         (unless
           (string.eq (& quarantined) "")
           (return
@@ -370,7 +398,7 @@
           [(Done result) result]
           [(Occupied) (Err "publish repaired cache entry: already exists")]))]))
 
-(define (lookup
+(define (observe
   [destination : (& rooted.Directory)]
   [component : (& str)]
   [path : (& str)]
@@ -417,14 +445,89 @@
         [(NotFound) (Miss (string.copy path))]
         [_ (Unavailable (status-error "open cache winner" status))]))))
 
-(define (guard-path-error [path : (& str)]) : String
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind kind)
-      (if (fs.file-kind-regular? kind)
-        ""
-        "cache slot guard must be a physical file")]
-    [(ErrFsFileKind (IoNotFound _)) ""]
-    [(ErrFsFileKind error) (io.error-message error)]))
+;; Caller holds the slot lock. Pin first: a prune that already moved the
+;; entry leaves a clean miss. Only a complete hit keeps its pin for the rest
+;; of the process, so a transient look never blocks a repair. An entry this
+;; process already pinned reuses that lease.
+(define (lookup-held
+  [destination : (& rooted.Directory)]
+  [component : (& str)]
+  [path : (& str)]
+  [key : (& identity cache.PackageCacheKey)]
+  [validate
+    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+  (when
+    (cache.package-cache-entry-pinned? path)
+    (return (observe destination component path key validate)))
+  (let
+    [lease-path : String (cache.package-cache-lease-path path)]
+    [problem : String (cache.package-cache-guard-path-error (& lease-path))]
+    (unless
+      (string.eq (& problem) "")
+      (return
+        (Unavailable (str_cat.str-cat-scoped "pin cache entry: " problem))))
+    (let
+      [lease : fs.FsFileLock
+        (match (fs.file-lock-acquire-shared (& lease-path))
+          [(OkFsFileLock lock) lock]
+          [(ErrFsFileLock error)
+            (return
+              (Unavailable
+                (str_cat.str-cat-scoped
+                  "pin cache entry: "
+                  (io.error-message error))))])]
+      [state : cache.PackageCacheEntryState
+        (observe destination component path key validate)]
+      [hit : bool
+        (match (& state)
+          [(CompleteHit _) true]
+          [_ false])]
+      (if hit
+        (let
+          ;; Dropping the handle keeps the lease until the process exits.
+          [_ (cache.package-cache-entry-pinned! path)]
+          state)
+        (match (fs.file-lock-release lease)
+          [(OkIoUnit) state]
+          [(ErrIoUnit error)
+            (Unavailable
+              (str_cat.str-cat-scoped
+                "unpin cache entry: "
+                (io.error-message error)))])))))
+
+(define (lookup
+  [destination : (& rooted.Directory)]
+  [component : (& str)]
+  [path : (& str)]
+  [key : (& identity cache.PackageCacheKey)]
+  [validate
+    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+  (let
+    [guard : String (str_cat.str-cat-scoped (string.copy path) ".lock")]
+    [guard-error : String (cache.package-cache-guard-path-error (& guard))]
+    (unless
+      (string.eq (& guard-error) "")
+      (return
+        (Unavailable (str_cat.str-cat-scoped "lock cache entry: " guard-error))))
+    (let
+      [lock : fs.FsFileLock
+        (match (fs.file-lock-acquire (& guard))
+          [(OkFsFileLock lock) lock]
+          [(ErrFsFileLock error)
+            (return
+              (Unavailable
+                (str_cat.str-cat-scoped
+                  "lock cache entry: "
+                  (io.error-message error))))])]
+      [state : cache.PackageCacheEntryState
+        (lookup-held destination component path key validate)]
+      (match (fs.file-lock-release lock)
+        [(OkIoUnit) state]
+        [(ErrIoUnit error)
+          (Unavailable
+            (str_cat.str-cat-scoped
+              "unlock cache entry: "
+              (io.error-message error)))]))))
 
 (define (slot-component? [component : (& str)]) : bool
   (let
@@ -461,7 +564,7 @@
   (let
     [entry : String (fs.path-join destination-path component)]
     [guard : String (str_cat.str-cat-scoped (string.copy (& entry)) ".lock")]
-    [guard-error : String (guard-path-error (& guard))]
+    [guard-error : String (cache.package-cache-guard-path-error (& guard))]
     (when (cancel LockSlot) (return (Err (cancel-message LockSlot))))
     (unless
       (string.eq (& guard-error) "")
@@ -476,7 +579,7 @@
                 (str_cat.str-cat-scoped
                   "lock cache entry: "
                   (io.error-message error))))])]
-      [result : ResultPublication
+      [published : ResultPublication
         (match (try-publish!
           stage
           staging
@@ -494,10 +597,21 @@
               component
               (if (cancel ValidateWinner)
                 (Unavailable (cancel-message ValidateWinner))
-                (lookup destination component (& entry) key admit))
+                (lookup-held destination component (& entry) key admit))
               key
               cancel
               admit)])]
+      ;; Pin before the slot lock is released so prune cannot move the
+      ;; published or reused winner from under this process.
+      [result : ResultPublication
+        (match published
+          [(Ok publication)
+            (let
+              [pinned : String (cache.package-cache-pin-entry! (& entry))]
+              (if (string.eq (& pinned) "")
+                (Ok publication)
+                (Err pinned)))]
+          [(Err reason) (Err reason)])]
       (match (fs.file-lock-release lock)
         [(OkIoUnit) result]
         [(ErrIoUnit error)

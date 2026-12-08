@@ -365,3 +365,30 @@ stage removal after a failed stage write, flush or close. They now go through
 error (first error wins; a failed removal leaves only an unreferenced stage
 file). Every other consumer already matched, propagated or bound its value.
 The repository lint gate checks that no unused value remains.
+
+`tests/cli/build-package-must-use.cases` (gate `stage2-build-package-must-use`)
+checks that a discarded `ResultBuildPackageCommit`, `SourceToolCommandStatus`,
+`ResultPackageLockFile` and `ResultPackageCacheKey` is flagged, that underscore
+bindings and a match are accepted, and that discarding the excluded
+`PackageLockMaybeEntry`, `BuildPackageArtifactState` and prune `Presence` is not.
+`package-lock-stage-failure-keeps-first-error` in
+`src/tests/package_lock_smoke.tl` checks that `package-lock-stage-failed`
+removes a removable stage and that, when the removal fails too, the stage
+write error is returned.
+
+Existing failure coverage for the cleanup and worker paths:
+
+| Path | Test |
+| --- | --- |
+| Rollback removal failure | `src/build_cli_core_tests.tl`: `build-package-commit-rollback-recovery` (`build-package-rollback-remove-failure-test-ok?`) |
+| Rollback restore failure, retained `.previous` | `build-package-commit-rollback-recovery` (`build-package-rollback-partial-restore-test-ok?`) |
+| Complete rollback and stage cleanup after it | `build-package-commit-rollback-recovery` (`build-package-rollback-complete-test-ok?`), `build-package-debug-pair-rollback` |
+| Interrupted archive commit, commit preflight | `build-package-commit-rollback-recovery` |
+| Backup cleanup after a successful commit (success only) | `build-package-commit-rollback-recovery` (`build-package-commit-success-cleanup-test-ok?`) |
+| Worker start failure drains started children (#7585) | `build-package-worker-start-error-drains-started-child` |
+| Lock stage and replace faults | `src/tests/package_lock_smoke.tl`: `package-lock-atomic-transaction`; `tests/cli/selfhost-build-run.cases`: `package-graph-github-lock-fault-before-stage`, `-during-stage`, `-before-replace` |
+| Source-tool temp cleanup (success only) | `src/test_cli_core_tests.tl`: `test-cli-combined-dispatch-and-process-isolation`, `test-cli-combined-failure-and-load-error-fallback` |
+
+Gaps: no test injects a failed backup removal after a successful commit, a
+failed source-tool temp removal (`source-tool-clean-temp` returns `unit` and
+drops its unmarked `ResultIoUnit` removals), or a failed worker wait.

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-build-package-must-use	74	all	stage2 build and package must-use	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/cli/build-package-must-use.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks build, source-tool, package lock and package cache result markers through source imports.

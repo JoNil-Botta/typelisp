@@ -630,7 +630,7 @@
   ;; This checked GNU-as fixture has independent readelf/LLVM provenance.
   (let
     [req : elf.ElfReadRequest (request)]
-    [mutations : (Array Mutation 58)
+    [mutations : (Array Mutation 59)
       (array
         (Mutation 4 1 1 31 4)
         (Mutation 5 1 2 32 5)
@@ -648,6 +648,7 @@
         (Mutation 936 8 0 4 936)
         (Mutation 1128 8 80 4 1128)
         (Mutation 1172 4 9 14 1172)
+        (Mutation 1172 4 1073741844 14 1172)
         (Mutation 1208 4 22 5 1208)
         (Mutation 1208 4 20 5 1208)
         (Mutation 1212 4 0 9 1212)

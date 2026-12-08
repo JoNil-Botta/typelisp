@@ -39,6 +39,8 @@
 
 ;: Every bound the reader enforces. `max-depth` counts parentheses: a command's
 ;: own are depth 1, so the default admits AS_NEEDED nested three deep.
+;: `max-bytes` also bounds the caller's source label, which every positioned
+;: diagnostic copies: a longer label is rejected before tokenizing.
 (defstruct LinkerScriptLimits
   (max-bytes i64)
   (max-tokens i64)
@@ -131,6 +133,14 @@
 (defenum ResultLinkerScript
   (Ok LinkerScript)
   (Err LinkerScriptError))
+
+;; Static text without the source label, for the checks that run before the
+;; label is known to be bounded.
+(define (unlabeled-error [kind : LinkerScriptErrorKind] [message : String]) : LinkerScriptError
+  (LinkerScriptError kind 0 0 message))
+
+(define (label-too-large) : LinkerScriptError
+  (unlabeled-error (TooLarge) "linker-script source label exceeds max-bytes"))
 
 (define (script-error
   [source : (& s str)]
@@ -270,6 +280,9 @@
     [cursor : Cursor (Cursor 0 1 1)]
     [failure : LinkerScriptError (LinkerScriptError (InvalidLimits) 0 0 "")]
     [failed : bool false]
+    (when
+      (> (string.string-length source) limits.max-bytes)
+      (return (Err (label-too-large))))
     (while (and (not failed) (< cursor.pos size))
       (let
         [byte : i64 (byte-at data cursor.pos)]
@@ -1084,12 +1097,10 @@
         (<= limits.max-token-bytes 0)
         (<= limits.max-depth 0))
       (Err
-        (script-error
-          source
+        (unlabeled-error
           (InvalidLimits)
-          0
-          0
           "every linker-script limit must be positive"))]
+    [(> (string.string-length source) limits.max-bytes) (Err (label-too-large))]
     [(> (array-length data) limits.max-bytes)
       (Err
         (script-error

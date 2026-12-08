@@ -593,8 +593,8 @@
 (define (get-flag) : (-> bool unit)
   (lambda ([b : bool]) : unit unit))
 "))]
-    [int-row (extract-fixture-fn (& row) "__tl_lambda_callback_fixture_0")]
-    [bool-row (extract-fixture-fn (& row) "__tl_lambda_callback_fixture_1")]
+    [int-row (extract-fixture-fn (& row) "<lambda fixture 0>")]
+    [bool-row (extract-fixture-fn (& row) "<lambda fixture 1>")]
     (test.assert-i64-eq
       (array-length row.functions)
       5

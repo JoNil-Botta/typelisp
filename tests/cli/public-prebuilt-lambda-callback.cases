@@ -348,3 +348,31 @@ sh cp "{{dir}}/lib/lam_ok.tl" "{{dir}}/use/"
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0
 stderr empty
+
+# A lambda's callback row has a name no source identifier spells: calling it
+# by its link-symbol spelling stays unbound on the prebuilt route.
+case lambda-row-not-callable-extra-tli
+file lib/lam_call.tl
+(define (get-lam) : (-> i64 unit)
+  (lambda ([n : i64]) : unit unit))
+end-file
+file lib/root.tl
+(import lam_call)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import lam_call)
+
+(define (main) : i64
+  (lam_call.__tl_lambda_callback_lam_call_0 1)
+  0)
+end-file
+step emit-callable-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/call.tli"
+exit 0
+stderr empty
+step prebuilt-row-by-name
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/call.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0201]

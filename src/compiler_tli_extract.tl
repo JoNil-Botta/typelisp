@@ -1074,6 +1074,8 @@
   (:cold) : tli.TliFnSummary
   (let
     [indirect : i64 facts.arena-graph.indirect]
+    ;; A bucket the effect scan never saw may call anything.
+    [known : bool (< node (array-length facts.arena-set))]
     (tli.TliFnSummary
       (+
         tli.tli-fn-arena-callback
@@ -1085,11 +1087,13 @@
           (tli-extract-node-fact? facts.param-arena node)
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
-          (!= (array-ref facts.arena-any node) 0)
+          (or (not known) (!= (array-ref facts.arena-any node) 0))
           tli.tli-fn-arena-calls-any))
       0
       (__tl_make-array i64 0)
-      (tli-extract-fn-call-set! out ctx roots facts node)
+      (if known
+        (tli-extract-fn-call-set! out ctx roots facts node)
+        -1)
       (tli-extract-copy-writes (& (array-ref facts.globals indirect)))
       -1
       (cast 0 : u8)
@@ -1107,7 +1111,7 @@
     (!= (array-ref (deref reach) node) 0)))
 
 ;; The callback row of the bucket of a lambda with parameters `params`, once
-;; per bucket and module. A bucket the effect scan never saw has no facts.
+;; per bucket and module.
 (define (tli-extract-lambda-row!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1123,15 +1127,11 @@
   (let
     [node : i64
       (tc.tc-arena-store-param-list-node ctx facts.arena-graph.indirect params)]
-    (when
-      (and
-        (< node (array-length facts.arena-set))
-        (not (i64_map.contains? (& out.lambda-nodes) node)))
+    (unless
+      (i64_map.contains? (& out.lambda-nodes) node)
       (let
-        [spelling : String
-          (tli.tli-lambda-callback-name
-            module-name
-            (i64_map.len (& out.lambda-nodes)))]
+        [ordinal : i64 (i64_map.len (& out.lambda-nodes))]
+        [spelling : String (tli.tli-lambda-callback-name module-name ordinal)]
         [fn-symbol : String
           (tli-extract-native-symbol
             is-stdlib
@@ -1139,7 +1139,7 @@
             module-name
             raw-module-name
             decl-path
-            (& spelling))]
+            (& (tli.tli-lambda-callback-symbol module-name ordinal)))]
         [summary : tli.TliFnSummary
           (tli-extract-lambda-summary out ctx roots facts node)]
         (i64_map.insert-ref! (&mut out.lambda-nodes) node 0)

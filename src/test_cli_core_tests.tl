@@ -28,6 +28,7 @@
 (import compiler_profile_state as profile_state)
 (import compiler_typecheck_api)
 (import stdlib.string)
+(import stdlib.time)
 (import sym_i64_env)
 (import test_cli_core as tltest)
 
@@ -35,10 +36,19 @@
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
 
 ;; The fixture sources share the temp dir, so remove every entry in it.
+;; Windows can briefly refuse to delete an image that just exited (still
+;; mapped, or held by a scanner), so retry the whole cleanup a few times.
 (define (tltest-clean-temp-files! [files : build_run_core.SourceToolTempFiles]) : unit
-  (unless
-    (tltest.tltest-stage-clean-files (& files))
-    (io.panic "test: fixture temp cleanup failed")))
+  (let
+    [attempt : i64 1]
+    [clean? : bool (tltest.tltest-stage-clean-files (& files))]
+    (while (and (not clean?) (< attempt 5))
+      (let
+        [_slept (time.sleep-ms 100)]
+        unit)
+      (+= attempt 1)
+      (set! clean? (tltest.tltest-stage-clean-files (& files))))
+    (unless clean? (io.panic "test: fixture temp cleanup failed"))))
 
 (define (tltest-eq-id) : i64
   (cbi.compiler-builtin-refresh!)

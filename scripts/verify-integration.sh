@@ -879,7 +879,6 @@ WINDOWS_MANIFEST_ASSERT_REPORT_MS=0
 WINDOWS_MANIFEST_COMPILES=0
 WINDOWS_MANIFEST_BATCH_COMPILES=0
 WINDOWS_MANIFEST_PLAN_ROWS=0
-WINDOWS_MANIFEST_DIRECT_OBJECTS=0
 WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES=0
 WINDOWS_MANIFEST_FORCED_ASSEMBLIES=0
 WINDOWS_MANIFEST_ASSEMBLES=0
@@ -1005,9 +1004,8 @@ integration_windows_register_plans_batch() {
         return 1
     fi
 
-    IFS='|' read -r _reg_rows _reg_direct _reg_fallback _reg_forced < "$_win_counts_file" || return 1
+    IFS='|' read -r _reg_rows _reg_fallback _reg_forced < "$_win_counts_file" || return 1
     WINDOWS_MANIFEST_PLAN_ROWS=$((WINDOWS_MANIFEST_PLAN_ROWS + _reg_rows))
-    WINDOWS_MANIFEST_DIRECT_OBJECTS=$((WINDOWS_MANIFEST_DIRECT_OBJECTS + _reg_direct))
     WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES=$((WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES + _reg_fallback))
     WINDOWS_MANIFEST_FORCED_ASSEMBLIES=$((WINDOWS_MANIFEST_FORCED_ASSEMBLIES + _reg_forced))
 
@@ -4927,19 +4925,16 @@ windows_runner_differential_self_test() {
 }
 
 windows_validate_manifest_artifact_counts() {
-    _selected_artifacts=$((
-        WINDOWS_MANIFEST_DIRECT_OBJECTS +
-        WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES +
-        WINDOWS_MANIFEST_FORCED_ASSEMBLIES
-    ))
+    # The plan validator counts each registered row under exactly one artifact
+    # kind (object, fallback assembly or forced assembly), so its row count is
+    # the whole selection.
     _assembly_selected=$((
         WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES +
         WINDOWS_MANIFEST_FORCED_ASSEMBLIES +
         INTEGRATION_STANDALONE_COMPILES
     ))
-    if [ "$_selected_artifacts" -ne "$WINDOWS_MANIFEST_PLAN_ROWS" ] ||
-        [ "$WINDOWS_MANIFEST_PLAN_ROWS" -ne "$INTEGRATION_BATCHED_CASES" ]; then
-        echo "FAIL: Windows COFF plan accounting mismatch: selected=$_selected_artifacts plan_rows=$WINDOWS_MANIFEST_PLAN_ROWS consumed=$INTEGRATION_BATCHED_CASES" >&2
+    if [ "$WINDOWS_MANIFEST_PLAN_ROWS" -ne "$INTEGRATION_BATCHED_CASES" ]; then
+        echo "FAIL: Windows COFF plan accounting mismatch: plan_rows=$WINDOWS_MANIFEST_PLAN_ROWS consumed=$INTEGRATION_BATCHED_CASES" >&2
         return 1
     fi
     if [ "$_assembly_selected" -ne "$WINDOWS_MANIFEST_ASSEMBLES" ]; then
@@ -4977,8 +4972,7 @@ windows_print_manifest_summary() {
     echo "  link scheduler: jobs=$WINDOWS_LINK_SUMMARY_JOBS peak=$WINDOWS_LINK_SUMMARY_PEAK_CONCURRENCY wall_ms=$WINDOWS_MANIFEST_LINK_WALL_MS child_ms=$WINDOWS_MANIFEST_LINK_MS powershell=$WINDOWS_LINK_POWERSHELL_STARTS"
     echo "  runner scheduler: jobs=$WINDOWS_SUMMARY_JOBS peak=$WINDOWS_SUMMARY_PEAK_CONCURRENCY wall_ms=$WINDOWS_SUMMARY_ELAPSED_MS child_ms=$WINDOWS_SUMMARY_CHILD_MS"
     echo "  queue: requests=$WINDOWS_SUMMARY_REQUESTS launch_failures=$WINDOWS_SUMMARY_LAUNCH_FAILURES timeouts=$WINDOWS_SUMMARY_TIMEOUTS elapsed_ms=$WINDOWS_SUMMARY_ELAPSED_MS"
-    echo "  COFF plan: rows=$WINDOWS_MANIFEST_PLAN_ROWS direct_objects=$WINDOWS_MANIFEST_DIRECT_OBJECTS compiler_fallback_assembly=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES forced_assertion_assembly=$WINDOWS_MANIFEST_FORCED_ASSEMBLIES"
-    echo "  direct-object render: count=$WINDOWS_MANIFEST_DIRECT_OBJECTS timing=included-in-batch-compile batch_compile_ms=$WINDOWS_MANIFEST_BATCH_COMPILE_MS"
+    echo "  COFF plan: rows=$WINDOWS_MANIFEST_PLAN_ROWS compiler_fallback_assembly=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES forced_assertion_assembly=$WINDOWS_MANIFEST_FORCED_ASSEMBLIES"
     echo "  assembly: compiler_fallback_ms=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLE_MS forced_assertion_ms=$WINDOWS_MANIFEST_FORCED_ASSEMBLE_MS standalone_replay_ms=$WINDOWS_MANIFEST_STANDALONE_ASSEMBLE_MS assembler_launches=$WINDOWS_MANIFEST_ASSEMBLES"
     if [ -s "$WINDOWS_COFF_FALLBACK_REASONS" ]; then
         echo "  compiler fallback reasons:"

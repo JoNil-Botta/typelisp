@@ -1265,6 +1265,53 @@
       (and utf16-ok utf8-ok middle-missing crlf-ok))
     (io.panic "lsp-completion-context-position failed")))
 
+;; `\n`, `\r\n` and a lone `\r` each end one line (source_text's rule): the
+;; same text in all three spellings maps positions, line text and folds alike.
+(define (lsp-line-terminator-positions-ok? [text : String] [e-offset : i64]) : bool
+  (let
+    [cache : lsp.LspLineColCache (lsp.LspLineColCache -1 1 1)]
+    [at : lsp.LspLineCol
+      (lsp.lsp-line-col-cache-at-offset! (&mut cache) text e-offset)]
+    (and
+      (= (lsp.lsp-offset-at-position text 2 2) e-offset)
+      (= (lsp.lsp-offset-at-position text 1 9) (- e-offset 3))
+      (match (lsp.lsp-offset-at-position-checked text 2 2)
+        [(Found offset) (= offset e-offset)]
+        [Missing false])
+      (match (lsp.lsp-offset-at-position-checked text 3 0)
+        [(Found _) false]
+        [Missing true])
+      (= at.line 3)
+      (= at.col 3)
+      (string.eq (lsp.lsp-line-text-at text 1) "cd"))))
+
+(define (lsp-line-terminator-fold [text : (& text str)]) : lvf.LspFoldRange
+  (let
+    [folds : lvf.LspFoldRanges (lsp.lsp-fold-ranges-scan text)]
+    (lvf.lsp-fold-ranges-get (& folds) 0 (lsp.lsp-fold-range-fallback))))
+
+(define (lsp-line-terminator-fold-is? [text : (& text str)]) : bool
+  (let
+    [fold : lvf.LspFoldRange (lsp-line-terminator-fold text)]
+    (and (= fold.start-line 1) (= fold.end-line 3) (= fold.end-char 4))))
+
+(test
+  lsp-line-terminator-positions
+  (unless
+    (and
+      (lsp-line-terminator-positions-ok? "ab\ncd\n  ef" 8)
+      (lsp-line-terminator-positions-ok? "ab\r\ncd\r\n  ef" 10)
+      (lsp-line-terminator-positions-ok? "ab\rcd\r  ef" 8)
+      (string.eq (lsp.lsp-line-at "ab\ncd\n  ef" 2) "cd")
+      (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n  ef" 2) "cd")
+      (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n  ef" 3) "  ef")
+      (string.eq (lsp.lsp-line-at "ab\r\ncd\r\n" 3) "")
+      (string.eq (lsp.lsp-line-at "ab\rcd\r  ef" 2) "cd")
+      (lsp-line-terminator-fold-is? "(define (f)\n  1\n  2)\n")
+      (lsp-line-terminator-fold-is? "(define (f)\r\n  1\r\n  2)\r\n")
+      (lsp-line-terminator-fold-is? "(define (f)\r  1\r  2)\r"))
+    (io.panic "lsp-line-terminator-positions failed")))
+
 (test
   lsp-call-context-boundaries
   (unless

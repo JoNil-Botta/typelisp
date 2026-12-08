@@ -4,6 +4,8 @@
 # One shared x86-64 backend serves Linux and Windows. Target choices live in
 # named places only:
 #   lower   - target-aware lowerer ABI shapes (`compiler_lower*.tl`);
+#   abi-table - the ABI tables (`compiler_abi*.tl`), the only module role that
+#             may branch on the ABI enum (`CompilerRegTargetAbi`) itself;
 #   leaf    - platform leaf modules (`*_linux.tl`, `*_windows.tl`);
 #   policy  - shared-core scopes that construct the target policy or its facts;
 #   adapter - shared-core scopes that select a platform leaf or adapter;
@@ -14,8 +16,11 @@
 # Covered modules are discovered by rule, so a new module in the family is
 # scanned without being listed: every `src/compiler_<family>*.tl` for the
 # families below. A module's role follows from its name: `*_tests.tl` is test,
-# `*_linux.tl` / `*_windows.tl` is leaf, `compiler_lower*` is lower, anything
-# else is shared core. Every target token found must match exactly one row of
+# `*_linux.tl` / `*_windows.tl` is leaf, `compiler_lower*` is lower,
+# `compiler_abi*` is abi, anything else is shared core. The target-token family
+# includes the ABI enum (`CompilerRegTargetAbi.{Linux,Windows}` and
+# `compiler-abi-{linux,windows}?`), so shared code cannot launder a target test
+# through the ABI value. Every target token found must match exactly one row of
 # the per-module inventory directory (`scripts/codegen-target-dispatch.d/<module>.tsv`),
 # with that row's count and a boundary its module's role admits. Production
 # modules require exact positive integer counts; `role == test` (`*_tests.tl`)
@@ -41,7 +46,7 @@ fi
 
 FAMILY_RE='^src/compiler_(lower|backend|regalloc|optimize|liveness|parallel_move|abi|x64|target_cfg)[a-z0-9_]*[.]tl$'
 
-TOKEN_RE='CompilerLowerMode[.](Linux|Windows)[[:alnum:]_]*|CompilerLower(Linux|Windows)[[:alnum:]_]*|lower-mode-(linux|windows)-[[:alnum:]_?-]+|CompilerBackendTarget[.](Linux|Windows)|BackendTarget(Linux|Windows)|compiler-backend-target-(linux|windows)[?]|target-(linux|windows)|(linux|windows)-x86_64'
+TOKEN_RE='CompilerLowerMode[.](Linux|Windows)[[:alnum:]_]*|CompilerLower(Linux|Windows)[[:alnum:]_]*|lower-mode-(linux|windows)-[[:alnum:]_?-]+|CompilerBackendTarget[.](Linux|Windows)|BackendTarget(Linux|Windows)|compiler-backend-target-(linux|windows)[?]|CompilerRegTargetAbi[.](Linux|Windows)|compiler-abi-(linux|windows)[?]|target-(linux|windows)|(linux|windows)-x86_64'
 
 # Print `path<TAB>role` for every covered module.
 discover_modules() {
@@ -56,6 +61,7 @@ discover_modules() {
             if (/_tests[.]tl$/) role = "test"
             else if (/_(linux|windows)[.]tl$/) role = "leaf"
             else if (/^src\/compiler_lower/) role = "lower"
+            else if (/^src\/compiler_abi/) role = "abi"
             else role = "core"
             printf "%s\t%s\n", $0, role
         }
@@ -163,6 +169,14 @@ FNR == 1 {
         }
     }
 
+    if (scope == "enum:CompilerRegTargetAbi") {
+        if (line ~ /^[[:space:]]*\(Linux\)/) {
+            printf "%s\t%s\tCompilerRegTargetAbi.Linux\t%d\n", FILENAME, scope, FNR
+        } else if (line ~ /^[[:space:]]*\(Windows\)/) {
+            printf "%s\t%s\tCompilerRegTargetAbi.Windows\t%d\n", FILENAME, scope, FNR
+        }
+    }
+
     if (scope == "enum:CompilerLowerMode") {
         if (line ~ /^[[:space:]]*\((Linux|Windows)(Scalar|Sse2|Avx2|Avx512)\)/) {
             token = line
@@ -210,6 +224,7 @@ BEGIN {
     admits["core", "test"] = 1
     admits["leaf", "leaf"] = 1
     admits["lower", "lower"] = 1
+    admits["abi", "abi-table"] = 1
     admits["test", "test"] = 1
 }
 FILENAME == modules {
@@ -249,7 +264,7 @@ FILENAME == inv_list {
             printf "target dispatch inventory %s:%d names `%s`, which is not a covered module\n", inv_path, lno, f[1] > "/dev/stderr"
             failed = 1
         }
-        if (!((f[3] == "policy") || (f[3] == "adapter") || (f[3] == "lower") || (f[3] == "leaf") || (f[3] == "test"))) {
+        if (!((f[3] == "policy") || (f[3] == "adapter") || (f[3] == "lower") || (f[3] == "leaf") || (f[3] == "abi-table") || (f[3] == "test"))) {
             printf "target dispatch inventory %s:%d: unknown boundary `%s`\n", inv_path, lno, f[3] > "/dev/stderr"
             failed = 1
         } else if ((f[1] in role) && !((role[f[1]], f[3]) in admits)) {
@@ -352,7 +367,7 @@ END {
         print "codegen target dispatch check failed" > "/dev/stderr"
         exit 1
     }
-    printf "codegen target dispatch inventory covers %d occurrences across %d rows (policy %d, adapter %d, lower %d, leaf %d, test %d)\n", total, rows, per_boundary["policy"], per_boundary["adapter"], per_boundary["lower"], per_boundary["leaf"], per_boundary["test"]
+    printf "codegen target dispatch inventory covers %d occurrences across %d rows (policy %d, adapter %d, lower %d, leaf %d, abi-table %d, test %d)\n", total, rows, per_boundary["policy"], per_boundary["adapter"], per_boundary["lower"], per_boundary["leaf"], per_boundary["abi-table"], per_boundary["test"]
 }
 ' "$modules" "$inv_files" "$observed"
 }
@@ -515,6 +530,45 @@ EOF
         'src/compiler_optimize.tl	opt-target-name	policy	abi	linux-x86_64	1	Not allowed.' \
         > "$base/optimizer-row/scripts/inventory.d/compiler_optimize.tsv"
     expect optimizer-row fail "the optimizer must stay target-free"
+
+    # A shared-core branch on the ABI enum is a target test like any other.
+    write_tree "$base/abi-enum-core-unclassified"
+    cat >> "$base/abi-enum-core-unclassified/src/compiler_backend.tl" <<'EOF'
+
+(define (compiler-backend-shadow-space [abi : CompilerRegTargetAbi]) : i64
+  (match abi
+    [(CompilerRegTargetAbi.Windows) 32]
+    [_ 0]))
+EOF
+    expect abi-enum-core-unclassified fail "unclassified target dispatch in core module: src/compiler_backend.tl:11 scope=compiler-backend-shadow-space token=CompilerRegTargetAbi.Windows"
+
+    # The ABI-table module may branch on the ABI enum, under an abi-table row.
+    write_tree "$base/abi-enum-abi-table"
+    cat > "$base/abi-enum-abi-table/src/compiler_abi.tl" <<'EOF'
+(define (compiler-abi-outgoing-shadow-space [abi : CompilerRegTargetAbi]) : i64
+  (match abi
+    [(CompilerRegTargetAbi.Windows) 32]
+    [_ 0]))
+EOF
+    printf '%s\n' \
+        '# file	scope	boundary	category	token-regex	count	rationale' \
+        'src/compiler_abi.tl	compiler-abi-outgoing-shadow-space	abi-table	abi	CompilerRegTargetAbi[.]Windows	1	Win64 reserves outgoing shadow space.' \
+        > "$base/abi-enum-abi-table/scripts/inventory.d/compiler_abi.tsv"
+    expect abi-enum-abi-table pass
+
+    # Only the ABI-table module admits the abi-table boundary.
+    write_tree "$base/abi-table-in-core"
+    sed 's/	policy	abi	/	abi-table	abi	/' "$base/abi-table-in-core/scripts/inventory.d/compiler_backend.tsv" > "$base/abi-table-in-core/scripts/inventory.d/compiler_backend.new"
+    mv "$base/abi-table-in-core/scripts/inventory.d/compiler_backend.new" "$base/abi-table-in-core/scripts/inventory.d/compiler_backend.tsv"
+    expect abi-table-in-core fail "boundary \`abi-table\` is not allowed in core module"
+
+    # An optimizer branch on the ABI enum has no row to hide behind.
+    write_tree "$base/optimizer-abi-branch"
+    cat > "$base/optimizer-abi-branch/src/compiler_optimize.tl" <<'EOF'
+(define (opt-call-cost [abi : CompilerRegTargetAbi]) : i64
+  (if (compiler-abi-linux? abi) 6 4))
+EOF
+    expect optimizer-abi-branch fail "unclassified target dispatch in core module: src/compiler_optimize.tl:2 scope=opt-call-cost token=compiler-abi-linux?"
 
     # A row for a file outside the covered family.
     write_tree "$base/uncovered-row"

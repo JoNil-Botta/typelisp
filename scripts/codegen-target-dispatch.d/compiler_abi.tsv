@@ -1,0 +1,7 @@
+# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
+# file	scope	boundary	category	token-regex	count	rationale
+src/compiler_abi.tl	enum:CompilerRegTargetAbi	abi-table	abi	CompilerRegTargetAbi[.]Linux|CompilerRegTargetAbi[.]Windows	2	The ABI enum declares its two calling-convention families.
+src/compiler_abi.tl	compiler-abi-linux?	abi-table	abi	compiler-abi-linux[?]	1	The ABI table names its System V predicate.
+src/compiler_abi.tl	compiler-abi-windows?	abi-table	abi	compiler-abi-windows[?]	1	The ABI table names its Win64 predicate.
+src/compiler_abi.tl	compiler-abi-caller-saved-gp-register?	abi-table	abi	compiler-abi-windows[?]	1	Win64 platform calls preserve rsi/rdi; the caller-saved table reads the ABI.
+src/compiler_abi.tl	compiler-abi-callee-saved-gp-register-id	abi-table	abi	compiler-abi-windows[?]	1	Win64 platform calls add rsi/rdi to the callee-saved table.

@@ -4471,13 +4471,15 @@
           (ci.intern "side_effect")
           (ir.compiler-ir-param-seq-empty)
           (Unit)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (compiler-backend-test-instr-seq-prepend
-                (Return No)
-                (ir.compiler-ir-instr-seq-empty))))
+                (ir.CompilerIrInstr.Xgetbv 0 (ir.CompilerIrValue.I64 0))
+                (compiler-backend-test-instr-seq-prepend
+                  (Return No)
+                  (ir.compiler-ir-instr-seq-empty)))))
           Ordinary
           false))
       (&
@@ -53355,6 +53357,46 @@ entry:
         "    jmp *%r11\n"
         true
         state)]
+    [movsq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsq\n    ret\n"
+        false
+        state)]
+    [movsb-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsb\n    ret\n"
+        false
+        state)]
+    [movsbq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsbq (%rdi), %r8\n    ret\n"
+        false
+        state)]
+    [semi-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    nop; movq $1, %r8\n    ret\n"
+        false
+        state)]
+    [semi-label-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "foo: movq $1, %r8; bar:\n    ret\n"
+        false
+        state)]
+    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
+        false
+        state)]
+    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
+        false
+        state)]
+    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
+        false
+        state)]
     (test.assert-true
       (and (not leaf-acc.fail-closed?) (= leaf-acc.gp 1025) (= leaf-acc.xmm 4))
       "leaf asm scanner extracts exact GP {rax,r10} and XMM {xmm2} masks")
@@ -53378,7 +53420,27 @@ entry:
       "syscall, unrecognized mnemonics, and vgather fail closed")
     (test.assert-true
       (and (not switch-ok-acc.fail-closed?) tail-ind-acc.fail-closed?)
-      "jmp * fails closed iff function contains TailCallIndirect")))
+      "jmp * fails closed iff function contains TailCallIndirect")
+    (test.assert-true
+      (and
+        (not movsq-acc.fail-closed?)
+        (= movsq-acc.gp 192)
+        (not movsb-acc.fail-closed?)
+        (= movsb-acc.gp 192)
+        (not movsbq-acc.fail-closed?)
+        (= movsbq-acc.gp 256))
+      "non-rep movsb/movsq clobber {rsi,rdi} while movsbq writes only dst")
+    (test.assert-true
+      (and semi-acc.fail-closed? semi-label-acc.fail-closed?)
+      "semicolon statement separator fails closed anywhere on a non-comment line")
+    (test.assert-true
+      (and
+        (not jcc-local-acc.fail-closed?)
+        (= jcc-local-acc.gp 0)
+        (= jcc-local-acc.xmm 0)
+        jcc-nonlocal-acc.fail-closed?
+        jcc-tail-merge-acc.fail-closed?)
+      "conditional jumps require intra-function local target; non-local and .L_tl_tail_ fail closed")))
 
 (test
   backend-ipra-end-to-end-linux-and-win64

@@ -6796,7 +6796,8 @@
   [interval-index : (& CompilerRegIntervalIndex)]
   [base-ineligible : (& live.CompilerLiveI64Set)]
   [vars : i64]
-  [ignore-single-cold-call? : bool]) : CompilerRegParamAssignPlan
+  [ignore-single-cold-call? : bool]
+  [call-clobbers : (& CompilerRegCallClobbers)]) : CompilerRegParamAssignPlan
   (match func
     [(Function _ params _ _ blocks _ _)
       (let
@@ -6857,10 +6858,7 @@
               ;; Kind 6 excludes tail calls: control never returns, and the
               ;; marshalling arm reads an incoming pin before overwriting it.
               (compiler-reg-clobber-kind-points type-segment-bases func 6)))
-          (&
-            (if ignore-single-cold-call?
-              (compiler-reg-call-clobbers-empty)
-              (compiler-reg-build-call-clobbers target-abi func false)))
+          call-clobbers
           (& (compiler-reg-clobber-kind-points type-segment-bases func 1))
           (& (compiler-reg-clobber-kind-points type-segment-bases func 2))))]))
 
@@ -24532,19 +24530,15 @@
     ;; Bounds checks also use Platform for their implicit runtime abort call.
     [_ (Platform)]))
 
-;; Bottom-up IPRA exact per-callee physical GP + XMM clobber summary tables.
+;; Bottom-up IPRA exact per-callee physical GP + XMM clobber summary table.
 ;; Lifetime is strictly scoped to a single `compiler-backend-emit-function-seq-into`
 ;; invocation (allocated in its local arena and cleared before that arena is
-;; destroyed). Callee body clobbers and caller-side arg/ret/staging clobbers
-;; are kept separate so unused arg registers stay free when safe and caller-side
-;; staging scratches are always accounted for.
+;; destroyed). Each entry packs `(body-gp | site-gp)` in bits 0..15,
+;; `(body-xmm | site-xmm)` in bits 16..31, and `param-count` in bits 32..62
+;; (sign bit 63 is always 0, leaving `-1` as the missing-entry sentinel).
 (define compiler-reg-ipra-active? : bool
   false)
-(define compiler-reg-ipra-body-masks : reg_i64_i64_map.Map
-  (reg_i64_i64_map.with-capacity 0))
-(define compiler-reg-ipra-callsite-masks : reg_i64_i64_map.Map
-  (reg_i64_i64_map.with-capacity 0))
-(define compiler-reg-ipra-param-counts : reg_i64_i64_map.Map
+(define compiler-reg-ipra-summaries : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 0))
 
 (define (compiler-reg-ipra-begin! [capacity : i64]) : unit
@@ -24553,22 +24547,23 @@
       (if (< capacity 8)
         8
         capacity)]
-    (set! compiler-reg-ipra-body-masks (reg_i64_i64_map.with-capacity cap))
-    (set! compiler-reg-ipra-callsite-masks (reg_i64_i64_map.with-capacity cap))
-    (set! compiler-reg-ipra-param-counts (reg_i64_i64_map.with-capacity cap))
+    (set! compiler-reg-ipra-summaries (reg_i64_i64_map.with-capacity cap))
     (set! compiler-reg-ipra-active? true)))
 
 (define (compiler-reg-ipra-clear!) : unit
   (set! compiler-reg-ipra-active? false)
-  (set! compiler-reg-ipra-body-masks (reg_i64_i64_map.with-capacity 0))
-  (set! compiler-reg-ipra-callsite-masks (reg_i64_i64_map.with-capacity 0))
-  (set! compiler-reg-ipra-param-counts (reg_i64_i64_map.with-capacity 0)))
+  (set! compiler-reg-ipra-summaries (reg_i64_i64_map.with-capacity 0)))
 
 (define (compiler-reg-ipra-active-now?) : bool
   (and compiler-reg-ipra-active? (not compiler-reg-program-maps-suppressed?)))
 
-(define (compiler-reg-ipra-pack-masks [gp : i64] [xmm : i64]) : i64
-  (bit-or (bit-or (bit-and gp 65535) (shl (bit-and xmm 65535) 16)) (shl 1 32)))
+(define (compiler-reg-ipra-pack-summary
+  [gp : i64]
+  [xmm : i64]
+  [param-count : i64]) : i64
+  (bit-or
+    (bit-or (bit-and gp 65535) (shl (bit-and xmm 65535) 16))
+    (shl (bit-and param-count 2147483647) 32)))
 
 (define (compiler-reg-ipra-record!
   [name : i64]
@@ -24578,33 +24573,21 @@
   [site-xmm : i64]
   [param-count : i64]) : unit
   (when
-    compiler-reg-ipra-active?
+    (and
+      compiler-reg-ipra-active?
+      (>= param-count 0)
+      (<= param-count 2147483647))
     (reg_i64_i64_map.insert-ref!
-      (&mut compiler-reg-ipra-body-masks)
+      (&mut compiler-reg-ipra-summaries)
       name
-      (compiler-reg-ipra-pack-masks body-gp body-xmm))
-    (reg_i64_i64_map.insert-ref!
-      (&mut compiler-reg-ipra-callsite-masks)
-      name
-      (compiler-reg-ipra-pack-masks site-gp site-xmm))
-    (reg_i64_i64_map.insert-ref!
-      (&mut compiler-reg-ipra-param-counts)
-      name
-      param-count)))
+      (compiler-reg-ipra-pack-summary
+        (bit-or body-gp site-gp)
+        (bit-or body-xmm site-xmm)
+        param-count))))
 
-(define (compiler-reg-ipra-body-lookup [name : i64]) : i64
+(define (compiler-reg-ipra-summary-lookup [name : i64]) : i64
   (if (compiler-reg-ipra-active-now?)
-    (reg_i64_i64_map.get-value-or (& compiler-reg-ipra-body-masks) name -1)
-    -1))
-
-(define (compiler-reg-ipra-callsite-lookup [name : i64]) : i64
-  (if (compiler-reg-ipra-active-now?)
-    (reg_i64_i64_map.get-value-or (& compiler-reg-ipra-callsite-masks) name -1)
-    -1))
-
-(define (compiler-reg-ipra-param-count-lookup [name : i64]) : i64
-  (if (compiler-reg-ipra-active-now?)
-    (reg_i64_i64_map.get-value-or (& compiler-reg-ipra-param-counts) name -1)
+    (reg_i64_i64_map.get-value-or (& compiler-reg-ipra-summaries) name -1)
     -1))
 
 ;; Internal ABI caller-saved GP mask (rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11) = 0x0FC7.
@@ -24678,13 +24661,10 @@
         (cabi.compiler-abi-internal? (compiler-reg-direct-call-convention name)))
         (bit-or full-gp (shl full-xmm 16))
         (let
-          [body : i64 (compiler-reg-ipra-body-lookup name)]
-          [site : i64 (compiler-reg-ipra-callsite-lookup name)]
-          [pcount : i64 (compiler-reg-ipra-param-count-lookup name)]
+          [summary : i64 (compiler-reg-ipra-summary-lookup name)]
           (if (or
-            (< body 0)
-            (< site 0)
-            (!= pcount (ir.compiler-ir-call-args-count args)))
+            (< summary 0)
+            (!= (shr summary 32) (ir.compiler-ir-call-args-count args)))
             (bit-or full-gp (shl full-xmm 16))
             (let
               [ret-gp : i64
@@ -24697,102 +24677,12 @@
                   [(or (F32) (F64)) 1]
                   [_ 0])]
               [gp : i64
-                (bit-and
-                  (bit-or
-                    (bit-or (bit-and body 65535) (bit-and site 65535))
-                    ret-gp)
-                  full-gp)]
+                (bit-and (bit-or (bit-and summary 65535) ret-gp) full-gp)]
               [xmm : i64
                 (bit-and
-                  (bit-or
-                    (bit-or
-                      (bit-and (shr body 16) 65535)
-                      (bit-and (shr site 16) 65535))
-                    ret-xmm)
+                  (bit-or (bit-and (shr summary 16) 65535) ret-xmm)
                   full-xmm)]
               (bit-or gp (shl xmm 16)))))))))
-
-(define (compiler-reg-build-call-clobbers
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [func : (& func ir.CompilerIrFunction)]
-  [ignore-single-cold-call? : bool]) : CompilerRegCallClobbers
-  (if (not (compiler-reg-ipra-active-now?))
-    (compiler-reg-call-clobbers-empty)
-    (let
-      [func func]
-      (match func
-        [(Function _ _ _ _ blocks _ _)
-          (match (& blocks)
-            [(Array seq)
-              (let
-                [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
-                [full-gp : i64 (compiler-reg-abi-caller-saved-gp-mask)]
-                [full-xmm : i64
-                  (compiler-reg-abi-caller-saved-xmm-mask target-abi)]
-                [cc-buf : CompilerRegCallClobbers
-                  (compiler-reg-call-clobbers-empty)]
-                [p : i64 0]
-                (for [bi (iterator.range 0 bcount)]
-                  (match (ir.compiler-ir-block-seq-borrow seq bi)
-                    [(Block _ instrs)
-                      (let
-                        [icount : i64 instrs.len]
-                        (for [ii (iterator.range 0 icount)]
-                          (let
-                            [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
-                            (match instr
-                              [(Call _ name args ty)
-                                (unless
-                                  (compiler-reg-noreturn-call-instr? instr)
-                                  (let
-                                    [packed : i64
-                                      (compiler-reg-ipra-call-clobber-packed
-                                        target-abi
-                                        name
-                                        (& args)
-                                        (& ty))]
-                                    [gp : i64
-                                      (if ignore-single-cold-call?
-                                        0
-                                        (bit-and packed 65535))]
-                                    [xmm : i64 (bit-and (shr packed 16) 65535)]
-                                    (when
-                                      (or (< gp full-gp) (< xmm full-xmm))
-                                      (set! cc-buf.has-exact? true))
-                                    (compiler-reg-call-clobbers-push!
-                                      (&mut cc-buf)
-                                      p
-                                      gp
-                                      xmm)))]
-                              [(or (CallIndirect _) (CallIndirectC _)
-                                   (CallCAbiStoreResult _)
-                                   (CallIndirectCAbiStoreResult _) (SpmdCall _))
-                                (compiler-reg-call-clobbers-push!
-                                  (&mut cc-buf)
-                                  p
-                                  (if ignore-single-cold-call?
-                                    0
-                                    full-gp)
-                                  full-xmm)]
-                              [(or (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
-                                (unless
-                                  ignore-single-cold-call?
-                                  (compiler-reg-call-clobbers-push!
-                                    (&mut cc-buf)
-                                    p
-                                    full-gp
-                                    0))]
-                              [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
-                                (compiler-reg-call-clobbers-push!
-                                  (&mut cc-buf)
-                                  p
-                                  0
-                                  full-xmm)]
-                              [_ unit]))
-                          (+= p 2)))]))
-                (if cc-buf.has-exact?
-                  cc-buf
-                  (compiler-reg-call-clobbers-empty)))])]))))
 
 (define (compiler-reg-call-clobbers-mask-in-range
   [clobbers : (& clobbers CompilerRegCallClobbers)]
@@ -30994,7 +30884,8 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [ignore-single-cold-call? : bool]
   [forced-spill-from : i64]
-  [split-from : i64]) : CompilerRegPlan
+  [split-from : i64]
+  [scan : CompilerRegPlanScan]) : CompilerRegPlan
   (let
     [empty-guard : CompilerRegCoalesceCrossingGuard
       (compiler-reg-coalesce-crossing-guard-empty)]
@@ -31014,6 +30905,7 @@
       ignore-single-cold-call?
       forced-spill-from
       split-from
+      scan
       (&mut empty-guard)
       true)))
 
@@ -31033,6 +30925,7 @@
   [ignore-single-cold-call? : bool]
   [forced-spill-from : i64]
   [split-from : i64]
+  [scan : CompilerRegPlanScan]
   [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [allow-crossing-retry? : bool]) : CompilerRegPlan
   (let
@@ -31042,12 +30935,6 @@
       (compiler-reg-trace-reasons-reset!
         (match func
           [(Function _ _ _ fn-vars _ _ _) fn-vars]))]
-    [scan : CompilerRegPlanScan
-      (compiler-reg-plan-scan-function
-        type-segment-bases
-        target-abi
-        func
-        ignore-single-cold-call?)]
     [storage-identity-vars : live.CompilerLiveI64Set
       (if (>= forced-spill-from 0)
         (match func
@@ -31685,6 +31572,11 @@
             ignore-single-cold-call?
             forced-spill-from
             split-from
+            (compiler-reg-plan-scan-function
+              type-segment-bases
+              target-abi
+              func
+              ignore-single-cold-call?)
             (&mut retry-guard)
             false)]
         [_restore-trace : unit
@@ -31849,6 +31741,12 @@
               (& private-param-vars)
               (& call-points)
               structural-ineligible)]
+          [scan : CompilerRegPlanScan
+            (compiler-reg-plan-scan-function
+              type-segment-bases
+              target-abi
+              func
+              false)]
           (if has-private-params?
             (compiler-reg-plan-from
               type-segment-bases
@@ -31865,7 +31763,8 @@
               target-abi
               false
               (- 0 1)
-              (- 0 1))
+              (- 0 1)
+              scan)
             (let
               [param-plan : CompilerRegParamAssignPlan
                 (compiler-reg-param-assign-plan
@@ -31876,7 +31775,8 @@
                   (& interval-index)
                   (& base-ineligible)
                   vars
-                  false)]
+                  false
+                  (& scan.call-clobbers))]
               (match param-plan
                 [(Plan preassignments ineligible blocked)
                   (compiler-reg-plan-from
@@ -31894,7 +31794,8 @@
                     target-abi
                     false
                     (- 0 1)
-                    (- 0 1))]))))])))
+                    (- 0 1)
+                    scan)]))))])))
 
 (define (compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics
   [type-segment-bases : i64]
@@ -32391,6 +32292,12 @@
                   forced-spill-from
                   (compiler-reg-forced-spill-end split-from vars))
                 base))]
+          [scan : CompilerRegPlanScan
+            (compiler-reg-plan-scan-function
+              type-segment-bases
+              target-abi
+              func
+              cold-split?)]
           [param-plan : CompilerRegParamAssignPlan
             (compiler-reg-param-assign-plan
               type-segment-bases
@@ -32400,7 +32307,8 @@
               (& interval-index)
               (& base-ineligible)
               vars
-              cold-split?)]
+              cold-split?
+              (& scan.call-clobbers))]
           (match param-plan
             [(Plan preassignments ineligible blocked)
               (let
@@ -32423,7 +32331,8 @@
                   target-abi
                   cold-split?
                   forced-spill-from
-                  split-from))]))])))
+                  split-from
+                  scan))]))])))
 
 (define (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types
   [type-segment-bases : i64]

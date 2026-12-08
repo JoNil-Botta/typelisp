@@ -9,7 +9,8 @@
   (MNone)
   (MSome i64))
 
-(define (mk [i : i64] [flag : i64]) : MaybeVal
+(define (mk [i : i64] [flag : i64])
+  (:export-symbol "_tl_group_pair_phi_home_mk") : MaybeVal
   ;; The unreachable recursion keeps the call in `probe` visible to regalloc.
   (if (> flag 1000000)
     (mk i (- flag 1000000))

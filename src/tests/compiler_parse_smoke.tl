@@ -114,7 +114,7 @@
   [index : i64]
   [expected-count : i64]
   [expected-kind : parser.CompilerParseSemanticOriginKind]
-  [expected-name : String]
+  [expected-name : (& str)]
   [start-line : i64]
   [start-col : i64]
   [end-line : i64]
@@ -136,7 +136,9 @@
           (=
             (parser.compiler-parse-semantic-origin-kind-tag origin.kind)
             (parser.compiler-parse-semantic-origin-kind-tag expected-kind))
-          (compiler-parse-test-name-id? origin.written-name expected-name)
+          (compiler-parse-test-name-id?
+            origin.written-name
+            (string.copy expected-name))
           (= (ast.ast-source-span-start-line span) start-line)
           (= (ast.ast-source-span-start-col span) start-col)
           (= (ast.ast-source-span-end-line span) end-line)
@@ -162,7 +164,7 @@
         index
         expected-count
         expected-kind
-        (owned_view.compiler-owned-shared-view expected-name)
+        expected-name
         start-line
         start-col
         end-line
@@ -918,14 +920,12 @@
 (define (compiler-parse-state-diagnostic-message
   [path : String]
   [source : String]
-  [parse-state : parser.CompilerParseState]
+  [parse-state : (& parser.CompilerParseState)]
   [pools : ast.AstNodePoolContext]) : String
   (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
     path
     (& source)
-    (parser.compiler-parse-state-cfgs
-      (& parse-state)
-      (parser.compiler-cfg-empty))
+    (parser.compiler-parse-state-cfgs parse-state (parser.compiler-cfg-empty))
     pools)
     [(Ok _) "parse succeeded"]
     [(Err diag) (diagnostic.compiler-diagnostic-message (__tl-box-place diag))]))
@@ -965,14 +965,12 @@
 
 (define (compiler-parse-state-source-ok?
   [source : String]
-  [parse-state : parser.CompilerParseState]
+  [parse-state : (& parser.CompilerParseState)]
   [pools : ast.AstNodePoolContext]) : bool
   (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
     "installed-owner.tl"
     (& source)
-    (parser.compiler-parse-state-cfgs
-      (& parse-state)
-      (parser.compiler-cfg-empty))
+    (parser.compiler-parse-state-cfgs parse-state (parser.compiler-cfg-empty))
     pools)
     [(Ok _) true]
     [(Err _) false]))
@@ -999,7 +997,7 @@
       ok
       (compiler-parse-state-source-ok?
         "(define (first-owner-fn [first-owner-param : i64]) : i64 first-owner-param)"
-        (owned_view.compiler-owned-shared-view parse-state)
+        parse-state
         pools))
     (set! first-len (ci.intern-compat-state-pool-len intern-state))
     (set!
@@ -1061,14 +1059,14 @@
         (compiler-parse-state-diagnostic-message
           "owner-a.tl"
           "(defmacro (bad [T : type (:owner-a)]) : Module unit)"
-          (owned_view.compiler-owned-shared-view parse-state-a)
+          parse-state-a
           pools-a))
       (set!
         message-b
         (compiler-parse-state-diagnostic-message
           "owner-b.tl"
           "(defmacro (bad [T : type (:owner-b)]) : Module unit)"
-          (owned_view.compiler-owned-shared-view parse-state-b)
+          parse-state-b
           pools-b))
       (set!
         ok
@@ -1195,14 +1193,15 @@
       (= fixes.len 1)
       (let
         [copied-fix : diagnostic.CompilerDiagnosticFix
-          (owned_view.compiler-owned-array-element-shared-view fixes.slots 0)]
+          (diagnostic.clone-compiler-diagnostic-fix
+            (& (array-ref fixes.slots 0)))]
         [edits : diagnostic.CompilerDiagnosticTextEditSeq
           (diagnostic.compiler-diagnostic-fix-edits
-            (owned_view.compiler-owned-shared-view copied-fix))]
+            (diagnostic.clone-compiler-diagnostic-fix (& copied-fix)))]
         (and
           (string.eq
             (diagnostic.compiler-diagnostic-fix-title
-              (owned_view.compiler-owned-shared-view copied-fix))
+              (diagnostic.clone-compiler-diagnostic-fix (& copied-fix)))
             "Apply both edits")
           (match (diagnostic.compiler-diagnostic-fix-applicability copied-fix)
             [CompilerDiagnosticMachineApplicable true]
@@ -1210,13 +1209,11 @@
           (= edits.len 2)
           (let
             [first : diagnostic.CompilerDiagnosticTextEdit
-              (owned_view.compiler-owned-array-element-shared-view
-                edits.slots
-                0)]
+              (diagnostic.clone-compiler-diagnostic-text-edit
+                (& (array-ref edits.slots 0)))]
             [second : diagnostic.CompilerDiagnosticTextEdit
-              (owned_view.compiler-owned-array-element-shared-view
-                edits.slots
-                1)]
+              (diagnostic.clone-compiler-diagnostic-text-edit
+                (& (array-ref edits.slots 1)))]
             [first-span : diagnostic.CompilerDiagnosticSpan
               (diagnostic.compiler-diagnostic-text-edit-span
                 (diagnostic.clone-compiler-diagnostic-text-edit (& first)))]

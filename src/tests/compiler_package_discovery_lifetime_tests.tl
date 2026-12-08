@@ -173,8 +173,7 @@
         [(Err _) (io.panic "failed discovery must not poison next target load")])
       (discovery-test-reuse-storage!)
       (let
-        [diagnostic : diag.CompilerDiagnostic
-          (owned_view.compiler-owned-box-shared-view failure)]
+        [diagnostic : diag.CompilerDiagnostic (deref failure)]
         (unless
           (and
             (string.eq

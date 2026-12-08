@@ -20661,3 +20661,126 @@
                           mixed-id)
                         "dense fallback on journal overflow matches sparse walk"))
                     (set! (array-ref filled 0) orig-count)))])]))]))
+
+(define (lower-test-source-mode-ok?
+  [src : String]
+  [mode : lower.CompilerLowerMode]) : bool
+  (match (lower.lower-compiler-source-with-mode src mode)
+    [(Err _) false]
+    [(Ok _ _ lower-owner)
+      (lower.compiler-lower-arena-state-release!
+        (lower.compiler-lower-state-arenas lower-owner))
+      true]))
+
+(test
+  compiler-lower-c215-box-and-unit-captures
+  (let
+    [capture-src : String
+      "(defstruct BoxPair (left i64) (right i64))
+(define (take-i64 [b : (Box i64)]) : i64 (deref b))
+(define (take-pair [b : (Box BoxPair)]) : i64
+  (let [p : BoxPair (deref b)] (+ p.left p.right)))
+(define (with-ref [r : (& (Box i64))]) : i64
+  (let [f (lambda () : i64 (deref (deref r)))] (f)))
+(define (with-mut [r : (&mut (Box i64))]) : i64
+  (let [f (lambda () : i64
+            (set! (deref r) (box (+ (deref (deref r)) 1)))
+            (deref (deref r)))]
+    (f)))
+(define (main) : i64
+  (let [b1 : (Box i64) (box 10)]
+    [f1 (lambda () : i64 (take-i64 b1))]
+    [b2 : (Box BoxPair) (box (BoxPair 3 4))]
+    [f2 (lambda () : i64 (take-pair b2))]
+    [b3 : (Box i64) (box 5)]
+    [u : unit unit]
+    [f3 (lambda () : i64 (begin u 7))]
+    (+ (f1) (+ (f2) (+ (with-ref (& b3)) (+ (with-mut (&mut b3)) (f3)))))))"]
+    [use-after-move-src : String
+      "(define (take [b : (Box i64)]) : i64 (deref b))
+(define (main) : i64
+  (let [o : (Box i64) (box 42)]
+    [f (lambda () : i64 (take o))]
+    (+ (f) (deref o))))"]
+    (test.assert-true
+      (lower-test-source-mode-ok? capture-src (lower.CompilerLowerMode.Scalar))
+      "Box, Box-struct, &/&mut Box, and Unit lambda captures should lower")
+    (test.assert-true
+      (not
+        (lower-test-source-mode-ok?
+          use-after-move-src
+          (lower.CompilerLowerMode.Scalar)))
+      "use-after-move of a captured Box must still be rejected")))
+
+(test
+  compiler-lower-c215-masked-f32-bool-i64-conditions
+  (let
+    [src : String
+      "(define (fill [xs : (& xs (__tl_dyn-array f32))] [ys : (& ys (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array bool))] [n : i64] [k : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (= (bit-and i 1) 0)
+      (set! (array-ref out i) (!= (array-ref xs i) (array-ref xs i)))
+      (if (< i k)
+        (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i)))
+        (if (if (> i 2) (not (= (bit-and i 3) 0)) false)
+          (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i)))
+          unit)))))
+(define (main) : i64 0)"]
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& src))
+        (lower.CompilerLowerMode.Sse2))
+      "masked f32 compare under i64 conditions lowers in SSE2")
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& src))
+        (lower.CompilerLowerMode.Avx2))
+      "masked f32 compare under i64 conditions lowers in AVX2")
+    (test.assert-true
+      (lower-test-source-mode-ok? src (lower.CompilerLowerMode.Avx512))
+      "masked f32 compare under i64 conditions lowers in AVX-512")))
+
+(test
+  compiler-lower-c215-float-bitcast-inline-cost-and-copy-sign
+  (let
+    [src : String
+      "(module stdlib.math)
+(define (f64-to-bits [value : f64]) : u64 (__tl_float_to_bits value))
+(define (f64-from-bits [bits : u64]) : f64 (__tl_float_from_bits bits))
+(define (f64-copy-sign [magnitude : f64] [sign : f64]) : f64
+  (stdlib.math.f64-from-bits
+    (bit-or
+      (bit-and (stdlib.math.f64-to-bits magnitude) 0x7fffffffffffffff)
+      (bit-and (stdlib.math.f64-to-bits sign) 0x8000000000000000))))
+(define (fill [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i) (stdlib.math.f64-copy-sign 3.0 (array-ref xs i)))))
+(define (main) : i64 0)"]
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+      [(Some functions)
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-copy-sign")
+            0)
+          "foreach with uniform/varying f64-copy-sign should inline without out-of-line call")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-to-bits")
+            0)
+          "inlined f64-to-bits should lower directly to Bitcast/Mov")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-from-bits")
+            0)
+          "inlined f64-from-bits should lower directly to Bitcast")]
+      [_
+        (test.assert-true
+          false
+          "foreach f64-copy-sign fixture should lower cleanly in AVX2")])))

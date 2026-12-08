@@ -1,0 +1,259 @@
+# Regression cases for #10960 (masked f32 compare -> bool lane under i64
+# conditions) and #10961 (inlining math.f64-copy-sign / math.f32-copy-sign in
+# foreach without out-of-line calls).
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+file masked_f32_bool.tl
+(import stdlib.math)
+
+(define (fill-ne-parity
+  [xs : (& xs (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (= (bit-and i 1) 0)
+      (set! (array-ref out i) (!= (array-ref xs i) (array-ref xs i))))))
+
+(define (fill-cmp-lt-bound
+  [xs : (& xs (__tl_dyn-array f32))]
+  [ys : (& ys (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]
+  [k : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (< i k)
+      (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i))))))
+
+(define (fill-cmp-gt-and-eq
+  [xs : (& xs (__tl_dyn-array f32))]
+  [ys : (& ys (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (if (> i 2)
+      (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i)))
+      (set! (array-ref out i) (= (array-ref xs i) (array-ref ys i))))))
+
+(define (fill-cmp-ge-gt-compound
+  [xs : (& xs (__tl_dyn-array f32))]
+  [ys : (& ys (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]
+  [k : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (if (and (< i k) (not (= (bit-and i 1) 0)))
+      (set! (array-ref out i) (>= (array-ref xs i) (array-ref ys i)))
+      (when
+        (or (< i 2) (> i 12))
+        (set! (array-ref out i) (> (array-ref xs i) (array-ref ys i)))))))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f32) (__tl_make-array f32 19)]
+    [ys : (__tl_dyn-array f32) (__tl_make-array f32 19)]
+    [out : (__tl_dyn-array bool) (__tl_make-array bool 19)]
+    [sizes : (Array i64 9) (array 0 1 3 4 7 8 9 16 19)]
+    [i : i64 0]
+    [sidx : i64 0]
+    (while (< i 19)
+      (set!
+        (array-ref xs i)
+        (if (= (% i 4) 0)
+          (math.f32-quiet-nan)
+          (cast (- i 9) : f32)))
+      (set! (array-ref ys i) (cast (- 9 i) : f32))
+      (+= i 1))
+    (while (< sidx (array-length sizes))
+      (let
+        [n : i64 (array-ref sizes sidx)]
+        [k : i64 (/ n 2)]
+        ;; 1. != (NaN detection) under parity condition
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) true)
+          (+= i 1))
+        (fill-ne-parity (& xs) (&mut out) n)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (if (and (< i n) (= (bit-and i 1) 0))
+                (!= (array-ref xs i) (array-ref xs i))
+                true)]
+            (when (!= (array-ref out i) want) (return 1)))
+          (+= i 1))
+        ;; 2. < under (< i k)
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) false)
+          (+= i 1))
+        (fill-cmp-lt-bound (& xs) (& ys) (&mut out) n k)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (if (and (< i n) (< i k))
+                (< (array-ref xs i) (array-ref ys i))
+                false)]
+            (when (!= (array-ref out i) want) (return 2)))
+          (+= i 1))
+        ;; 3. <= and = under (> i 2)
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) false)
+          (+= i 1))
+        (fill-cmp-gt-and-eq (& xs) (& ys) (&mut out) n)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (if (< i n)
+                (if (> i 2)
+                  (<= (array-ref xs i) (array-ref ys i))
+                  (= (array-ref xs i) (array-ref ys i)))
+                false)]
+            (when (!= (array-ref out i) want) (return 3)))
+          (+= i 1))
+        ;; 4. >= and > under compound (and/not/or) i64 conditions
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) true)
+          (+= i 1))
+        (fill-cmp-ge-gt-compound (& xs) (& ys) (&mut out) n k)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (if (< i n)
+                (if (and (< i k) (not (= (bit-and i 1) 0)))
+                  (>= (array-ref xs i) (array-ref ys i))
+                  (if (or (< i 2) (> i 12))
+                    (> (array-ref xs i) (array-ref ys i))
+                    true))
+                true)]
+            (when (!= (array-ref out i) want) (return 4)))
+          (+= i 1)))
+      (+= sidx 1))
+    42))
+end-file
+
+file copy_sign_inline.tl
+(import stdlib.math)
+
+(define (fill64-uniform
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (math.f64-copy-sign 3.0 (array-ref xs i)))))
+
+(define (fill64-varying
+  [mag : (& mag (__tl_dyn-array f64))]
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (math.f64-copy-sign (array-ref mag i) (array-ref xs i)))))
+
+(define (fill32-uniform
+  [xs : (& xs (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (math.f32-copy-sign (ann 3.0 : f32) (array-ref xs i)))))
+
+(define (main) : i64
+  (let
+    [xs64 : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [mag64 : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [out64 : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [xs32 : (__tl_dyn-array f32) (__tl_make-array f32 9)]
+    [out32 : (__tl_dyn-array f32) (__tl_make-array f32 9)]
+    [i : i64 0]
+    (while (< i 9)
+      (set!
+        (array-ref xs64 i)
+        (cond
+          [(= i 0) -0.0]
+          [(= i 1) 0.0]
+          [(= (bit-and i 1) 0) -2.5]
+          [else 2.5]))
+      (set! (array-ref mag64 i) (+ 1.5 (cast i : f64)))
+      (set!
+        (array-ref xs32 i)
+        (cond
+          [(= i 0) (ann -0.0 : f32)]
+          [(= i 1) (ann 0.0 : f32)]
+          [(= (bit-and i 1) 0) (ann -2.5 : f32)]
+          [else (ann 2.5 : f32)]))
+      (+= i 1))
+    (fill64-uniform (& xs64) (&mut out64) 9)
+    (fill64-uniform (& xs64) (&mut out64) 5)
+    (set! i 0)
+    (while (< i 9)
+      (when
+        (!=
+          (math.f64-to-bits (array-ref out64 i))
+          (math.f64-to-bits (math.f64-copy-sign 3.0 (array-ref xs64 i))))
+        (return 1))
+      (+= i 1))
+    (fill64-varying (& mag64) (& xs64) (&mut out64) 9)
+    (fill64-varying (& mag64) (& xs64) (&mut out64) 5)
+    (set! i 0)
+    (while (< i 9)
+      (when
+        (!=
+          (math.f64-to-bits (array-ref out64 i))
+          (math.f64-to-bits
+            (math.f64-copy-sign (array-ref mag64 i) (array-ref xs64 i))))
+        (return 2))
+      (+= i 1))
+    (fill32-uniform (& xs32) (&mut out32) 9)
+    (fill32-uniform (& xs32) (&mut out32) 5)
+    (set! i 0)
+    (while (< i 9)
+      (when
+        (!=
+          (math.f32-to-bits (array-ref out32 i))
+          (math.f32-to-bits
+            (math.f32-copy-sign (ann 3.0 : f32) (array-ref xs32 i))))
+        (return 3))
+      (+= i 1))
+    42))
+end-file
+
+case c215-masked-f32-bool-run
+source {{work}}/masked_f32_bool.tl
+do link-run
+exit 42
+
+case c215-copy-sign-inline-run
+source {{work}}/copy_sign_inline.tl
+do link-run
+exit 42
+
+case c215-copy-sign-inline-avx2-shape
+source {{work}}/copy_sign_inline.tl
+mode avx2
+opt 1 2
+in fn _tl_copy_sign_inline_fill64_uniform
+not-contains call _tl_stdlib_math_stdlib_math_f64_copy_sign
+in fn _tl_copy_sign_inline_fill64_varying
+not-contains call _tl_stdlib_math_stdlib_math_f64_copy_sign
+in fn _tl_copy_sign_inline_fill32_uniform
+not-contains call _tl_stdlib_math_stdlib_math_f32_copy_sign

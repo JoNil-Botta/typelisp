@@ -540,7 +540,14 @@
             (set! (array-ref plans i) plan)]))
       (let
         [runtime : d.LinuxRuntimeFamily
-          (parse.classify-runtime (& target) (& loader) (& nonshared))]
+          (parse.classify-runtime
+            (& target)
+            (& loader)
+            ;; A reported path counts only when it names a regular file.
+            (&
+              (if (regular-file? (& nonshared))
+                (string.copy (& nonshared))
+                (string.copy "libc_nonshared.a"))))]
         [changed : String
           (str_cat.str-cat
             (tool-changed (& assembler) (& limits))

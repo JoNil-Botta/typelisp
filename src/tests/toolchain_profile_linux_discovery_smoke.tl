@@ -4,6 +4,8 @@
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
 (import toolchain_profile_linux_discovery_types as d)
+(import stdlib.byte_buf)
+(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -131,10 +133,208 @@
         [(ErrLinuxDiscovery _) true])
       (str_cat.str-cat label ": discovery disabled outside setup"))))
 
+;; ---- fake GCC driver --------------------------------------------------------
+;; TYPELISP_PROBE_FIXTURE=fake-gcc:<root> or fake-gcc-mutate:<root>.
+(define (out [text : (& str)]) : unit
+  (io.stdout-write (byte_buf.str-as-bytes text)))
+
+(define (err [text : (& str)]) : unit
+  (io.stderr-write (byte_buf.str-as-bytes text)))
+
+(define (has-arg? [value : (& str)]) : bool
+  (let
+    [found : bool false]
+    (for [i (iterator.range 1 (io.arg-count))]
+      (when (string.eq (& (io.arg i)) value) (set! found true)))
+    found))
+
+(define (object-arg) : String
+  (let
+    [found : String ""]
+    (for [i (iterator.range 1 (io.arg-count))]
+      (when
+        (string.eq (& (fs.basename (& (io.arg i)))) "typelisp-probe.o")
+        (set! found (io.arg i))))
+    found))
+
+(define (link-line [root : (& str)] [mode : (& str)] [extra : (& str)]) : String
+  (str_cat.str-cat
+    " "
+    root
+    "/libexec/collect2 --build-id \"--hash-style=gnu\" -m elf_x86_64 -dynamic-linker"
+    " /lib64/ld-linux-x86-64.so.2 "
+    mode
+    " -o "
+    (fs.path-join (& (fs.dirname (& (object-arg)))) "typelisp-probe.out")
+    " "
+    root
+    "/lib/Scrt1.o "
+    (object-arg)
+    extra
+    " -lc\n"))
+
+(define (fake-gcc [root : (& str)] [mutate : bool]) : i64
+  (cond
+    [(has-arg? "-dumpmachine") (out "x86_64-pc-linux-gnu\n")]
+    [(has-arg? "-dumpfullversion") (out "99.1.0\n")]
+    [(has-arg? "-print-sysroot") unit]
+    [(has-arg? "-print-search-dirs")
+      (out
+        (&
+          (str_cat.str-cat
+            "install: "
+            root
+            "/\nprograms: ="
+            root
+            "/bin1/:"
+            root
+            "/bin2/\nlibraries: ="
+            root
+            "/lib/\n")))]
+    [(has-arg? "-print-prog-name=as") (out "as\n")]
+    [(has-arg? "-print-prog-name=ld")
+      (out (& (str_cat.str-cat root "/tools/ld\n")))]
+    [(has-arg? "-print-prog-name=ar") (out "ar\n")]
+    [(has-arg? "-print-file-name=libc_nonshared.a")
+      (out (& (str_cat.str-cat root "/lib/libc_nonshared.a\n")))]
+    [(has-arg? "-r")
+      (when
+        mutate
+        (io.write-file (& (object-arg)) (byte_buf.str-as-bytes "changed")))
+      (err (& (link-line root "-r" "")))]
+    [(has-arg? "-no-pie") (return 1)]
+    [(has-arg? "-pie") (err (& (link-line root "-pie" "")))]
+    [(has-arg? "-static")
+      (err (& (link-line root "-static" " /tmp/ccRand0m.o")))]
+    [(has-arg? "-static-pie")
+      (err
+        (& (link-line root "-static-pie" " -plugin-opt=-fresolution=/x/y.res")))]
+    [(has-arg? "-shared")
+      (err
+        (&
+          (str_cat.str-cat
+            " "
+            root
+            "/libexec/as -o x.o\n"
+            (link-line root "-shared" ""))))]
+    [else (return 2)])
+  0)
+
+;; ELF64 stub files stand in for the auxiliary tools; they are pinned, never run.
+(define (write-stub [path : (& str)] [tag : i64]) : unit
+  (let
+    [buf : byte_buf.ByteBuf (byte_buf.new)]
+    [header : (Array i64 6) (array 127 69 76 70 2 1)]
+    (for [i (iterator.range 0 6)]
+      (set! buf (byte_buf.push buf (cast (array-ref header i) : u8))))
+    (set! buf (byte_buf.push buf (cast tag : u8)))
+    (io.write-file path (byte_buf.as-bytes (& buf)))))
+
+(define (fake-root) : String
+  (str_cat.str-cat (self-path) ".fake-root"))
+
+(define (make-fake-root) : unit
+  (let
+    [root : String (fake-root)]
+    (fs.mkdir-status (& root))
+    (for [i (iterator.range 0 5)]
+      (let
+        [names : (Array String 5) (array "bin1" "bin2" "tools" "lib" "libexec")]
+        (fs.mkdir-status (& (fs.path-join (& root) (& (array-ref names i)))))))
+    (write-stub (& (str_cat.str-cat root "/bin2/as")) 1)
+    (write-stub (& (str_cat.str-cat root "/tools/ld")) 2)
+    (write-stub (& (str_cat.str-cat root "/bin1/ar")) 3)
+    (write-stub (& (str_cat.str-cat root "/bin2/ar")) 4)))
+
+(define (remove-fake-root) : unit
+  (let
+    [root : String (fake-root)]
+    [files : (Array String 4)
+      (array "/bin2/as" "/tools/ld" "/bin1/ar" "/bin2/ar")]
+    [dirs : (Array String 5) (array "/bin1" "/bin2" "/tools" "/lib" "/libexec")]
+    (for [i (iterator.range 0 4)]
+      (fs.remove-file-status (& (str_cat.str-cat root (& (array-ref files i))))))
+    (for [i (iterator.range 0 5)]
+      (fs.remove-dir-status (& (str_cat.str-cat root (& (array-ref dirs i))))))
+    (fs.remove-dir-status (& root))
+    unit))
+
+(define (fake-run [mode : (& str)]) : discovery.ResultLinuxDiscovery
+  (let
+    [names : svec.Vec (svec.new)]
+    [values : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut names) "TYPELISP_PROBE_FIXTURE")
+    (svec.push-ref! (&mut values) (str_cat.str-cat mode ":" (fake-root)))
+    (discovery.discover
+      (probe.setup-discovery-authority)
+      (& (self-path))
+      (d.DialectGcc)
+      (& (scratch-dir))
+      names
+      values)))
+
+(define (plan-supported?
+  [request : (& d.LinuxDiscoveredImportRequest)]
+  [i : i64]) : bool
+  (array-ref request.plans i).supported)
+
+(define (check-fake-gcc) : unit
+  (make-fake-root)
+  (match (fake-run "fake-gcc")
+    [(ErrLinuxDiscovery message)
+      (io.panic (& (str_cat.str-cat "fake gcc: " message)))]
+    [(OkLinuxDiscovery request)
+      (test.assert-true
+        (match (& request.assembler)
+          [(ToolResolved file)
+            (string.eq
+              (& file.path)
+              (& (str_cat.str-cat (fake-root) "/bin2/as")))]
+          [(ToolUnsupported _) false])
+        "a bare tool resolves through the driver program directories")
+      (test.assert-true
+        (resolved? (& request.linker))
+        "an absolute tool is pinned directly")
+      (test.assert-true
+        (match (& request.archiver)
+          [(ToolResolved _) false]
+          [(ToolUnsupported _) true])
+        "two distinct files for one bare name are ambiguous")
+      (test.assert-true (plan-supported? (& request) 0) "relocatable plan")
+      (test.assert-true (not (plan-supported? (& request) 1)) "rejected mode")
+      (test.assert-true (plan-supported? (& request) 2) "collect2 pie plan")
+      (test.assert-true (not (plan-supported? (& request) 3)) "temporary row")
+      (test.assert-true (not (plan-supported? (& request) 4)) "plugin row")
+      (test.assert-true (not (plan-supported? (& request) 5)) "extra command")
+      (test.assert-true
+        (match (& request.runtime)
+          [(RuntimeUnknown _) true]
+          [_ false])
+        "a missing libc_nonshared.a file never classifies by name alone")])
+  (test.assert-true
+    (match (fake-run "fake-gcc-mutate")
+      [(OkLinuxDiscovery _) false]
+      [(ErrLinuxDiscovery _) true])
+    "a changed probe object stops discovery")
+  (remove-fake-root))
+
 (define (main) : i64
+  (when
+    (env.var-exists? "TYPELISP_PROBE_FIXTURE")
+    (let
+      [value : String (env.var-value "TYPELISP_PROBE_FIXTURE")]
+      [colon : i64 (string.index-of-byte (& value) 0 (cast 58 : u8))]
+      [mode : String (string.substring (& value) 0 colon)]
+      [root : String
+        (string.substring
+          (& value)
+          (+ colon 1)
+          (- (string.string-length (& value)) (+ colon 1)))]
+      (return (fake-gcc (& root) (string.eq (& mode) "fake-gcc-mutate")))))
   (let
     [scratch : String (scratch-dir)]
     (fs.mkdir-status (& scratch))
+    (check-fake-gcc)
     (check-driver "/usr/bin/gcc" (d.DialectGcc) "gcc")
     (check-driver "/usr/bin/clang" (d.DialectClang) "clang")
     (fs.remove-file-status

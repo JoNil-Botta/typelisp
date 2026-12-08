@@ -37,6 +37,9 @@ esac
 
 # Each `typelisp` invocation runs exactly once: a crash is a real compiler bug,
 # not a flake — do not retry it (see the no-retry policy in scripts/ci-verify.sh).
+# The one exception is a multi-source chunk its Linux cgroup OOM-killed at its
+# cap: its sources rerun in two halves (inline_test_run_part). Crashes, bare
+# 137s and every Windows failure are never rerun.
 
 HOST_OS=linux
 HOST_TARGET=linux-x86_64
@@ -913,25 +916,32 @@ inline_test_fake_bounded_run() {
         oom | kill)
             _fake_reason=memory-limit
             _fake_status=137
-            [ "$_fake_verdict" = kill ] ||
+            if [ "$HOST_OS" = windows ]; then
+                echo '[bounded] memory limit exceeded: peak job memory 1 bytes at cap 1 bytes' >&2
+            elif [ "$_fake_verdict" = oom ]; then
                 echo '[memory-limit] OOM peak sources: cgroup memory.peak 1 (oom_kill 1), fixture' >&2
+            fi
             ;;
         pass) printf 'TypeLisp test batch passed: %s test(s) in %s file(s)\n' "$((_fake_files * 2))" "$_fake_files" ;;
     esac
-    printf '%s\n' schema_version=1 host=linux backend=systemd-user-cgroup "reason=$_fake_reason" \
+    _fake_backend=systemd-user-cgroup
+    [ "$HOST_OS" = linux ] || _fake_backend=job-object
+    printf '%s\n' schema_version=1 "host=$HOST_OS" "backend=$_fake_backend" "reason=$_fake_reason" \
         "exit_code=$_fake_status" "limit_bytes=$((_fake_cap * 1048576))" \
         peak_memory_bytes=1048576 wall_ms=1 > "$_fake_report"
     return "$_fake_status"
 }
 
 # Run one fabricated chunk of the given sources through inline_test_run_part
-# and settle it, in <dir>; prints run=<status> settle=<status> splits=<count>.
+# on <host> and settle it, in <dir>; prints run=<status> settle=<status>
+# splits=<count>.
 inline_test_self_test_split_case() {
     _case_dir=$1
-    shift
+    _case_host=$2
+    shift 2
     (
         WORKDIR=$_case_dir
-        HOST_OS=linux
+        HOST_OS=$_case_host
         COMPILER=fake-typelisp
         TYPELISP_CI_TIMING=0
         INLINE_TEST_BOUNDED_RUN=inline_test_fake_bounded_run
@@ -969,23 +979,22 @@ bounded_pool_run_job() {
 }
 
 # The memory a chunk needs depends on which code its sources reach together, so
-# the planner can only estimate it. A chunk its cap stopped with the host's own
-# out-of-memory evidence (a cgroup OOM kill on Linux, a Job Object at its limit
-# on Windows) reruns as two halves in the same slot and under the same cap,
-# recursively; a lone source still stopped fails as before. Its partial output
-# is set aside and `<job>.split` sends settling to `<job>-1` and `<job>-2`. Any
-# other failure, including a 137 without that evidence, is never rerun.
+# the planner can only estimate it. On Linux a chunk of several sources that
+# its cgroup OOM-killed (oom_kill evidence in the bounded runner's output)
+# reruns as two halves in the same slot and under the same cap, recursively; a
+# lone source still killed fails as before. Its partial output is set aside and
+# `<job>.split` sends settling to `<job>-1` and `<job>-2`. Any other failure,
+# including a 137 without that evidence and every Windows failure (a Job Object
+# report cannot tell a crash near the cap from the cap), is never rerun.
 INLINE_TEST_BOUNDED_RUN=inline_test_bounded_run
 inline_test_bounded_run() {
     "$ROOT/scripts/run-memory-bounded.sh" "$@"
 }
 
 inline_test_oom_killed() {
-    [ "$BOUNDED_POOL_REPORT_REASON:$BOUNDED_POOL_REPORT_EXIT_CODE" = memory-limit:137 ] || return 1
-    case $HOST_OS in
-        linux) grep -q '^\[memory-limit\] OOM peak sources: ' "$1" ;;
-        *) grep -q '^\[bounded\] memory limit exceeded: peak job memory ' "$1" ;;
-    esac
+    [ "$HOST_OS" = linux ] &&
+        [ "$BOUNDED_POOL_REPORT_REASON:$BOUNDED_POOL_REPORT_EXIT_CODE" = memory-limit:137 ] &&
+        grep -q '^\[memory-limit\] OOM peak sources: ' "$1"
 }
 
 inline_test_split_part() {
@@ -1238,16 +1247,18 @@ inline_test_self_test_chunks() {
         fi
     done
 
-    # A chunk OOM-killed at its cap reruns as halves, recursively, and every
-    # source is settled exactly once from the parts that finished; a lone
-    # source still killed, a 137 without OOM evidence and a failing test are
-    # not rerun.
-    for _split_case in split alone kill fail; do
+    # A Linux chunk its cgroup OOM-killed reruns as halves, recursively, and
+    # every source is settled exactly once from the parts that finished; a lone
+    # source still killed, a 137 without OOM evidence, a Windows memory-limit
+    # (never host evidence) and a failing test are not rerun. A half that fails
+    # stops the halves after it from being counted.
+    for _split_case in split alone kill windows fail halffail; do
         _split_dir=$(mktemp -d "$INLINE_TEST_SELF_TEST_ROOT/split-$_split_case.XXXXXX")
         : > "$_split_dir/oom-pairs"
         : > "$_split_dir/oom-alone"
         : > "$_split_dir/kill-137"
         : > "$_split_dir/fail"
+        _split_host=linux
         case $_split_case in
             split)
                 printf '%s\n' 'p1 p3' 'p1 p2' > "$_split_dir/oom-pairs"
@@ -1261,14 +1272,26 @@ inline_test_self_test_chunks() {
                 printf 'p2\n' > "$_split_dir/kill-137"
                 _split_expect='run=1 settle=0 splits=0'
                 ;;
+            windows)
+                _split_host=windows
+                printf 'p1 p3\n' > "$_split_dir/oom-pairs"
+                _split_expect='run=1 settle=0 splits=0'
+                ;;
             fail)
                 printf 'p2\n' > "$_split_dir/fail"
                 _split_expect='run=0 settle=1 splits=0'
                 ;;
+            halffail)
+                printf 'p1 p3\n' > "$_split_dir/oom-pairs"
+                printf 'p1\n' > "$_split_dir/fail"
+                _split_expect='run=0 settle=1 splits=1'
+                ;;
         esac
-        _split_got=$(inline_test_self_test_split_case "$_split_dir" p1 p2 p3 p4)
+        _split_got=$(inline_test_self_test_split_case "$_split_dir" "$_split_host" p1 p2 p3 p4) ||
+            _split_got="case runner failed: $_split_got"
         if [ "$_split_got" != "$_split_expect" ] ||
-            { [ "$_split_case" = split ] && ! grep -q '^::warning::inline test chunk-001 exceeded its' "$_split_dir/run.out"; }; then
+            { [ "$_split_case" = split ] && ! grep -q '^::warning::inline test chunk-001 exceeded its' "$_split_dir/run.out"; } ||
+            { [ "$_split_case" = halffail ] && grep -q 'p3' "$_split_dir/combined.stdout"; }; then
             echo "inline test chunk self-test: OOM split case $_split_case gave '$_split_got', expected '$_split_expect'" >&2
             cat "$_split_dir/run.out" "$_split_dir/settle.out" >&2 2>/dev/null || true
             exit 1

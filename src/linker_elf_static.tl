@@ -4,6 +4,8 @@
 (import linker_elf_static_input as input)
 (import linker_ar_dialect_reader as ar)
 (import linker_static_graph as graph)
+(import linker_explain as explain)
+(import linker_explain_render as explain_render)
 (import native_link_manifest_types as native)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_builder as builder)
@@ -267,7 +269,32 @@
   (Preserve)
   (RequireDwarf))
 
+;; A link's result and, when it was asked for, its explanation: the decision
+;; ledger recorded during this link, rendered on success or failure.
+(defstruct Explained
+  (result LinkResult)
+  (explanation String))
+
 (define (link-with-debug-sections
+  [object : (& str)]
+  [archive : (& str)]
+  [path : (& str)]
+  [origins : LinkInputOrigins]
+  [debug : DebugSections]
+  [explain? : bool]) : Explained
+  (let
+    [g : graph.Graph (graph.new)]
+    (explain.set-enabled! (&mut g.explain) explain?)
+    (let
+      [result (link-graph! (&mut g) object archive path origins debug)]
+      (Explained
+        result
+        (if explain?
+          (explain_render.render (& g) explain_render.default-max-rows)
+          "")))))
+
+(define (link-graph!
+  [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
@@ -283,21 +310,20 @@
       (match (& debug)
         [(Strip) true]
         [_ false])]
-    [g : graph.Graph (graph.new)]
-    (match (read-closed-inputs! (&mut g) object archive strip? require-dwarf?)
-      [(Err reason) (return (Failed (graph.failed (& g) reason)))]
+    (match (read-closed-inputs! g object archive strip? require-dwarf?)
+      [(Err reason) (return (Failed (graph.failed g reason)))]
       [(Ok) unit])
     (let
       [closed
         (match (admit-closed-input
           (not (string.eq archive ""))
-          (or require-dwarf? (and (not strip?) (input.has-dwarf-cu? (& g))))
+          (or require-dwarf? (and (not strip?) (input.has-dwarf-cu? g)))
           origins
           (& limits))
           [(Ok value) value]
-          [(Err why) (return (Failed (graph.failed (& g) why)))])]
+          [(Err why) (return (Failed (graph.failed g why)))])]
       (match (image.render!
-        (&mut g)
+        g
         (& closed.entry)
         closed.id.policy
         (byte_buf.as-bytes (& closed.id.manifest))
@@ -308,7 +334,7 @@
             (match (publish path (byte_buf.as-bytes (& out)))
               [(Ok) (Linked)]
               [(Err why) (Failed (graph.Failure (graph.OutputWrite) why))]))]
-        [(Err why) (Failed (graph.failed (& g) why))]))))
+        [(Err why) (Failed (graph.failed g why))]))))
 
 (define (link
   [object : (& str)]
@@ -316,11 +342,15 @@
   [path : (& str)]
   [origins : LinkInputOrigins]
   [strip-debug : bool]) : LinkResult
-  (link-with-debug-sections
-    object
-    archive
-    path
-    origins
-    (if strip-debug
-      (Strip)
-      (Preserve))))
+  (let
+    [linked
+      (link-with-debug-sections
+        object
+        archive
+        path
+        origins
+        (if strip-debug
+          (Strip)
+          (Preserve))
+        false)]
+    linked.result))

@@ -255,6 +255,7 @@ ssh_private_key.tl
 ssh_aes128_gcm.tl
 ssh_auth_policy.tl
 ssh_channel_bodies.tl
+ssh_client.tl
 ssh_client_transport.tl
 ssh_codec.tl
 ssh_credentials.tl
@@ -264,6 +265,7 @@ ssh_extensions.tl
 ssh_kex.tl
 ssh_kex_exchange.tl
 ssh_key_blob.tl
+ssh_key_login.tl
 ssh_known_hosts.tl
 ssh_known_hosts_hash.tl
 ssh_known_hosts_parse.tl
@@ -428,6 +430,7 @@ stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
 stdlib/tests/ssh_userauth_client_api.tl|42|-|-|-
 stdlib/tests/ssh_exec_api.tl|42|-|-|-
 stdlib/tests/ssh_client_transport_api.tl|42|-|-|-
+stdlib/tests/ssh_client_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_hash_inline.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
@@ -510,6 +513,7 @@ stdlib/tests/crypto_aes_kat_inline.tl|pass|-
 stdlib/tests/crypto_aes_lifecycle_inline.tl|pass|-
 stdlib/tests/ssh_kex_exchange_inline.tl|pass|-
 stdlib/tests/ssh_client_transport_inline.tl|pass|-
+stdlib/tests/ssh_client_inline.tl|pass|-
 stdlib/tests/crypto_aes_work_inline.tl|pass|-
 stdlib/tests/crypto_aes_key_reuse_reject.tl|fail|use of moved value `key`
 stdlib/tests/crypto_aes_variant_reject.tl|fail|argument 1 type mismatch

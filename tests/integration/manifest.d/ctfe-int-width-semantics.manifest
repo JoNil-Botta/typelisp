@@ -1,0 +1,5 @@
+# CTFE integer semantics match runtime for every width: comptime folds and
+# macro bodies agree with the same expressions run natively (#10921, #10941).
+ctfe_int_width_semantics|all|0,1,2|tests/integration/ctfe_int_width_semantics.tl|42|-|-|stdlib/comptime.tl stdlib/io.tl|-
+# CTFE evaluates a 1600-deep nested integer fold in linear time.
+ctfe_int_deep_nesting|all|0|tests/integration/ctfe_int_deep_nesting.tl|42|-|-|stdlib/comptime.tl|-

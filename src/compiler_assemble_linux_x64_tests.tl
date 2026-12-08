@@ -1,5 +1,7 @@
 (import compiler_assemble_linux_x64 as asm)
+(import compiler_object_elf as elf_writer)
 (import compiler_object_layout as layout)
+(import stdlib.byte_buf_core as buf_core)
 (import linker_elf_object_reader as elf)
 (import stdlib.byte_buf as buf)
 (import stdlib.string)
@@ -198,3 +200,47 @@
     (test.assert-true
       (rejected? ".irp v, 1\n.byte \\bad\n.endr\n")
       "invalid repeat substitution")))
+
+;; A failed render returns only its original message: there is no partial
+;; object string for a caller to publish or to retry as assembly.
+(define (elf-render-error [result : elf_writer.ResultCompilerObjectElf]) : String
+  (match result
+    [(Ok _) (io.panic "ELF render failure produced object bytes")]
+    [(Err message) message]))
+
+;; One PROGBITS section projected at offset 64 with eight bytes; `payload`
+;; supplies its rendered contents.
+(define (render-one-section [payload : i64]) : elf_writer.ResultCompilerObjectElf
+  (let
+    [rows (__tl_make-array elf_writer.ElfSectionHeader 2)]
+    [contents (__tl_make-array buf_core.ByteBufBuilder 2)]
+    [section (buf_core.byte-buf-builder-new)]
+    (set! (array-ref rows 0) (elf_writer.ElfSectionHeader 0 0 0 0 0 0 0 0 0))
+    (set! (array-ref rows 1) (elf_writer.ElfSectionHeader 0 1 2 64 8 0 0 1 0))
+    (set! (array-ref contents 0) (buf_core.byte-buf-builder-new))
+    (layout.compiler-object-layout-push-zeroes! (&mut section) payload)
+    (set! (array-ref contents 1) section)
+    ;; No string-table row: the symtab index lies past the two rows.
+    (elf_writer.serialize
+      (& (elf_writer.ElfProjection rows "" 72 8))
+      (& contents))))
+
+(test
+  linux-elf-serializer-projection-mismatch-is-fatal
+  (match (render-one-section 8)
+    ;; ELF header, the section, then two 64-byte section headers.
+    [(Ok bytes)
+      (test.assert-i64-eq (string.string-length (& bytes)) 200 "consistent ELF")]
+    [(Err message) (io.panic message)])
+  (test.assert-owned-string-eq
+    (elf-render-error (render-one-section 4))
+    "elf: section size differs from projection"
+    "projection mismatch keeps its message"))
+
+(test
+  linux-assembler-section-size-limit-is-fatal
+  ;; The assembler's layout rejects the section before the ELF serializer runs.
+  (test.assert-owned-string-eq
+    (elf-render-error (asm.assemble-linux-x64 ".data\n.zero 1073741825\n"))
+    "section exceeds size limit"
+    "size limit keeps its message"))

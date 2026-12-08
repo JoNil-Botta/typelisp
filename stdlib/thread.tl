@@ -14,10 +14,10 @@
 ;# that effect local: they create private result cells and register each task's
 ;# native handle and cells in the shared concurrency registry.
 ;#
-;# A typed task handle carries only a plain registry token. Safe code can copy
-;# or invent one, so every wait and join validates it by table lookup before
-;# touching native state, and only the registry row supplies that state: a
-;# forged, stale, other-kind or already-joined token fails with
+;# A typed task handle carries an `(:opaque)` registry token and move-only
+;# marker, so external code cannot forge a handle or read/copy its live token.
+;# Every wait and join also validates the token by table lookup before touching
+;# native state: a forged, stale, other-kind or already-joined token fails with
 ;# "thread: invalid task handle", and exactly one join of a task succeeds.
 ;# At most 1024 registry rows (shared with sync resources) are live at once;
 ;# past that, spawn fails with "thread: task registry full" before the worker
@@ -80,9 +80,9 @@
 ;: Supported result types are `i64`, `bool`, and `unit`. Import each
 ;: instantiation with an alias and use module-relative names:
 ;: `(import (thread.handle i64) as thread_i64)`.
-;: `Handle` carries only the task's registry token; see `task-join` for what a
-;: forged, copied or stale token does. Wait leases the registered task without
-;: consuming the handle; join consumes it and closes the registration.
+;: `Handle` carries only the task's `(:opaque)` registry token and move-only
+;: marker; `task-join` also validates raw tokens as defense in depth. Wait
+;: leases the registered task without consuming the handle; join consumes it.
 (defmacro (handle [T : type]) : Module
   (let
     [module-name : comptime.Expr
@@ -94,8 +94,8 @@
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (token i64)
-            (ownership-marker String))
+            (token i64 (:opaque))
+            (ownership-marker String (:opaque)))
           (defenum SpawnResult
             (:must-use)
             (I64SpawnOk Handle)
@@ -129,8 +129,8 @@
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (token i64)
-            (ownership-marker String))
+            (token i64 (:opaque))
+            (ownership-marker String (:opaque)))
           (defenum SpawnResult
             (:must-use)
             (BoolSpawnOk Handle)
@@ -161,8 +161,8 @@
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (token i64)
-            (ownership-marker String))
+            (token i64 (:opaque))
+            (ownership-marker String (:opaque)))
           (defenum SpawnResult
             (:must-use)
             (UnitSpawnOk Handle)
@@ -241,19 +241,19 @@
 ;: Typed handle returned by `spawn-string`. Like every typed task handle it
 ;: carries only the task's registry token; see `task-join`.
 (defstruct ThreadString
-  (token i64)
+  (token i64 (:opaque))
   ;; A static empty String makes the handle structurally move-only.
-  (ownership-marker String))
+  (ownership-marker String (:opaque)))
 
 ;: Typed handle returned by `spawn-i64-vec`; see `ThreadString`.
 (defstruct ThreadI64Vec
-  (token i64)
-  (ownership-marker String))
+  (token i64 (:opaque))
+  (ownership-marker String (:opaque)))
 
 ;: Typed handle returned by `spawn-box-i64`; see `ThreadString`.
 (defstruct ThreadBoxI64
-  (token i64)
-  (ownership-marker String))
+  (token i64 (:opaque))
+  (ownership-marker String (:opaque)))
 
 ;: Result returned by `spawn-string`.
 (defenum ThreadStringSpawnResult
@@ -1327,14 +1327,14 @@
 
 ;: Join typed task `token` of `kind`, consuming its registration.
 ;:
-;: A typed handle carries only this plain token, so safe code can copy or
-;: invent one; the registry decides what it names. The token is checked by
-;: table lookup (slot, generation, family, kind) under the registry lock
-;: before any native handle, futex cell or result cell is used, and those
-;: come only from the registry row. Join leases the row while it waits for
-;: the task, then marks it closing under the lock and detaches it once the
-;: leases taken before the mark have drained: exactly one join of a task
-;: succeeds, and every other copy, and every stale, forged or other-kind
+;: Typed handles wrap this token in `(:opaque)` fields, while unsafe callers
+;: can still pass raw tokens here; the registry decides what a token names.
+;: The token is checked by table lookup (slot, generation, family, kind) under
+;: the registry lock before any native handle, futex cell or result cell is
+;: used, and those come only from the registry row. Join leases the row while
+;: it waits for the task, then marks it closing under the lock and detaches it
+;: once the leases taken before the mark have drained: exactly one join of a
+;: task succeeds, and every other copy, and every stale, forged or other-kind
 ;: token, fails with "thread: invalid task handle". A copy waited on in a loop
 ;: cannot starve the join, because no lease starts after the mark.
 (unsafe

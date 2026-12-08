@@ -1,0 +1,12 @@
+path	required	advisory	reason
+tests/cli/ssh-ipc-git-must-use.cases	stage2-ssh-ipc-git-must-use	@corpus	Source and embedded SSH, local IPC and Git result cases.
+src/git_delta_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_object_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_pkt_line_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+src/git_ssh_remote_core.tl	stage2-ssh-ipc-git-must-use	@compiler	Contains marked SSH, local IPC or Git must-use results.
+stdlib/local_ipc_linux.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/local_ipc.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_codec.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_kex.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_key_blob.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.
+stdlib/ssh_wire_core.tl	stage2-ssh-ipc-git-must-use	@stdlib	Contains marked SSH, local IPC or Git must-use results.

@@ -105,15 +105,18 @@
   (ResponseEnd))
 
 (defenum GitPktNext
+  (:must-use)
   (Packet GitPkt)
   (NeedMore)
   (Err GitProtocolError))
 
 (defenum ResultGitPktUnit
+  (:must-use)
   (Ok)
   (Err GitProtocolError))
 
 (defenum ResultGitPktBytes
+  (:must-use)
   (Ok String)
   (Err GitProtocolError))
 
@@ -338,6 +341,7 @@
   (Fatal String))
 
 (defenum ResultGitSideband
+  (:must-use)
   (Ok GitSideband)
   (Err GitProtocolError))
 

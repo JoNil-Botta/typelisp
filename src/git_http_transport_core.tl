@@ -42,6 +42,7 @@
   (upload-pack url.HttpUrl))
 
 (defenum ResultGitHttpEndpoint
+  (:must-use)
   (Ok GitHttpEndpoint)
   (Err))
 
@@ -447,6 +448,7 @@
       (string.eq (& media) expected))))
 
 (defenum GitHttpVerdict
+  (:must-use)
   (GitHttpAccept)
   (GitHttpReject GitHttpError))
 

@@ -1,4 +1,4 @@
 path	required	advisory	reason
-stdlib/ssh_exec.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity	@stdlib	One-session exec adapter transcripts run through the public module on both native targets.
+stdlib/ssh_exec.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity,stage2-ssh-ipc-git-must-use	@stdlib	One-session exec adapter transcripts run through the public module on both native targets.
 stdlib/tests/ssh_exec_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Scripted exec transcripts: open, env, exec, streams, window adjustments, coalesced handoff, rekey, refusals, cancellation and teardown.
 tests/integration/manifest.d/c149-ssh-exec.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Exec adapter fixture at all three optimization levels on Linux and Windows.

@@ -152,6 +152,7 @@
 
 ;: Success or one failure.
 (defenum LocalIpcStatus
+  (:must-use)
   (Ok)
   (Err LocalIpcError))
 
@@ -354,6 +355,7 @@
 ;: the adapter holds no native resource from this attempt: it destroyed the
 ;: construction handle (full backlog, busy pipe, interrupted connect).
 (defenum LocalIpcConnectStep
+  (:must-use)
   (Connected i64)
   (RetryConnect)
   (ConnectFailed LocalIpcError))
@@ -365,6 +367,7 @@
 
 ;: Peer facts for a connected handle.
 (defenum LocalIpcPeerStep
+  (:must-use)
   (PeerKnown LocalIpcPeer)
   (PeerFailed LocalIpcError))
 
@@ -372,6 +375,7 @@
 ;: that is still running on storage the adapter owns. It stays in flight until
 ;: `poll-pending` reports a terminal step for it.
 (defenum LocalIpcIoStep
+  (:must-use)
   (Progress i64)
   (WouldBlock)
   (Interrupted)
@@ -386,6 +390,7 @@
 
 ;: One bounded readiness wait.
 (defenum LocalIpcWaitStep
+  (:must-use)
   (Ready)
   (NotReady)
   (WaitInterrupted)
@@ -599,8 +604,11 @@
     (if (unsafe
       (owner-claim owner.state owner.generation))
       (begin
-        (unsafe
-          (state-close owner.state))
+        (let
+          [_close-status
+            (unsafe
+              (state-close owner.state))]
+          unit)
         unit)
       unit)))
 
@@ -868,7 +876,9 @@
               [(Ok) (Err (make-error (AdapterCorrupt) 0))])))
         (match (adapter.peer adapter.context handle)
           [(PeerFailed failure)
-            (adapter.close adapter.context handle)
+            (let
+              [_close-status (adapter.close adapter.context handle)]
+              unit)
             (unsafe
               (state-publish
                 state
@@ -879,7 +889,9 @@
           [(PeerKnown peer)
             (cond
               [(not (peer-valid? peer))
-                (adapter.close adapter.context handle)
+                (let
+                  [_close-status (adapter.close adapter.context handle)]
+                  unit)
                 (unsafe
                   (state-publish
                     state
@@ -888,7 +900,9 @@
                     (peer-unknown)
                     (Err (make-error (AdapterCorrupt) 0))))]
               [(not (policy peer))
-                (adapter.close adapter.context handle)
+                (let
+                  [_close-status (adapter.close adapter.context handle)]
+                  unit)
                 (unsafe
                   (state-publish
                     state
@@ -905,6 +919,7 @@
 ;: Result of one primitive read or write. `Done n` has `n >= 1`, except that a
 ;: zero-length view yields `Done 0` without a host call.
 (defenum LocalIpcIoResult
+  (:must-use)
   (Done i64)
   (WouldBlock)
   (Interrupted)
@@ -1136,7 +1151,9 @@
           ;; Only the adapter's own staging can still be in use.
           (unsafe
             (transfer-wipe-put! state (transfer-take state) requested))
-          (close! connection)
+          (let
+            [_close-status (close! connection)]
+            unit)
           (Failed (make-error (AdapterCorrupt) 0)))
         (io-result-from-step step requested)))))
 

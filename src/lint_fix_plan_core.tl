@@ -114,7 +114,10 @@
   (InvalidUtf8Boundary)
   (DuplicateCandidate)
   (DuplicateEdit)
-  (OverlappingEdit))
+  (OverlappingEdit)
+  ;; A less certain admitted fix overlapping a machine-applicable one; the
+  ;; certain fix is planned and this one is offered again on the next run.
+  (OverlapWithheld))
 
 (defstruct LintFixOutcome
   (id String)
@@ -222,6 +225,25 @@
     (if (< index identities.len)
       index
       -1)))
+
+(define (machine-applicable?
+  [value : (& value diag.CompilerDiagnosticApplicability)]) : bool
+  (match value
+    [(CompilerDiagnosticMachineApplicable) true]
+    [_ false]))
+
+(define (edits-uncertain?
+  [outcomes : (& (__tl_dyn-array LintFixOutcome))]
+  [edits : (& (__tl_dyn-array LintFixResolvedEdit))]
+  [edit-count : i64]) : bool
+  ;; Whether any planned edit belongs to a fix that is not machine-applicable.
+  (for [index (iterator.range 0 edit-count)]
+    (unless
+      (machine-applicable?
+        (&
+          (array-ref outcomes (array-ref edits index).outcome-index).applicability))
+      (return true)))
+  false)
 
 (define (applicability-admitted?
   [value : diag.CompilerDiagnosticApplicability]
@@ -340,8 +362,8 @@
                             outcome-index)))])])]))])))
 
 (define (edits-overlap?
-  [left : LintFixResolvedEdit]
-  [right : LintFixResolvedEdit]) : bool
+  [left : (& LintFixResolvedEdit)]
+  [right : (& LintFixResolvedEdit)]) : bool
   (and
     (string.eq left.path right.path)
     (or
@@ -511,9 +533,8 @@
                       (for [prior (iterator.range first-edit edit-count)]
                         (when
                           (edits-overlap?
-                            (clone-lint-fix-resolved-edit (& resolved))
-                            (clone-lint-fix-resolved-edit
-                              (& (array-ref edits prior))))
+                            (& resolved)
+                            (& (array-ref edits prior)))
                           (set! kind (Invalid))
                           (set! reason (InvalidFix))))
                       (when
@@ -550,8 +571,10 @@
             (+= outcome-count 1)))))
     (lint-fix-finish-plan snapshots outcomes outcome-count edits edit-count)))
 
-;: Mark all conflicting owners symmetrically, compact only valid edits, and
-;: sort by path and descending offset for deterministic in-memory application.
+;: Withhold each less certain fix that overlaps a machine-applicable one, mark
+;: the remaining conflicting owners symmetrically, compact only valid edits,
+;: and sort by path and descending offset for deterministic in-memory
+;: application.
 (define (lint-fix-finish-plan
   [snapshots : LintFixSnapshotSeq]
   [outcomes : (__tl_dyn-array LintFixOutcome)]
@@ -563,6 +586,30 @@
     [next-edits : (__tl_dyn-array LintFixResolvedEdit)
       (__tl_make-array LintFixResolvedEdit edit-count)]
     [next-count : i64 0]
+    (when
+      (edits-uncertain? (& outcomes) (& edits) edit-count)
+      (for [certain (iterator.range 0 edit-count)]
+        (when
+          (machine-applicable?
+            (&
+              (array-ref outcomes (array-ref edits certain).outcome-index).applicability))
+          (for [other (iterator.range 0 edit-count)]
+            (let
+              [index : i64 (array-ref edits other).outcome-index]
+              (when
+                (and
+                  (not
+                    (machine-applicable?
+                      (& (array-ref outcomes index).applicability)))
+                  (edits-overlap?
+                    (& (array-ref edits certain))
+                    (& (array-ref edits other))))
+                (let
+                  [withheld : LintFixOutcome
+                    (clone-lint-fix-outcome (& (array-ref outcomes index)))]
+                  (set! withheld.kind (Skipped))
+                  (set! withheld.reason (OverlapWithheld))
+                  (set! (array-ref outcomes index) withheld))))))))
     (for [left (iterator.range 0 edit-count)]
       (for [right (iterator.range (+ left 1) edit-count)]
         (let
@@ -572,9 +619,9 @@
             (clone-lint-fix-resolved-edit (& (array-ref edits right)))]
           (if (and
             (!= one.outcome-index two.outcome-index)
-            (edits-overlap?
-              (clone-lint-fix-resolved-edit (& one))
-              (clone-lint-fix-resolved-edit (& two))))
+            (!= (array-ref outcomes one.outcome-index).kind (Skipped))
+            (!= (array-ref outcomes two.outcome-index).kind (Skipped))
+            (edits-overlap? (& one) (& two)))
             (let
               [reason : LintFixReason
                 (if (same-edit?

@@ -46071,6 +46071,22 @@
   [body : ast.AstExprList]) : ResultLowerExpr
   (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
 
+;; Fast pre-check over `ctx`'s expr pool: `lower-with-arena-mode` is only ever
+;; reached when the pool contains at least one `with-arena` (`WithRegion`) node.
+(define (lower-expr-pool-has-with-region?
+  [ctx : tc_core.TcContext]
+  [count : i64]) : bool
+  (let
+    [found : bool false]
+    (for [idx (iterator.range 0 count)]
+      (when
+        (match (tc_core.tc-context-expr-get ctx idx)
+          [(ast.AstExpr.WithRegion _ _) true]
+          [_ false])
+        (set! found true)
+        (break)))
+    found))
+
 ;; Fast pre-check over `ctx`'s expr pool: `lower-with-arena-mode` can only need
 ;; first-class arena isolation when the pool contains both a `with-arena`
 ;; (`WithRegion`) and an `in-arena` (`InArena`) node.
@@ -46171,7 +46187,127 @@
                         (ast.ast-expr-ref-child-ids-into! (& expr) (&mut stack))])))))))
         found))))
 
-;; Whether the lowered program contains any runtime `in-arena` form (#10928),
+(define (lower-decl-has-export? [module-id : i64] [decl : (& decl ast.AstDecl)]) : bool
+  (match decl
+    [(ast.AstDecl.Unsafe inner) (lower-decl-has-export? module-id inner)]
+    [(ast.AstDecl.DefFn _ _ _ _ _ metadata)
+      (match (ast.ast-fn-metadata-export (& metadata))
+        [(ast.AstFnExport.Export _)
+          (!= module-id cbi.compiler-builtin-id-runtime-module)]
+        [(ast.AstFnExport.No) false])]
+    [(ast.AstDecl.ModuleBody next-module inner)
+      (let
+        [count : i64 (ast.ast-decl-list-len inner)]
+        [found : bool false]
+        (for [i (iterator.range 0 count)]
+          (when
+            (lower-decl-has-export?
+              next-module
+              (ast.ast-decl-list-ref-borrowed inner i))
+            (set! found true)
+            (break)))
+        found)]
+    [_ false]))
+
+(define (lower-decl-is-extern? [decl : (& decl ast.AstDecl)]) : bool
+  (match decl
+    [(ast.AstDecl.Unsafe inner) (lower-decl-is-extern? inner)]
+    [(ast.AstDecl.Extern _ _ _ _ _) true]
+    [_ false]))
+
+(define (lower-stdlib-in-arena-module-name? [name : (& name str)]) : bool
+  (or
+    (string.eq name "stdlib.thread")
+    (lower-string-prefix-at? name "stdlib.thread." 0)
+    (lower-string-prefix-at? name "stdlib.thread_" 0)
+    (string.eq name "stdlib.net")
+    (lower-string-prefix-at? name "stdlib.net." 0)
+    (lower-string-prefix-at? name "stdlib.net_" 0)))
+
+;; Whether `with-arena` in `decls` must use an isolated `tl_arena_make` /
+;; `tl_arena_destroy` arena instead of the zero-allocation `tl_region_mark` /
+;; `tl_region_reset` fast path (#10928). Isolation is required whenever:
+;;   1. the compilation unit is not a closed executable with an entry `main`
+;;      (e.g. a library / `--no-entry` / `.tli` / `.tlci` / exported object
+;;      whose callers may already hold a first-class arena active),
+;;   2. any imported prebuilt `.tli` module declaring runtime externs is not a
+;;      genuine prebuilt stdlib module outside `stdlib.thread`/`stdlib.net*`, or
+;;   3. any lowered runtime declaration in `decls` contains `in-arena`.
+(define (lower-decls-isolate-with-arena?
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [entry-path : (& entry-path str)]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [pool-count : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (if (not (lower-expr-pool-has-with-region? ctx pool-count))
+      false
+      (let
+        [decl-count : i64 (ast.ast-decl-list-len decls)]
+        [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+        [cur-module : String ""]
+        [cur-hydrated? : bool
+          (tc_core.tc-tli-hydrated-module? ctx cur-module-id)]
+        [cur-hydrated-stdlib-safe? : bool false]
+        [has-entry-main : bool false]
+        [has-export : bool false]
+        [has-unsafe-hydrated-runtime : bool false]
+        (for [index (iterator.range 0 decl-count)]
+          (let
+            [decl : (& decls ast.AstDecl)
+              (ast.ast-decl-list-ref-borrowed decls index)]
+            (match decl
+              [(ast.AstDecl.Module next-module)
+                (set! cur-module-id next-module)
+                (set! cur-module (lower-name-id-text lower-state next-module))
+                (set!
+                  cur-hydrated?
+                  (tc_core.tc-tli-hydrated-module? ctx next-module))
+                (set!
+                  cur-hydrated-stdlib-safe?
+                  (if cur-hydrated?
+                    (let
+                      [prov-id : i64
+                        (ast.ast-decl-path-list-provenance-id paths index -1)]
+                      (and
+                        (ci.intern-renderable-id? prov-id)
+                        (load.compiler-load-tli-stdlib-provider-path?
+                          (& (ci.intern-str prov-id)))
+                        (not
+                          (lower-stdlib-in-arena-module-name? (& cur-module)))))
+                    false))]
+              [_
+                (if cur-hydrated?
+                  (when
+                    (and
+                      (not cur-hydrated-stdlib-safe?)
+                      (lower-decl-is-extern? decl))
+                    (set! has-unsafe-hydrated-runtime true))
+                  (begin
+                    (when
+                      (lower-decl-has-export? cur-module-id decl)
+                      (set! has-export true))
+                    (when
+                      (and
+                        (not has-entry-main)
+                        (lower-entry-main-decl? decl)
+                        (let
+                          [decl-path : String
+                            (lower-decl-path-at paths index entry-path)]
+                          (lower-decl-entry-main?
+                            lower-state
+                            entry-path
+                            (& decl-path)
+                            (& cur-module)
+                            "main")))
+                      (set! has-entry-main true))))])))
+        (if (or (not has-entry-main) has-export has-unsafe-hydrated-runtime)
+          true
+          (lower-decls-has-in-arena? ctx decls))))))
+
+;; Whether the lowered program must isolate `with-arena` (#10928),
 ;; populated once by `lower-decls` on `CompilerLowerState` so repeated
 ;; `with-arena` expressions stay O(1). Programs without runtime `in-arena`
 ;; cannot enter `with-arena` with a first-class arena active and keep the
@@ -46841,19 +46977,18 @@
   [body : ast.AstExprList]
   [step : i64]
   [expected-ty : ast.AstType]) : ResultLowerExpr
-  (match (try
-    (lower-runtime-call-values
-      state
-      (lower-tl-arena-current-symbol)
-      (ir.compiler-ir-value-seq-empty)
-      (& (I64))))
-    [(Expr enclosing-state (Var enclosing-var) _)
+  (match (try (lower-arena-handle scope state scratch false "with-escape"))
+    [(Expr scratch-state scratch-value _)
       (match (try
-        (lower-arena-handle scope enclosing-state scratch false "with-escape"))
-        [(Expr scratch-state scratch-value _)
+        (lower-runtime-call-values
+          scratch-state
+          (lower-tl-arena-current-symbol)
+          (ir.compiler-ir-value-seq-empty)
+          (& (I64))))
+        [(Expr enclosing-state (Var enclosing-var) _)
           (match (try
             (lower-runtime-call-values
-              scratch-state
+              enclosing-state
               (lower-tl-arena-set-symbol)
               (ir.compiler-ir-value-seq1 scratch-value)
               (& (Unit))))
@@ -46864,8 +46999,8 @@
                 enclosing-var
                 body
                 step
-                expected-ty)])])]
-    [_ (Err (lower-err "lower: missing enclosing arena"))]))
+                expected-ty)])]
+        [_ (Err (lower-err "lower: missing enclosing arena"))])]))
 
 (define (lower-with-scratch
   [scope : LowerExprScope]
@@ -75599,7 +75734,12 @@
       (& (tc_core.tc-context-pools pass.ctx))))
   (compiler-lower-state-set-program-has-in-arena!
     lower-state
-    (if (lower-decls-has-in-arena? pass.ctx (& decls))
+    (if (lower-decls-isolate-with-arena?
+      lower-state
+      pass.ctx
+      (& decls)
+      (& paths)
+      (& entry-path))
       1
       0))
   (compiler-lower-state-set-active-symbols!

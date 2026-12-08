@@ -21159,10 +21159,14 @@
     (try (tc-check-invalidate-call ctx env args params)))
   (if (= key -1)
     (Ok result)
-    (let
-      [phased : ast.AstType
-        (try (tc-call-branded-arena-phase-result ctx env params result))]
-      (tc-call-erased-owner-result ctx summary phased))))
+    (begin
+      (try (tc-call-check-escape-rewound-args ctx env params summary))
+      (let
+        [phased : ast.AstType
+          (try (tc-call-branded-arena-phase-result ctx env params result))]
+        (match (tc-call-erased-owner-result ctx summary phased)
+          [(Ok final-ty) (Ok (tc-remap-escape-rewound-type env final-ty))]
+          [(Err message) (Err message)])))))
 
 (define (tc-check-selected-signature
   [ctx : TcContext]
@@ -30565,6 +30569,7 @@
     (cond
       ;; No written lifetime can name the unconstrained one (#8998).
       [(= lifetime-name-id (tc-unconstrained-lifetime-id)) "_"]
+      [(tc-scratch-region-id? lifetime-name-id) "<scratch>"]
       [(ci.intern-renderable-id? lifetime-name-id)
         (ci.intern-str lifetime-name-id)]
       [else
@@ -90019,6 +90024,378 @@
           (tc-type-env-scoped-sidecar-persistent carrier.sidecar)
           owner))
       (tc-escape-rewound-region-scan env env owner))))
+
+(define (tc-escape-rewound-marker-any? [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(Region _ inner)
+      (match (ast.ty-node-get inner)
+        [(Var _) true]
+        [_ false])]
+    [_ false]))
+
+(define (tc-escape-rewound-any-scan [scan : TcTypeEnv]) : bool
+  (match (tc-type-env-view scan)
+    [(Nil) false]
+    [(Cache _ scan-through _ rest _)
+      (and scan-through (tc-escape-rewound-any-scan rest))]
+    [(Bind key ty rest)
+      (if (and
+        (= key (tc-region-marker-id))
+        (tc-escape-rewound-marker-any? (& ty)))
+        true
+        (tc-escape-rewound-any-scan rest))]))
+
+;; Whether any enclosing `with-escape` has registered a rewound target region.
+(define (tc-env-has-escape-rewound-region? [env : TcTypeEnv]) : bool
+  (if (not (tc-env-has-marker-id? env (tc-region-marker-id)))
+    false
+    (if (tc-type-env-scoped-runtime-active? env)
+      (let
+        [carrier : TcTypeEnvScopedCarrier
+          (tc-type-env-scoped-runtime-current env)]
+        [index : i64 (tc-scoped-carrier-top-index (& carrier))]
+        (while (>= index 0)
+          (let
+            [slot : (& carrier TcTypeEnvScopedSlot)
+              (& (array-ref carrier.sidecar.stack.slots index))]
+            (when
+              (and
+                (= slot.name-id (tc-region-marker-id))
+                (tc-escape-rewound-marker-any? (& slot.ty)))
+              (return true))
+            (set! index (- index 1))))
+        (tc-escape-rewound-any-scan
+          (tc-type-env-scoped-sidecar-persistent carrier.sidecar)))
+      (tc-escape-rewound-any-scan env))))
+
+;; Deduplicate identical consecutive outer `Region` tags left after remapping
+;; an escape-rewound target region onto an already scratch-tagged result.
+(define (tc-dedup-outer-region [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(Region outer inner)
+      (match (ast.ty-node-get inner)
+        [(Region inner-region inner-body)
+          (if (= outer inner-region)
+            (tc-dedup-outer-region
+              (ast.ast-ty-region outer (& (ast.ty-node-get inner-body))))
+            ty)]
+        [_ ty])]
+    [_ ty]))
+
+;; Inside a `with-escape` body, any escape-rewound target region appearing in a
+;; call's result type is remapped to the enclosing `with-escape` scratch region
+;; so branded callees cannot return `(in owner T)` / `(& owner T)` that outlive
+;; the rewind (#10929).
+(define (tc-remap-escape-rewound-type [env : TcTypeEnv] [ty : ast.AstType]) : ast.AstType
+  (unless (tc-env-has-escape-rewound-region? env) (return ty))
+  (let
+    [regions : TcNameIdList (tc-type-collect-regions (& ty))]
+    [cursor : TcNameIdList regions]
+    [subst : TcLifetimeSubst Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (match (tc-escape-rewound-region env region)
+          [(Some scratch)
+            (when
+              (!= scratch region)
+              (set! subst (tc-lifetime-subst-push subst region scratch)))]
+          [(No) unit]))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    (match subst
+      [(Nil) ty]
+      [_ (tc-dedup-outer-region (tc-lifetime-subst-type subst ty))])))
+
+;; Whether a value of type `ty` can hold an arena-backed allocation or
+;; reference (used to judge whether a `&mut` / pointer parameter can receive
+;; a value allocated into an escape-rewound arena).
+(define (tc-escape-slot-can-hold-arena-value?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (or
+    (not (tc-type-allocation-free? ctx (ast.clone-ast-type ty) Nil))
+    (tc-selected-holds-reference? ctx ty false)))
+
+;; Whether a parameter of type `ty` reaches writable storage outside
+;; `scratch-region` that could receive an allocation or reference into an
+;; escape-rewound arena target (#10929).
+(define (tc-escape-type-reaches-writable?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [scratch-region : i64]
+  [shared : bool]
+  [stack : TcNameIdList]) : bool
+  (match (tc-resolve-type-ref ctx ty)
+    [(or (Region _ inner) (Invalidate _ inner) (Array inner _) (DynArray inner)
+         (Slice inner) (Box inner))
+      (tc-escape-type-reaches-writable?
+        ctx
+        (& (ast.ty-node-get inner))
+        scratch-region
+        shared
+        stack)]
+    [(Tuple elems)
+      (let
+        [count : i64 (ast.ast-type-list-len (& (deref elems)))]
+        [found : bool false]
+        (for [index (iterator.range 0 count)]
+          (when
+            (tc-escape-type-reaches-writable?
+              ctx
+              (&
+                (ast.ty-node-get
+                  (ast.ast-type-list-get
+                    (& (deref elems))
+                    index
+                    (ast.ast-type-id-fallback))))
+              scratch-region
+              shared
+              stack)
+            (set! found true)
+            (break)))
+        found)]
+    [(MutRef lifetime inner)
+      (let
+        [referent : ast.AstType (ast.ty-node-get inner)]
+        (if shared
+          (tc-escape-type-reaches-writable?
+            ctx
+            (& referent)
+            scratch-region
+            true
+            stack)
+          (or
+            (tc-escape-type-reaches-writable?
+              ctx
+              (& referent)
+              scratch-region
+              true
+              stack)
+            (and
+              (not
+                (and
+                  (>= scratch-region 0)
+                  (or
+                    (= lifetime scratch-region)
+                    (tc-type-contains-region
+                      (ast.clone-ast-type (& referent))
+                      scratch-region))))
+              (tc-escape-slot-can-hold-arena-value? ctx (& referent))))))]
+    [(Ref _ inner)
+      (tc-escape-type-reaches-writable?
+        ctx
+        (& (ast.ty-node-get inner))
+        scratch-region
+        true
+        stack)]
+    [(or (Ptr inner) (MutPtr inner))
+      (tc-escape-slot-can-hold-arena-value? ctx (& (ast.ty-node-get inner)))]
+    [(Func _ _) true]
+    [(or (Struct name) (Enum name) (StructArgs name _) (EnumArgs name _))
+      (let
+        [handle : i64
+          (tc-type-handle-lookup-id
+            (tc-job-state-nominal-cache (tc-context-job-state ctx))
+            (tc-context-symbols-ref (& ctx))
+            name
+            tc-type-handle-lookup-caller-move-kind)]
+        (if (not (csym.compiler-symbols-handle-found? handle))
+          true
+          (let
+            [nominal-id : i64 (tc-nominal-owner-id-or ctx handle name)]
+            [index : i64 (csym.compiler-symbol-handle-index handle)]
+            [owner : TcContext
+              (tc-context-with-nominal-owner-index-module ctx index)]
+            (if (tc-name-id-list-contains stack nominal-id)
+              false
+              (let
+                [next : TcNameIdList (tc-name-id-list-add stack nominal-id)]
+                (match (csym.compiler-symbols-decl-at-index
+                  (tc-context-symbols-ref (& owner))
+                  index)
+                  [(Ok decl)
+                    (match decl
+                      [(or (DefStruct _ _ _ _ fields)
+                           (DefStructLifetimes _ _ _ _ _ fields))
+                        (let
+                          [field-tys : ast.AstTypeList
+                            (tc-field-type-list owner (& fields))]
+                          [fcount : i64 (ast.ast-type-list-len (& field-tys))]
+                          [found : bool false]
+                          (for [i (iterator.range 0 fcount)]
+                            (when
+                              (tc-escape-type-reaches-writable?
+                                owner
+                                (&
+                                  (ast.ty-node-get
+                                    (ast.ast-type-list-get
+                                      (& field-tys)
+                                      i
+                                      (ast.ast-type-id-fallback))))
+                                -1
+                                shared
+                                next)
+                              (set! found true)
+                              (break)))
+                          found)]
+                      [(or (DefEnum _ _ _ variants)
+                           (DefEnumLifetimes _ _ _ _ variants))
+                        (let
+                          [found : bool false]
+                          (for [variant (iterator.range 0 variants.len)]
+                            (match (ast.ast-variant-def-list-get
+                              (& variants)
+                              variant
+                              (ast.ast-variant-def-fallback))
+                              [(Def _ payloads _)
+                                (let
+                                  [ptys : ast.AstTypeList
+                                    (tc-resolve-type-list owner payloads)]
+                                  [pcount : i64
+                                    (ast.ast-type-list-len (& ptys))]
+                                  (for [i (iterator.range 0 pcount)]
+                                    (when
+                                      (tc-escape-type-reaches-writable?
+                                        owner
+                                        (&
+                                          (ast.ty-node-get
+                                            (ast.ast-type-list-get
+                                              (& ptys)
+                                              i
+                                              (ast.ast-type-id-fallback))))
+                                        -1
+                                        shared
+                                        next)
+                                      (set! found true)
+                                      (break))))]))
+                          found)]
+                      [_ true])]
+                  [(Err _) true]))))))]
+    [_ false]))
+
+(define (tc-escape-collect-rewound-arena-brands-into
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [formal : ast.AstType]
+  [out : TcNameIdList]) : TcNameIdList
+  (match (tc-type-strip-region (tc-resolve-type ctx formal))
+    [(StructArgs name lifetimes)
+      (if (or
+        (tc-arena-nominal-name-id? name)
+        (tc-nominal-arena-handle? ctx name Nil true))
+        (let
+          [acc : TcNameIdList out]
+          (for [index
+            (iterator.range 0 (tc-lifetime-list-count (& (deref lifetimes))))]
+            (let
+              [region : i64
+                (ast.ast-lifetime-list-get
+                  (& (deref lifetimes))
+                  index
+                  (ast.ast-lifetime-fallback))]
+              (when
+                (and
+                  (match (tc-escape-rewound-region env region)
+                    [(Some _) true]
+                    [(No) false])
+                  (not (tc-name-id-list-contains acc region)))
+                (set! acc (tc-name-id-list-add acc region)))))
+          acc)
+        out)]
+    [(EnumArgs name lifetimes)
+      (if (tc-nominal-arena-handle? ctx name Nil true)
+        (let
+          [acc : TcNameIdList out]
+          (for [index
+            (iterator.range 0 (tc-lifetime-list-count (& (deref lifetimes))))]
+            (let
+              [region : i64
+                (ast.ast-lifetime-list-get
+                  (& (deref lifetimes))
+                  index
+                  (ast.ast-lifetime-fallback))]
+              (when
+                (and
+                  (match (tc-escape-rewound-region env region)
+                    [(Some _) true]
+                    [(No) false])
+                  (not (tc-name-id-list-contains acc region)))
+                (set! acc (tc-name-id-list-add acc region)))))
+          acc)
+        out)]
+    [(or (Ref _ inner) (MutRef _ inner) (Invalidate _ inner) (Array inner _)
+         (DynArray inner) (Slice inner) (Box inner))
+      (tc-escape-collect-rewound-arena-brands-into
+        ctx
+        env
+        (ast.ty-node-get inner)
+        out)]
+    [(Tuple elems)
+      (let
+        [acc : TcNameIdList out]
+        (for [index
+          (iterator.range 0 (ast.ast-type-list-len (& (deref elems))))]
+          (set!
+            acc
+            (tc-escape-collect-rewound-arena-brands-into
+              ctx
+              env
+              (ast.ty-node-get
+                (ast.ast-type-list-get
+                  (& (deref elems))
+                  index
+                  (ast.ast-type-id-fallback)))
+              acc)))
+        acc)]
+    [_ out]))
+
+;; Inside a `with-escape` body, reject passing a rewound escape-target arena
+;; handle alongside writable storage outside the scratch region to a callee
+;; that can allocate into that target (#10929).
+(define (tc-call-check-escape-rewound-args
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [params : (& params ast.AstTypeList)]
+  [summary : (& summary TcCallArgumentSummary)]) : ResultTcUnit
+  (unless (tc-env-has-escape-rewound-region? env) (return Ok))
+  (let
+    [count : i64 (ast.ast-type-list-len params)]
+    [brands : TcNameIdList (tc-clone-name-id-list (& summary.regions))]
+    (for [index (iterator.range 0 count)]
+      (set!
+        brands
+        (tc-escape-collect-rewound-arena-brands-into
+          ctx
+          env
+          (ast.ty-node-get
+            (ast.ast-type-list-get params index (ast.ast-type-id-fallback)))
+          brands)))
+    (let
+      [cursor : TcNameIdList brands]
+      (while (not (tc-name-id-list-empty? cursor))
+        (match (tc-escape-rewound-region env (tc-name-id-list-head cursor))
+          [(Some scratch-region)
+            (for [index (iterator.range 0 count)]
+              (when
+                (tc-escape-type-reaches-writable?
+                  ctx
+                  (&
+                    (ast.ty-node-get
+                      (ast.ast-type-list-get
+                        params
+                        index
+                        (ast.ast-type-id-fallback))))
+                  scratch-region
+                  false
+                  Nil)
+                (return
+                  (Err
+                    (tc-kind-message
+                      (RegionEscape)
+                      "typecheck: cannot pass rewound with-escape arena target with writable storage to a callee; values allocated into that arena are reclaimed when with-escape exits")))))]
+          [(No) unit])
+        (set! cursor (tc-name-id-list-rest cursor)))
+      Ok)))
 
 ;; The raw arena owner/phase region(s) denoted by `arena` (before remapping
 ;; targets rewound by an enclosing `with-escape`).

@@ -35,3 +35,9 @@ c223_with_arena_in_arena_box_vec_ref_ok|run-exit|tests/safety/c223_with_arena_in
 c223_with_arena_in_arena_with_owner_ok|run-exit|tests/safety/c223_with_arena_in_arena_with_owner_ok.tl|42|-
 c223_with_arena_in_arena_atomic_ok|run-exit|tests/safety/c223_with_arena_in_arena_atomic_ok.tl|42|-
 c223_with_arena_in_arena_inner_leak_reject|check-fail|tests/safety/c223_with_arena_in_arena_inner_leak_reject.tl|-|region-tagged value cannot escape with-arena 'r'
+c223_escape_branded_callee_return_store_reject|check-fail|tests/safety/c223_escape_branded_callee_return_store_reject.tl|-|assignment type mismatch
+c223_escape_branded_callee_return_ref_reject|check-fail|tests/safety/c223_escape_branded_callee_return_ref_reject.tl|-|does not outlive
+c223_escape_branded_callee_mut_refbox_reject|check-fail|tests/safety/c223_escape_branded_callee_mut_refbox_reject.tl|-|cannot pass rewound with-escape arena target with writable storage
+c223_escape_branded_callee_mut_vec_reject|check-fail|tests/safety/c223_escape_branded_callee_mut_vec_reject.tl|-|cannot pass rewound with-escape arena target with writable storage
+c223_escape_branded_callee_controls_ok|run-exit|tests/safety/c223_escape_branded_callee_controls_ok.tl|42|-
+c223_escape_lazy_default_current_ok|run-exit|tests/safety/c223_escape_lazy_default_current_ok.tl|42|-

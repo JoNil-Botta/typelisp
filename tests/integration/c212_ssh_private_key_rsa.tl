@@ -1,5 +1,5 @@
 ;# Exercise OpenSSH RSA keys through the RSA credential provider hooks.
-;# Fixtures come from `gen-rsa2048.sh`; the signatures are independent
+;# Fixtures come from the recipe in the fixtures README; the signatures are independent
 ;# OpenSSL RSASSA-PKCS1-v1_5 outputs over the five bytes 2a 00 ff 00 0a.
 (import stdlib.base64 as b64)
 (import stdlib.byte_buf as buf)

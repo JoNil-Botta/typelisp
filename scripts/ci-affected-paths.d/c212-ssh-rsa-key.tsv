@@ -5,4 +5,3 @@ stdlib/tests/fixtures/openssh-private-key/rsa2048-encrypted.txt	stage2-native-in
 stdlib/tests/fixtures/openssh-private-key/rsa2048-public.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Expected RSA public key blob in the RSA private-key test.
 stdlib/tests/fixtures/openssh-private-key/rsa2048-sha256.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Independent rsa-sha2-256 signature vector in the RSA private-key test.
 stdlib/tests/fixtures/openssh-private-key/rsa2048-sha512.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Independent rsa-sha2-512 signature vector in the RSA private-key test.
-stdlib/tests/fixtures/openssh-private-key/gen-rsa2048.sh	@docs	-	Authoring-time generator for the RSA fixtures; never run by tests.

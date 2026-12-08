@@ -313,6 +313,9 @@ in cache path order. Staging and quarantine directories are excluded.
 
 - `missing` means the locked slot could not be found. `partial` means an entry
   exists but lacks metadata or its completion marker.
+- `inactive` means the locked slot is absent and the reference's targets
+  exclude this host in every context; it is never fetched here and does not
+  fail verify.
 - `corrupt` means the metadata, marker, cached manifest, or entry type failed
   a check. `metadata-complete` means the v2 metadata identifies the locked
   slot and contains a well-formed inventory digest, the v2 completion marker
@@ -430,11 +433,13 @@ dependencies for its own `test`, `check`, and `build` validation. When an
 application acquires that library, its test-only declarations are ignored and
 its inline tests are validated only when the library is itself the root.
 
-`typelisp.lock` stays at version 1 and records active remote dependencies. A
-command keeps the existing entry of a declared remote dependency that it does
-not activate, provided the entry still matches the declaration, and never
-fetches or checks the cache for it. `--locked` requires entries only for
-active remote dependencies.
+`typelisp.lock` (version 2) records every declared remote dependency with its
+`context` and `targets`, so one lock serves every command and target. An
+inactive dependency is never fetched or checked out: its entry keeps its
+recorded commit, or a `rev` pin's commit, or a tag or branch resolved with
+`git ls-remote`. `--locked` requires an exact entry for every declared remote
+dependency before any cache or Git work. Run `--update-lock` once to replace
+a version 1 lockfile.
 
 Macro-free packages use a metadata-only image. Macro-defining packages include
 one deterministic registration-table record per package-owned macro. Supported
@@ -626,7 +631,7 @@ path restores both previous files if publication fails.
 
 Dependencies may be local paths or git/GitHub pins (`rev`, `tag`, or
 `branch`). Remote pins resolve through `typelisp.lock` — a deterministic
-S-expression lockfile recording alias, normalized URL, pin, and exact commit —
+S-expression lockfile recording alias, normalized URL, pin, activation, and exact commit —
 and a content-keyed package cache under `target/typelisp/cache/`. `--locked`
 requires matching lock entries and never rewrites the lockfile; `--update-lock`
 intentionally refreshes remote pins and commits only changed canonical bytes.

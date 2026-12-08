@@ -31,6 +31,33 @@
     "(define x\n  ]"
     "error[E0605]: bad.tl:2:3: format cst: unexpected closing delimiter"))
 
+;; A lone `\r` ends a line for `fmt` as it does for `check`: the error on line 3
+;; of a CR-only file is reported at 3:3 under either line ending.
+(test
+  fmt-cr-only-diagnostic-position-matches-check
+  (fmt-assert-source-diagnostic
+    "(define x 1)\r(define y\r  ]"
+    "error[E0605]: bad.tl:3:3: format cst: unexpected closing delimiter")
+  (fmt-assert-source-diagnostic
+    "(define x 1)\r\n(define y\r\n  ]"
+    "error[E0605]: bad.tl:3:3: format cst: unexpected closing delimiter"))
+
+;; A comment after a lone `\r` starts its own line, so a CR-only file formats to
+;; the bytes of its LF twin and formatting the result again changes nothing.
+(test
+  fmt-cr-only-output-is-stable
+  (let
+    [lf : String
+      (fmt-render-80
+        "(define x 1)\n; note\n(define (f [a : i64]) : i64\n  (+ a 1))\n")]
+    [cr : String
+      (fmt-render-80
+        "(define x 1)\r; note\n(define (f [a : i64]) : i64\r  (+ a 1))\r")]
+    (unless (string.eq (& cr) (& lf)) (io.panic cr))
+    (unless
+      (string.eq (& (fmt-render-80 (string.copy (& cr)))) (& cr))
+      (io.panic "fmt: CR-only output is not stable"))))
+
 (test
   fmt-propagates-nested-sequence-and-prefix-errors
   (fmt-assert-source-diagnostic

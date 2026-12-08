@@ -7,10 +7,10 @@
 ;; `;;` and `;` ordinary comments are ignored, and so is any comment that
 ;; follows code on the same line.
 ;;
-;; Lines end at LF or CRLF; the break is never part of a doc line. Lines of
-;; only spaces and tabs are skipped: they neither add doc text nor clear
-;; pending item docs, so `typelisp fmt`, which deletes blank lines inside a
-;; comment run, never changes which item a doc attaches to. Ordinary comment
+;; Lines end at LF, CRLF or a lone CR; the break is never part of a doc line.
+;; Lines of only spaces and tabs are skipped: they neither add doc text nor
+;; clear pending item docs, so `typelisp fmt`, which deletes blank lines inside
+;; a comment run, never changes which item a doc attaches to. Ordinary comment
 ;; lines, module docs, unsupported top-level forms, and other source text clear
 ;; pending item docs. Pending item docs at EOF are ignored. Declaration
 ;; identities are read from the captured top-level form using lexer symbol
@@ -566,9 +566,10 @@
 (define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
+    [n : i64 (string.string-length src)]
     [count : i64 0]
     (for [i (iterator.range start end)]
-      (when (= (string.string-ref src i) '\n') (+= count 1)))
+      (when (source_text.source-text-line-break-end? src i n) (+= count 1)))
     count))
 
 (defstruct DocPublicMember

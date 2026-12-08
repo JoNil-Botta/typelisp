@@ -200,6 +200,40 @@
       4
       7)))
 
+(define (doc-member-lines-from?
+  [members : (__tl_dyn-array doc_extract.DocPublicMember)]
+  [count : i64]
+  [first : i64]) : bool
+  (let
+    [expected : i64 first]
+    [ok : bool (= (array-length members) count)]
+    (for [member (& members)]
+      (unless (= member.source-line expected) (set! ok false))
+      (+= expected 1))
+    ok))
+
+;; A lone `\r` ends a line as `\n` and `\r\n` do, so item and member source
+;; lines of a CR-only file match the same file with LF endings.
+(define (doc-extract-cr-only-source-lines-ok?) : bool
+  (match (doc_extract.doc-extract-source
+    ";: docs\r\r(define answer : i64 42)\r;: point\r(defstruct Point\r  (x i64)\r  (y i64))\r")
+    [(Extraction _ items)
+      (and
+        (= (doc_extract.doc-item-list-count items) 2)
+        (=
+          (doc_extract.doc-item-source-line
+            (doc_extract.doc-item-list-ref items 0))
+          3)
+        (=
+          (doc_extract.doc-item-source-line
+            (doc_extract.doc-item-list-ref items 1))
+          5)
+        (doc-member-lines-from?
+          (doc_extract.doc-item-public-members
+            (& (doc_extract.doc-item-list-ref items 1)))
+          2
+          6))]))
+
 (define (doc-extract-smoke) : i64
   (match (doc_extract.doc-extract-source
     ";# Module title
@@ -253,6 +287,9 @@
       (unless
         (doc-extract-interruption-smoke-ok?)
         (return (io.panic "doc-extract: pending doc interruption mismatch")))
+      (unless
+        (doc-extract-cr-only-source-lines-ok?)
+        (return (io.panic "doc-extract: CR-only source line mismatch")))
       (match (doc_extract.doc-extract-source
         ";# Legacy module
 ;: legacy item

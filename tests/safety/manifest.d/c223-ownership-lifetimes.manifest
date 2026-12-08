@@ -1,0 +1,40 @@
+# Safety corpus cases for #8890 (binder lifetime identity & callback escapes),
+# #9051 (replace! through &mut-returning calls), #10717 (temporary whole-only
+# struct part moves), and #10838 (cleanup-owning earlier operands before early exit).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+binder_shadow_callback_direct_reject|check-fail|tests/safety/binder_shadow_callback_direct_reject.tl|-|does not live long enough
+binder_shadow_callback_higher_order_reject|check-fail|tests/safety/binder_shadow_callback_higher_order_reject.tl|-|does not live long enough
+binder_shadow_callback_param_reject|check-fail|tests/safety/binder_shadow_callback_param_reject.tl|-|does not live long enough
+binder_shadow_callback_param_higher_order_reject|check-fail|tests/safety/binder_shadow_callback_param_higher_order_reject.tl|-|does not live long enough
+binder_shadow_callback_lambda_reject|check-fail|tests/safety/binder_shadow_callback_lambda_reject.tl|-|does not live long enough
+binder_shadow_callback_struct_reject|check-fail|tests/safety/binder_shadow_callback_struct_reject.tl|-|does not live long enough
+binder_shadow_same_name_param_controls_ok|check-ok|tests/safety/binder_shadow_same_name_param_controls_ok.tl|-|-
+arena_brand_caller_slot_same_name_uaf_reject|check-fail|tests/safety/arena_brand_caller_slot_same_name_uaf_reject.tl|-|the enclosing lifetime `a` is shadowed by a binding of that name
+caller_lifetime_pointer_store_shadowed_annot_reject|check-fail|tests/safety/caller_lifetime_pointer_store_shadowed_annot_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
+replace_call_array_implicit_deref_ok|run-exit|tests/safety/replace_call_array_implicit_deref_ok.tl|42|-
+replace_call_struct_implicit_deref_ok|run-exit|tests/safety/replace_call_struct_implicit_deref_ok.tl|42|-
+replace_call_tuple_implicit_deref_ok|run-exit|tests/safety/replace_call_tuple_implicit_deref_ok.tl|42|-
+replace_call_array_explicit_deref_ok|run-exit|tests/safety/replace_call_array_explicit_deref_ok.tl|42|-
+replace_call_box_scalar_deref_ok|run-exit|tests/safety/replace_call_box_scalar_deref_ok.tl|42|-
+replace_call_array_implicit_deref_conflict_reject|check-fail|tests/safety/replace_call_array_implicit_deref_conflict_reject.tl|-|cannot mutably borrow borrowed place
+replace_call_array_implicit_deref_rhs_conflict_reject|check-fail|tests/safety/replace_call_array_implicit_deref_rhs_conflict_reject.tl|-|cannot assign to borrowed place
+replace_call_array_implicit_deref_shared_reject|check-fail|tests/safety/replace_call_array_implicit_deref_shared_reject.tl|-|replace! target must be a storage place
+replace_call_struct_implicit_deref_shared_reject|check-fail|tests/safety/replace_call_struct_implicit_deref_shared_reject.tl|-|replace! target must be a storage place
+replace_call_tuple_implicit_deref_shared_reject|check-fail|tests/safety/replace_call_tuple_implicit_deref_shared_reject.tl|-|replace! target must be a storage place
+replace_call_by_value_scalar_escape_reject|check-fail|tests/safety/replace_call_by_value_scalar_escape_reject.tl|-|error[E0207]: typecheck: mutable borrow of by-value place cannot outlive the call
+temp_whole_struct_part_move_reject|check-fail|tests/safety/temp_whole_struct_part_move_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_box_part_move_reject|check-fail|tests/safety/temp_whole_struct_box_part_move_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_tuple_part_move_reject|check-fail|tests/safety/temp_whole_struct_tuple_part_move_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_early_return_reject|check-fail|tests/safety/temp_whole_struct_early_return_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_try_branch_reject|check-fail|tests/safety/temp_whole_struct_try_branch_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_loop_break_continue_reject|check-fail|tests/safety/temp_whole_struct_loop_break_continue_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is only partly discharged
+temp_whole_struct_whole_move_ok|run-exit|tests/safety/temp_whole_struct_whole_move_ok.tl|42|-
+ctor_arg_try_leak_reject|check-fail|tests/safety/ctor_arg_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+ctor_arg_direct_then_try_leak_reject|check-fail|tests/safety/ctor_arg_direct_then_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+ctor_arg_moved_local_then_try_leak_reject|check-fail|tests/safety/ctor_arg_moved_local_then_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+tuple_arg_try_leak_reject|check-fail|tests/safety/tuple_arg_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+array_arg_try_leak_reject|check-fail|tests/safety/array_arg_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+call_arg_try_leak_reject|check-fail|tests/safety/call_arg_try_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this try can propagate an error
+ctor_arg_return_leak_reject|check-fail|tests/safety/ctor_arg_return_leak_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this temporary value is not discharged before this return
+ctor_arg_first_try_second_plain_ok|run-exit|tests/safety/ctor_arg_first_try_second_plain_ok.tl|42|-

@@ -4408,7 +4408,15 @@
             (try (normalize-charge! state 0 2 0))
             (normalize-push! state.whole-places outer)
             (normalize-push! state.whole-markers marker))
-          (normalize-emit-op! Assign state block marker source)))
+          (normalize-emit-op! Assign state block marker source)
+          ;; A temporary has no binding that can later put the part back or
+          ;; move the struct out whole, so moving a part out of a whole-only
+          ;; struct inside a temporary skips its cleanup hook (#10717).
+          (let
+            [root : i64 (normalize-place-root (& state) outer)]
+            (when
+              (= (normalize-binder-owner (& state) root) 7)
+              (try (normalize-whole-check! state block root outer -1 source))))))
       (set!
         outer
         (own.ownership-parent (& (array-ref state.body.places outer)))))
@@ -5001,9 +5009,16 @@
           (if (and (= status 1) (<= (array-ref state.exit-kinds found) 5))
             (normalize-obligation-join state checked failure.block)
             NormalizeJoinResult.No)]
+        [owner : i64 (array-ref state.exit-owners found)]
+        [owner-name : i64 (normalize-binder-name state owner)]
+        [owner-kind : i64 (normalize-binder-owner state owner)]
         (NormalizeObligationDiagnosticResult.Some
           (OwnershipObligationDiagnostic
-            (normalize-binder-name state (array-ref state.exit-owners found))
+            (if (>= owner-name 0)
+              owner-name
+              (if (or (= owner-kind 7) (= owner-kind 0))
+                -2
+                -1))
             (match (& join)
               [(NormalizeJoinResult.Some parted) (+ 4 parted.kind)]
               [(NormalizeJoinResult.No) status])
@@ -9276,6 +9291,7 @@
       (__tl_make-array i64 (array-length node.children))]
     [index : i64 0]
     [mark : i64 w.state.reserved-count]
+    [owner-mark : i64 w.state.owner-count]
     ;; A store's written operand: an array element (forms 105 and 126, `set!` of
     ;; `array-ref`; form 125 through a slice reference) or box contents (form
     ;; 111, `set!` of `deref`).
@@ -9399,8 +9415,23 @@
             (try (normalize-charge! w.state 1 1 0))
             (set! (array-ref operands index) value.place)
             (when (= index 0) (set! store-end w.state.loan-count))
-            (set! active value.block)))
+            (set! active value.block)
+            ;; An earlier cleanup-owning operand must not be leaked if a later
+            ;; operand exits early (`try`, `return`, `break`, `continue`,
+            ;; #10838): track it as an active owner until the call consumes it.
+            (when
+              (and
+                (< (+ index 1) (array-length node.children))
+                (normalize-cleanup-type? (& w.state) value.type))
+              (try
+                (normalize-owner-bind!
+                  w.state
+                  active
+                  value.place
+                  10
+                  (& node.source))))))
         (set! index (+ index 1))))
+    (set! w.state.owner-count owner-mark)
     ;; Reservations the evaluated operands made are never activated, and a
     ;; store's receiver formed before the exit is never reserved. An implicit
     ;; reborrow's child loan exists from its reservation, so it is issued

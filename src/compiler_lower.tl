@@ -43457,11 +43457,33 @@
                 [(Err message) (Err (lower-err-at scope.ctx origin message))]))]
           [(Err message) (Err (lower-err-at scope.ctx receiver message))]))]
     [_
-      (Err
-        (lower-err-at
-          scope.ctx
-          origin
-          "lower: set! target must be a storage place"))]))
+      ;; An implicit-deref `&mut`-returning expression (such as a call under
+      ;; `.field` or `tuple-ref`, #9051) evaluates directly to the referent's
+      ;; storage address.
+      (match (lower-expr-result-type-or-check scope state place)
+        [(Ok place-ty)
+          (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
+            [(MutRef _ referent-ty)
+              (match (try (lower-expr scope state (lower-clone-ast-expr place)))
+                [(Expr next-state ref-value _)
+                  (Ok
+                    (Expr
+                      next-state
+                      ref-value
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-context-type-get scope.ctx referent-ty))))])]
+            [_
+              (Err
+                (lower-err-at
+                  scope.ctx
+                  origin
+                  "lower: set! target must be a storage place"))])]
+        [(Err _)
+          (Err
+            (lower-err-at
+              scope.ctx
+              origin
+              "lower: set! target must be a storage place"))])]))
 
 (define (lower-struct-field-store-result
   [ctx : tc_core.TcContext]

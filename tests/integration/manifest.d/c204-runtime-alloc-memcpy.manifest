@@ -1,0 +1,2 @@
+# Coverage for tl_alloc_zeroed (virgin/recycled/atomic, 0..512B) and tl_memcpy (fwd/bwd overlap, 0..4096B).
+runtime_alloc_zeroed_memcpy|all|0,1,2|tests/integration/runtime_alloc_zeroed_memcpy.tl|42|-|-|-|-

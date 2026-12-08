@@ -345,6 +345,11 @@
   "bind the success value with (try ...) instead of matching the residual by hand")
 
 (deflint-rule
+  unknown-string-escape
+  "unknown string escape: the escape denotes the literal next character"
+  "write the character itself, or build the bytes with byte_buf or raw UTF-8")
+
+(deflint-rule
   raw-arena-op
   "raw arena operation: direct set/destroy/rewind is restricted to audited modules"
   "use in-arena, with-scratch, with-arena, rewind-safe!, or destroy-safe!")
@@ -597,8 +602,14 @@
         (lint-rule-redundant-reborrow-message)
         (lint-rule-redundant-reborrow-suggestion)
         Warn
-        lint-group-style-mask))
-    35))
+        lint-group-style-mask)
+      (LintRule
+        (lint-rule-unknown-string-escape-id)
+        (lint-rule-unknown-string-escape-message)
+        (lint-rule-unknown-string-escape-suggestion)
+        Warn
+        lint-group-correctness-mask))
+    36))
 
 (define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]

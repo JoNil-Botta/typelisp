@@ -199,6 +199,19 @@ lint --baseline "$base"
 has 'ambiguous-or-unbaselineable=1'
 expect_status 1 --generate-baseline "$base"
 
+# An escape inside a string literal keys to the literal's token: two escapes in
+# one literal are two occurrences, and moving the form keeps both rows.
+cat > "$dir/src/input.tl" <<'TL'
+(define (label) : String "a\0b\0")
+TL
+lint --generate-baseline "$base"
+test "$(grep -c '"rule":"unknown-string-escape"' "$base")" -eq 2
+{ echo ';; moved'; cat "$dir/src/input.tl"; } > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --baseline "$base" --baseline-ratchet stale
+has 'new=0'
+has 'ambiguous-or-unbaselineable=0'
+
 # The repository baseline unions a Linux and a Windows pass (check-tl-lint.sh).
 # Each host matches its own rows and reports the other host's rows as stale,
 # which the lint gates tolerate: only new or unbaselineable findings fail them.

@@ -748,3 +748,20 @@ step doc-generated-module-graph-deterministic
 run doc --load "{{dir}}/gen_main.tl" "{{dir}}/gen_main_again.md"
 stderr empty
 same "{{dir}}/gen_main.md" "{{dir}}/gen_main_again.md"
+file stdlib.vector.generated.i64
+;# A source whose path is the generated module's name.
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(define (main) : i64 0)
+end-file
+file conflict.md
+previous output
+end-file
+step doc-generated-module-conflict-keeps-output
+cwd {{dir}}
+run doc --load stdlib.vector.generated.i64 conflict.md
+exit nonzero
+stdout empty
+stderr contains doc: module `stdlib.vector.generated.i64` has conflicting module docs
+test "$(cat "{{dir}}/conflict.md")" = "previous output"
+cwd -

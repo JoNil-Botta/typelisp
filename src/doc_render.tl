@@ -291,46 +291,47 @@
         (doc_item_vec.set-ref! items index merged)))
     (Ok)))
 
-;; Merges every contribution whose module was assigned to `group`.
+;; Merges the contributions chained from `first` through `next-member`.
 (define (doc-module-group-merge
   [modules : (& modules (Slice DocModule))]
-  [group-of : (& group-of (__tl_dyn-array i64))]
-  [group : i64])
+  [next-member : (& next-member (__tl_dyn-array i64))]
+  [first : i64])
   (:cold) : ResultDocModule
   (let
-    [path : String ""]
+    [path : String
+      (match (& (array-ref modules first))
+        [(Module first-path _) (string.copy first-path)])]
     [module-doc : String ""]
     [imports : doc_item_vec.Vec (doc_item_vec.new)]
     [items : doc_item_vec.Vec (doc_item_vec.new)]
     [seen : doc_identity_map.Map (doc_identity_map.new)]
-    (for [i (iterator.range 0 (array-length group-of))]
-      (when
-        (= (array-ref group-of i) group)
-        (match (& (array-ref modules i))
-          [(Module member-path docs)
-            (match docs
-              [(Extraction member-doc member-items)
-                (set! path (string.copy member-path))
-                (match (doc-module-merge-text (& module-doc) member-doc)
-                  [(Conflict)
-                    (return (Err (doc-module-conflict (& path) "module docs")))]
-                  [(Merged text) (set! module-doc text)])
-                (for [item (doc_item_vec.view member-items)]
-                  (match item
-                    [(Item (GeneratedImport) _ _ _ _)
-                      (try
-                        (doc-module-merge-item!
-                          (& path)
-                          item
-                          (&mut seen)
-                          (&mut imports)))]
-                    [_
-                      (try
-                        (doc-module-merge-item!
-                          (& path)
-                          item
-                          (&mut seen)
-                          (&mut items)))]))])])))
+    [member : i64 first]
+    (while (>= member 0)
+      (match (& (array-ref modules member))
+        [(Module _ docs)
+          (match docs
+            [(Extraction member-doc member-items)
+              (match (doc-module-merge-text (& module-doc) member-doc)
+                [(Conflict)
+                  (return (Err (doc-module-conflict (& path) "module docs")))]
+                [(Merged text) (set! module-doc text)])
+              (for [item (doc_item_vec.view member-items)]
+                (match item
+                  [(Item (GeneratedImport) _ _ _ _)
+                    (try
+                      (doc-module-merge-item!
+                        (& path)
+                        item
+                        (&mut seen)
+                        (&mut imports)))]
+                  [_
+                    (try
+                      (doc-module-merge-item!
+                        (& path)
+                        item
+                        (&mut seen)
+                        (&mut items)))]))])])
+      (set! member (array-ref next-member member)))
     (for [item (doc_item_vec.view (& items))]
       (doc_item_vec.push-ref! (&mut imports) (doc_extract.doc-item-copy item)))
     (Ok (Module path (doc_extract.Extraction module-doc imports)))))
@@ -341,16 +342,20 @@
 ;; before any renderer: first-seen module order and first-seen item order, with
 ;; a module's generated import records ahead of its declarations. Contributions
 ;; of one identity must agree on signature, docs and source line; an empty doc
-;; takes the other side's text.
+;; takes the other side's text. A path with a single contribution is copied
+;; unchanged.
 (define (doc-module-list-consolidate [modules : (& modules doc_module_vec.Vec)])
   (:cold) : ResultDocModuleGraph
   (let
     [count : i64 (doc_module_vec.len modules)]
     [view : (& modules (Slice DocModule)) (doc_module_vec.view modules)]
     [groups : doc_identity_map.Map (doc_identity_map.with-capacity count)]
-    [group-of : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [group-first : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [group-last : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [next-member : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [group-count : i64 0]
     (for [i (iterator.range 0 count)]
+      (set! (array-ref next-member i) -1)
       (match (& (array-ref view i))
         [(Module path _)
           (let
@@ -364,15 +369,22 @@
                   (&mut groups)
                   (string.copy path)
                   group-count)
-                (set! (array-ref group-of i) group-count)
+                (set! (array-ref group-first group-count) i)
+                (set! (array-ref group-last group-count) i)
                 (+= group-count 1))
-              (set! (array-ref group-of i) group)))]))
+              (begin
+                (set! (array-ref next-member (array-ref group-last group)) i)
+                (set! (array-ref group-last group) i))))]))
     (let
       [out : doc_module_vec.Vec (doc_module_vec.with-capacity group-count)]
       (for [group (iterator.range 0 group-count)]
-        (doc_module_vec.push-ref!
-          (&mut out)
-          (try (doc-module-group-merge view (& group-of) group))))
+        (let
+          [first : i64 (array-ref group-first group)]
+          (doc_module_vec.push-ref!
+            (&mut out)
+            (if (< (array-ref next-member first) 0)
+              (doc-module-copy (& (array-ref view first)))
+              (try (doc-module-group-merge view (& next-member) first))))))
       (Ok out))))
 
 (define (doc-render-escape-markdown [text : (& str)])

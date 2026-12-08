@@ -241,8 +241,6 @@ _No documented declarations._
               [(Err _) ""])))]
       [(Err _) false])))
 
-;; Conflicting non-empty docs or signatures of one identity are an error that
-;; names the module and the item; an empty graph stays empty.
 ;; One `len` declaration of the generated module `g.i64`.
 (define (doc-render-len-module
   [doc-text : (& doc-text str)]
@@ -262,10 +260,27 @@ _No documented declarations._
             ")"))))
     (doc-render-test-module "g.i64" items)))
 
+;; One documented `len` of `g.i64` at source line `line`.
+(define (doc-render-len-module-at-line [line : i64]) : doc_render.DocModule
+  (let
+    [items : doc_item_vec.Vec (doc_item_vec.new)]
+    (doc_item_vec.push-ref!
+      (&mut items)
+      (doc_extract.DocItem.Item
+        (Function)
+        "len"
+        "Length."
+        "(define (len [v : Vec]) : i64)"
+        line))
+    (doc-render-test-module "g.i64" items)))
+
+;; Conflicting non-empty docs, signatures or source lines of one identity are
+;; an error that names the module and the item; an empty graph stays empty.
 (define (doc-render-consolidate-conflict-ok?) : bool
   (let
     [signatures : doc_module_vec.Vec (doc_module_vec.new)]
     [docs : doc_module_vec.Vec (doc_module_vec.new)]
+    [lines : doc_module_vec.Vec (doc_module_vec.new)]
     [empty : doc_module_vec.Vec (doc_module_vec.new)]
     (doc_module_vec.push-ref!
       (&mut signatures)
@@ -277,6 +292,8 @@ _No documented declarations._
       (&mut docs)
       (doc-render-len-module "Length." "i64"))
     (doc_module_vec.push-ref! (&mut docs) (doc-render-len-module "Size." "i64"))
+    (doc_module_vec.push-ref! (&mut lines) (doc-render-len-module-at-line 3))
+    (doc_module_vec.push-ref! (&mut lines) (doc-render-len-module-at-line 5))
     (and
       (match (doc_render.doc-module-list-consolidate (& signatures))
         [(Ok _) false]
@@ -290,6 +307,12 @@ _No documented declarations._
           (string.eq
             message
             "doc: module `g.i64` has conflicting docs for define-function `len`\n")])
+      (match (doc_render.doc-module-list-consolidate (& lines))
+        [(Ok _) false]
+        [(Err message)
+          (string.eq
+            message
+            "doc: module `g.i64` has conflicting source lines for define-function `len`\n")])
       (match (doc_render.doc-module-list-consolidate (& empty))
         [(Ok merged) (= (doc_module_vec.len (& merged)) 0)]
         [(Err _) false]))))

@@ -704,8 +704,8 @@
     [pending-has : bool false]
     [items : (__tl_dyn-array DocItem) (__tl_make-array DocItem 0)]
     [seen-aliases : doc_alias_set.Set (doc_alias_set.new)]
-    [line-starts : (__tl_dyn-array i64)
-      (source_text.source-text-line-starts (& src))]
+    [line : i64 1]
+    [line-pos : i64 0]
     (while (< i n)
       (let
         [step : DocScanStep (doc-scan-step src i)]
@@ -738,6 +738,8 @@
                               (string.copy (& name)))
                             (= count (doc_alias_set.len (& seen-aliases))))]
                         [_ false])
+                      (+= line (doc-newlines-between src line-pos line-start))
+                      (set! line-pos line-start)
                       (__tl_array-push!
                         items
                         (Item
@@ -746,11 +748,7 @@
                           (unsafe
                             (ptr-read (ptr-addr-of pending-doc)))
                           signature
-                          (+
-                            1
-                            (source_text.source-text-line-index
-                              (& line-starts)
-                              line-start)))))]
+                          line)))]
                   [(No) unit])
                 unit)
               (set! pending-doc "")

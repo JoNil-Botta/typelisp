@@ -207,6 +207,25 @@
       (process.args-cons remote (process.args-single root)))
     (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
 
+;; Resolve-only: lists the named refs of a remote without a repository,
+;; checkout, or cache. Locks record inactive tag/branch pins through it.
+(define (source-tool-git-ls-remote-command
+  [remote : String]
+  [refs : process.ProcessStringList])
+  (:cold) : process.ProcessCommand
+  (process.command-with-env-unsets
+    (process.command-with-args
+      (source-tool-command6
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "ls-remote"
+        "--exit-code"
+        "--"
+        remote)
+      refs)
+    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
+
 (define (source-tool-git-checkout-command
   [root : String]
   [checkout-ref : String])

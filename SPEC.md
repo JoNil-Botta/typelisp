@@ -4605,30 +4605,39 @@ Example:
 - Relative dependency paths are resolved relative to the manifest directory;
   absolute dependency paths are used as written. Remote dependencies resolve
   through `typelisp.lock` and the package cache before falling back to `git`;
-  resolved commits are recorded as deterministic lock entries. `--locked`
-  requires matching lock entries and never rewrites `typelisp.lock`; missing,
-  stale, or extra lock entries fail. `--update-lock` refreshes remote pins and
-  rewrites `typelisp.lock`. Only active remote dependencies are resolved. A
-  lock entry of a declared remote dependency that the command does not
-  activate is kept unchanged when it still matches its declaration, and
-  `--locked` accepts it without fetching or checking the cache; it does not
-  require one. A stale entry for an inactive dependency is an extra entry.
-- `typelisp.lock` is a deterministic v1 S-expression lockfile for resolved
+  resolved commits are recorded as deterministic lock entries. The lock is
+  complete: every declared remote dependency has an entry, whether or not the
+  command, dependency context, or target activates it. `--locked` compares the
+  whole declared contract with the lock before any cache, source, or Git work
+  and never rewrites `typelisp.lock`; missing, stale, or extra entries fail,
+  including entries of inactive dependencies. `--update-lock` refreshes every
+  remote pin and rewrites `typelisp.lock` without reading the existing file.
+  Only active remote dependencies are fetched, checked out, or built. An
+  inactive dependency keeps its matching entry; a missing or refreshed one
+  records its `rev` pin directly or resolves its tag or branch with
+  `git ls-remote` alone, never creating a checkout or cache entry.
+- `typelisp.lock` is a deterministic v2 S-expression lockfile for resolved
   remote package pins:
 
   ```lisp test=ignore name=package-lock reason="lockfile data, not TypeLisp source"
   (typelisp-lock
-    (version "v1")
+    (version "v2")
     (dependencies
       (dependency
         (alias "lint")
         (url "https://github.com/JoNil-Botta/typelisp-lint.git")
         (pin (tag "v1.0.0"))
+        (context normal)
+        (targets all)
         (commit "0123456789abcdef0123456789abcdef01234567"))))
   ```
 
   Each dependency records the manifest alias, normalized URL, original pin
-  kind/value (`rev`, `tag`, or `branch`), and exact resolved commit. A lock
+  kind/value (`rev`, `tag`, or `branch`), activation (`context` `normal` or
+  `test`, `targets` `all`, `linux-x86_64`, or `windows-x86_64`; both always
+  spelled), and exact resolved commit. An annotated tag records its peeled
+  commit. Other versions, including v1, are rejected; `--update-lock`
+  regenerates them. A lock
   commit must use the same full lowercase object-ID format; invalid commits
   are rejected before cache lookup or Git execution. Staged checkouts must
   report that exact canonical HEAD before cache metadata or completion is
@@ -4637,11 +4646,13 @@ Example:
   non-string values, and unknown versions are rejected; emitters write stable,
   human-readable entries sorted by alias. Package builds load `typelisp.lock`
   from the declaring package root and replay an entry only when its alias, URL,
-  pin kind, and pin value match the manifest dependency; replay converts the
+  pin kind, and pin value match the manifest dependency (a changed activation
+  is rewritten); replay converts the
   dependency to the recorded exact commit before fetching. Missing or stale
   entries are resolved from the manifest pin and included in the next emitted
-  lockfile; a deterministic lockfile is written whenever the executable root
-  has remote dependencies or a prior lockfile exists. The writer retains the
+  lockfile; a deterministic lockfile is written whenever the command root
+  (`bin` or `staticlib`) declares remote dependencies or a prior lockfile
+  exists. The writer retains the
   exact bytes read for resolution and does nothing when the new canonical bytes
   are identical, preserving both contents and modification time. A changed
   lock is written to an exclusively created, process-unique sibling, flushed,

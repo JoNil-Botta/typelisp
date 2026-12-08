@@ -6,6 +6,7 @@
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_prune as prune)
+(import package_dep_core)
 (import package_lock_core as lock)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
@@ -528,6 +529,7 @@
                         ""
                         (Rev)
                         ""
+                        (package_dep_core.package-dep-activation-default)
                         (if (string.eq (& observation.state) "unreferenced")
                           (cache.package-cache-observed-orphan-commit
                             (& path)

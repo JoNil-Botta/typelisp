@@ -10,7 +10,7 @@ argument-raw-name	reject	invalid format string: raw identifiers are not supporte
 argument-unknown-capture	reject	cannot find value `missing` in this scope	format!("{missing}");
 argument-unused-named	reject	named argument never used	format!("{}", 7, name = 8);
 argument-unused-positional	reject	argument never used	format!("{0}", 7, 8);
-debug-deque-cleanup-element	accept	-	let d: std::collections::VecDeque<String> = std::collections::VecDeque::new(); format!("{:?}", d);
+debug-deque-cleanup-element	accept	-	#[derive(Debug)] struct CleanupElement(i64); impl Drop for CleanupElement { fn drop(&mut self) {} } let mut d = std::collections::VecDeque::new(); d.push_back(CleanupElement(1)); format!("{:?}", d);
 option-duplicated	reject	invalid format string: expected `}`, found `#`	format!("{:##x}", 7);
 option-order	reject	invalid format string: the `+` sign flag must appear after `:` in a format string	format!("{:5+}", 7);
 owner-hook-ambiguous	reject	conflicting implementations of trait `std::fmt::Display` for type `D`	struct D(i64); impl std::fmt::Display for D { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("plain") } } impl std::fmt::Display for D { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("qualified") } } format!("{}", D(1));

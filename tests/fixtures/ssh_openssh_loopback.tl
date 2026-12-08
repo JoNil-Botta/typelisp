@@ -9,6 +9,7 @@
 (import stdlib.net.resolver_policy as family)
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)
+(import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_exec as ex)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
@@ -54,9 +55,18 @@
 (define (reject-passphrase-prompt) : private_key.Passphrase
   (io.panic "SSH fixture clear client key requested a passphrase"))
 
-;: Unlock the fixture's clear Ed25519 or RSA client key file.
-(define (client-key [path : (& str)] [conf : (& ssh.Config)]) : private_key.UnlockResult
+;: Wall-clock allowance for unlocking the client key, separate from the
+;: connection deadline. An RSA-3072 import runs 64 constant-time Miller-Rabin
+;: rounds on each factor plus a pairwise sign and verify before the deadline is
+;: checked: about 8 s on one uncontended desktop core and over 20 s on a busy
+;: hosted CI runner. 90 s keeps a 10x margin over the uncontended measurement.
+(define unlock-ms : i64
+  90000)
+
+;: Unlock the fixture's clear Ed25519 or RSA client key file within `unlock-ms`.
+(define (client-key [path : (& str)]) : private_key.UnlockResult
   (let
+    [conf (within unlock-ms)]
     [attempts (private_key.attempts 0)]
     [armor
       (match (io.try-read-file path)
@@ -88,16 +98,24 @@
           [(Stopped _ _) (io.panic "SSH fixture TCP connect failed")]
           [(Connected stream _) (ssh.socket stream conf)])])))
 
-;: Dial, pin the host and authenticate with the fixture's Ed25519 or RSA key.
+;: Unlock the fixture's Ed25519 or RSA key, then dial, pin the host and
+;: authenticate within `connect-ms` of the unlock finishing.
 (define (login
   [identity : (& ssh.Endpoint)]
   [line : (& str)]
   [key-file : (& str)]
-  [conf : (& ssh.Config)]) : ssh.Connected
+  [connect-ms : i64]) : ssh.Connected
   (let
     [sources (array (buf.from-bytes (buf.str-as-bytes line)))]
-    (match (client-key key-file conf)
-      [(Rejected _) (io.panic "SSH fixture credential provider failed")]
+    [unlocked (client-key key-file)]
+    [settings (within connect-ms)]
+    [conf (& settings)]
+    (match unlocked
+      [(Rejected why)
+        (io.eprintln
+          "SSH fixture key unlock: {}"
+          (credentials.failure-label why))
+        (io.panic "SSH fixture credential provider failed")]
       [(Unlocked key)
         (with
           ([owned key private_key.close-key])
@@ -285,8 +303,7 @@
       (io.panic "invalid SSH fixture host, port or mode"))
     (let
       [identity (ssh.Endpoint (io.arg 3) host (parse.KnownHostsHostName) port)]
-      [conf (within 20000)]
-      (match (login (& identity) (& line) (& key-file) (& conf))
+      (match (login (& identity) (& line) (& key-file) 20000)
         [(NotConnected why)
           (unless
             (and

@@ -127,7 +127,8 @@ start_daemon() {
     ready=0
     for attempt in 1 2 3 4; do
         write_config
-        timeout -k 2s 60s "$sshd" -D -e -f "$run_dir/sshd.conf" > "$run_dir/sshd.log" 2>&1 &
+        # Outlives the wrong-pin, Ed25519 and RSA clients (15 + 35 + 125 s).
+        timeout -k 2s 180s "$sshd" -D -e -f "$run_dir/sshd.conf" > "$run_dir/sshd.log" 2>&1 &
         daemon_pid=$!
         polls=0
         while [ "$polls" -lt 100 ]; do
@@ -168,7 +169,8 @@ if ! timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519
 fi
 read -r algorithm rsa_key comment < "$run_dir/client-rsa.pub"
 [ "$algorithm" = ssh-rsa ] && [ -n "$rsa_key" ] || fail_fixture "generated client public key is not an RSA key"
-timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" "$run_dir/client-rsa" exec ||
+# The fixture allows 90 s for the RSA-3072 key import before its 20 s connection.
+timeout -k 2s 125s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" "$run_dir/client-rsa" exec ||
     fail_fixture "RSA-authenticated SSH exec check failed"
 grep -Eq "Accepted publickey for $user from .* ssh2: RSA SHA256:" "$run_dir/sshd.log" ||
     fail_fixture "sshd did not accept the RSA client key"

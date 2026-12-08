@@ -234,6 +234,15 @@ file copy_sign_inline.tl
             (math.f32-copy-sign (ann 3.0 : f32) (array-ref xs32 i))))
         (return 3))
       (+= i 1))
+    (when
+      (or
+        (!=
+          (math.f64-to-bits (math.f64-from-bits 0x8000000000000000))
+          (cast 0x8000000000000000 : u64))
+        (!=
+          (math.f64-to-bits (math.f64-from-bits 0xfff0000000000000))
+          (cast 0xfff0000000000000 : u64)))
+      (return 4))
     42))
 end-file
 

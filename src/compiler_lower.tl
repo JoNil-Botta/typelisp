@@ -24500,15 +24500,13 @@
       [(No) false])
     false))
 
-(define (lower-float-bitcast-expected-arg-type
-  [result-ty : (& ast.AstType)]
-  [fallback-ty : (& ast.AstType)]) : ast.AstType
+(define (lower-float-bitcast-expected-arg-type [result-ty : (& ast.AstType)]) : ast.AstMaybeType
   (match (lower-type-strip-region-borrowed result-ty)
-    [(U64) (F64)]
-    [(U32) (F32)]
-    [(F64) (U64)]
-    [(F32) (U32)]
-    [_ (ast.clone-ast-type fallback-ty)]))
+    [(U64) (Some (F64))]
+    [(U32) (Some (F32))]
+    [(F64) (Some (U64))]
+    [(F32) (Some (U32))]
+    [_ (No)]))
 
 (define (lower-float-bitcast-call
   [scope : LowerExprScope]
@@ -24528,25 +24526,21 @@
           ;; float materialization or runtime `Bitcast`.
           (lower-materialize-at-expr scope.ctx state value result-ty origin)]
         [(No)
-          (match (try (lower-expr scope state arg))
-            [(Expr arg-state arg-value arg-ty)
-              (let
-                [expected-arg-ty : ast.AstType
-                  (lower-float-bitcast-expected-arg-type
-                    (& result-ty)
-                    (& arg-ty))]
-                (match (lower-coerce-value
-                  arg-state
-                  arg-value
-                  arg-ty
-                  expected-arg-ty)
-                  [(Expr coerced-state coerced-value coerced-ty)
-                    (Ok
-                      (lower-bitcast-value
-                        coerced-state
-                        coerced-value
-                        coerced-ty
-                        result-ty))]))])]))
+          (let
+            [lowered-arg : LowerExpr
+              (try
+                (match (lower-float-bitcast-expected-arg-type (& result-ty))
+                  [(Some expected-arg-ty)
+                    (lower-expr-expected
+                      scope
+                      state
+                      (& arg)
+                      (& expected-arg-ty)
+                      (& origin))]
+                  [(No) (lower-expr scope state arg)]))]
+            (match lowered-arg
+              [(Expr arg-state arg-value arg-ty)
+                (Ok (lower-bitcast-value arg-state arg-value arg-ty result-ty))]))]))
     (Err
       (lower-err-at
         scope.ctx

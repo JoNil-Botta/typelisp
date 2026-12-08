@@ -659,7 +659,7 @@ file pattern.tl
     [_ 0]))
 (define (main) : i64 0)
 end-file
-file unclassified.tl
+file removed-syntax.tl
 (define (main) : i64
   (box-get (box 42)))
 end-file
@@ -695,11 +695,11 @@ run check "{{dir}}/pattern.tl"
 exit nonzero
 stdout empty
 stderr contains error[E0104]: parse: slice pattern rest needs a space after `&`
-step unclassified
-run check "{{dir}}/unclassified.tl"
+step removed-syntax
+run check "{{dir}}/removed-syntax.tl"
 exit nonzero
 stdout empty
-stderr contains error[E0100]: parse: box-get was removed
+stderr contains error[E0107]: parse: box-get was removed
 step mixed-recovery-order
 run check "{{dir}}/mixed.tl"
 exit nonzero
@@ -709,7 +709,7 @@ stderr contains {{native-dir}}/mixed.tl:3:3
 stderr contains {{native-dir}}/mixed.tl:4:25
 stderr contains {{native-dir}}/mixed.tl:5:33
 stderr contains {{native-dir}}/mixed.tl:6:23
-stderr order error[E0103]: parse: if is missing its else branch || error[E0104]: parse: slice pattern || error[E0100]: parse: box-get was removed || error[E0101]: reader: mismatched delimiter || error[E0201]: typecheck: unbound name missing-name
+stderr order error[E0103]: parse: if is missing its else branch || error[E0104]: parse: slice pattern || error[E0107]: parse: box-get was removed || error[E0101]: reader: mismatched delimiter || error[E0201]: typecheck: unbound name missing-name
 
 case check-function-assignment-location
 file main.tl

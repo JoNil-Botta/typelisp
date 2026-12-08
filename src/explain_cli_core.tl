@@ -21,27 +21,30 @@
   "E0100: parse error
 
 Description:
-    The parser rejected a form for a reason that has no more specific parse
-    code yet: an unknown or duplicate metadata key, removed or deferred
-    syntax, or a constraint between metadata. Unbalanced delimiters (E0101),
-    malformed tokens (E0102), malformed forms (E0103) and invalid pattern
-    syntax (E0104) have their own codes. The message and highlighted span
-    identify the construct.
+    E0100 is the internal fallback that parse-ast-canonical-diagnostic
+    assigns when a parse error arrives without a kind. Every lexer, reader
+    and parser error states its family where it is raised (E0101-E0107), so
+    `typelisp check`, `build` and `run` do not report E0100. One path still
+    reaches it today: the language server's form validation
+    (lsp-analyze-validation-error) publishes a rejected document with this
+    code when the full check reports nothing of its own.
 
 Minimal failing example:
     (define (main) : i64
-      (box-get (box 42)))
+      0))
 
 Fix:
-    Follow the message. Here `box-get` was removed; read the box with
-    `deref`.
+    Run `typelisp check` on the file; it reports the error with its family's
+    code and explanation. Here the stray `)` closes nothing (E0101). For any
+    other E0100, report the source and diagnostic so the producer can be
+    classified.
 
 Corrected example:
     (define (main) : i64
-      (deref (box 42)))
+      0)
 
 See also:
-    SPEC.md, \"Grammar (informal)\"; docs/diagnostic-codes.md.
+    CONTRIBUTING.md; docs/diagnostic-codes.md, \"Parse error families\".
 ")
 
 (define (diagnostic-explain-e0101)
@@ -147,6 +150,81 @@ Corrected example:
 
 See also:
     SPEC.md, \"pattern matching\"; E0213.
+")
+
+(define (diagnostic-explain-e0105)
+  (:cold) : String
+  "E0105: unknown metadata or keyword
+
+Description:
+    A form names a metadata key, ABI, ISA, struct representation, operator,
+    mode or class keyword that the form does not define. The message names
+    the unknown word and, where the set is small, the accepted ones.
+
+Minimal failing example:
+    (define (main) (:hot) : i64
+      0)
+
+Fix:
+    Use one of the keys or keywords the form accepts, or remove the metadata.
+    `define` takes `:cold` but has no `:hot`.
+
+Corrected example:
+    (define (main) (:cold) : i64
+      0)
+
+See also:
+    SPEC.md, \"Grammar (informal)\"; docs/diagnostic-codes.md.
+")
+
+(define (diagnostic-explain-e0106)
+  (:cold) : String
+  "E0106: duplicate metadata
+
+Description:
+    A form gives the same metadata key, specialization field or binding name
+    more than once. Each may appear at most once, so the parser cannot pick
+    which one is meant. The span points at the repeated entry.
+
+Minimal failing example:
+    (define (main) (:cold) (:cold) : i64
+      0)
+
+Fix:
+    Keep one copy, merging what the copies were meant to say.
+
+Corrected example:
+    (define (main) (:cold) : i64
+      0)
+
+See also:
+    SPEC.md, \"Grammar (informal)\"; docs/diagnostic-codes.md.
+")
+
+(define (diagnostic-explain-e0107)
+  (:cold) : String
+  "E0107: removed or deferred syntax
+
+Description:
+    The source uses a form or spelling that TypeLisp removed, retired or has
+    not made public yet: an old builtin, retired metadata such as `:consume`,
+    an old `let` or import spelling, or source-level generics. The message
+    names the replacement.
+
+Minimal failing example:
+    (define (main) : i64
+      (box-get (box 42)))
+
+Fix:
+    Follow the message. Here `box-get` was removed; read the box with
+    `deref`.
+
+Corrected example:
+    (define (main) : i64
+      (deref (box 42)))
+
+See also:
+    SPEC.md, \"Grammar (informal)\"; docs/diagnostic-codes.md.
 ")
 
 (define (diagnostic-explain-e0200)
@@ -1277,7 +1355,7 @@ See also:
 (define (diagnostic-explain-lookup [code : String])
   (:cold) : DiagnosticExplainLookup
   (let
-    [rows : (Array ExplainRow 81)
+    [rows : (Array ExplainRow 84)
       (array
         (ExplainRow "E0100" diagnostic-explain-e0100)
         (ExplainRow "E0200" diagnostic-explain-e0200)
@@ -1307,6 +1385,9 @@ See also:
         (ExplainRow "E0102" diagnostic-explain-e0102)
         (ExplainRow "E0103" diagnostic-explain-e0103)
         (ExplainRow "E0104" diagnostic-explain-e0104)
+        (ExplainRow "E0105" diagnostic-explain-e0105)
+        (ExplainRow "E0106" diagnostic-explain-e0106)
+        (ExplainRow "E0107" diagnostic-explain-e0107)
         (ExplainRow "E0301" diagnostic-explain-e0301)
         (ExplainRow "E0302" diagnostic-explain-e0302)
         (ExplainRow "E0303" diagnostic-explain-e0303)

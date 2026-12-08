@@ -10,7 +10,7 @@ duplicate rows.
 
 | Code | Category | Kind | Owner | Public construction site | Explain |
 | --- | --- | --- | --- | --- | --- |
-| E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind | detailed |
+| E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind; only `lsp-analyze-validation-error` publishes it today | internal fallback |
 | E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a diagnostic without a code | internal fallback with a worked public example |
 | E0201 | typecheck | unbound name | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0202 | typecheck | arity mismatch | typechecker | raise-site `CompilerTypecheckKind` | detailed |
@@ -91,6 +91,9 @@ duplicate rows.
 | E0803 | link | linked output write failed | linked image publication | static ELF publish, source-tool-publish-pe-pair and source-tool-replace-linked | detailed |
 | E0804 | link | host linker failed | host linker invocation | source-tool-run-command-for with the Linker role, nonzero exit | detailed |
 | E0805 | link | host linker could not be started | host linker invocation | source-tool-run-command-for with the Linker role, process start failure | detailed |
+| E0105 | parse | unknown metadata or keyword | parser | raise-site `CompilerParseKind` | detailed |
+| E0106 | parse | duplicate metadata | parser | raise-site `CompilerParseKind` | detailed |
+| E0107 | parse | removed or deferred syntax | parser | raise-site `CompilerParseKind` | detailed |
 
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
@@ -128,7 +131,8 @@ ordinary code, macro templates and cold/warm imports. A producer migration
 should update these expectations and the worked example together.
 The safety corpus rejects E0200 on both host and Windows-target checks.
 It permits one E0100 only when the case's manifest expectation names its
-entire diagnostic header. Twenty fixtures currently need that allowance.
+entire diagnostic header. No fixture needs that allowance: every parser
+raise site states its family (#6953).
 Source excerpts and secondary labels cannot authorize a generic header.
 This ratchet covers observed rejections. An unexercised raise site that
 forwards an untagged message still needs producer-side classification.
@@ -271,7 +275,7 @@ code follows the family stated where the error is raised, never the wording:
 a parser raise site tags its message with a `CompilerParseKind`
 (`parse-kind-message`), and a lexer or reader error carries a
 `token.SourceErrorKind`. `parse-ast-canonical-diagnostic` keeps that code and
-gives an error without one `E0100`. Recovery keeps every diagnostic's span and
+gives an error without one `E0100`, which no public parser path reaches. Recovery keeps every diagnostic's span and
 source order; a lexer error is fatal, so it is the only diagnostic for its
 file.
 
@@ -281,12 +285,10 @@ file.
 | Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown or unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
 | Malformed form | `parse: malformed <form>`, `<form> expects ...`, `<form> requires ...`, `... is missing ...`, `expected ':' in ...`, `expected type`, `expected declaration`, a part of the wrong syntactic kind, metadata before the items it must precede | E0103 | parser | detailed |
 | Invalid pattern syntax | `parse: expected pattern`, slice-pattern `&` rest errors, `(or ...)` with fewer than two alternatives, malformed `(fields ...)` entries | E0104 | parser | detailed |
-| Unknown name or keyword | `unknown <form> metadata`, `unknown type constructor`, `unknown extern ABI`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords | E0100 | parser | detailed (E0100) |
-| Duplicate metadata | `duplicate <form> <key> metadata`, `foreach domain bindings must use distinct names` | E0100 | parser | detailed (E0100) |
-| Metadata or value constraint | `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters` | E0100 | parser | detailed (E0100) |
-| Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, public SPMD source types, `packed repr is reserved`, source-level generics | E0100 | parser | detailed (E0100) |
-| REPL input | `expected REPL input`, `trailing tokens after REPL input` | E0100 | parser | detailed (E0100) |
-| Compiler-internal shapes | `malformed internal resolved type ...`, `malformed internal binary data` | E0100 | parser | detailed (E0100) |
+| Unknown metadata or keyword | `unknown <form> metadata`, `unknown extern ABI`, `unknown defdispatch ISA`, `unknown struct repr`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords, unknown macro `:kind` names and constraint forms | E0105 | parser | detailed |
+| Duplicate metadata | `duplicate <form> <key> metadata`, duplicate `:spmd-callable` fields and specializations, duplicate macro `:kind` names, `foreach domain bindings must use distinct names` | E0106 | parser | detailed |
+| Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, `:consume`, `packed repr is reserved`, source-level generics or traits | E0107 | parser | detailed |
+| Constraints, REPL input and internal shapes | `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters`, `expected REPL input`, `trailing tokens after REPL input`, `malformed internal resolved type ...` | E0103 | parser | detailed |
 
 A parser error handed to other code through legacy text adapters
 (`parse-ast-source`, `parse-ast-expr`, `parse-ast-decl-maybe`) has no tag.

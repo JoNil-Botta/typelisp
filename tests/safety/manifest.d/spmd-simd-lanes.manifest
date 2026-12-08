@@ -19,7 +19,7 @@ spmd_reduce_f64_min_reject|check-fail|tests/safety/spmd_reduce_f64_min_reject.tl
 spmd_scan_f32_sum_reject|check-fail|tests/safety/spmd_scan_f32_sum_reject.tl|-|spmd-scan sum requires an i32 or i64 type; floating-point scan ordering is deferred
 spmd_scan_f64_sum_reject|check-fail|tests/safety/spmd_scan_f64_sum_reject.tl|-|spmd-scan sum requires an i32 or i64 type; floating-point scan ordering is deferred
 spmd_scan_malformed_range_reject|check-fail|tests/safety/spmd_scan_malformed_range_reject.tl|-|malformed spmd-scan range binding
-spmd_scan_unsupported_exclusive_reject|check-fail|tests/safety/spmd_scan_unsupported_exclusive_reject.tl|-|error[E0100]: parse: unsupported spmd-scan operator `exclusive`; expected one of sum, min, max, all, any
+spmd_scan_unsupported_exclusive_reject|check-fail|tests/safety/spmd_scan_unsupported_exclusive_reject.tl|-|error[E0105]: parse: unsupported spmd-scan operator `exclusive`; expected one of sum, min, max, all, any
 spmd_scan_impure_value_reject|check-fail|tests/safety/spmd_scan_impure_value_reject.tl|-|array element assignment is not allowed inside a spmd-reduce value expression
 spmd_scan_non_unit_body_reject|check-fail|tests/safety/spmd_scan_non_unit_body_reject.tl|-|spmd-scan body must be unit
 spmd_scan_nested_foreach_reject|check-fail|tests/safety/spmd_scan_nested_foreach_reject.tl|-|nested foreach inside spmd-scan is not supported
@@ -42,7 +42,7 @@ spmd_shuffle_masked_if_reject|check-fail|tests/safety/spmd_shuffle_masked_if_rej
 foreach_active_outside_reject|check-fail|tests/safety/foreach_active_outside_reject.tl|-|foreach-active is only valid inside a foreach body
 foreach_active_reduce_value_reject|check-fail|tests/safety/foreach_active_reduce_value_reject.tl|-|foreach-active is only valid inside a foreach body
 foreach_active_nested_reject|check-fail|tests/safety/foreach_active_nested_reject.tl|-|foreach-active cannot be nested inside foreach-active
-foreach_active_lane_type_reject|check-fail|tests/safety/foreach_active_lane_type_reject.tl|-|error[E0100]: parse: foreach-active lane binding must have type i64
+foreach_active_lane_type_reject|check-fail|tests/safety/foreach_active_lane_type_reject.tl|-|error[E0103]: parse: foreach-active lane binding must have type i64
 foreach_active_missing_body_reject|check-fail|tests/safety/foreach_active_missing_body_reject.tl|-|foreach-active requires a body
 foreach_active_malformed_binding_reject|check-fail|tests/safety/foreach_active_malformed_binding_reject.tl|-|malformed foreach-active binding; expected [lane : i64]
 foreach_active_body_type_reject|check-fail|tests/safety/foreach_active_body_type_reject.tl|-|foreach-active body must be unit
@@ -74,8 +74,8 @@ foreach_active_gang_scalar_defined|run-exit|tests/safety/foreach_active_gang_sca
 foreach_active_masked_defined|run-exit|tests/safety/foreach_active_masked_defined.tl|42|-
 foreach_active_bounds_trap|run-trap|tests/safety/foreach_active_bounds_trap.tl|134|array index out of bounds: index=4 length=4
 spmd_foreach2_rank0_reject|check-fail|tests/safety/spmd_foreach2_rank0_reject.tl|-|parse: foreach requires one or two domain bindings
-spmd_foreach2_rank3_reject|check-fail|tests/safety/spmd_foreach2_rank3_reject.tl|-|error[E0100]: parse: foreach supports at most two domain bindings (rank 2)
-spmd_foreach2_duplicate_name_reject|check-fail|tests/safety/spmd_foreach2_duplicate_name_reject.tl|-|error[E0100]: parse: foreach domain bindings must use distinct names
+spmd_foreach2_rank3_reject|check-fail|tests/safety/spmd_foreach2_rank3_reject.tl|-|error[E0103]: parse: foreach supports at most two domain bindings (rank 2)
+spmd_foreach2_duplicate_name_reject|check-fail|tests/safety/spmd_foreach2_duplicate_name_reject.tl|-|error[E0106]: parse: foreach domain bindings must use distinct names
 spmd_foreach2_coordinate_type_reject|check-fail|tests/safety/spmd_foreach2_coordinate_type_reject.tl|-|rank-2 foreach coordinate types must be i64
 spmd_foreach2_bound_type_reject|check-fail|tests/safety/spmd_foreach2_bound_type_reject.tl|-|rank-2 foreach bounds must have type i64
 spmd_foreach2_bound_scope_reject|check-fail|tests/safety/spmd_foreach2_bound_scope_reject.tl|-|unbound name y

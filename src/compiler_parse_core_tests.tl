@@ -1427,8 +1427,9 @@
 
 ;; Each syntax family has its own code (#7135), stated where the error is
 ;; raised: by the lexer or reader error's kind, or by the parser's tag, which
-;; also covers the helpers that tag a message their callers pass in. A parse
-;; error of no classified family stays E0100.
+;; also covers the helpers that tag a message their callers pass in. Unknown
+;; keywords, duplicate metadata and removed syntax have their own codes too
+;; (#6953), so no public parse error is E0100.
 (define (compiler-parse-diagnostic-code-ok?) : bool
   (let
     [delimiter : String
@@ -1436,7 +1437,10 @@
     [token : String (cdiag.compiler-diagnostic-code-parse-malformed-token)]
     [form : String (cdiag.compiler-diagnostic-code-parse-malformed-form)]
     [pattern : String (cdiag.compiler-diagnostic-code-parse-invalid-pattern)]
-    [unclassified : String (cdiag.compiler-diagnostic-code-parse)]
+    [unknown : String (cdiag.compiler-diagnostic-code-parse-unknown-keyword)]
+    [duplicate : String
+      (cdiag.compiler-diagnostic-code-parse-duplicate-metadata)]
+    [removed : String (cdiag.compiler-diagnostic-code-parse-removed-syntax)]
     (and
       (compiler-parse-diagnostic-code-is?
         "(define (main) : i64
@@ -1540,13 +1544,16 @@
         (& pattern))
       (compiler-parse-diagnostic-code-is?
         "(define (main) : i64 (box-get (box 42)))"
-        (& unclassified))
+        (& removed))
       (compiler-parse-diagnostic-code-is?
         "(defstruct Bad (:repr packed) (x i64))"
-        (& unclassified))
+        (& removed))
       (compiler-parse-diagnostic-code-is?
         "(defstruct Bad (:repr c) (:repr c) (x i64))"
-        (& unclassified)))))
+        (& duplicate))
+      (compiler-parse-diagnostic-code-is?
+        "(extern (bad [arg0 : i64]) : i64 (:abi stdcall))"
+        (& unknown)))))
 
 ;; A parser error handed out as text has no kind tag, from every entry point
 ;; that returns text.
@@ -1948,7 +1955,7 @@
     (ptr->int (ptr-cast (ptr-offset (int->ptr n : (MutPtr i64)) 1) : (Ptr i64)))))"))
 
 ;; `(init)` and `(init : T)` were removed (#7951). Each reports exactly one
-;; parse diagnostic, coded E0100 (removed syntax), naming the replacement.
+;; parse diagnostic, coded E0107 (removed syntax), naming the replacement.
 (define (compiler-parse-removed-init-error-ok?) : bool
   (let
     [message : String

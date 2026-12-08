@@ -20,6 +20,7 @@ file discarded.tl
 (import compiler_eh_frame as eh)
 (import compiler_sframe_v3 as sframe)
 (import compiler_machine_x64 as x64)
+(import compiler_specialize as spec)
 
 (define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (ctfe.compiler-ctfe-eval expr env 1)
@@ -88,6 +89,14 @@ file discarded.tl
 (define (discard-machine-check [instr : x64.MachineInstr])
   (x64.compiler-machine-x64-check instr)
   unit)
+
+(define (discard-specialized-program [program : (& ast.AstProgram)])
+  (spec.compiler-specialize-program program)
+  unit)
+
+(define (discard-normalized-program [program : (& ast.AstProgram)])
+  (spec.gen-normalize-program program)
+  unit)
 end-file
 file handled.tl
 (import compiler_ast_types as ast)
@@ -101,6 +110,7 @@ file handled.tl
 (import compiler_object_elf as elf)
 (import compiler_sframe_v3 as sframe)
 (import compiler_machine_x64 as x64)
+(import compiler_specialize as spec)
 
 (define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (let [_eval-result (ctfe.compiler-ctfe-eval expr env 1)]
@@ -158,6 +168,19 @@ file handled.tl
 (define (discard-sframe-rule-observation [observe : (-> sframe.CompilerSframeV3Rule)])
   (observe)
   unit)
+
+(define (check-specialized-program [program : (& ast.AstProgram)]) : i64
+  (match (spec.compiler-specialize-program program)
+    [(Ok _) 1]
+    [(Err _) -1]))
+
+(define (acknowledge-normalized-program [program : (& ast.AstProgram)])
+  (let [_program (spec.gen-normalize-program program)]
+    unit))
+
+(define (discard-spec-decl-observation [observe : (-> spec.SpecMaybeDecl)])
+  (observe)
+  unit)
 end-file
 step source-lint
 run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
@@ -178,7 +201,9 @@ stdout contains unused must-use value of type compiler_object_archive/ResultExpo
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
 stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
-stdout contains lint: 15 finding(s)
+stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
+stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
+stdout contains lint: 17 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
@@ -206,7 +231,9 @@ stdout contains unused must-use value of type compiler_object_archive/ResultExpo
 stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
 stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
 stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
-stdout contains lint: 15 finding(s)
+stdout contains unused must-use value of type compiler_specialize/ResultSpecProgram
+stdout contains unused must-use value of type compiler_specialize/ResultGenProgram
+stdout contains lint: 17 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 

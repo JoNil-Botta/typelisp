@@ -79401,24 +79401,25 @@
   [name : String]
   [name-id : i64]
   [module : String]) : ctfe_support.CtfeLayoutInfoList
-  (let
-    [with-key : ctfe_support.CtfeLayoutInfoList
-      (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-        layouts
-        (& info)
-        key-id)]
-    (if (= (string.string-length module) 0)
-      with-key
-      (let
-        [layouts : ctfe_support.CtfeLayoutInfoList with-key]
-        [alias : String name]
-        [alias-id : i64 name-id]
-        (match info
-          [(Info _ repr-c? size align fields)
-            (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-              layouts
-              (& (Info alias repr-c? size align fields))
-              alias-id)])))))
+  (if (= (string.string-length module) 0)
+    (match (tc_i64_i64_map.get (& layouts.index) key-id)
+      [(LookupFound slot)
+        (set! (array-ref layouts.slots slot) info)
+        layouts]
+      [(LookupMissing)
+        (ctfe_support.ctfe-layout-info-list-push-id layouts info key-id)])
+    (let
+      [with-key : ctfe_support.CtfeLayoutInfoList
+        (ctfe_support.ctfe-layout-info-list-add-if-missing-id
+          layouts
+          (& info)
+          key-id)]
+      (match info
+        [(Info _ repr-c? size align fields)
+          (ctfe_support.ctfe-layout-info-list-add-if-missing-id
+            with-key
+            (& (Info name repr-c? size align fields))
+            name-id)]))))
 
 (define (tc-ctfe-layouts-from-decls
   [ctx : TcContext]
@@ -82252,15 +82253,7 @@
   [pattern : ast.AstPattern]
   [ty : ast.AstType]) : ResultTcEnv
   (match mode
-    [(Sub)
-      (let
-        [_
-          (try
-            (tc-payload-binder-variant-check
-              ctx
-              (tc-global-shared-view pattern)
-              (& ty)))]
-        (tc-bind-sub-pattern ctx env regions pattern ty))]
+    [(Sub) (tc-bind-sub-pattern ctx env regions pattern ty)]
     [(Element)
       (let
         [elem-ty : ast.AstType ty]
@@ -82315,7 +82308,10 @@
         [field-ty : ast.AstType ty]
         [ty : ast.AstType (tc-resolve-type ctx field-ty)]
         (match pattern
-          [(or (Var name _) (Binding name)) (Ok (tc-bind-id env name ty))]
+          [(or (Var name _) (Binding name))
+            (let
+              [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+              (Ok (tc-bind-id env name ty)))]
           [(Wildcard) (Ok env)]
           [(Tuple patterns-box)
             (tc-bind-tuple-pattern
@@ -82365,24 +82361,19 @@
               (Pattern)
               "typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns")]))]
     [(BorrowedSub lifetime)
-      (let
-        [_
-          (try
-            (tc-payload-binder-variant-check
-              ctx
-              (tc-global-shared-view pattern)
-              (& ty)))]
-        (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty))]
+      (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty)]
     [(BorrowedElement lifetime)
       (let
         [elem-ty : ast.AstType ty]
         (match pattern
           [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
-            (ResultTcEnv.Ok
-              (tc-bind-id
-                env
-                name
-                (tc-borrowed-binding-type ctx lifetime elem-ty)))]
+            (let
+              [_ (try (tc-payload-binder-variant-check ctx name (& elem-ty)))]
+              (ResultTcEnv.Ok
+                (tc-bind-id
+                  env
+                  name
+                  (tc-borrowed-binding-type ctx lifetime elem-ty))))]
           [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
           [(ast.AstPattern.Tuple patterns-box)
             (tc-bind-tuple-pattern
@@ -83072,13 +83063,17 @@
                 (match pattern
                   [(Wildcard) (ResultTcEnv.Ok env)]
                   [(or (Binding name) (Var name _))
-                    (ResultTcEnv.Ok
-                      (tc-bind-id
-                        env
-                        name
-                        (ast.ast-ty-mut-ref
-                          lifetime
-                          (& (tc-type-without-regions elem-ty)))))]
+                    (let
+                      [_
+                        (try
+                          (tc-payload-binder-variant-check ctx name (& elem-ty)))]
+                      (ResultTcEnv.Ok
+                        (tc-bind-id
+                          env
+                          name
+                          (ast.ast-ty-mut-ref
+                            lifetime
+                            (& (tc-type-without-regions elem-ty))))))]
                   [_
                     (ResultTcEnv.Err
                       (tc-kind-message
@@ -83559,19 +83554,25 @@
     [ty : ast.AstType (tc-resolve-type ctx field-ty)]
     (match pattern
       [(Var name maybe-ty)
-        (match maybe-ty
-          [(No) (Ok (tc-bind-id env name ty))]
-          [(Some annotation)
-            (let
-              [expected : ast.AstType (tc-resolve-type ctx annotation)]
-              [_
-                (try
-                  (tc-expect
-                    (& ty)
-                    (& expected)
-                    "typecheck: pattern binding type mismatch"))]
-              (Ok (tc-bind-id env name (tc-contextual-result-type expected ty))))])]
-      [(Binding name) (Ok (tc-bind-id env name ty))]
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (match maybe-ty
+            [(No) (Ok (tc-bind-id env name ty))]
+            [(Some annotation)
+              (let
+                [expected : ast.AstType (tc-resolve-type ctx annotation)]
+                [_
+                  (try
+                    (tc-expect
+                      (& ty)
+                      (& expected)
+                      "typecheck: pattern binding type mismatch"))]
+                (Ok
+                  (tc-bind-id env name (tc-contextual-result-type expected ty))))]))]
+      [(Binding name)
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (Ok (tc-bind-id env name ty)))]
       [(Wildcard) (Ok env)]
       [(Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(Tuple patterns-box)
@@ -83743,8 +83744,10 @@
     [ty : ast.AstType (tc-resolve-type ctx field-ty)]
     (match pattern
       [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
-        (ResultTcEnv.Ok
-          (tc-bind-id env name (tc-borrowed-binding-type ctx lifetime ty)))]
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (ResultTcEnv.Ok
+            (tc-bind-id env name (tc-borrowed-binding-type ctx lifetime ty))))]
       [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
       [(ast.AstPattern.Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(ast.AstPattern.Tuple patterns-box)
@@ -84915,18 +84918,15 @@
         Ok)]
     [_ Ok]))
 
-;; A bare binder in a variant payload position that spells a variant of the
-;; payload's enum would silently match every value; require `(V)` or another
-;; name (the precedent is Rust's `bindings_with_variant_name` lint).
+;; A bare binder in a sub-pattern position (enum payload, struct/fields, tuple,
+;; array, box or slice element) that spells a variant of that position's enum
+;; would silently match every value; require `(V)` or another name (the
+;; precedent is Rust's `bindings_with_variant_name` lint).
 (define (tc-payload-binder-variant-check
   [ctx : TcContext]
-  [pattern : ast.AstPattern]
+  [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
   (let
-    [name-id : i64
-      (match pattern
-        [(or (Binding name) (Var name _)) name]
-        [_ -1])]
     [enum-id : i64
       (if (or
         (not (tc-bare-variant-declared-name? ctx name-id))
@@ -114796,7 +114796,9 @@
   [ty : ast.AstType]) : ast.AstType
   (let
     [infos : ctfe_support.CtfeReflectInfoList
-      (macro-type-arg-reflections-from-decls decls)]
+      (ctfe_support.ctfe-reflect-info-list-in-scope
+        (macro-type-arg-reflections-from-decls decls)
+        (tc-context-module-id ctx))]
     [reflected : ast.AstType
       (ctfe_support.ctfe-reflect-resolve-type-with-pools
         (tc-context-pools ctx)
@@ -118165,7 +118167,7 @@
   (match expr
     [(TypeLiteral ty-id)
       (match (tc-context-type-get ctx ty-id)
-        [(or (Var name) (VarArgs name _)) (ci.intern-dotted? name)]
+        [(or (Var _) (VarArgs _ _)) true]
         [(or (CFunc _ _) (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _)
              (Box _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Region _ _)
              (Invalidate _ _))

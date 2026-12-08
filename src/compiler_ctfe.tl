@@ -2935,14 +2935,30 @@
   [name : String]
   [name-id : i64]
   [module : (& str)]) : CtfeReflectInfoList
-  (let
-    [with-key : CtfeReflectInfoList
-      (ctfe-reflect-info-list-add-if-missing-id
-        infos
-        (clone-ctfe-reflect-info info)
-        key-id)]
-    (if (= (string.string-length module) 0)
-      with-key
+  (if (= (string.string-length module) 0)
+    (match (ctfe_key_map.get (& infos.index) key-id)
+      [(LookupFound slot)
+        (let
+          [existing-nonroot? : bool
+            (match (& (array-ref infos.slots slot))
+              [(or (Struct _ existing-module _ _ _ _ _)
+                   (Enum _ existing-module _ _ _ _ _))
+                (> (string.string-length existing-module) 0)])]
+          (when
+            existing-nonroot?
+            (set! (array-ref infos.slots slot) (clone-ctfe-reflect-info info)))
+          infos)]
+      [(LookupMissing)
+        (ctfe-reflect-info-list-push-id
+          infos
+          (clone-ctfe-reflect-info info)
+          key-id)])
+    (let
+      [with-key : CtfeReflectInfoList
+        (ctfe-reflect-info-list-add-if-missing-id
+          infos
+          (clone-ctfe-reflect-info info)
+          key-id)]
       (ctfe-reflect-info-add-alias
         with-key
         (owned_view.compiler-owned-reference-shared-view info)

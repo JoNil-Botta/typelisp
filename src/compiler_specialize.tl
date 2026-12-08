@@ -4283,9 +4283,7 @@
           call-id
           templates
           state
-          (if (< alias 0)
-            -1
-            (spec-template-env-data (SpecTemplateEnv templates.address)).module)
+          (spec-template-env-data (SpecTemplateEnv templates.address)).module
           name)
           [(Ok values runtime-args)
             (let

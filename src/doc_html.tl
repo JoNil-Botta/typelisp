@@ -618,11 +618,134 @@
           (text_buf.append! out "</ul>\n")
           (text_buf.render out))])))
 
+;: A dependency site that root-package imports link to, keyed by the import
+;: alias. An empty `href` marks a dependency whose site was not generated.
+(defstruct DocDepSite
+  (alias String)
+  ;; Exact package identity; empty when the dependency was not resolved.
+  (identity String)
+  (href String)
+  (modules doc_module_vec.Vec))
+
+(define (doc-html-no-dep-sites)
+  (:cold) : (__tl_dyn-array DocDepSite)
+  (__tl_make-array DocDepSite 0))
+
+(define (doc-html-dep-module-anchor
+  [modules : (& modules doc_module_vec.Vec)]
+  [module-path : (& module-path str)]
+  [name : (& name str)])
+  (:cold) : String
+  (let
+    [label : String
+      (str_cat.str-cat
+        (string.replace (string.copy module-path) "." "/")
+        ".tl"
+        "")]
+    (for [module (doc_module_vec.view modules)]
+      (match module
+        [(Module path docs)
+          (when
+            (string.eq path label)
+            (when
+              (= (string.string-length name) 0)
+              (return (doc_render.doc-render-anchor path)))
+            (match docs
+              [(Extraction _ items)
+                (for [item (doc_item_vec.view items)]
+                  (match item
+                    [(Item kind item-name _ _ _)
+                      (when
+                        (and
+                          (string.eq item-name name)
+                          (match kind
+                            [(or (GeneratedImport) (ImportAlias)) false]
+                            [_ true]))
+                        (return (doc_render.doc-render-item-anchor path item)))]))]))]))
+    ""))
+
+;; The canonical anchor of `target` (a module path, or a module path and a
+;; declaration name) inside a dependency site, or "" when it names neither.
+(define (doc-html-dep-anchor
+  [modules : (& modules doc_module_vec.Vec)]
+  [target : (& target str)])
+  (:cold) : String
+  (let
+    [module-anchor : String (doc-html-dep-module-anchor modules target "")]
+    [last-dot : i64 -1]
+    (when (> (string.string-length (& module-anchor)) 0) (return module-anchor))
+    (for [i (iterator.range 0 (string.string-length target))]
+      (when (= (string.string-ref target i) '.') (set! last-dot i)))
+    (if (< last-dot 0)
+      ""
+      (doc-html-dep-module-anchor
+        modules
+        (& (string.substring target 0 last-dot))
+        (&
+          (string.substring
+            target
+            (+ last-dot 1)
+            (- (string.string-length target) (+ last-dot 1))))))))
+
+;; Imports through a dependency alias link to that dependency's site; ones whose
+;; site or declaration is absent say so instead of linking anywhere else.
+(define (doc-html-import-target
+  [sites : (& sites (__tl_dyn-array DocDepSite))]
+  [signature : (& signature str)])
+  (:cold) : String
+  (let
+    [operand : String (doc_extract.doc-import-operand signature)]
+    [dot : i64 (string.index-of-byte (& operand) 0 (cast '.' : u8))]
+    [alias : String
+      (if (< dot 0)
+        (string.copy (& operand))
+        (string.substring (& operand) 0 dot))]
+    (for [site sites]
+      (when
+        (string.eq (& site.alias) (& alias))
+        (let
+          [href : String
+            (cond
+              [(= (string.string-length (& site.href)) 0) ""]
+              [(< dot 0) (string.copy (& site.href))]
+              [else
+                (let
+                  [anchor : String
+                    (doc-html-dep-anchor
+                      (& site.modules)
+                      (&
+                        (string.substring
+                          (& operand)
+                          (+ dot 1)
+                          (- (string.string-length (& operand)) (+ dot 1)))))]
+                  (if (= (string.string-length (& anchor)) 0)
+                    ""
+                    (string.concat3-borrowed (& site.href) "#" (& anchor))))])]
+          (return
+            (str_cat.str-cat
+              "<dt>Import target</dt><dd>"
+              (if (= (string.string-length (& href)) 0)
+                (str_cat.str-cat
+                  "<span class=\"tl-doc-unresolved\" data-unresolved-external=\""
+                  (doc-html-escape (& operand))
+                  "\">unresolved external <code>"
+                  (doc-html-escape (& operand))
+                  "</code></span>")
+                (str_cat.str-cat
+                  "<a class=\"tl-doc-external\" href=\""
+                  (doc-html-escape (& href))
+                  "\"><code>"
+                  (doc-html-escape (& operand))
+                  "</code></a>"))
+              "</dd>")))))
+    ""))
+
 (define (doc-html-item
   [path : (& str)]
   [source-url : (& str)]
   [item : (& doc_extract.DocItem)]
-  [show-representation? : bool])
+  [show-representation? : bool]
+  [sites : (& sites (__tl_dyn-array DocDepSite))])
   (:cold) : String
   (match item
     [(Item kind name doc-text signature line)
@@ -641,6 +764,9 @@
           (doc-html-escape (& (doc_extract.doc-kind-name kind)))
           "</dd>"
           (doc-html-source-link source-url line)
+          (match kind
+            [(ImportAlias) (doc-html-import-target sites signature)]
+            [_ ""])
           "</dl>\n"
           (if show-representation?
             (doc-html-code-block signature)
@@ -654,7 +780,8 @@
   [path : (& str)]
   [source-url : (& str)]
   [items : (& items doc_item_vec.Vec)]
-  [show-representation? : bool])
+  [show-representation? : bool]
+  [sites : (& sites (__tl_dyn-array DocDepSite))])
   (:cold) : String
   (if (= (doc_item_vec.len items) 0)
     "<p class=\"tl-doc-empty\">No documented declarations.</p>\n"
@@ -663,7 +790,7 @@
       (for [item (doc_item_vec.view items)]
         (text_buf.append!
           out
-          (doc-html-item path source-url item show-representation?)))
+          (doc-html-item path source-url item show-representation? sites)))
       (text_buf.render out))))
 
 (define (doc-html-json-string [text : (& text str)])
@@ -819,12 +946,17 @@
   [module : doc_render.DocModule]
   [source-url : String])
   (:cold) : String
-  (doc-html-module-section-render module source-url true))
+  (doc-html-module-section-render
+    module
+    source-url
+    true
+    (& (doc-html-no-dep-sites))))
 
 (define (doc-html-module-section-render
   [module : (& doc_render.DocModule)]
   [source-url : (& str)]
-  [show-representation? : bool])
+  [show-representation? : bool]
+  [sites : (& sites (__tl_dyn-array DocDepSite))])
   (:cold) : String
   (match module
     [(Module path docs)
@@ -857,15 +989,19 @@
                 doc-text
                 "No module docs.")
               (doc-html-item-nav path items)
-              (doc-html-items path source-url items show-representation?)
+              (doc-html-items path source-url items show-representation? sites)
               "</section>\n"))])]))
 
-(define (doc-html-module-sections [modules : (& modules doc_module_vec.Vec)])
+(define (doc-html-module-sections
+  [modules : (& modules doc_module_vec.Vec)]
+  [sites : (& sites (__tl_dyn-array DocDepSite))])
   (:cold) : String
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     (for [module (doc_module_vec.view modules)]
-      (text_buf.append! out (doc-html-module-section-render module "" false)))
+      (text_buf.append!
+        out
+        (doc-html-module-section-render module "" false sites)))
     (text_buf.render out)))
 
 (define (doc-html-render-module-page
@@ -878,7 +1014,11 @@
       (doc-html-page-open title)
       (doc-html-header "TypeLisp API" path)
       "<main>\n"
-      (doc-html-module-section-render (& (Module path docs)) "" true)
+      (doc-html-module-section-render
+        (& (Module path docs))
+        ""
+        true
+        (& (doc-html-no-dep-sites)))
       "</main>\n"
       (doc-html-page-close))))
 
@@ -893,7 +1033,7 @@
     (doc-html-header "TypeLisp API" "module index")
     (doc-html-module-nav modules)
     "<main>\n"
-    (doc-html-module-sections modules)
+    (doc-html-module-sections modules (& (doc-html-no-dep-sites)))
     "</main>\n"
     (doc-html-page-close)))
 

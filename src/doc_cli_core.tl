@@ -43,6 +43,8 @@
 (import compiler_typecheck_core as tc)
 (import compiler_intern as ci)
 (import package_source_core)
+(import package_cache_core)
+(import package_cache_inventory)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as doc_path_map)
 (import stdlib.string)
@@ -571,17 +573,31 @@
             (set! prefix (str_cat.str-cat prefix "../")))))
       (fs.path-join (& prefix) relative-index-path))))
 
-(define (doc-generate-package-local-site
-  [source-set : (& source-set package_source_core.PackageSourceSet)]
-  [viewer : DocViewer]
-  [has-manifest : bool]
-  [cwd : (& str)]
-  [_no-deps? : bool])
-  (:cold) : i64
+(defstruct DocSiteFiles
+  (dir String)
+  (package String)
+  (identity String)
+  (search String)
+  (index String))
+
+(defenum ResultDocSiteFiles
+  (Ok DocSiteFiles doc_module_vec.Vec)
+  (Err i64))
+
+;; Render one package site in memory; nothing is written here.
+(define (doc-site-files
+  [dir : String]
+  [manifest-path : (& str)]
+  [manifest-dir : (& str)]
+  [sources : (& doc_svec.Vec)]
+  [manifest : (& compiler_load.CompilerPkgManifest)]
+  [package-identity : String]
+  [sites : (& sites (__tl_dyn-array doc_html.DocDepSite))])
+  (:cold) : ResultDocSiteFiles
   (match (package_source_core.package-source-files-digest
-    (& source-set.manifest-path)
-    (& source-set.manifest-dir)
-    (& source-set.sources))
+    manifest-path
+    manifest-dir
+    sources)
     [(Err message)
       (events.report-error
         (cdiag.compiler-diagnostic-tool-message
@@ -590,96 +606,404 @@
             "doc: "
             (package_source_core.package-source-render-digest-failure message)
             "\n")))
-      1]
+      (Err 1)]
     [(Ok source-digest)
       (let
-        [target-dir : String
-          (fs.path-join (& source-set.manifest-dir) "target")]
-        [output-dir : String (fs.path-join (& target-dir) "doc")]
-        [relative-index-path : String
-          (fs.path-join-many "target" "doc" "index.html")]
-        [index-path : String
-          (fs.path-join (& source-set.manifest-dir) (& relative-index-path))]
-        [display-path : String
-          (doc-package-index-display-path
-            (& index-path)
-            (& relative-index-path)
-            (& source-set.manifest-dir)
-            has-manifest
-            cwd)]
-        [css-path : String (fs.path-join (& output-dir) "typelisp-docs.css")]
-        [client-path : String (fs.path-join (& output-dir) "typelisp-docs.js")]
-        [search-path : String
-          (fs.path-join (& output-dir) "typelisp-docs-search-index.js")]
-        [manifest : (& source-set compiler_load.CompilerPkgManifest)
-          (& source-set.manifest)]
-        [package-identity : String
-          (doc_local_site.doc-local-site-package-identity
-            (& manifest.name)
-            manifest.version)]
         [compiler-identity : String
           (string.copy (& build_identity.compiler-build-git-hash))]
         [source-identity : String
           (doc_local_site.doc-local-site-source-identity source-digest)]
-        [package : String (string.copy (& manifest.name))]
         [modules : doc_module_vec.Vec
           (match (doc-modules-from-inputs
-            (& source-set.sources)
-            (doc_svec.len (& source-set.sources))
-            (&
-              (compiler_load.compiler-load-normalize-path
-                (& source-set.manifest-dir))))
+            sources
+            (doc_svec.len sources)
+            (& (compiler_load.compiler-load-normalize-path manifest-dir)))
             [(Ok modules) modules]
-            [(Err message) (return (doc-fail (& message) 134))])]
-        (unless
-          (and
-            (doc-ensure-directory target-dir)
-            (doc-ensure-directory output-dir))
-          (return 1))
+            [(Err message) (return (Err (doc-fail (& message) 134)))])]
+        (Ok
+          (DocSiteFiles
+            dir
+            (string.copy (& manifest.name))
+            (string.copy (& package-identity))
+            (doc_local_site.doc-local-site-search-index
+              (& compiler-identity)
+              (& source-identity)
+              (& package-identity)
+              (& modules)
+              sites)
+            (doc_local_site.doc-local-site-render-index
+              (& manifest.name)
+              compiler-identity
+              source-identity
+              package-identity
+              (& modules)
+              sites))
+          modules))]))
+
+(define (doc-write-site-files [files : (& files DocSiteFiles)]) : i64
+  (unless (doc-ensure-directory (string.copy (& files.dir))) (return 1))
+  (let
+    [status : i64
+      (doc-write-text
+        (& (fs.path-join (& files.dir) "typelisp-docs.css"))
+        (doc_local_site.doc-local-site-css)
+        "css"
+        (& files.package))]
+    (unless (= status 0) (return status)))
+  (let
+    [status : i64
+      (doc-write-text
+        (& (fs.path-join (& files.dir) "typelisp-docs.js"))
+        (doc_local_site.doc-local-site-search-client)
+        "javascript"
+        (& files.package))]
+    (unless (= status 0) (return status)))
+  (let
+    [status : i64
+      (doc-write-text
+        (& (fs.path-join (& files.dir) "typelisp-docs-search-index.js"))
+        (string.copy (& files.search))
+        "search-index"
+        (& files.package))]
+    (unless (= status 0) (return status)))
+  (doc-write-text
+    (& (fs.path-join (& files.dir) "index.html"))
+    (string.copy (& files.index))
+    "html"
+    (& files.package)))
+
+;; A dependency directory is named by its identity, so an existing index there
+;; for another identity is foreign output that doc must not mix with its own.
+(define (doc-site-identity-conflict? [files : (& files DocSiteFiles)]) : bool
+  (let
+    [index-path : String (fs.path-join (& files.dir) "index.html")]
+    (match (fs.try-file-kind-no-follow (& index-path))
+      [(ErrFsFileKind _) false]
+      [(OkFsFileKind _)
         (let
-          [status : i64
-            (doc-write-text
-              (& css-path)
-              (doc_local_site.doc-local-site-css)
-              "css"
-              (& package))]
-          (unless (= status 0) (return status)))
+          [expected : String
+            (str_cat.str-cat
+              "<meta name=\"typelisp-package-identity\" content=\""
+              (doc_html.doc-html-escape (& files.identity))
+              "\">")]
+          (when
+            (match (io.try-read-file (& index-path))
+              [(OkIoBytes contents)
+                (string.contains (& (byte_buf.to-string contents)) (& expected))]
+              [(ErrIoBytes _) false])
+            (return false))
+          (events.report-error
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolWrite)
+              (str_cat.str-cat
+                "doc: '"
+                index-path
+                "' holds documentation for another package identity than '"
+                (string.copy (& files.identity))
+                "'; nothing was published\n")))
+          true)])))
+
+(define (doc-report-build-failure
+  [failure : build_cli_core.BuildPackageFailure])
+  (:cold) : i64
+  (match failure
+    [(OperationalFailure message)
+      (events.report-error
+        (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))]
+    [_ (build_cli_core.build-package-print-failure failure)])
+  1)
+
+(define (doc-cache-metadata-field
+  [text : (& text str)]
+  [prefix : (& prefix str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length text)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [newline : i64 (string.index-of-byte text start (cast '\n' : u8))]
+        [end : i64
+          (if (< newline 0)
+            n
+            newline)]
+        (when
+          (string.is-string-prefix-at text prefix start)
+          (let
+            [from : i64 (+ start (string.string-length prefix))]
+            (return (string.substring text from (- end from)))))
+        (set! start (+ end 1))))
+    ""))
+
+;; The exact Git pin of a fetched checkout: the url and commit its cache entry
+;; records, which must hash to the entry the resolver chose.
+(define (doc-git-pin-source [checkout : (& checkout str)])
+  (:cold) : DocMaybeString
+  (match (package_cache_core.package-cache-read-proof-file
+    checkout
+    (& package_cache_inventory.package-cache-metadata-name))
+    [(Err _) (No)]
+    [(Ok metadata)
+      (let
+        [key : package_cache_core.PackageCacheKey
+          (package_cache_core.PackageCacheKey
+            (doc-cache-metadata-field (& metadata) "url=")
+            (doc-cache-metadata-field (& metadata) "commit="))]
+        (if (string.eq
+          (package_cache_core.package-cache-entry-component (& key))
+          (fs.basename checkout))
+          (Some (str_cat.str-cat "git:" key.url "#" key.commit))
+          (No)))]))
+
+(defstruct DocDepSites
+  (sites (__tl_dyn-array doc_html.DocDepSite))
+  (files (__tl_dyn-array DocSiteFiles)))
+
+(defenum ResultDocDepSites
+  (Ok DocDepSites)
+  (Err i64))
+
+;; Dependency sites from the dependency graph and exact pins that build
+;; resolves, one per graph node, keyed for import links by every alias.
+(define (doc-package-dep-sites
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [source-set : (& source-set package_source_core.PackageSourceSet)]
+  [no-deps? : bool]
+  [output-dir : (& str)])
+  (:cold) : ResultDocDepSites
+  (let
+    [manifest-path : String
+      (build_cli_core.build-package-normalize-manifest-path
+        (string.copy (& source-set.manifest-path)))]
+    [root-dir : String (compiler_load.compiler-load-dirname (& manifest-path))]
+    [declared : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& source-set.manifest.deps)
+        (package_dep_core.PackageDepContext.NormalContext)
+        (target_cfg.compiler-target-cfg-host))]
+    [count : i64 (compiler_load.compiler-pkg-deps-count (& declared))]
+    [out : DocDepSites
+      (DocDepSites
+        (__tl_make-array doc_html.DocDepSite 0)
+        (__tl_make-array DocSiteFiles 0))]
+    (when
+      no-deps?
+      (for [i (iterator.range 0 count)]
+        (__tl_array-push!
+          out.sites
+          (doc_html.DocDepSite
+            (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) i).alias
+            ""
+            ""
+            (doc_module_vec.new))))
+      (return (Ok out)))
+    (let
+      [resolved : compiler_load.CompilerPkgManifest
+        (match (build_cli_core.build-package-resolve-manifest-deps
+          paths
+          (string.copy (& manifest-path))
+          (& source-set.manifest)
+          (build_cli_core.BuildPackageLockPolicy.Default)
+          (package_dep_core.PackageDepContext.NormalContext)
+          (target_cfg.compiler-target-cfg-host))
+          [(Ok value) value]
+          [(Err failure) (return (Err (doc-report-build-failure failure)))])]
+      [graph : build_cli_core.BuildPackageGraph
+        (match (build_cli_core.build-package-dependency-graph
+          paths
+          (string.copy (& manifest-path))
+          (& declared)
+          (& resolved.deps))
+          [(Ok value) value]
+          [(Err failure) (return (Err (doc-report-build-failure failure)))])]
+      [node-paths : doc_svec.Vec (doc_svec.new)]
+      (for [i (iterator.range 0 count)]
         (let
-          [status : i64
-            (doc-write-text
-              (& client-path)
-              (doc_local_site.doc-local-site-search-client)
-              "javascript"
-              (& package))]
-          (unless (= status 0) (return status)))
-        (let
-          [status : i64
-            (doc-write-text
-              (& search-path)
-              (doc_local_site.doc-local-site-search-index
-                compiler-identity
-                source-identity
-                package-identity
-                modules)
-              "search-index"
-              (& package))]
-          (unless (= status 0) (return status)))
-        (let
-          [status : i64
-            (doc-write-text
-              (& index-path)
-              (doc_local_site.doc-local-site-render-index
-                (& manifest.name)
-                compiler-identity
-                source-identity
-                package-identity
-                modules)
-              "html"
-              (& package))]
-          (unless (= status 0) (return status)))
-        (doc-print-wrote (string.copy (& display-path)))
-        (doc-open-generated-index (& index-path) (& display-path) viewer)
-        0)]))
+          [declared-dep : compiler_load.CompilerPkgDep
+            (compiler_load.compiler-pkg-dep-list-at (& declared.ordered) i)]
+          [dep-manifest-path : String
+            (build_cli_core.build-package-dep-manifest-path
+              (& root-dir)
+              (&
+                (compiler_load.compiler-pkg-dep-list-at
+                  (& resolved.deps.ordered)
+                  i)))]
+          [node-index : i64 -1]
+          (for [j
+            (iterator.range
+              0
+              (build_cli_core.build-package-graph-node-vec-len (& graph.order)))]
+            (let
+              [candidate : build_cli_core.BuildPackageGraphNode
+                (build_cli_core.build-package-graph-node-vec-at
+                  (& graph.order)
+                  j)]
+              (when
+                (string.eq (& candidate.manifest-path) (& dep-manifest-path))
+                (set! node-index j))))
+          (when
+            (< node-index 0)
+            (return
+              (Err
+                (doc-fail
+                  (&
+                    (str_cat.str-cat
+                      "doc: dependency '"
+                      declared-dep.alias
+                      "' is missing from the resolved package graph\n"))
+                  1))))
+          (let
+            [node : build_cli_core.BuildPackageGraphNode
+              (build_cli_core.build-package-graph-node-vec-at
+                (& graph.order)
+                node-index)]
+            [dep-dir : String
+              (compiler_load.compiler-load-dirname (& node.manifest-path))]
+            [seen : i64 -1]
+            (for [j (iterator.range 0 (doc_svec.len (& node-paths)))]
+              (when
+                (string.eq
+                  (& (doc_svec.get (& node-paths) j ""))
+                  (& node.manifest-path))
+                (set! seen j)))
+            (let
+              [identity : String
+                (if (>= seen 0)
+                  (string.copy (& (array-ref out.files seen).identity))
+                  (doc_local_site.doc-local-site-dependency-identity
+                    (& node.manifest.name)
+                    (& node.manifest.version)
+                    (&
+                      (match node.provenance
+                        [(Local)
+                          (string.concat3-borrowed
+                            "path:"
+                            (& declared-dep.path)
+                            "")]
+                        [(Fetched _ checkout _)
+                          (match (doc-git-pin-source (& checkout))
+                            [(Some source) source]
+                            [(No)
+                              (return
+                                (Err
+                                  (doc-fail
+                                    (&
+                                      (str_cat.str-cat
+                                        "doc: dependency '"
+                                        declared-dep.alias
+                                        "' checkout does not match its locked Git pin\n"))
+                                    1)))])]))))]
+              [site-dir : String
+                (doc_local_site.doc-local-site-dependency-dir
+                  (& node.manifest.name)
+                  (& node.manifest.version)
+                  (& identity))]
+              [rendered
+                (match (doc-site-files
+                  (fs.path-join output-dir (& site-dir))
+                  (& node.manifest-path)
+                  (& dep-dir)
+                  (&
+                    (match (package_source_core.package-source-scan-manifest-for
+                      "doc"
+                      (& node.manifest-path)
+                      (& dep-dir)
+                      (& node.manifest.entry))
+                      [(Ok sources) sources]
+                      [(Err message) (return (Err (doc-fail (& message) 1)))]))
+                  (& node.manifest)
+                  identity
+                  (& (doc_html.doc-html-no-dep-sites)))
+                  [(Ok files modules)
+                    (__tl_array-push!
+                      out.sites
+                      (doc_html.DocDepSite
+                        declared-dep.alias
+                        (string.copy (& files.identity))
+                        (str_cat.str-cat site-dir "/index.html" "")
+                        modules))
+                    files]
+                  [(Err status) (return (Err status))])]
+              (when
+                (< seen 0)
+                (for [files (& out.files)]
+                  (when
+                    (string.eq (& files.dir) (& rendered.dir))
+                    (return
+                      (Err
+                        (doc-fail
+                          (&
+                            (str_cat.str-cat
+                              "doc: dependency sites for '"
+                              files.identity
+                              "' and '"
+                              rendered.identity
+                              "' share one directory\n"))
+                          1)))))
+                (doc_svec.push-ref!
+                  (&mut node-paths)
+                  (string.copy (& node.manifest-path)))
+                (__tl_array-push! out.files rendered))))))
+      (Ok out))))
+
+(define (doc-generate-package-local-site
+  [source-set : (& source-set package_source_core.PackageSourceSet)]
+  [viewer : DocViewer]
+  [has-manifest : bool]
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [no-deps? : bool])
+  (:cold) : i64
+  (let
+    [target-dir : String (fs.path-join (& source-set.manifest-dir) "target")]
+    [output-dir : String (fs.path-join (& target-dir) "doc")]
+    [relative-index-path : String
+      (fs.path-join-many "target" "doc" "index.html")]
+    [index-path : String
+      (fs.path-join (& source-set.manifest-dir) (& relative-index-path))]
+    [display-path : String
+      (doc-package-index-display-path
+        (& index-path)
+        (& relative-index-path)
+        (& source-set.manifest-dir)
+        has-manifest
+        (& paths.cwd))]
+    [deps : DocDepSites
+      (match (doc-package-dep-sites paths source-set no-deps? (& output-dir))
+        [(Ok value) value]
+        [(Err status) (return status)])]
+    [root : DocSiteFiles
+      (match (doc-site-files
+        (string.copy (& output-dir))
+        (& source-set.manifest-path)
+        (& source-set.manifest-dir)
+        (& source-set.sources)
+        (& source-set.manifest)
+        (doc_local_site.doc-local-site-package-identity
+          (& source-set.manifest.name)
+          (& source-set.manifest.version))
+        (& deps.sites))
+        [(Ok files _) files]
+        [(Err status) (return status)])]
+    (for [files (& deps.files)]
+      (when (doc-site-identity-conflict? files) (return 1)))
+    (unless
+      (and
+        (doc-ensure-directory target-dir)
+        (doc-ensure-directory (string.copy (& output-dir)))
+        (or
+          (= (array-length deps.files) 0)
+          (doc-ensure-directory (fs.path-join (& output-dir) "deps"))))
+      (return 1))
+    (for [files (& deps.files)]
+      (let
+        [status : i64 (doc-write-site-files files)]
+        (unless (= status 0) (return status))))
+    (let
+      [status : i64 (doc-write-site-files (& root))]
+      (unless (= status 0) (return status)))
+    (doc-print-wrote (string.copy (& display-path)))
+    (doc-open-generated-index (& index-path) (& display-path) viewer)
+    0))
 
 (define (doc-report-package-source-failure
   [failure : package_source_core.PackageSourceFailure]) : i64
@@ -699,7 +1023,7 @@
   [has-manifest : bool]
   [output-path : DocMaybeString]
   [viewer : DocViewer]
-  [cwd : (& str)]
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
   [no-deps? : bool])
   (:cold) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
@@ -726,7 +1050,7 @@
             source-set
             viewer
             has-manifest
-            cwd
+            paths
             no-deps?)])]))
 
 (define (doc-generate-html-file [input-path : String] [output-path : String])
@@ -1119,15 +1443,7 @@
             source-set.manifest
             (pkg_profile.clone-package-profile (& options.profile))
             (be_state.clone-compiler-backend-target (& backend-target)))
-            [(Err failure)
-              (match failure
-                [(OperationalFailure message)
-                  (events.report-error
-                    (cdiag.compiler-diagnostic-tool-message
-                      (ToolDiscovery)
-                      message))]
-                [_ (build_cli_core.build-package-print-failure failure)])
-              1]
+            [(Err failure) (doc-report-build-failure failure)]
             [(Ok link-inputs deps manifests)
               (compiler_load.compiler-command-session-finish
                 (compiler_load.compiler-command-session-enter-with-manifests
@@ -1466,7 +1782,7 @@
               has-manifest
               output-path
               viewer
-              (& paths.cwd)
+              (&mut paths)
               no-deps?))])]
     [(Err message)
       (events.report-error

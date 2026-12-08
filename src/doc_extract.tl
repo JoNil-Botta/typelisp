@@ -304,6 +304,22 @@
         (doc-info-after-name ImportAlias src as-end)
         No))))
 
+;; The dotted operand of an `(import operand ...)` form, or "" when the operand
+;; is not a symbol.
+(define (doc-import-operand [src : (& src str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length src)]
+    [head : i64 (doc-decl-next-token src (+ (doc-decl-next-token src 0 n) 1) n)]
+    [operand : i64
+      (doc-decl-next-token src (lexer.scan-symbol-end src head n) n)]
+    (if (doc-decl-symbol-start? src operand n)
+      (string.substring
+        src
+        operand
+        (- (lexer.scan-symbol-end src operand n) operand))
+      "")))
+
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let

@@ -273,9 +273,19 @@ passes the generated index as one argument to the platform opener on graphical
 Linux and Windows hosts; a headless, unavailable, or failing opener is
 non-fatal and the command prints the exact generated index path.
 `TYPELISP_DOC_OPEN_PROGRAM` may select a different opener executable without
-changing that one-argument, no-shell boundary. `--no-deps`
-guarantees root-package-only output. Until resolved package-graph documentation
-is available, the default package site is also root-only.
+changing that one-argument, no-shell boundary. The site also documents each
+direct dependency from the same resolved graph and exact path or Git pins that
+`build` uses, in `target/doc/deps/<name>-<version>-<hash>/`, where `<hash>`
+is the first 16 hex digits of the SHA-256 of the dependency's exact identity
+`<name>@<version> path:<declared path>` or
+`<name>@<version> git:<url>#<commit>`. Two dependencies with the same
+manifest name therefore never share a site. A documented `import` through a
+dependency alias links to that dependency site at the canonical declaration or
+module anchor. `--no-deps` guarantees root-package-only output, without
+resolving the graph, and renders such imports as unresolved externals rather
+than linking them. When a dependency directory already holds a site for
+another identity, or a Git checkout does not match its locked pin, the
+command fails before publishing anything.
 
 Explicit `-o <out.md>` preserves deterministic single-file Markdown output and
 cannot be combined with `--open`. Rendering

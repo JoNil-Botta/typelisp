@@ -396,7 +396,6 @@ fi
 [ ! -L "$WORKDIR" ] || exit 1
 rm -rf -- "${WORKDIR:?}"
 mkdir -p "$WORKDIR"
-source_location_self_test "$WORKDIR/source-location-self-test"
 # This host's rows of the shared manifest, one per name and opt level, in this
 # shard's own work root: a shard stages, compiles and runs its rows under
 # target/integration-verify/HOST<shard suffix>, the spelling the compiler and a
@@ -851,6 +850,8 @@ WINDOWS_SUMMARY_WIN=
 WINDOWS_RUNNER_STDOUT=
 WINDOWS_RUNNER_STDERR=
 WINDOWS_QUEUED_CASES=
+WINDOWS_LOCATION_MUTANTS_FILE=
+WINDOWS_LOCATION_MUTANTS=0
 WINDOWS_COFF_ARTIFACTS=
 WINDOWS_COFF_FALLBACK_REASONS=
 WINDOWS_ASSEMBLE_REQUESTS=0
@@ -956,6 +957,7 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     WINDOWS_RUNNER_STDOUT="$WORKDIR/windows-integration-runner.stdout"
     WINDOWS_RUNNER_STDERR="$WORKDIR/windows-integration-runner.stderr"
     WINDOWS_QUEUED_CASES="$WORKDIR/windows-integration.queued"
+    WINDOWS_LOCATION_MUTANTS_FILE="$WORKDIR/windows-location.mutants"
     WINDOWS_COFF_ARTIFACTS="$WORKDIR/windows-coff.artifacts"
     WINDOWS_COFF_FALLBACK_REASONS="$WORKDIR/windows-coff-fallback-reasons.txt"
     printf 'tlwinlink1\000' > "$WINDOWS_ASSEMBLE_REQUEST"
@@ -964,6 +966,7 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     : > "$WINDOWS_LINK_CASES"
     printf 'tlwinq4\000' > "$WINDOWS_QUEUE"
     : > "$WINDOWS_QUEUED_CASES"
+    : > "$WINDOWS_LOCATION_MUTANTS_FILE"
     : > "$WINDOWS_COFF_ARTIFACTS"
     : > "$WINDOWS_COFF_FALLBACK_REASONS"
     # The two queue helpers, lld-link, clang, TypeLisp, their common work root, and the
@@ -1331,6 +1334,19 @@ write_expected_stream() {
             ;;
     esac
 }
+
+# Resolve an anchored expected stream once and write it to OUT together with
+# its planted location mutants OUT.wrong-line and OUT.wrong-column.
+write_location_variant_streams() {
+    _lv_variants=$(resolve_source_locations "$1" "$ROOT" variants) || return 1
+    _lv_correct=${_lv_variants%%"$LOCATION_NEWLINE"*}
+    _lv_rest=${_lv_variants#*"$LOCATION_NEWLINE"}
+    printf '%b' "$_lv_correct" > "$2" || return 1
+    printf '%b' "${_lv_rest%%"$LOCATION_NEWLINE"*}" > "$2.wrong-line" || return 1
+    printf '%b' "${_lv_rest#*"$LOCATION_NEWLINE"}" > "$2.wrong-column"
+}
+LOCATION_NEWLINE='
+'
 
 integration_escape_sed_bre() {
     printf '%s' "$1" | sed 's/[][\\.^$*]/\\&/g; s/#/\\#/g'
@@ -4347,13 +4363,18 @@ windows_process_manifest_link_results() {
     fi
     _link_failures="$WORKDIR/windows-link.failures"
     _expected_fallback="$WORKDIR/windows-expected.fallback"
+    _expected_locations="$WORKDIR/windows-expected.locations"
     _link_attr_counts="$WORKDIR/windows-link.attr-counts"
     : > "$_link_failures" || return 1
     : > "$_expected_fallback" || return 1
+    : > "$_expected_locations" || return 1
 
     # Single-pass awk validates link results in exact order, emits link timing
     # rows, writes expected stdout/stderr streams for simple/empty specs, and
     # queues every manifest row (owners + deduplicated aliases) into tlwinq4.
+    # A row whose expected stderr holds a @loc{} anchor is also queued twice
+    # more, rerunning its executable against the wrong-line and wrong-column
+    # mutants of that stderr, so the runner's own comparator must reject them.
     if ! AWK_WORKDIR_WIN="$WINDOWS_WORKDIR_WIN" \
         awk \
         -v cases_file="$WINDOWS_LINK_CASES" \
@@ -4369,6 +4390,8 @@ windows_process_manifest_link_results() {
         -v timing_host="${TYPELISP_CI_TIMING_HOST:-$HOST_OS}" \
         -v failures_out="$_link_failures" \
         -v fallback_out="$_expected_fallback" \
+        -v locations_out="$_expected_locations" \
+        -v mutants_out="$WINDOWS_LOCATION_MUTANTS_FILE" \
         -v counts_out="$_link_attr_counts" '
         function fail(msg) {
             print msg > "/dev/stderr"
@@ -4411,6 +4434,23 @@ windows_process_manifest_link_results() {
             printf "%s", decoded > out_path
             close(out_path)
         }
+        function queue_request(label, out_base, expected_stderr,    i) {
+            printf "%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%d%c", \
+                label, 0, \
+                exe_win, 0, \
+                out_base ".stdout", 0, \
+                out_base ".stderr", 0, \
+                out_base ".exit", 0, \
+                timeout_sec, 0, \
+                want, 0, \
+                cdir_win "\\" name ".expected.stdout", 0, \
+                expected_stderr, 0, \
+                lock_group, 0, \
+                nargs, 0 >> queue_out
+            for (i = 1; i <= nargs; i++) {
+                printf "%s%c", argv[i], 0 >> queue_out
+            }
+        }
         BEGIN {
             workdir_win = ENVIRON["AWK_WORKDIR_WIN"]
             nc = 0
@@ -4449,6 +4489,7 @@ windows_process_manifest_link_results() {
 
             queued = 0
             failed_rows = 0
+            mutants = 0
             while ((getline pline < plan_file) > 0) {
                 sub(/\r$/, "", pline)
                 if (pline == "") continue
@@ -4484,8 +4525,13 @@ windows_process_manifest_link_results() {
                 }
 
                 cdir = workdir "/" name
+                anchored = index(stderr_spec, "@loc{") > 0
                 write_expected_or_defer(stdout_spec, cdir "/" name ".expected.stdout")
-                write_expected_or_defer(stderr_spec, cdir "/" name ".expected.stderr")
+                if (anchored) {
+                    print cdir "/" name ".expected.stderr|" stderr_spec >> locations_out
+                } else {
+                    write_expected_or_defer(stderr_spec, cdir "/" name ".expected.stderr")
+                }
 
                 exe_win = workdir_win "\\" owner "\\" owner ".exe"
                 cdir_win = workdir_win "\\" name
@@ -4497,30 +4543,27 @@ windows_process_manifest_link_results() {
                 if (runtime_args != "" && runtime_args != "-") {
                     nargs = split(runtime_args, argv)
                 }
-                printf "%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%s%c%d%c", \
-                    name, 0, \
-                    exe_win, 0, \
-                    cdir_win "\\" name ".stdout", 0, \
-                    cdir_win "\\" name ".stderr", 0, \
-                    cdir_win "\\" name ".exit", 0, \
-                    timeout_sec, 0, \
-                    want, 0, \
-                    cdir_win "\\" name ".expected.stdout", 0, \
-                    cdir_win "\\" name ".expected.stderr", 0, \
-                    lock_group, 0, \
-                    nargs, 0 >> queue_out
-                for (i = 1; i <= nargs; i++) {
-                    printf "%s%c", argv[i], 0 >> queue_out
-                }
+                queue_request(name, cdir_win "\\" name, cdir_win "\\" name ".expected.stderr")
                 print name >> queued_out
                 queued++
+                if (anchored) {
+                    queue_request(name "__loc_wrong_line", cdir_win "\\" name ".loc-wrong-line", \
+                        cdir_win "\\" name ".expected.stderr.wrong-line")
+                    queue_request(name "__loc_wrong_column", cdir_win "\\" name ".loc-wrong-column", \
+                        cdir_win "\\" name ".expected.stderr.wrong-column")
+                    print name "__loc_wrong_line\t" name >> mutants_out
+                    print name "__loc_wrong_column\t" name >> mutants_out
+                    mutants += 2
+                }
             }
             close(plan_file)
             if (timing_file != "") close(timing_file)
             close(failures_out)
             close(fallback_out)
+            close(locations_out)
+            if (mutants > 0 && close(mutants_out) != 0) exit 1
             if (queued > 0 && (close(queue_out) != 0 || close(queued_out) != 0)) exit 1
-            print nr "|" queued "|" failed_rows > counts_out
+            print nr "|" queued "|" failed_rows "|" mutants > counts_out
             if (close(counts_out) != 0) exit 1
         }
         END { if (bad) exit 1 }
@@ -4533,6 +4576,12 @@ windows_process_manifest_link_results() {
             [ -n "$_exp_out" ] || continue
             write_expected_stream "$_exp_spec" "$_exp_out"
         done < "$_expected_fallback"
+    fi
+    if [ -s "$_expected_locations" ]; then
+        while IFS='|' read -r _exp_out _exp_spec || [ -n "$_exp_out" ]; do
+            [ -n "$_exp_out" ] || continue
+            write_location_variant_streams "$_exp_spec" "$_exp_out" || return 1
+        done < "$_expected_locations"
     fi
 
     if [ -s "$_link_failures" ]; then
@@ -4554,9 +4603,10 @@ windows_process_manifest_link_results() {
         done < "$_link_failures"
     fi
 
-    IFS='|' read -r _link_result_rows _link_queued_rows _link_failed_rows < "$_link_attr_counts" || return 1
+    IFS='|' read -r _link_result_rows _link_queued_rows _link_failed_rows _link_mutant_rows < "$_link_attr_counts" || return 1
     WINDOWS_MANIFEST_QUEUED=$((WINDOWS_MANIFEST_QUEUED + _link_queued_rows))
-    WINDOWS_QUEUE_REQUESTS=$((WINDOWS_QUEUE_REQUESTS + _link_queued_rows))
+    WINDOWS_LOCATION_MUTANTS=$((WINDOWS_LOCATION_MUTANTS + _link_mutant_rows))
+    WINDOWS_QUEUE_REQUESTS=$((WINDOWS_QUEUE_REQUESTS + _link_queued_rows + _link_mutant_rows))
     failed=$((failed + _link_failed_rows))
     ran=$((ran + _link_failed_rows))
 
@@ -4644,8 +4694,8 @@ windows_run_manifest_queue() {
         echo "FAIL: Windows integration queue returned $WINDOWS_SUMMARY_REQUESTS results for $WINDOWS_QUEUE_REQUESTS requests" >&2
         return 1
     fi
-    if [ "$WINDOWS_SUMMARY_ASSERTIONS" -ne "$WINDOWS_MANIFEST_QUEUED" ]; then
-        echo "FAIL: Windows integration runner asserted $WINDOWS_SUMMARY_ASSERTIONS cases for $WINDOWS_MANIFEST_QUEUED queued manifest cases" >&2
+    if [ "$WINDOWS_SUMMARY_ASSERTIONS" -ne $((WINDOWS_MANIFEST_QUEUED + WINDOWS_LOCATION_MUTANTS)) ]; then
+        echo "FAIL: Windows integration runner asserted $WINDOWS_SUMMARY_ASSERTIONS cases for $WINDOWS_MANIFEST_QUEUED queued manifest cases and $WINDOWS_LOCATION_MUTANTS location mutants" >&2
         return 1
     fi
     if [ "${WINDOWS_SUMMARY_JOBS:-}" != "$WINDOWS_RUNNER_JOBS" ]; then
@@ -4700,8 +4750,12 @@ windows_assert_queued_cases() {
 
     # Check attribution and select forced assembly cases while streaming the
     # queue and assertions once. Only mismatches need shell diff diagnostics.
+    # Each anchored row's correct stream is its ordinary assertion; its two
+    # planted location mutants must run and match exit and stdout, and the
+    # runner's comparator must reject their stderr.
     awk -F '\t' \
         -v queued_file="$WINDOWS_QUEUED_CASES" \
+        -v mutants_file="$WINDOWS_LOCATION_MUTANTS_FILE" \
         -v assembly_cases="$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES" \
         -v assembly_out="$_assert_asm" \
         -v timing_file="$_assert_timing_file" \
@@ -4713,6 +4767,15 @@ windows_assert_queued_cases() {
             n = split(assembly_cases, labels, " ")
             for (i = 1; i <= n; i++) assembly[labels[i]] = 1
             printf "" > assembly_out
+            while ((getline mline < mutants_file) > 0) {
+                sub(/\r$/, "", mline)
+                split(mline, mf, "\t")
+                mutant_row[mf[1]] = mf[2]
+                if (!(mf[2] in anchored_row)) anchored_rows++
+                anchored_row[mf[2]] = 1
+                mutant_count++
+            }
+            close(mutants_file)
         }
         FILENAME == queued_file {
             sub(/\r$/, "")
@@ -4726,6 +4789,18 @@ windows_assert_queued_cases() {
             name = $1; status = $2; code = $3; want = $4; err = $5
             run_ms = $6; assert_ms = $7 + 0
             ex_ok = $8 + 0; out_ok = $9 + 0; err_ok = $10 + 0
+            if (name in mutant_row) {
+                if (mutant_seen[name]++) {
+                    print "FAIL: duplicate Windows location mutant assertion " name > "/dev/stderr"
+                    location_failed++
+                } else if (status == "ok" && ex_ok == 1 && out_ok == 1 && err_ok == 0) {
+                    location_checked++
+                } else {
+                    print "FAIL: " mutant_row[name] " location mutant " name " was not rejected by the Windows comparator only on stderr (status=" status " exit=" ex_ok " stdout=" out_ok " stderr=" err_ok ")" > "/dev/stderr"
+                    location_failed++
+                }
+                next
+            }
             rows++
             if (name != queued[rows]) {
                 print "FAIL: unexpected Windows integration assertion " name ", expected " queued[rows] > "/dev/stderr"
@@ -4739,6 +4814,7 @@ windows_assert_queued_cases() {
             if (status == "ok" && ex_ok == 1 && out_ok == 1 && err_ok == 1) {
                 print "PASS: " name
                 astat = 0
+                if (name in anchored_row) location_checked++
             } else {
                 print $0 >> failures_out
                 failed_cnt++
@@ -4752,7 +4828,19 @@ windows_assert_queued_cases() {
             if (bad || close(assembly_out) != 0) exit 1
             if (timing_file != "") close(timing_file)
             close(failures_out)
-            print (rows + 0) "|" (failed_cnt + 0) "|" (total_assert_ms + 0) > totals_out
+            for (m in mutant_row) {
+                if (!(m in mutant_seen)) {
+                    print "FAIL: Windows location mutant " m " has no assertion" > "/dev/stderr"
+                    location_failed++
+                }
+            }
+            if (mutant_count != 2 * anchored_rows || location_checked != 3 * anchored_rows) {
+                print "FAIL: Windows source location proof covered " (location_checked + 0) " of " (3 * anchored_rows) " mutation/control cases" > "/dev/stderr"
+                location_failed++
+            } else {
+                print "native source location assertions passed " (location_checked + 0) " mutation/control cases"
+            }
+            print (rows + 0) "|" (failed_cnt + 0) "|" (total_assert_ms + 0) "|" (location_failed + 0) > totals_out
             close(totals_out)
         }
     ' "$WINDOWS_QUEUED_CASES" "$WINDOWS_ASSERTIONS" > "$_assert_passes" || return 1
@@ -4803,9 +4891,9 @@ windows_assert_queued_cases() {
         done < "$_assert_failures"
     fi
 
-    IFS='|' read -r _assertion_rows _assert_failed_rows _assert_ms_sum < "$_assert_totals" || return 1
+    IFS='|' read -r _assertion_rows _assert_failed_rows _assert_ms_sum _assert_location_failed < "$_assert_totals" || return 1
     ran=$((ran + _assertion_rows))
-    failed=$((failed + _assert_failed_rows))
+    failed=$((failed + _assert_failed_rows + _assert_location_failed))
     WINDOWS_MANIFEST_ASSERT_MS=$((WINDOWS_MANIFEST_ASSERT_MS + _assert_ms_sum))
     WINDOWS_MANIFEST_ASSERTS=$((WINDOWS_MANIFEST_ASSERTS + _assertion_rows))
     if [ "$_assertion_rows" -ne "$WINDOWS_MANIFEST_QUEUED" ]; then
@@ -4821,6 +4909,62 @@ windows_assert_queued_cases() {
         "$WINDOWS_MANIFEST_ASSERT_REPORT_MS" \
         0
 }
+
+# Plant Windows location-mutant verdicts through the real queued-assertion
+# check with timing disabled and enabled: only a mutant rejected on stderr alone
+# counts, and an accepted, misattributed or missing mutant fails the case.
+run_windows_location_mutant_self_test() (
+    lm_root="$WORKDIR/windows-location-mutant-self-test"
+    lm_count=0
+    for lm_timing in 0 1; do
+        for lm_plant in rejected line-accepted column-missing stdout-mismatch; do
+            lm_dir="$lm_root/$lm_timing-$lm_plant"
+            mkdir -p "$lm_dir" || exit 1
+            lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t1\t0'
+            lm_wrong_column='row__loc_wrong_column\tok\t3\t3\t~\t1\t0\t1\t1\t0\n'
+            case "$lm_plant" in
+                line-accepted) lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t1\t1' ;;
+                column-missing) lm_wrong_column= ;;
+                stdout-mismatch) lm_wrong_line='ok\t3\t3\t~\t1\t0\t1\t0\t0' ;;
+            esac
+            printf 'row\nplain\n' > "$lm_dir/queued"
+            printf 'row__loc_wrong_line\trow\nrow__loc_wrong_column\trow\n' > "$lm_dir/mutants"
+            printf "row\tok\t3\t3\t~\t1\t0\t1\t1\t1\nrow__loc_wrong_line\t$lm_wrong_line\n${lm_wrong_column}plain\tok\t0\t0\t~\t1\t0\t1\t1\t1\n" \
+                > "$lm_dir/assertions"
+            printf 'gate\tcase_or_chunk\tphase\telapsed_ms\texit\thost\n' > "$lm_dir/timing.tsv"
+            (
+                WORKDIR=$lm_dir
+                WINDOWS_QUEUED_CASES="$lm_dir/queued"
+                WINDOWS_LOCATION_MUTANTS_FILE="$lm_dir/mutants"
+                WINDOWS_ASSERTIONS="$lm_dir/assertions"
+                WINDOWS_MANIFEST_QUEUED=2
+                WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES=
+                TYPELISP_CI_TIMING=$lm_timing
+                TYPELISP_CI_TIMING_FILE="$lm_dir/timing.tsv"
+                TYPELISP_CI_TIMING_GATE=windows-location-mutant-self-test
+                ran=0
+                failed=0
+                windows_assert_queued_cases || exit 1
+                printf '%s\n' "$failed" > "$lm_dir/failed"
+            ) > "$lm_dir/stdout" 2> "$lm_dir/stderr" || {
+                echo "FAIL: Windows location mutant self-test $lm_timing-$lm_plant did not settle" >&2
+                exit 1
+            }
+            lm_failed=$(cat "$lm_dir/failed") || exit 1
+            if [ "$lm_plant" = rejected ]; then
+                [ "$lm_failed" -eq 0 ] &&
+                    grep -Fx 'native source location assertions passed 3 mutation/control cases' "$lm_dir/stdout" > /dev/null
+            else
+                [ "$lm_failed" -gt 0 ] && grep -F 'FAIL:' "$lm_dir/stderr" > /dev/null
+            fi || {
+                echo "FAIL: Windows location mutant self-test $lm_timing-$lm_plant settled with $lm_failed failure(s)" >&2
+                exit 1
+            }
+            lm_count=$((lm_count + 1))
+        done
+    done
+    echo "Windows location mutant assertion self-test passed $lm_count planted cases"
+)
 
 windows_legacy_exit_to_unsigned() {
     case "$1" in
@@ -5289,41 +5433,37 @@ integration_batch_sentinel() {
 }
 
 # Staging stays inside the batch-compile phase row it has always been part of.
+# Linux decides ordinary rows with assert_manifest_case, so plant each anchored
+# row's correct, wrong-line and wrong-column stderr through that comparator.
+# Windows plants the same mutants as requests in its single PowerShell queue
+# run (windows_process_manifest_link_results), whose comparator decides there.
 integration_source_location_self_test() (
-    # Exercise the real assertion on every anchored row for this host. Planted
-    # failures stay in private logs and do not enter the corpus timing/counts.
+    [ "$HOST_OS" = linux ] || exit 0
+    # Planted failures stay in private logs and do not enter the corpus
+    # timing/counts.
     TYPELISP_CI_TIMING=0
     sl_checked=0
     while IFS='|' read -r sl_name sl_source sl_want sl_stdout sl_args sl_deps sl_extra sl_suite; do
         case "$sl_extra" in *'@loc{'*) ;; *) continue ;; esac
         sl_spec=${sl_extra#*expected-stderr:}
-        sl_token=${sl_spec#*@loc\{}
-        sl_token=${sl_token%%\}*}
-        sl_location=$(resolve_source_locations "@loc{$sl_token}") || exit 1
-        sl_column=${sl_location##*:}
-        sl_prefix=${sl_location%:*}
-        sl_line=${sl_prefix##*:}
         sl_dir="$WORKDIR/source-location-self-test/$sl_name"
         mkdir -p "$sl_dir" || exit 1
         : > "$sl_dir/stdout" || exit 1
         : > "$sl_dir/shell-stderr" || exit 1
-        write_expected_stream "$sl_spec" "$sl_dir/correct" || exit 1
+        write_location_variant_streams "$sl_spec" "$sl_dir/actual" || exit 1
         for sl_mutation in correct wrong-line wrong-column; do
-            case "$sl_mutation" in
-                correct) cp "$sl_dir/correct" "$sl_dir/actual" || exit 1; sl_failures=0 ;;
-                wrong-line)
-                    sed "s/:$sl_line:$sl_column:/:$((sl_line + 1)):$sl_column:/" "$sl_dir/correct" > "$sl_dir/actual" || exit 1
-                    sl_failures=1 ;;
-                wrong-column)
-                    sed "s/:$sl_line:$sl_column:/:$sl_line:$((sl_column + 1)):/" "$sl_dir/correct" > "$sl_dir/actual" || exit 1
-                    sl_failures=1 ;;
-            esac
+            sl_actual="$sl_dir/actual.$sl_mutation"
+            sl_failures=1
+            if [ "$sl_mutation" = correct ]; then
+                sl_actual="$sl_dir/actual"
+                sl_failures=0
+            fi
             got=$sl_want
             failed=0
             ran=0
             case_timed_out=0
             assert_manifest_case "$sl_name" "$sl_want" "$sl_stdout" "$sl_spec" \
-                "$sl_dir/unused.s" "$sl_dir/stdout" "$sl_dir/actual" "$sl_dir" "$sl_dir/shell-stderr" \
+                "$sl_dir/unused.s" "$sl_dir/stdout" "$sl_actual" "$sl_dir" "$sl_dir/shell-stderr" \
                 > "$sl_dir/$sl_mutation.log" 2>&1 || exit 1
             [ "$ran" -eq 1 ] && [ "$failed" -eq "$sl_failures" ] || {
                 echo "source location assertion self-test failed: $sl_name $sl_mutation" >&2
@@ -5548,6 +5688,7 @@ if [ "$SELF_TEST_BATCH_OBSERVABILITY" -eq 1 ]; then
     ci_timing_set_now_ms
     _integration_matrix_finished=$CI_TIMING_NOW_MS
     run_batch_observability_self_test
+    run_windows_location_mutant_self_test
     ci_timing_set_now_ms
     TYPELISP_CI_TIMING_GATE=$_integration_cost_gate
     TYPELISP_CI_TIMING_FILE=$_integration_cost_file

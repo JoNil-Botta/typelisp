@@ -15700,6 +15700,14 @@
       true]
     [_ false]))
 
+(define (opt-ssa-fat-ref-type?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ref _ inner) (MutRef _ inner))
+      (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)]
+    [_ false]))
+
 (define (opt-ssa-fixed-register-value-type-with-bases?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : bool
@@ -60562,6 +60570,7 @@
 ;; layout.
 (define (opt-tailrec-hybrid-identity-args-from?
   [type-segment-bases : i64]
+  [has-phi? : bool]
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrValueSeq)]
   [index : i64]) : bool
@@ -60570,22 +60579,26 @@
     (match (ir.compiler-ir-param-seq-borrow params index)
       [(Param _ ty var-id)
         (if (and
-          (not
-            (opt-ssa-fixed-register-value-type-with-bases?
-              type-segment-bases
-              ty))
+          (if has-phi?
+            (not
+              (opt-ssa-fixed-register-value-type-with-bases?
+                type-segment-bases
+                ty))
+            (opt-ssa-fat-ref-type? type-segment-bases ty))
           (match (ir.compiler-ir-value-seq-borrow args index)
             [(Var source) (= source var-id)]
             [_ false]))
           true
           (opt-tailrec-hybrid-identity-args-from?
             type-segment-bases
+            has-phi?
             params
             args
             (+ index 1)))])))
 
 (define (opt-tailrec-instrs-have-hybrid-identity-from?
   [type-segment-bases : i64]
+  [has-phi? : bool]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [fname : i64]
   [n : i64]
@@ -60599,6 +60612,7 @@
             (= (ir.compiler-ir-call-args-count (& args)) n)
             (opt-tailrec-hybrid-identity-args-from?
               type-segment-bases
+              has-phi?
               params
               (& (opt-tailrec-args-to-seq args))
               0))
@@ -60608,6 +60622,7 @@
 
 (define (opt-tailrec-blocks-have-hybrid-identity?
   [type-segment-bases : i64]
+  [has-phi? : bool]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [fname : i64]
   [n : i64]
@@ -60618,6 +60633,7 @@
         (when
           (opt-tailrec-instrs-have-hybrid-identity-from?
             type-segment-bases
+            has-phi?
             (& instrs)
             fname
             n
@@ -61884,6 +61900,7 @@
                 promote-phi?
                 (opt-tailrec-blocks-have-hybrid-identity?
                   type-segment-bases
+                  (opt-ssa-blocks-have-phi? blocks)
                   (ir.compiler-ir-block-list-view blocks)
                   name
                   n

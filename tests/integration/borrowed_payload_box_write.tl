@@ -41,6 +41,7 @@
       [(Slot.Some p)
         (let
           [y
+            ;; lint-allow: identical-if-branches -- joins the borrowed payload
             (if pick
               p
               p)]

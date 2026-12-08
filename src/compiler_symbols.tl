@@ -1185,10 +1185,10 @@
         (compiler-symbol-name-id-key name-id))
         [(Some existing)
           (if (= existing handle)
-            (if (compiler-symbol-map-remove-id!
-              (&mut macros)
-              (compiler-symbol-name-id-key name-id))
-              (CompilerSymbols values types macros decls owner-names decl-count)
+            (begin
+              (compiler-symbol-map-remove-id!
+                (&mut macros)
+                (compiler-symbol-name-id-key name-id))
               (CompilerSymbols values types macros decls owner-names decl-count))
             (CompilerSymbols values types macros decls owner-names decl-count))]
         [(None)

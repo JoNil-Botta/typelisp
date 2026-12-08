@@ -115,6 +115,106 @@
         [(StaleVersion) true]
         [_ false]))))
 
+;: An admitted maybe-incorrect fix enclosing two machine-applicable ones is
+;: withheld, whichever order the candidates arrive in; the certain edits plan
+;: and publish. Two overlapping less certain fixes still conflict.
+(define (overlap-withheld-ok?) : bool
+  (let
+    [source : planner.LintFixSnapshot (planner.snapshot "a.tl" "abcdef" 1 true)]
+    [policy : planner.LintFixPolicy (planner.LintFixPolicy true false false)]
+    [outer : planner.LintFixCandidate
+      (candidate
+        "outer"
+        (planner.clone-lint-fix-snapshot (& source))
+        1
+        7
+        "(x)"
+        CompilerDiagnosticMaybeIncorrect)]
+    [left : planner.LintFixCandidate
+      (candidate
+        "left"
+        (planner.clone-lint-fix-snapshot (& source))
+        2
+        3
+        "B"
+        CompilerDiagnosticMachineApplicable)]
+    [right : planner.LintFixCandidate
+      (candidate
+        "right"
+        (planner.clone-lint-fix-snapshot (& source))
+        4
+        5
+        "D"
+        CompilerDiagnosticMachineApplicable)]
+    [mixed : planner.LintFixPlan
+      (planner.plan
+        (one-snapshot (planner.clone-lint-fix-snapshot (& source)))
+        (planner.LintFixCandidateSeq
+          (__tl_make-array
+            (planner.clone-lint-fix-candidate (& outer))
+            (planner.clone-lint-fix-candidate (& left))
+            (planner.clone-lint-fix-candidate (& right)))
+          3)
+        policy)]
+    [reversed : planner.LintFixPlan
+      (planner.plan
+        (one-snapshot (planner.clone-lint-fix-snapshot (& source)))
+        (planner.LintFixCandidateSeq
+          (__tl_make-array
+            (planner.clone-lint-fix-candidate (& right))
+            (planner.clone-lint-fix-candidate (& left))
+            (planner.clone-lint-fix-candidate (& outer)))
+          3)
+        policy)]
+    [uncertain : planner.LintFixPlan
+      (planner.plan
+        (one-snapshot (planner.clone-lint-fix-snapshot (& source)))
+        (two-candidates
+          outer
+          (candidate
+            "inner"
+            (planner.clone-lint-fix-snapshot (& source))
+            2
+            3
+            "B"
+            CompilerDiagnosticMaybeIncorrect))
+        policy)]
+    (and
+      (overlap-withheld-plan-ok? (& mixed))
+      (overlap-withheld-plan-ok? (& reversed))
+      (not uncertain.publishable)
+      (match (array-ref uncertain.outcomes.slots 0).reason
+        [(OverlappingEdit) true]
+        [_ false])
+      (match (array-ref uncertain.outcomes.slots 1).reason
+        [(OverlappingEdit) true]
+        [_ false]))))
+
+(define (overlap-withheld-plan-ok? [batch : (& planner.LintFixPlan)]) : bool
+  (let
+    [planned : i64 0]
+    [withheld : i64 0]
+    (for [index (iterator.range 0 batch.outcomes.len)]
+      (match (array-ref batch.outcomes.slots index).kind
+        [(Planned) (+= planned 1)]
+        [(Skipped)
+          (when
+            (and
+              (string.eq (array-ref batch.outcomes.slots index).id "outer")
+              (match (array-ref batch.outcomes.slots index).reason
+                [(OverlapWithheld) true]
+                [_ false]))
+            (+= withheld 1))]
+        [_ unit]))
+    (and
+      batch.publishable
+      (= planned 2)
+      (= withheld 1)
+      (= batch.edits.len 2)
+      (string.eq
+        (array-ref (planner.apply (planner.clone-lint-fix-plan batch)).slots 0).source
+        "aBcDef"))))
+
 (define (invalid-boundaries-ok?) : bool
   (let
     [source : planner.LintFixSnapshot
@@ -509,6 +609,12 @@
 (test
   lint-fix-plan-stale-and-uncertain
   (assert (stale-and-uncertain-ok?) "lint fix plan stale and applicability"))
+
+(test
+  lint-fix-plan-overlap-withheld
+  (assert
+    (overlap-withheld-ok?)
+    "lint fix plan withholds a less certain overlap"))
 
 (test
   lint-fix-plan-invalid-boundaries

@@ -39,7 +39,9 @@
 
 (defstruct Types
   (tpi Stream)
-  (ipi Stream))
+  (ipi Stream)
+  ;; Each admitted object's own index space, mapped as `rewrite!` maps it.
+  (maps (__tl_dyn-array ints.Vec)))
 
 (defenum ResultTypes
   (Ok Types)
@@ -53,7 +55,7 @@
     (keys.with-capacity 64)))
 
 (define (empty) : Types
-  (Types (stream) (stream)))
+  (Types (stream) (stream) (__tl_make-array ints.Vec 0)))
 
 (define (count [s : (& Stream)]) : i64
   s.hashes.len)
@@ -389,12 +391,12 @@
 
 (define (merge-section!
   [types : (&mut Types)]
+  [map : (&mut ints.Vec)]
   [object : (& resolve.Object)]
   [section : i64]
   [data : (& (__tl_dyn-array u8))]
   [base : i64]) : graph.Status
   (let
-    [map (ints.new)]
     [size (array-length data)]
     [at : i64 4]
     (unless
@@ -446,14 +448,14 @@
               (set!
                 why
                 "precompiled-header types (LF_PRECOMP) are not supported; compile with /Z7 and without /Yc or /Yu")]
-            [else (set! why (rewrite! (&mut rec) (& map)))])
+            [else (set! why (rewrite! (&mut rec) map))])
           (unless
             (string.eq (& why) "")
             (return
               (Err
                 (input.debug-error (& object.origin) section (+ base at) why))))
           (ints.push-ref!
-            (&mut map)
+            map
             (if (id-kind? kind)
               (+ ipi-bit (intern! (&mut types.ipi) rec))
               (intern! (&mut types.tpi) rec))))
@@ -465,10 +467,12 @@
   [g : (& g graph.Graph)]) : ResultTypes
   (let
     [types (empty)]
+    (set! types.maps (__tl_make-array ints.Vec inspect.objects.len))
     (for [i (iterator.range 0 inspect.objects.len)]
       (let
         [object : (& inspect resolve.Object)
           (& (array-ref inspect.objects.slots i))]
+        [map (ints.new)]
         (for [j (iterator.range 0 (le.read-u16 (& object.raw) 2))]
           (let
             [sec : (& g graph.LinkSection)
@@ -477,13 +481,36 @@
               (= sec.class input.codeview-types)
               (match (merge-section!
                 (&mut types)
+                (&mut map)
                 object
                 (+ j 1)
                 (& sec.bytes)
                 (le.read-u32 (& object.raw) (+ 20 (* 40 j) 20)))
                 [(Ok) unit]
-                [(Err why) (return (Err (msf.failed why)))]))))))
+                [(Err why) (return (Err (msf.failed why)))]))))
+        (set! (array-ref types.maps i) map)))
     (Ok types)))
+
+;; Rewrites the index at `at` of a symbol record from `object`'s index space.
+(define (symbol-index!
+  [types : (& Types)]
+  [object : i64]
+  [rec : (&mut (__tl_dyn-array u8))]
+  [at : i64]
+  [ipi? : bool]) : String
+  (index! rec at ipi? (& (array-ref types.maps object))))
+
+;; The TPI function type of a merged LF_FUNC_ID or LF_MFUNC_ID, which share
+;; their layout; other ids and "none" give 0.
+(define (function-type [types : (& Types)] [id : i64]) : i64
+  (if (or (< id first-index) (>= (- id first-index) types.ipi.offsets.len))
+    0
+    (let
+      [at (array-ref types.ipi.offsets.slots (- id first-index))]
+      [kind (le.read-u16 (& types.ipi.records.slots) (+ at 2))]
+      (if (or (= kind 0x1601) (= kind 0x1602))
+        (le.read-u32 (& types.ipi.records.slots) (+ at 8))
+        0))))
 
 ;; TPI or IPI stream: the header, then the records. `hash` is the stream
 ;; holding the hash values and index offsets, or -1 when there are no records.

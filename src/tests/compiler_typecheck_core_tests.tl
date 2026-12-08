@@ -814,7 +814,7 @@
   `(let
     [data : tc_core.TcMacroWalkStateData
       (tc_core.tc-macro-walk-state-data ,state)]
-    (tc_core.tc-global-shared-view (__tl-project-field data ,field))))
+    (__tl-project-field data ,field)))
 
 (defmacro (tc-macro-walk-set! [state : Expr] [field : Expr] [value : Expr]) : Expr
   `(let
@@ -1837,7 +1837,7 @@
       data.agg-layout-cache]
     (if (or (< index 0) (>= index (array-length slots)))
       false
-      (match (tc_core.tc-global-array-element-shared-view slots index)
+      (match (& (array-ref slots index))
         [(Empty) true]
         [(Full _ _) false]))))
 
@@ -2473,12 +2473,12 @@
     [located : String
       (tc_core.tc-locate-error-at-expr
         expr-bases
-        (tc_core.tc-global-shared-view root)
+        (ast.ast-expr-clone-node (& root))
         "typecheck: span isolation")]
     [expr-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-expr-diag
         expr-bases
-        (tc_core.tc-global-shared-view root)
+        (ast.ast-expr-clone-node (& root))
         "typecheck: span isolation")]
     [decl-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-decl-diag
@@ -2489,7 +2489,7 @@
       (match (tc_core.tc-spanned-escape-error
         expr-bases
         session
-        (tc_core.tc-global-shared-view root)
+        (ast.ast-expr-clone-node (& root))
         outer
         "typecheck: reference value would escape lexical scope")
         [(Some rich) rich]
@@ -2497,7 +2497,7 @@
     [escape-at : String
       (tc_core.tc-rich-escape-at-expr
         expr-bases
-        (tc_core.tc-global-shared-view root)
+        (ast.ast-expr-clone-node (& root))
         "typecheck: reference value would escape lexical scope"
         "span isolation")]
     [pattern : String
@@ -2582,7 +2582,7 @@
     [serial-expect : String
       (tc-diagnostic-span-isolation-expect-message
         ctx-a
-        (tc_core.tc-global-shared-view root-expr))]
+        (ast.ast-expr-clone-node (& root-expr)))]
     [_install-decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]
@@ -2701,8 +2701,8 @@
     [sexpr-name : i64
       (match (tc_core.macro-expr-to-spanned-sexpr
         (& owner)
-        (tc_core.tc-global-shared-view call-expr)
-        (tc_core.tc-global-shared-view call-expr))
+        (ast.ast-expr-clone-node (& call-expr))
+        (ast.ast-expr-clone-node (& call-expr)))
         [(Ok form)
           (match (parser.parse-ast-decl-maybe dispatch form)
             [(SomeDecl decl)
@@ -2719,7 +2719,7 @@
         (tc_core.macro-parse-decls-from-expr
           (& owner)
           dispatch
-          (tc_core.tc-global-shared-view call-expr)
+          (ast.ast-expr-clone-node (& call-expr))
           call-expr))]
     [ok? : bool
       (and
@@ -3047,8 +3047,8 @@
           (tc_core.macro-sexpr-owner bases session)]
         (match (tc_core.macro-expr-to-spanned-sexpr
           (& owner)
-          (tc_core.tc-global-shared-view first-expr)
-          (tc_core.tc-global-shared-view first-expr))
+          (ast.ast-expr-clone-node (& first-expr))
+          (ast.ast-expr-clone-node (& first-expr)))
           [(Err _) false]
           [(Ok first)
             (match (parser.parse-ast-expr-with-pools
@@ -3069,8 +3069,8 @@
                     (tc_core.macro-sexpr-owner second-bases session)]
                   (match (tc_core.macro-expr-to-spanned-sexpr
                     (& second-owner)
-                    (tc_core.tc-global-shared-view second-expr)
-                    (tc_core.tc-global-shared-view second-expr))
+                    (ast.ast-expr-clone-node (& second-expr))
+                    (ast.ast-expr-clone-node (& second-expr)))
                     [(Err _) false]
                     [(Ok second)
                       (and
@@ -3207,7 +3207,7 @@
                         (box (ast.AstWithResource.WithResource moved body)))]
                     (match (tc_core.macro-expr-to-spanned-sexpr
                       (& owner)
-                      (tc_core.tc-global-shared-view move-aware)
+                      (ast.ast-expr-clone-node (& move-aware))
                       move-aware)
                       [(Err _) true]
                       [(Ok _) false])))])]
@@ -3257,7 +3257,7 @@
           [(LookupFound index)
             ;; AstType reads must stay `array-ref` because inline-by-value
             ;; AstType values are multi-word.
-            (Found (ast.ast-array-shared-view values index))]
+            (Found (ast.clone-ast-type (& (array-ref values index))))]
           [(LookupMissing)
             (if partial
               (Miss below)
@@ -3291,7 +3291,7 @@
             ;; AstType read must stay `array-ref`; the unsafe flag is a
             ;; scalar i64 and keeps the previous raw read path.
             (Found
-              (ast.ast-array-shared-view values index)
+              (ast.clone-ast-type (& (array-ref values index)))
               (=
                 (unsafe
                   (ptr-read
@@ -3447,14 +3447,14 @@
     mark))
 
 (define (tc-type-env-scoped-stack-marker-lookup-from
-  [stack : tc_core.TcTypeEnvScopedStack]
+  [stack : (& stack tc_core.TcTypeEnvScopedStack)]
   [marker-kind : tc_core.TcTypeEnvScopedMarkerKind]
   [index : i64]) : TcTypeEnvScopedMarkerLookup
   (if (< index 0)
     Missing
     (let
-      [slot : tc_core.TcTypeEnvScopedSlot
-        (tc_core.tc-global-array-element-shared-view stack.slots index)]
+      [slot : (& stack tc_core.TcTypeEnvScopedSlot)
+        (& (array-ref stack.slots index))]
       (if (and
         (tc_core.tc-type-env-scoped-flag?
           slot.flags
@@ -3462,7 +3462,11 @@
         (=
           slot.marker-kind-tag
           (tc_core.tc-type-env-scoped-marker-kind-tag marker-kind)))
-        (Found slot.name-id slot.ty slot.scope-depth slot.generation)
+        (Found
+          slot.name-id
+          (ast.clone-ast-type (& slot.ty))
+          slot.scope-depth
+          slot.generation)
         (tc-type-env-scoped-stack-marker-lookup-from
           stack
           marker-kind
@@ -3471,11 +3475,10 @@
 (define (tc-type-env-scoped-stack-marker-lookup
   [stack : (& stack tc_core.TcTypeEnvScopedStack)]
   [marker-kind : tc_core.TcTypeEnvScopedMarkerKind]) : TcTypeEnvScopedMarkerLookup
-  (let
-    [stack : tc_core.TcTypeEnvScopedStack
-      (owned_view.compiler-owned-reference-shared-view stack)]
-    [index : i64 (- stack.slot-count 1)]
-    (tc-type-env-scoped-stack-marker-lookup-from stack marker-kind index)))
+  (tc-type-env-scoped-stack-marker-lookup-from
+    stack
+    marker-kind
+    (- stack.slot-count 1)))
 
 (define (tc-type-env-scoped-sidecar-new) : tc_core.TcTypeEnvScopedSidecar
   (tc_core.tc-type-env-scoped-sidecar-from-env (tc_core.tc-empty-env)))
@@ -3618,14 +3621,12 @@
     [carrier : tc_core.TcTypeEnvScopedCarrier
       (owned_view.compiler-owned-reference-shared-view carrier)]
     [sidecar : tc_core.TcTypeEnvScopedSidecar carrier.sidecar]
-    [stack : tc_core.TcTypeEnvScopedStack
-      (tc_core.tc-global-shared-view sidecar.stack)]
-    [index : i64 (tc_core.tc-type-env-scoped-stack-lookup-index stack name-id)]
+    [index : i64
+      (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)]
     (if (>= index 0)
-      (let
-        [slot : tc_core.TcTypeEnvScopedSlot
-          (tc_core.tc-global-array-element-shared-view stack.slots index)]
-        (Ok slot.ty))
+      (Ok
+        (ast.clone-ast-type
+          (& (__tl-project-field (array-ref sidecar.stack.slots index) ty))))
       (tc_core.tc-lookup-persistent-id
         (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
         name-id))))
@@ -3635,9 +3636,9 @@
   [name-id : i64]) : bool
   (let
     [sidecar : tc_core.TcTypeEnvScopedSidecar carrier.sidecar]
-    [stack : tc_core.TcTypeEnvScopedStack
-      (tc_core.tc-global-shared-view sidecar.stack)]
-    (if (>= (tc_core.tc-type-env-scoped-stack-lookup-index stack name-id) 0)
+    (if (>=
+      (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)
+      0)
       true
       (tc-name-bound-persistent-id?
         (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
@@ -3658,18 +3659,15 @@
   [name-id : i64]) : tc_core.ResultTcTypeUnsafe
   (let
     [sidecar : tc_core.TcTypeEnvScopedSidecar carrier.sidecar]
-    [stack : tc_core.TcTypeEnvScopedStack
-      (tc_core.tc-global-shared-view sidecar.stack)]
-    [index : i64 (tc_core.tc-type-env-scoped-stack-lookup-index stack name-id)]
+    [index : i64
+      (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)]
     (if (>= index 0)
-      (let
-        [slot : tc_core.TcTypeEnvScopedSlot
-          (tc_core.tc-global-array-element-shared-view stack.slots index)]
-        (Ok
-          slot.ty
-          (tc_core.tc-type-env-scoped-flag?
-            slot.flags
-            tc_core.tc-type-env-scoped-flag-unsafe)))
+      (Ok
+        (ast.clone-ast-type
+          (& (__tl-project-field (array-ref sidecar.stack.slots index) ty)))
+        (tc_core.tc-type-env-scoped-flag?
+          (__tl-project-field (array-ref sidecar.stack.slots index) flags)
+          tc_core.tc-type-env-scoped-flag-unsafe))
       (tc-lookup-unsafe-persistent-id
         (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
         name-id))))
@@ -4191,15 +4189,11 @@
   [ty : ast.AstType]) : bool
   (match ty
     [(Func args ret)
-      (if (tc-type-list-needs-resolution-with-bases?
-        type-bases
-        (ast.ast-type-list-box-shared-view args))
+      (if (tc-type-list-needs-resolution-with-bases? type-bases (deref args))
         true
         (tc-type-needs-resolution-id-with-bases? type-bases ret))]
     [(Tuple elems)
-      (tc-type-list-needs-resolution-with-bases?
-        type-bases
-        (ast.ast-type-list-box-shared-view elems))]
+      (tc-type-list-needs-resolution-with-bases? type-bases (deref elems))]
     [(Array elem _) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
     [(DynArray elem) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
     [(Slice elem) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
@@ -4602,15 +4596,12 @@
       (tc_core.tc-context-job-state ctx)
       pools
       type-bases
-      (tc_core.tc-global-shared-view ty))
-      (match (tc_core.tc-global-shared-view ty)
+      (ast.clone-ast-type (& ty)))
+      (match ty
         [(Func args ret)
           (ast.ast-ty-func-with-pools
             pools
-            (tc-resolve-type-list-with-pools
-              ctx
-              pools
-              (ast.ast-type-list-box-shared-view args))
+            (tc-resolve-type-list-with-pools ctx pools (deref args))
             (&
               (tc-resolve-type-with-pools
                 ctx
@@ -4618,11 +4609,7 @@
                 (ast.ast-node-pool-context-type-get pools ret))))]
         [(Tuple elems)
           (Tuple
-            (box
-              (tc-resolve-type-list-with-pools
-                ctx
-                pools
-                (ast.ast-type-list-box-shared-view elems))))]
+            (box (tc-resolve-type-list-with-pools ctx pools (deref elems))))]
         [(Array elem len)
           (ast.ast-ty-array-with-pools
             pools
@@ -4706,7 +4693,7 @@
               (tc_core.tc-context-structural-session ctx)
               name)
             name
-            (ast.ast-lifetime-list-box-shared-view lifetimes))]
+            (deref lifetimes))]
         [(Var name)
           (tc_core.tc-resolve-type-name
             ctx
@@ -5667,7 +5654,7 @@
       (tc_core.tc-bind-id
         base
         (ci.intern "callback")
-        (tc_core.tc-global-shared-view callback-ty))]
+        (ast.clone-ast-type (& callback-ty)))]
     [both : tc_core.TcTypeEnv
       (tc_core.tc-bind-unsafe-id
         marked
@@ -5867,7 +5854,7 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             structural-key
-            (tc_core.tc-global-shared-view callback-ty)))]
+            (ast.clone-ast-type (& callback-ty))))]
       [structural-layer : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache-layer-over-explicit
           (tc_core.tc-bind-id structural-base layer-id (Bool)))]
@@ -5876,13 +5863,13 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             qualified-id
-            (tc_core.tc-global-shared-view callback-ty)))]
+            (ast.clone-ast-type (& callback-ty))))]
       [local-raw : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             local-id
-            (tc_core.tc-global-shared-view callback-ty)))]
+            (ast.clone-ast-type (& callback-ty))))]
       [tail-carrier : tc_core.TcTypeEnvScopedCarrier
         (tc_core.tc-type-env-scoped-carrier-from-env structural-layer)]
       [scoped-carrier : tc_core.TcTypeEnvScopedCarrier
@@ -5971,7 +5958,7 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             base-callback-id
-            (tc_core.tc-global-shared-view callback-ty)))]
+            (ast.clone-ast-type (& callback-ty))))]
       [layer-source : tc_core.TcTypeEnv
         (tc_core.tc-bind-unsafe-id base danger-callback-id callback-ty)]
       [layer : tc_core.TcTypeEnv
@@ -6036,17 +6023,17 @@
         expr-bases
         deep
         (ast.ast-param-list-new)
-        (tc_core.tc-global-shared-view body))
+        (ast.ast-expr-clone-node (& body)))
       (tc_core.tc-type-env-scoped-carrier-lambda-captures-reference?
         expr-bases
         scoped
         (ast.ast-param-list-new)
-        (tc_core.tc-global-shared-view body))
+        (ast.ast-expr-clone-node (& body)))
       (match (tc_core.tc-check-lambda-region-captures
         expr-bases
         deep
         (ast.ast-param-list-new)
-        (tc_core.tc-global-shared-view body))
+        (ast.ast-expr-clone-node (& body)))
         [(Err message)
           (string.eq
             message
@@ -7412,7 +7399,7 @@
 (cfg
   test
   (define (tc-import-alias-summary-index-test-def-at?
-    [decls : ast.AstDeclList]
+    [decls : (& ast.AstDeclList)]
     [index : i64]
     [expected-name : i64]
     [expected-value : i64]) : bool
@@ -7516,10 +7503,14 @@
           [(Missing) true]
           [_ false])
         (= (ast.ast-decl-list-len (& root-decls)) 1)
-        (tc-import-alias-summary-index-test-def-at? root-decls 0 root-name 11)
+        (tc-import-alias-summary-index-test-def-at?
+          (& root-decls)
+          0
+          root-name
+          11)
         (= (ast.ast-decl-list-len (& a-decls)) 5)
         (tc-import-alias-summary-index-test-def-at?
-          (tc_core.tc-global-shared-view a-decls)
+          (& a-decls)
           0
           generated-name
           21)
@@ -7540,9 +7531,13 @@
           [(IncludeStr name path)
             (and (= name str-name) (string.eq path "summary.txt"))]
           [_ false])
-        (tc-import-alias-summary-index-test-def-at? a-decls 4 last-a-name 25)
+        (tc-import-alias-summary-index-test-def-at?
+          (& a-decls)
+          4
+          last-a-name
+          25)
         (= (ast.ast-decl-list-len (& b-decls)) 1)
-        (tc-import-alias-summary-index-test-def-at? b-decls 0 b-name 31)
+        (tc-import-alias-summary-index-test-def-at? (& b-decls) 0 b-name 31)
         (= empty-summary.count 0)
         (match (tc_core.tc-import-alias-summary-index-lookup
           (& empty-summary)
@@ -8608,8 +8603,7 @@
           101)]
       [atomic-ty : ast.AstType
         (tc_core.tc-arena-branded-type (tc_core.tc-arena-owner-kind-atomic) 101)]
-      [rendered : String
-        (tc_core.tc-type-render (tc_core.tc-global-shared-view ordinary-ty))]
+      [rendered : String (tc_core.tc-type-render-ref (& ordinary-ty))]
       [ordinary-prefix : String (tc_core.tc-arena-brand-ordinary-prefix)]
       [env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
       (and
@@ -8977,16 +8971,10 @@
           [(Missing) true]
           [_ false])
         (= (array-ref nominal-a-after.owner-handles owner-slot) -1)
-        (string.eq
-          (tc_core.tc-global-array-element-shared-view
-            nominal-a-after.owner-names
-            owner-slot)
-          "")
+        (string.eq (& (array-ref nominal-a-after.owner-names owner-slot)) "")
         (= (array-ref nominal-b-after.owner-handles owner-slot) owner-handle)
         (string.eq
-          (tc_core.tc-global-array-element-shared-view
-            nominal-b-after.owner-names
-            owner-slot)
+          (& (array-ref nominal-b-after.owner-names owner-slot))
           "owner-b")))))
 
 (cfg
@@ -9229,7 +9217,7 @@
       (tc_core.tc-expr-result-uses-active-cleanup-owner?
         ctx-a
         env
-        (tc_core.tc-global-shared-view root))]
+        (ast.ast-expr-clone-node (& root)))]
     [decoy-differs? : bool
       (not
         (tc_core.tc-expr-result-uses-cleanup-owner?
@@ -9253,101 +9241,89 @@
       unit
       (io.panic "typecheck: cleanup-owner result walk pool isolation failed"))))
 
-;; A struct's fields in the inline aggregate layout default and `(:repr c)`
-;; structs share.
-(define (tc-inline-layout-fields [layout : tc_core.TcInlineAggregateLayout]) : tc_core.TcInlineFieldLayoutList
-  (match layout
-    [(Struct _ _ fields) fields]
-    [(Enum _ _ _)
-      (tc_core.TcInlineFieldLayoutList
-        (__tl_make-array tc_core.TcInlineFieldLayout 0))]))
-
 (define (tc-inline-layout-field-offset
-  [layout : tc_core.TcInlineAggregateLayout]
+  [layout : (& tc_core.TcInlineAggregateLayout)]
   [name : String]) : i64
-  (tc-inline-field-list-offset (tc-inline-layout-fields layout) name))
+  ;; Structs share one field layout under the inline default and `(:repr c)`;
+  ;; an enum has no named fields.
+  (match layout
+    [(Struct _ _ fields) (tc-inline-field-list-offset fields name)]
+    [(Enum _ _ _) -1]))
 
 ;; The offset of the field named `name`, or -1.
 (define (tc-inline-field-list-offset
-  [fields : tc_core.TcInlineFieldLayoutList]
+  [fields : (& tc_core.TcInlineFieldLayoutList)]
   [name : String]) : i64
   (let
     [index : i64 0]
     [found : i64 -1]
-    (while (< index (tc_core.tc-inline-field-layout-list-count (& fields)))
-      (match (tc_core.tc-inline-field-layout-list-ref (& fields) index)
+    (while (< index (tc_core.tc-inline-field-layout-list-count fields))
+      (match (tc_core.tc-inline-field-layout-list-ref fields index)
         [(Field field-name _ offset)
           (when
             (string.eq (tc_core.tc-env-key-name-text field-name) name)
             (set! found offset)
-            (set! index (tc_core.tc-inline-field-layout-list-count (& fields))))])
+            (set! index (tc_core.tc-inline-field-layout-list-count fields)))])
       (+= index 1))
     found))
 
 (define (tc-inline-variant-layout-size
-  [variant : tc_core.TcInlineVariantLayout]) : i64
+  [variant : (& tc_core.TcInlineVariantLayout)]) : i64
   (match variant
     [(Variant _ size _ _) size]))
 
 (define (tc-inline-variant-layout-list-size-exact-id
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (tc-inline-variant-layout-list-size-exact-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-exact-id-at
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
       [variant : tc_core.TcInlineVariantLayout
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
+      [size : i64 (tc-inline-variant-layout-size (& variant))]
       (when
-        (=
-          (tc_core.tc-inline-variant-layout-name-id
-            (tc_core.tc-global-shared-view variant))
-          name-id)
-        (return (tc-inline-variant-layout-size variant)))))
+        (= (tc_core.tc-inline-variant-layout-name-id variant) name-id)
+        (return size))))
   -1)
 
 (define (tc-inline-variant-layout-list-size-fallback-id
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (tc-inline-variant-layout-list-size-fallback-id-at variants name-id))
 
 (define (tc-inline-variant-layout-list-size-fallback-id-at
-  [variants : tc_core.TcInlineVariantLayoutList]
+  [variants : (& tc_core.TcInlineVariantLayoutList)]
   [name-id : i64]) : i64
   (for [index
     (iterator.range 0 (tc_core.tc-inline-variant-layout-list-count variants))]
     (let
       [variant : tc_core.TcInlineVariantLayout
         (tc_core.tc-inline-variant-layout-list-ref variants index)]
+      [size : i64 (tc-inline-variant-layout-size (& variant))]
       (when
         (tc_core.tc-inline-variant-layout-name-matches-id?
-          (tc_core.tc-inline-variant-layout-name-id
-            (tc_core.tc-global-shared-view variant))
+          (tc_core.tc-inline-variant-layout-name-id variant)
           name-id)
-        (return (tc-inline-variant-layout-size variant)))))
+        (return size))))
   -1)
 
 (define (tc-inline-aggregate-layout-variant-size-id
   [layout : (& layout tc_core.TcInlineAggregateLayout)]
   [name-id : i64]) : i64
-  (let
-    [layout : tc_core.TcInlineAggregateLayout
-      (owned_view.compiler-owned-reference-shared-view layout)]
-    (match layout
-      [(Struct _ _ _) -1]
-      [(Enum _ _ variants)
-        (let
-          [exact : i64
-            (tc-inline-variant-layout-list-size-exact-id
-              (tc_core.tc-global-shared-view variants)
-              name-id)]
-          (if (>= exact 0)
-            exact
-            (tc-inline-variant-layout-list-size-fallback-id variants name-id)))])))
+  (match layout
+    [(Struct _ _ _) -1]
+    [(Enum _ _ variants)
+      (let
+        [exact : i64
+          (tc-inline-variant-layout-list-size-exact-id variants name-id)]
+        (if (>= exact 0)
+          exact
+          (tc-inline-variant-layout-list-size-fallback-id variants name-id)))]))
 
 ;; Serial/test compatibility adapter. Production batch prewarming supplies the
 ;; CompilerDriverState-owned job explicitly.
@@ -9444,8 +9420,8 @@
     [elem-ty : ast.AstType]) : bool
     (and
       (match (tc_core.tc-comptime-sequence-field-type
-        (tc_core.tc-global-shared-view owner)
-        (tc_core.tc-global-shared-view elem-ty)
+        (string.copy (& owner))
+        (ast.clone-ast-type (& elem-ty))
         cbi.compiler-builtin-id-fix-items)
         [(Ok (DynArray _)) true]
         [_ false])
@@ -10073,7 +10049,7 @@
                     (ast.ast-decl-path-list-get
                       (& node.paths)
                       (+ node-index remaining)
-                      (tc_core.tc-global-shared-view fallback)))
+                      (string.copy (& fallback))))
                   (set! found true))
                 (begin
                   (-= remaining available)
@@ -10710,7 +10686,7 @@
       (tc_core.macro-decl-path-list-reverse-into
         (tc_core.macro-paths-for-decls macro-state prefix "prefix")
         (ast.ast-decl-path-list-new))
-      (tc_core.tc-global-shared-view source)
+      (ast.clone-ast-decl-list (& source))
       (tc_core.macro-paths-for-decls macro-state source "source"))
     (let
       [initial-ok : bool (macro-segmented-events-match-flat? state)]
@@ -10733,7 +10709,7 @@
       [_split : unit
         (tc_core.macro-segmented-program-splice-current!
           state
-          (tc_core.tc-global-shared-view delta)
+          (ast.clone-ast-decl-list (& delta))
           (tc_core.macro-paths-for-decls macro-state delta "delta")
           false)]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
@@ -10745,7 +10721,7 @@
       [_boundary : unit
         (tc_core.macro-segmented-program-splice-current!
           state
-          (tc_core.tc-global-shared-view plain)
+          (ast.clone-ast-decl-list (& plain))
           (tc_core.macro-paths-for-decls macro-state plain "plain")
           false)]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
@@ -11198,20 +11174,19 @@
       (tc_core.tc-job-state-unused-unsafe job)]
     [scratch : arena.Arena (arena.make)]
     [path : String "tc-unused-unsafe-lifetime"]
+    ;; The state keeps the target path, so copy it before the scratch arena
+    ;; becomes current.
+    [target-path : String (string.copy (& path))]
     ;; First allocation runs while an unrelated disposable arena is current.
     ;; The buffers must still be retained by the state owner's arena.
     (unsafe
       (arena.set! scratch))
-    (tc_core.tc-unused-unsafe-tracking-reset!
-      state
-      (tc_core.tc-global-shared-view path))
+    (tc_core.tc-unused-unsafe-tracking-reset! state target-path)
     (unsafe
       (arena.set! caller))
     (unsafe
       (arena.destroy scratch))
-    (tc_core.tc-unused-unsafe-set-current-path!
-      state
-      (tc_core.tc-global-shared-view path))
+    (tc_core.tc-unused-unsafe-set-current-path! state (string.copy (& path)))
     (tc-unused-unsafe-storage-lifetime-fill! state)
     (let
       [first-span : ast.AstSourceSpan
@@ -11259,17 +11234,13 @@
     [path-a : String "tc-unused-unsafe-a"]
     [path-b : String "tc-unused-unsafe-b"]
     [span-b : ast.AstSourceSpan (ast.ast-source-span 7 8 9 10)]
-    (tc_core.tc-unused-unsafe-tracking-reset!
-      state-a
-      (tc_core.tc-global-shared-view path-a))
+    (tc_core.tc-unused-unsafe-tracking-reset! state-a (string.copy (& path-a)))
     (tc_core.tc-unused-unsafe-set-current-path! state-a path-a)
     (tc-unused-unsafe-storage-lifetime-fill! state-a)
-    (tc_core.tc-unused-unsafe-tracking-reset!
-      state-b
-      (tc_core.tc-global-shared-view path-b))
+    (tc_core.tc-unused-unsafe-tracking-reset! state-b (string.copy (& path-b)))
     (tc_core.tc-unused-unsafe-set-current-path!
       state-b
-      (tc_core.tc-global-shared-view path-b))
+      (string.copy (& path-b)))
     (let
       [previous-b : i64
         (tc_core.tc-unused-unsafe-enter-block state-b (Some span-b))]
@@ -11618,17 +11589,15 @@
         0)
       (tc_core.TcAggLayoutCacheSlot.Empty))
     (let
+      [layout-data : tc_core.TcAggLayoutCacheStateData
+        (tc_core.tc-agg-layout-cache-state-data layout-state)]
       [survived? : bool
         (and
           (= (array-ref resolution-data.slots 0) 17)
           (= (array-ref scalar-data.size-cache 0) 29)
           (= (array-ref scalar-data.align-cache 0) 31)
           (= (array-ref scalar-data.regwords-cache 0) 37)
-          (match (tc_core.tc-global-array-element-shared-view
-            (__tl-project-field
-              (tc_core.tc-agg-layout-cache-state-data layout-state)
-              agg-layout-cache)
-            0)
+          (match (& (array-ref layout-data.agg-layout-cache 0))
             [(Empty) true]
             [_ false]))]
       (set! (array-ref resolution-data.slots 0) 0)
@@ -13132,7 +13101,7 @@
         (tc_core.macro-node-uses-macro?
           ctx-a
           expr-bases-a
-          (tc_core.tc-global-shared-view decls)
+          (ast.clone-ast-decl-list (& decls))
           macro-a))]
     [macro-b-differs? : bool
       (tc_core.macro-node-uses-macro? ctx-a expr-bases-b decls macro-b)]
@@ -13158,13 +13127,13 @@
 ;; declarations without a distinct physical provenance lane.
 (define (macro-materialize-generated-import
   [load-state : (& load-state cload.CompilerLoadSessionState)]
-  [decl : ast.AstDecl]
-  [decl-path : String]
+  [decl : (& ast.AstDecl)]
+  [decl-path : (& str)]
   [decl-owner-id : i64]
   [module : String]
   [module-id : i64]
   [seen : sym_i64_env.SymI64Env]
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : tc_core.ResultMacroMaterializeImport
   (let
@@ -13172,14 +13141,14 @@
       (owned_view.compiler-owned-reference-shared-view load-state)]
     (tc_core.macro-materialize-generated-import-with-provenance
       load-state
-      decl
-      decl-path
+      (ast.clone-ast-decl decl)
+      (string.copy decl-path)
       decl-owner-id
       decl-owner-id
       module
       module-id
       seen
-      stdlib-roots
+      (svec.clone-vec stdlib-roots)
       cfgs
       pools)))
 
@@ -13821,7 +13790,7 @@
               (& pools)
               (& (tc_core.tc-context-expr-get a id)))]
           [children : ast.AstExprList
-            (ast.ast-expr-child-ids (tc_core.tc-global-shared-view expr))]
+            (ast.ast-expr-child-ids (ast.ast-expr-clone-node (& expr)))]
           [body : i64 (ast.ast-expr-list-get (& children) (- children.len 1) 0)]
           [collector : tc_core.TcGlobalEffectCollector
             (tc_core.TcGlobalEffectCollector
@@ -14771,7 +14740,7 @@
       (tc-selected-test-let-id
         pools
         name
-        (tc_core.tc-global-shared-view want)
+        (ast.clone-ast-type (& want))
         right-value
         read)]
     [sum : i64
@@ -14838,17 +14807,17 @@
                       (and
                         (tc_core.tc-type-eq
                           actual
-                          (tc_core.tc-global-shared-view want))
+                          (ast.clone-ast-type (& want)))
                         (tc-selected-test-type?
                           output
                           owner
                           left
-                          (tc_core.tc-global-shared-view want))
+                          (ast.clone-ast-type (& want)))
                         (tc-selected-test-type?
                           output
                           owner
                           right
-                          (tc_core.tc-global-shared-view want)))]
+                          (ast.clone-ast-type (& want))))]
                     [return-type : typed.TypedTypeId
                       (match (typed.typed-type-add! output owner want)
                         [(typed.TypedTypeIdResult.Ok id) id]
@@ -15547,7 +15516,7 @@
       [save : tc_core.TcTypeEnvScopedRuntimeSave
         (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
       [last-valid : bool
-        (match (tc_core.tc-expr ctx env (tc_core.tc-global-shared-view expr))
+        (match (tc_core.tc-expr ctx env (ast.ast-expr-clone-node (& expr)))
           [(tc_core.ResultTcType.Ok (ast.AstType.I32)) true]
           [_ false])]
       [terminal : bool
@@ -16592,7 +16561,7 @@
         (&mut store)
         (& lease)
         (&mut bindings)
-        (tc_core.tc-global-shared-view source))
+        (ownership.ownership-source-copy (& source)))
         [(tc_core.ResultTcScopedCarrier.Ok carrier) carrier]
         [(tc_core.ResultTcScopedCarrier.Err message) (io.panic message)])]
     [save : tc_core.TcTypeEnvScopedRuntimeSave
@@ -16944,7 +16913,7 @@
         (&mut store)
         (& lease)
         (&mut bindings)
-        (tc_core.tc-global-shared-view source))
+        (ownership.ownership-source-copy (& source)))
         [(tc_core.ResultTcScopedCarrier.Ok value) value]
         [(tc_core.ResultTcScopedCarrier.Err message) (io.panic message)])]
     [save : tc_core.TcTypeEnvScopedRuntimeSave
@@ -17252,7 +17221,7 @@
         (&mut store)
         (& lease)
         (&mut bindings)
-        (tc_core.tc-global-shared-view source))
+        (ownership.ownership-source-copy (& source)))
         [(tc_core.ResultTcScopedCarrier.Ok value) value]
         [(tc_core.ResultTcScopedCarrier.Err message) (io.panic message)])]
     [save : tc_core.TcTypeEnvScopedRuntimeSave
@@ -17605,19 +17574,19 @@
           (tc_core.tc-selected-signature-arena-erase
             ctx
             (& none)
-            (tc_core.tc-global-shared-view branded))))
+            (ast.clone-ast-type (& branded)))))
       (tc_core.tc-selected-call-param-type-ok?
         ctx
         (tc_core.tc-selected-signature-arena-erase
           ctx
           (& regions)
-          (tc_core.tc-global-shared-view branded)))
+          (ast.clone-ast-type (& branded))))
       (tc_core.tc-selected-arena-brand-exact?
-        (tc_core.tc-global-shared-view branded)
-        (tc_core.tc-global-shared-view branded))
+        (ast.clone-ast-type (& branded))
+        (ast.clone-ast-type (& branded)))
       (tc_core.tc-selected-arena-brand-exact?
         ast.AstType.String
-        (tc_core.tc-global-shared-view branded))
+        (ast.clone-ast-type (& branded)))
       (not (tc_core.tc-selected-arena-brand-exact? foreign branded)))))
 
 (test

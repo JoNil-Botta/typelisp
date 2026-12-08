@@ -9568,7 +9568,7 @@
               ctx
               env
               (& actual)
-              (& (owned_view.compiler-owned-reference-shared-view want))
+              want
               "typecheck: match arm result type mismatch"))])]))
 
 (define (tc-match-arm-query-type
@@ -12531,7 +12531,7 @@
                     (match (tc-infer-lifetime-subst-from-type
                       ctx
                       env
-                      (& (ast.clone-ast-lifetime-list (& lifetimes)))
+                      (& lifetimes)
                       Nil
                       (& inner-ty)
                       (& actual)
@@ -13060,17 +13060,8 @@
                   (& (array-ref carrier.sidecar.stack.slots index))]
                 (when
                   (and
-                    (tc-thread-safe-user-type?
-                      ctx
-                      (&
-                        (owned_view.compiler-owned-reference-shared-view
-                          (& slot.ty))))
-                    (tc-type-contains-arena-owner-region?
-                      env
-                      (&
-                        (owned_view.compiler-owned-reference-shared-view
-                          (& slot.ty)))
-                      owner))
+                    (tc-thread-safe-user-type? ctx (& slot.ty))
+                    (tc-type-contains-arena-owner-region? env (& slot.ty) owner))
                   (match (tc-selected-slot-binder
                     bindings
                     index
@@ -15327,9 +15318,7 @@
               (tc-selected-op!
                 store
                 lease
-                (&
-                  (owned_view.compiler-owned-reference-shared-view
-                    (& (array-ref capture-types index))))
+                (& (array-ref capture-types index))
                 (typed.TypedOperation.Read
                   (typed.TypedBinderId
                     (typed.typed-handle-copy
@@ -41455,10 +41444,7 @@
   [actual : (& ast.AstType)]
   [expected : (& ast.AstType)]
   [message : String]) : ResultTcUnit
-  (match (tc-expect
-    (& (owned_view.compiler-owned-reference-shared-view actual))
-    (& (owned_view.compiler-owned-reference-shared-view expected))
-    message)
+  (match (tc-expect actual expected message)
     [(ResultTcUnit.Ok) ResultTcUnit.Ok]
     [(ResultTcUnit.Err text)
       (ResultTcUnit.Err
@@ -51269,8 +51255,8 @@
           (ast.ast-type-list-get actual index (ast.ast-type-id-fallback)))]
       (and
         (if contravariant
-          (tc-type-coercible-core? ctx env got want)
-          (tc-type-coercible-core? ctx env want got))
+          (tc-type-coercible-core? ctx env (& got) (& want))
+          (tc-type-coercible-core? ctx env (& want) (& got)))
         (tc-type-list-coercible-at?
           ctx
           env
@@ -51491,38 +51477,36 @@
 (define (tc-type-coercible-nonregion-core?
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expected : ast.AstType]
-  [actual : ast.AstType]) : bool
-  (if (tc-type-eq-ref (& expected) (& actual))
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : bool
+  (if (tc-type-eq-ref expected actual)
     true
     (let
       [same-tag? : bool
-        (= (ast.ast-type-tag (& expected)) (ast.ast-type-tag (& actual)))]
+        (= (ast.ast-type-tag expected) (ast.ast-type-tag actual))]
       (match expected
         [(Func expected-params expected-ret)
           (match actual
             [(Func actual-params actual-ret)
               (let
-                [expected : ast.AstType (Func expected-params expected-ret)]
-                [actual : ast.AstType (Func actual-params actual-ret)]
                 [outer : TcNameIdList tc-func-coercion-bound-lifetimes]
                 [expected-owned : TcNameIdList
-                  (tc-func-type-coercion-owned-lifetimes env (& expected))]
+                  (tc-func-type-coercion-owned-lifetimes env expected)]
                 ;; A parameter's `:invalidate` effect names its region, which the effect
                 ;; and ownership checks pair by spelling: such a type is not renamed.
                 [actual-owned : TcNameIdList
                   (if (or
-                    (tc-func-type-has-invalidate-param? (& expected))
-                    (tc-func-type-has-invalidate-param? (& actual)))
+                    (tc-func-type-has-invalidate-param? expected)
+                    (tc-func-type-has-invalidate-param? actual))
                     Nil
-                    (tc-func-type-coercion-owned-lifetimes env (& actual)))]
+                    (tc-func-type-coercion-owned-lifetimes env actual))]
                 [instantiated : ast.AstType
                   (tc-func-type-instantiate-for
                     ctx
                     env
                     actual-owned
-                    (& expected)
-                    (& actual))]
+                    expected
+                    actual)]
                 ;; An annotation's elided lifetime names no binder of its own, so each
                 ;; function type owns its elided places afresh: it is never fixed below.
                 (set!
@@ -51534,23 +51518,20 @@
                     (tc-name-id-list-add Nil cbi.compiler-builtin-id-fix-empty)))
                 (let
                   [result : bool
-                    (match expected
-                      [(Func expected-params expected-ret)
-                        (match instantiated
-                          [(Func actual-params actual-ret)
-                            (and
-                              (tc-type-list-coercible?
-                                ctx
-                                env
-                                (& (deref expected-params))
-                                (& (deref actual-params))
-                                true)
-                              (tc-type-coercible-core?
-                                ctx
-                                env
-                                (ast.ty-node-get expected-ret)
-                                (ast.ty-node-get actual-ret)))]
-                          [_ false])]
+                    (match instantiated
+                      [(Func actual-params actual-ret)
+                        (and
+                          (tc-type-list-coercible?
+                            ctx
+                            env
+                            (& (deref expected-params))
+                            (& (deref actual-params))
+                            true)
+                          (tc-type-coercible-core?
+                            ctx
+                            env
+                            (& (ast.ty-node-get expected-ret))
+                            (& (ast.ty-node-get actual-ret))))]
                       [_ false])]
                   (set! tc-func-coercion-bound-lifetimes outer)
                   result))]
@@ -51573,8 +51554,8 @@
                 (tc-type-coercible-core?
                   ctx
                   env
-                  (ast.ty-node-get expected-elem)
-                  (ast.ty-node-get actual-elem)))]
+                  (& (ast.ty-node-get expected-elem))
+                  (& (ast.ty-node-get actual-elem))))]
             [_ false])]
         [(or (Slice expected-elem) (Box expected-elem) (DynArray expected-elem)
              (Ptr expected-elem))
@@ -51585,8 +51566,8 @@
                 (tc-type-coercible-core?
                   ctx
                   env
-                  (ast.ty-node-get expected-elem)
-                  (ast.ty-node-get actual-elem))]
+                  (& (ast.ty-node-get expected-elem))
+                  (& (ast.ty-node-get actual-elem)))]
               [_ false])
             false)]
         [(Ref expected-lifetime expected-inner)
@@ -51600,8 +51581,8 @@
                 (tc-type-coercible-core?
                   ctx
                   env
-                  (ast.ty-node-get expected-inner)
-                  (ast.ty-node-get actual-inner)))]
+                  (& (ast.ty-node-get expected-inner))
+                  (& (ast.ty-node-get actual-inner))))]
             [_ false])]
         [(MutRef expected-lifetime expected-inner)
           (match actual
@@ -51620,15 +51601,10 @@
         [(Struct expected-name)
           (match actual
             [(StructArgs actual-name actual-lifetimes)
-              (let
-                [expected-name-id : i64 expected-name]
-                [actual-name-id : i64 actual-name]
-                [actual-lifetimes : ast.AstLifetimeList
-                  (ast.ast-lifetime-list-box-shared-view actual-lifetimes)]
-                (and
-                  (tc-arena-nominal-name-id? expected-name-id)
-                  (tc-arena-nominal-name-id? actual-name-id)
-                  (= (tc-lifetime-list-count actual-lifetimes) 1)))]
+              (and
+                (tc-arena-nominal-name-id? expected-name)
+                (tc-arena-nominal-name-id? actual-name)
+                (= (ast.ast-lifetime-list-len (& (deref actual-lifetimes))) 1))]
             [_ false])]
         [(or (EnumArgs expected-name expected-lifetimes)
              (StructArgs expected-name expected-lifetimes))
@@ -51651,11 +51627,10 @@
 (define (tc-type-coercible-core?
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expected : ast.AstType]
-  [actual : ast.AstType]) : bool
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : bool
   ;; Region allocation tags are not part of type identity, but when both sides
-  ;; carry one, changing the tag must be a proven shortening. The scalar probes
-  ;; leave each owning AstType available for exactly one recursive/structural use.
+  ;; carry one, changing the tag must be a proven shortening.
   (let
     [expected-region : TcTypeRegionProbe (tc-type-region-probe expected)]
     [actual-region : TcTypeRegionProbe (tc-type-region-probe actual)]
@@ -51671,13 +51646,13 @@
               (tc-type-coercible-core?
                 ctx
                 env
-                (ast.ty-node-get expected-inner)
-                (ast.ty-node-get actual-inner)))]
+                (& (ast.ty-node-get expected-inner))
+                (& (ast.ty-node-get actual-inner))))]
           [(No)
             (tc-type-coercible-core?
               ctx
               env
-              (ast.ty-node-get expected-inner)
+              (& (ast.ty-node-get expected-inner))
               actual)])]
       [(No)
         (match actual-region
@@ -51686,7 +51661,7 @@
               ctx
               env
               expected
-              (ast.ty-node-get actual-inner))]
+              (& (ast.ty-node-get actual-inner)))]
           [(No) (tc-type-coercible-nonregion-core? ctx env expected actual)])])))
 
 (define (tc-type-coercible?
@@ -51698,11 +51673,7 @@
     true
     ;; No implicit numeric conversions (SPEC 3.8): an `f32` where an `f64` is
     ;; expected needs `(cast x : f64)`.
-    (tc-type-coercible-core?
-      ctx
-      env
-      (ast.clone-ast-type expected)
-      (ast.clone-ast-type actual))))
+    (tc-type-coercible-core? ctx env expected actual)))
 
 ;; A lifetime failure: it carries its kind to `tc-type-mismatch-message-in-context`.
 ;; A lifetime as a diagnostic names it, with its role: a signature's elided
@@ -51919,7 +51890,11 @@
                       (tc-lifetime-outlives-lifetime-id? env source required)))
                   (tc-lifetime-coercion-outlives-detail source required)]
                 [(not
-                    (tc-type-coercible-core? ctx env want-inner-ty got-inner-ty))
+                    (tc-type-coercible-core?
+                      ctx
+                      env
+                      (& want-inner-ty)
+                      (& got-inner-ty)))
                   inner-detail]
                 [(tc-lifetime-outlives-lifetime-id? env source required) ""]
                 [else (tc-lifetime-coercion-outlives-detail source required)]))]
@@ -53757,10 +53732,7 @@
   [ty : (& ty ast.AstType)]) : bool
   (match scope
     [(Outer) false]
-    [(Local)
-      (not
-        (tc-spmd-lane-type-supported?
-          (& (owned_view.compiler-owned-reference-shared-view ty))))]))
+    [(Local) (not (tc-spmd-lane-type-supported? ty))]))
 
 (define (tc-spmd-env-hidden-from?
   [bindings : u64]
@@ -61175,7 +61147,7 @@
 (define (tc-infer-call-nominal-lifetime-list-at
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [params : ast.AstLifetimeList]
+  [params : (& params ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
   [name-id : i64]
   [formal : (& formal ast.AstLifetimeList)]
@@ -61189,7 +61161,7 @@
         (try
           (tc-infer-call-lifetime-name
             env
-            (& params)
+            params
             subst
             (ast.ast-lifetime-list-get formal index (ast.ast-lifetime-fallback))
             (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))
@@ -61265,7 +61237,7 @@
           (tc-infer-lifetime-subst-from-type-core
             ctx
             env
-            (ast.clone-ast-lifetime-list params)
+            params
             subst
             formal
             actual
@@ -61283,7 +61255,7 @@
       (tc-infer-lifetime-subst-from-type-core
         ctx
         env
-        (ast.clone-ast-lifetime-list params)
+        params
         subst
         formal
         actual
@@ -61292,7 +61264,7 @@
 (define (tc-infer-lifetime-subst-from-type-core
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [params : ast.AstLifetimeList]
+  [params : (& params ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
   [formal : (& formal ast.AstType)]
   [actual : (& actual ast.AstType)]
@@ -61327,7 +61299,7 @@
                   (try
                     (tc-infer-call-lifetime-name
                       env
-                      (& params)
+                      params
                       subst
                       formal-lifetime
                       actual-lifetime
@@ -61349,7 +61321,7 @@
                         (tc-infer-lifetime-subst-from-type
                           ctx
                           env
-                          (& params)
+                          params
                           next-subst
                           (& (ast.ty-node-get formal-elem))
                           (& (ast.ty-node-get actual-elem))
@@ -61359,7 +61331,7 @@
                     (tc-infer-lifetime-subst-from-type
                       ctx
                       env
-                      (& params)
+                      params
                       next-subst
                       (& (ast.ty-node-get formal-inner))
                       (& (ast.ty-node-get actual-inner))
@@ -61374,7 +61346,7 @@
                 (try
                   (tc-infer-call-lifetime-name
                     env
-                    (& params)
+                    params
                     subst
                     formal-lifetime
                     actual-lifetime
@@ -61382,7 +61354,7 @@
               (tc-infer-lifetime-subst-from-type
                 ctx
                 env
-                (& params)
+                params
                 next-subst
                 (& (ast.ty-node-get formal-inner))
                 (& (ast.ty-node-get actual-inner))
@@ -61398,7 +61370,7 @@
                 (try
                   (tc-infer-call-lifetime-name
                     env
-                    (& params)
+                    params
                     subst
                     formal-lifetime
                     actual-lifetime
@@ -61406,7 +61378,7 @@
               (tc-infer-lifetime-subst-from-type
                 ctx
                 env
-                (& params)
+                params
                 next-subst
                 (& (ast.ty-node-get formal-inner))
                 (& (ast.ty-node-get actual-inner))
@@ -61415,7 +61387,7 @@
             (tc-infer-lifetime-subst-from-type
               ctx
               env
-              (& params)
+              params
               subst
               (& (ast.ty-node-get formal-inner))
               (& got)
@@ -61463,7 +61435,7 @@
                   (match (tc-infer-lifetime-subst-from-type-list
                     ctx
                     env
-                    (& params)
+                    params
                     subst
                     (ast.ast-type-list-box-shared-view formal-params)
                     (ast.ast-type-list-box-shared-view actual-params)
@@ -61472,7 +61444,7 @@
                       (tc-infer-lifetime-subst-from-type
                         ctx
                         env
-                        (& params)
+                        params
                         next-subst
                         (& (ast.ty-node-get formal-ret))
                         (& (ast.ty-node-get actual-ret))
@@ -61487,7 +61459,7 @@
             (tc-infer-lifetime-subst-from-type-list
               ctx
               env
-              (& params)
+              params
               subst
               (ast.ast-type-list-box-shared-view formal-elems)
               (ast.ast-type-list-box-shared-view actual-elems)
@@ -61500,7 +61472,7 @@
               (tc-infer-lifetime-subst-from-type
                 ctx
                 env
-                (& params)
+                params
                 subst
                 (& (ast.ty-node-get formal-elem))
                 (& (ast.ty-node-get actual-elem))
@@ -61516,7 +61488,7 @@
               (tc-infer-lifetime-subst-from-type
                 ctx
                 env
-                (& params)
+                params
                 subst
                 (& (ast.ty-node-get formal-elem))
                 (& (ast.ty-node-get actual-elem))
@@ -62186,7 +62158,7 @@
       (tc-infer-lifetime-subst-from-type
         ctx
         env
-        (& (ast.clone-ast-lifetime-list lifetimes))
+        lifetimes
         (tc-lifetime-subst-push-kind log 0 0 (tc-call-lifetime-expected-marker))
         ret
         want
@@ -62197,7 +62169,7 @@
       (match (tc-infer-lifetime-subst-from-type
         ctx
         env
-        (& (ast.clone-ast-lifetime-list lifetimes))
+        lifetimes
         (tc-lifetime-subst-push-kind log 0 0 (tc-call-lifetime-shape-marker))
         ret
         ret
@@ -66017,7 +65989,7 @@
             (match (tc-call-array-ref-to-slice-ref-unsize ctx expected actual)
               [(No) false]
               [(Shared want-elem got-elem)
-                (tc-type-coercible-core? ctx env want-elem got-elem)]
+                (tc-type-coercible-core? ctx env (& want-elem) (& got-elem))]
               [(Mutable want-elem got-elem) (tc-type-eq want-elem got-elem)])))
         (let
           [lifetime : i64 (tc-call-string-temporary-lifetime ctx arg)]
@@ -71116,7 +71088,7 @@
       (match (tc-infer-call-argument-lifetime-subst
         ctx
         env
-        (& (ast.clone-ast-lifetime-list (& lifetimes)))
+        (& lifetimes)
         Nil
         formal
         actual
@@ -133222,6 +133194,84 @@
   [mask : i64]) : i64
   (bit-and (* (ast.ty-node-hash-value ty) 2654435761) mask))
 
+(define (tc-ast-type-id-list-shallow-eq?
+  [a : (& a ast.AstTypeList)]
+  [b : (& b ast.AstTypeList)]) : bool
+  (if (!= a.len b.len)
+    false
+    (let
+      [i : i64 0]
+      (while (< i a.len)
+        (unless (= (array-ref a.slots i) (array-ref b.slots i)) (return false))
+        (+= i 1))
+      true)))
+
+(define (tc-ast-lifetime-list-shallow-eq?
+  [a : (& a ast.AstLifetimeList)]
+  [b : (& b ast.AstLifetimeList)]) : bool
+  (if (!= a.len b.len)
+    false
+    (let
+      [i : i64 0]
+      (while (< i a.len)
+        (unless (= (array-ref a.slots i) (array-ref b.slots i)) (return false))
+        (+= i 1))
+      true)))
+
+(define (tc-ast-type-shallow-eq-ref?
+  [a : (& a ast.AstType)]
+  [b : (& b ast.AstType)]) : bool
+  (if (!= (ast.ast-type-tag a) (ast.ast-type-tag b))
+    false
+    (match a
+      [(or (DynArray ax) (Box ax) (Enum ax) (Struct ax) (Var ax) (Ptr ax)
+           (MutPtr ax) (Slice ax))
+        (match b
+          [(or (DynArray bx) (Box bx) (Enum bx) (Struct bx) (Var bx) (Ptr bx)
+               (MutPtr bx) (Slice bx))
+            (= ax bx)]
+          [_ false])]
+      [(or (Array ax ay) (Region ax ay) (Ref ax ay) (MutRef ax ay)
+           (Invalidate ax ay))
+        (match b
+          [(or (Array bx by) (Region bx by) (Ref bx by) (MutRef bx by)
+               (Invalidate bx by))
+            (and (= ax bx) (= ay by))]
+          [_ false])]
+      [(CFunc a-sig a-mode)
+        (match b
+          [(CFunc b-sig b-mode)
+            (and (= a-sig b-sig) (ast.ast-c-function-mode-eq? a-mode b-mode))]
+          [_ false])]
+      [(Func a-args a-ret)
+        (match b
+          [(Func b-args b-ret)
+            (and
+              (= a-ret b-ret)
+              (tc-ast-type-id-list-shallow-eq?
+                (& (deref a-args))
+                (& (deref b-args))))]
+          [_ false])]
+      [(Tuple a-elems)
+        (match b
+          [(Tuple b-elems)
+            (tc-ast-type-id-list-shallow-eq?
+              (& (deref a-elems))
+              (& (deref b-elems)))]
+          [_ false])]
+      [(or (EnumArgs a-name a-ls) (StructArgs a-name a-ls)
+           (VarArgs a-name a-ls))
+        (match b
+          [(or (EnumArgs b-name b-ls) (StructArgs b-name b-ls)
+               (VarArgs b-name b-ls))
+            (and
+              (= a-name b-name)
+              (tc-ast-lifetime-list-shallow-eq?
+                (& (deref a-ls))
+                (& (deref b-ls))))]
+          [_ false])]
+      [_ true])))
+
 ;; The slot of `index` holding the entry of a type shallow-equal to `ty`, or
 ;; the empty slot where one goes (the index is never full).
 (define (tc-selected-shallow-slot
@@ -133236,9 +133286,9 @@
         [entry : i64 (array-ref index.slots slot)]
         (if (or
           (= entry 0)
-          (ast.ty-node-shallow-value-eq?
-            (tc-global-array-element-shared-view index.types (- entry 1))
-            (ast.clone-ast-type ty)))
+          (tc-ast-type-shallow-eq-ref?
+            (& (array-ref index.types (- entry 1)))
+            ty))
           (set! done true)
           (set! slot (bit-and (+ slot 1) mask)))))
     slot))
@@ -134402,10 +134452,7 @@
               (csym.compiler-symbols-missing-handle)
               (tc-move-declared-cleanup-handle
                 ctx
-                (&
-                  (tc-global-array-element-shared-view
-                    table.representatives
-                    index))))]
+                (& (array-ref table.representatives index))))]
           (when
             (csym.compiler-symbols-handle-found? handle)
             (let

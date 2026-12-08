@@ -5960,10 +5960,12 @@
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
-          (reg.compiler-reg-function-spill-weights-combined
-            (& func)
-            coalesce-map
-            vars))])))
+          [combined : reg.CompilerRegSpillWeights
+            (reg.compiler-reg-function-spill-weights-combined
+              (& func)
+              coalesce-map
+              vars)]
+          combined.weights)])))
 
 (cfg
   test
@@ -9803,7 +9805,8 @@
             cabi.compiler-reg-id-r12
             (reg.compiler-reg-id-seq-empty)))
         0
-        1))
+        1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (= (array-ref weights 0) 3)
@@ -9894,7 +9897,8 @@
             (reg.compiler-reg-id-seq-empty)))
         1
         1
-        (& excluded)))
+        (& excluded)
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (compiler-reg-location-spill-offset?
@@ -13609,7 +13613,8 @@
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
             (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match state
       [(State _ assignments) assignments])))
 
@@ -13693,7 +13698,8 @@
           shift-points
           (& (reg.compiler-reg-id-seq-empty))
           1
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match scalar-state
       [(State _ scalar-assignments)
         (match (let
@@ -13724,7 +13730,8 @@
             shift-points
             (& (reg.compiler-reg-id-seq-empty))
             14
-            -1))
+            -1
+            (& (__tl_make-array bool 0))))
           [(State _ assignments)
             (let
               [items : reg.CompilerRegAssignmentTable assignments]
@@ -13781,7 +13788,8 @@
         shift-points
         (& (reg.compiler-reg-id-seq-empty))
         14
-        -1))
+        -1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (reg.compiler-reg-location-register?
           (& (reg.compiler-reg-assignment-table-lookup out 0))
@@ -20490,6 +20498,88 @@
                       [_ false])]
                   [(No) false])])))))))
 
+(define (compiler-reg-ipra-loop-csr-first-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_loop_csr_first(n=%0:i64, p=%1:i64) -> i64 vars 29 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = add %1, 2 : i64
+       %4 = add %1, 3 : i64
+       %5 = add %1, 4 : i64
+       %6 = add %1, 5 : i64
+       %7 = add %1, 6 : i64
+       %8 = add %1, 7 : i64
+       %9 = add %1, 8 : i64
+       %10 = add %1, 9 : i64
+       %11 = add %1, 10 : i64
+       jump loop
+     loop:
+       %12 = phi [0, entry], [%22, loop] : i64
+       %13 = phi [0, entry], [%21, loop] : i64
+       %14 = call ipra_leaf_i64(%12) : i64
+       %15 = add %14, %2 : i64
+       %16 = add %15, %3 : i64
+       %17 = add %16, %4 : i64
+       %18 = add %17, %5 : i64
+       %19 = add %18, %6 : i64
+       %20 = add %19, %7 : i64
+       %21 = add %20, %13 : i64
+       %22 = add %12, 1 : i64
+       %23 = lt %22, %0 : bool
+       branch %23, loop, exit
+     exit:
+       %24 = add %21, %8 : i64
+       %25 = add %24, %9 : i64
+       %26 = add %25, %10 : i64
+       %27 = add %26, %11 : i64
+       %28 = add %27, %1 : i64
+       return %28
+     }"))
+
+(define (compiler-reg-ipra-loop-csr-first-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-loop-csr-first-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (let
+            [csr-count : i64 0]
+            [caller-fallback-count : i64 0]
+            [valid-loop-regs? : bool true]
+            ;; Loop-resident call-spanning vars %2..%7 + %12/%13/%0 must fill
+            ;; CSRs first and then fall back to untouched caller-saved regs
+            ;; rather than spilling.
+            (for [v (iterator.range 2 8)]
+              (match (reg.compiler-reg-assignment-lookup assignments v)
+                [(Some loc)
+                  (match loc
+                    [(Register rid)
+                      (if (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                        (begin
+                          (when
+                            (!= (bit-and forbidden-mask (shl 1 rid)) 0)
+                            (set! valid-loop-regs? false))
+                          (+= caller-fallback-count 1))
+                        (+= csr-count 1))]
+                    [_ (set! valid-loop-regs? false)])]
+                [(No) (set! valid-loop-regs? false)]))
+            (and valid-loop-regs? (> csr-count 0) (> caller-fallback-count 0)))]))))
+
 (test
   regalloc-ipra-per-call-clobber-masks
   (test.assert-true
@@ -20509,4 +20599,10 @@
     "Linux XMM values spanning int-only or partial-XMM calls stay in untouched XMM regs")
   (test.assert-true
     (compiler-reg-ipra-xmm-caller-saved-ok? Windows)
-    "Win64 XMM values respect xmm0..xmm5 volatile vs xmm6..xmm15 nonvolatile split"))
+    "Win64 XMM values respect xmm0..xmm5 volatile vs xmm6..xmm15 nonvolatile split")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Linux)
+    "Linux high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Windows)
+    "Win64 high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs"))

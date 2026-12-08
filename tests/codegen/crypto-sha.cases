@@ -336,31 +336,9 @@ match ^[[:space:]]+orq [^,]+, [^,]+$
 metric backward-branches >= 1
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|call|loop[a-z]*)
 
-case kh-hmac-sha1-opt2-shape-linux
+case kh-hmac-sha1-opt2-shape
 source {{work}}/kh_hmac.tl
-target linux-x86_64
-opt 2
-assemble
-repeatable
-in asm
-narrow ranges:^[[:space:]]+\.type _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close,@function$~^_tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close:$
-capture close_entry ^("__tl_arg_entry:[0-9]+"):$
-in fn _tl_stdlib_crypto_known_hosts_hmac_sha1_stdlib_crypto_known_hosts_hmac_sha1_evaluate_pointer
-not-match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_secret_stdlib_crypto_secret_difference_bits$
-count = 3 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_fixed_zero$
-count = 3 ^[[:space:]]+call {{close_entry}}$
-contains $20
-count >= 4 ^[[:space:]]+xorb %[a-z0-9]+, %[a-z0-9]+$
-count >= 4 ^[[:space:]]+orq %[a-z0-9]+, %[a-z0-9]+$
-count = 1 ^[[:space:]]+test[bwlq][[:space:]]
-after ^[[:space:]]+testq %[a-z0-9]+, %[a-z0-9]+$
-next-line ^[[:space:]]+j(e|ne)[[:space:]]
-count = 9 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
-not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+)
-
-case kh-hmac-sha1-opt2-shape-windows
-source {{work}}/kh_hmac.tl
-target windows-x86_64
+target linux-x86_64 windows-x86_64
 opt 2
 assemble
 repeatable

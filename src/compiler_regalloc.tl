@@ -12639,15 +12639,88 @@
 
 ;; One weight per block: the depth ladder times the block's share, floored at
 ;; the ladder's own value so no reference weighs less than it did.
-(define (compiler-reg-function-block-weights
-  [blocks : (& ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+(defstruct CompilerRegBlockWeights
+  (weights (__tl_dyn-array i64))
+  (depths (__tl_dyn-array i64))
+  (has-loop? bool))
+
+(defstruct CompilerRegSpillWeights
+  (weights (__tl_dyn-array i64))
+  (in-loop (__tl_dyn-array bool))
+  (has-loop? bool))
+
+(define (compiler-reg-mark-loop-var-root!
+  [in-loop : (&mut in-loop (__tl_dyn-array bool))]
+  [parents : (& parents (__tl_dyn-array i64))]
+  [v : i64]) : unit
+  (when
+    (>= v 0)
+    (let
+      [root : i64
+        (if (< v (array-length parents))
+          (array-ref parents v)
+          v)]
+      (when
+        (and (>= root 0) (< root (array-length in-loop)))
+        (set! (array-ref in-loop root) true)))))
+
+(define (compiler-reg-mark-loop-vars!
+  [in-loop : (&mut in-loop (__tl_dyn-array bool))]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [depths : (& depths (__tl_dyn-array i64))]
+  [coalesce : (& coalesce CompilerRegCoalesceMap)]) : unit
+  (let
+    [seq : ir.CompilerIrBlockSeq
+      (live.compiler-live-ir-block-list-to-seq blocks)]
+    [count : i64 (ir.compiler-ir-block-seq-count seq)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    (for [block (iterator.range 0 count)]
+      (when
+        (and (< block (array-length depths)) (> (array-ref depths block) 0))
+        (match (ir.compiler-ir-block-seq-borrow seq block)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+                [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+                (if (< id-count 0)
+                  (let
+                    [uses : live.CompilerLiveI64Set
+                      (live.compiler-live-instr-uses instr)]
+                    [wc : i64 (live.compiler-live-set-word-count (& uses))]
+                    (for [wi (iterator.range 0 wc)]
+                      (let
+                        [w : i64
+                          (live.compiler-live-set-word-at-bounded (& uses) wi)]
+                        [base : i64 (shl wi 5)]
+                        (while (!= w 0)
+                          (let
+                            [bit : i64 (compiler-reg-low-bit-index32-nonzero w)]
+                            (compiler-reg-mark-loop-var-root!
+                              in-loop
+                              (& coalesce.parents)
+                              (+ base bit)))
+                          (set! w (bit-and w (- w 1)))))))
+                  (for [k (iterator.range 0 id-count)]
+                    (compiler-reg-mark-loop-var-root!
+                      in-loop
+                      (& coalesce.parents)
+                      (array-ref ids k))))
+                (compiler-reg-mark-loop-var-root!
+                  in-loop
+                  (& coalesce.parents)
+                  def-var)))])))))
+
+(define (compiler-reg-function-block-weights-with-loop
+  [blocks : (& ir.CompilerIrBlockList)]) : CompilerRegBlockWeights
   (let
     [seq : ir.CompilerIrBlockSeq
       (live.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (ir.compiler-ir-block-seq-count seq)]
     [weights : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (if (< count 1)
-      weights
+      (CompilerRegBlockWeights weights (__tl_make-array i64 0) false)
       (let
         [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [inner-header : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -12678,6 +12751,7 @@
         [splits : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [sum-in : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [max-in : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [has-loop? : bool false]
         [_splits : unit
           (compiler-reg-block-frequency-splits! seq (&mut splits))]
         [ladder-only? : bool
@@ -12714,16 +12788,26 @@
             max-in
             (&mut share))]
         (for [block (iterator.range 0 count)]
-          (set!
-            (array-ref weights block)
-            (if ladder-only?
-              (compiler-reg-loop-depth-weight (array-ref depths block))
-              (*
-                (compiler-reg-loop-depth-weight (array-ref depths block))
-                (if (< (array-ref share block) 1)
-                  1
-                  (array-ref share block))))))
-        weights))))
+          (let
+            [d : i64 (array-ref depths block)]
+            (when (> d 0) (set! has-loop? true))
+            (set!
+              (array-ref weights block)
+              (if ladder-only?
+                (compiler-reg-loop-depth-weight d)
+                (*
+                  (compiler-reg-loop-depth-weight d)
+                  (if (< (array-ref share block) 1)
+                    1
+                    (array-ref share block)))))))
+        (CompilerRegBlockWeights weights depths has-loop?)))))
+
+(define (compiler-reg-function-block-weights
+  [blocks : (& ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+  (let
+    [bw : CompilerRegBlockWeights
+      (compiler-reg-function-block-weights-with-loop blocks)]
+    bw.weights))
 
 (define (compiler-reg-ref-counts-add-var-weighted!
   [counts : (&mut counts (__tl_dyn-array i64))]
@@ -14070,15 +14154,34 @@
 (define (compiler-reg-function-spill-weights-combined
   [func : (& ir.CompilerIrFunction)]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [vars : i64]) : (__tl_dyn-array i64)
+  [vars : i64]) : CompilerRegSpillWeights
   (match func
     [(Function _ _ _ fn-vars blocks _ _)
       (let
         [raw : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [def-status : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 fn-vars)]
-        [weights : (__tl_dyn-array i64)
-          (compiler-reg-function-block-weights (& blocks))]
+        [bw : CompilerRegBlockWeights
+          (compiler-reg-function-block-weights-with-loop (& blocks))]
+        [weights : (__tl_dyn-array i64) bw.weights]
+        [depths : (__tl_dyn-array i64) bw.depths]
+        [has-loop? : bool bw.has-loop?]
+        [in-loop : (__tl_dyn-array bool)
+          (if has-loop?
+            (let
+              [flags : (__tl_dyn-array bool)
+                (__tl_make-array
+                  bool
+                  (if (< vars 1)
+                    1
+                    vars))]
+              (compiler-reg-mark-loop-vars!
+                (&mut flags)
+                (& blocks)
+                (& depths)
+                coalesce)
+              flags)
+            (__tl_make-array bool 0))]
         [allow-invariant-loads : bool
           (compiler-reg-remat-invariant-loads-ok? func)]
         (compiler-reg-ref-counts-blocks-weighted-remat!
@@ -14097,9 +14200,12 @@
             (&mut discounted)
             (& def-status)
             coalesce)
-          (compiler-reg-greedy-combine-spill-weights
-            (& (compiler-reg-merge-ref-counts coalesce (& discounted) vars))
-            (& (compiler-reg-merge-ref-counts coalesce (& raw) vars)))))]))
+          (CompilerRegSpillWeights
+            (compiler-reg-greedy-combine-spill-weights
+              (& (compiler-reg-merge-ref-counts coalesce (& discounted) vars))
+              (& (compiler-reg-merge-ref-counts coalesce (& raw) vars)))
+            in-loop
+            has-loop?)))]))
 
 (define (compiler-reg-interval-index-var-has-segments?
   [index : (& index CompilerRegIntervalIndex)]
@@ -25983,6 +26089,86 @@
         (CompilerRegIdSeq slots 1))
       (compiler-reg-id-seq-empty))))
 
+(define (compiler-reg-greedy-reg-occupied?
+  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [reg-index : i64]) : bool
+  (let
+    [u (& (array-ref occupancy.live-union reg-index))]
+    (or (> u.count 0) (> (array-ref occupancy.live-union-coarse reg-index) 0))))
+
+(define (compiler-reg-greedy-any-csr-occupied?
+  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [caller-saved-count : i64]
+  [rcount : i64]) : bool
+  (let
+    [i : i64 caller-saved-count]
+    (while (< i rcount)
+      (when (compiler-reg-greedy-reg-occupied? occupancy i) (return true))
+      (+= i 1))
+    false))
+
+(define (compiler-reg-greedy-first-free-occupied-csr
+  [occupancy : (& CompilerRegGreedyOccupancy)]
+  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
+  [var : i64]
+  [reg-arr : (& reg-arr (__tl_dyn-array i64))]
+  [caller-saved-count : i64]
+  [rcount : i64]
+  [forbidden : (& CompilerRegIdSeq)]) : i64
+  (let
+    [has-forbidden? : bool (> forbidden.len 0)]
+    [i : i64 caller-saved-count]
+    (while (< i rcount)
+      (when
+        (compiler-reg-greedy-reg-occupied? occupancy i)
+        (let
+          [reg : i64 (array-ref reg-arr i)]
+          (when
+            (and
+              (or
+                (not has-forbidden?)
+                (not (compiler-reg-id-seq-contains-ref? forbidden reg)))
+              (compiler-reg-greedy-reg-free?
+                occupancy
+                interval-index
+                ref-counts
+                var
+                i))
+            (return i))))
+      (+= i 1))
+    -1))
+
+(define (compiler-reg-greedy-last-free
+  [occupancy : (& CompilerRegGreedyOccupancy)]
+  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
+  [var : i64]
+  [reg-arr : (& reg-arr (__tl_dyn-array i64))]
+  [lo : i64]
+  [hi : i64]
+  [forbidden : (& CompilerRegIdSeq)]) : i64
+  (let
+    [has-forbidden? : bool (> forbidden.len 0)]
+    [i : i64 (- hi 1)]
+    (while (>= i lo)
+      (let
+        [reg : i64 (array-ref reg-arr i)]
+        (when
+          (and
+            (or
+              (not has-forbidden?)
+              (not (compiler-reg-id-seq-contains-ref? forbidden reg)))
+            (compiler-reg-greedy-reg-free?
+              occupancy
+              interval-index
+              ref-counts
+              var
+              i))
+          (return i)))
+      (-= i 1))
+    -1))
+
 (define (compiler-reg-greedy-first-free
   [occupancy : (& CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -26179,6 +26365,42 @@
 ;; First pool register all of whose interferers are STRICTLY lower weight than
 ;; `weight` (so clearing it costs less than spilling `var`) AND none of which is
 ;; over the cascade cap; "" if none.
+(define (compiler-reg-greedy-last-evictable
+  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
+  [evict-count : (& evict-count (__tl_dyn-array i64))]
+  [var : i64]
+  [weight : i64]
+  [reg-arr : (& reg-arr (__tl_dyn-array i64))]
+  [lo : i64]
+  [hi : i64]
+  [forbidden : (& CompilerRegIdSeq)]) : i64
+  (let
+    [has-forbidden? : bool (> forbidden.len 0)]
+    [i : i64 (- hi 1)]
+    (while (>= i lo)
+      (let
+        [reg : i64 (array-ref reg-arr i)]
+        (when
+          (or
+            (not has-forbidden?)
+            (not (compiler-reg-id-seq-contains-ref? forbidden reg)))
+          (let
+            [m : i64
+              (compiler-reg-greedy-interferer-max-capped-cutoff
+                occupancy
+                interval-index
+                ref-counts
+                evict-count
+                var
+                i
+                (- 0 1)
+                weight)]
+            (when (and (>= m 0) (< m weight)) (return i)))))
+      (-= i 1))
+    -1))
+
 (define (compiler-reg-greedy-first-evictable
   [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -26358,7 +26580,9 @@
   [scratch-excluded : (& scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]
   [pending : (__tl_dyn-array i64)]
   [evict-count : (__tl_dyn-array i64)]
-  [heap : (&mut heap CompilerRegGreedyHeap)]) : unit
+  [heap : (&mut heap CompilerRegGreedyHeap)]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]
+  [cand-count : i64]) : unit
   (if (or
     (compiler-reg-greedy-already-assigned? assignments var)
     (live.compiler-live-set-contains? group-vars var))
@@ -26462,12 +26686,38 @@
         (and spans-call (= spanned-call-mask full-caller-mask))]
       [csr-only : bool
         (or all-caller-clobbered? (and is-param (not param-entry-scheduled?)))]
+      ;; When IPRA proves some caller-saved registers are untouched across the
+      ;; calls `var` spans, choose register preference by prologue-vs-loop cost:
+      ;;   * If `var` is referenced inside a loop and the function has register
+      ;;     pressure (more candidates than caller-saved regs, or a CSR already
+      ;;     saved), prefer CSRs first so long-lived loop call-spanners do not
+      ;;     steal caller-saved scratch/arg registers from inner loops, falling
+      ;;     back to untouched caller-saved registers (from the back of the
+      ;;     volatile pool) before evicting or spilling.
+      ;;   * Otherwise (depth-0 variable or low-pressure function), reuse an
+      ;;     already-saved CSR if free (0 extra push/pop), otherwise prefer
+      ;;     untouched caller-saved registers first to eliminate prologue
+      ;;     push/pops and avoid unnecessary call-hole splitting.
+      [ipra-partial-call? : bool
+        (and spans-call (not csr-only) (< caller-saved-count rcount))]
+      [var-in-loop? : bool
+        (and (>= var 0) (< var (array-length in-loop)) (array-ref in-loop var))]
+      [prefer-csr-first? : bool
+        (and
+          ipra-partial-call?
+          var-in-loop?
+          (or
+            (> cand-count caller-saved-count)
+            (compiler-reg-greedy-any-csr-occupied?
+              (& occupancy)
+              caller-saved-count
+              rcount)))]
       [start-idx : i64
         (if csr-only
           caller-saved-count
           0)]
       [hint-regs : CompilerRegIdSeq
-        (if csr-only
+        (if (or csr-only prefer-csr-first?)
           (owned_view.compiler-owned-reference-shared-view callee-regs)
           (owned_view.compiler-owned-reference-shared-view regs))]
       [scratch-forbidden : CompilerRegIdSeq
@@ -26521,7 +26771,7 @@
           rcount
           var
           (& forbidden)
-          csr-only)]
+          (or csr-only prefer-csr-first?))]
       [hint : i64
         (compiler-reg-greedy-hint-free-reg
           assignments
@@ -26555,15 +26805,76 @@
           unit)
         (let
           [free : i64
-            (compiler-reg-greedy-first-free
-              (& occupancy)
-              interval-index
-              ref-counts
-              var
-              reg-arr
-              start-idx
-              rcount
-              (& forbidden))]
+            (cond
+              [prefer-csr-first?
+                (let
+                  [csr-free : i64
+                    (compiler-reg-greedy-first-free
+                      (& occupancy)
+                      interval-index
+                      ref-counts
+                      var
+                      reg-arr
+                      caller-saved-count
+                      rcount
+                      (& forbidden))]
+                  (if (>= csr-free 0)
+                    csr-free
+                    (compiler-reg-greedy-last-free
+                      (& occupancy)
+                      interval-index
+                      ref-counts
+                      var
+                      reg-arr
+                      0
+                      caller-saved-count
+                      (& forbidden))))]
+              [ipra-partial-call?
+                (let
+                  [saved-csr : i64
+                    (compiler-reg-greedy-first-free-occupied-csr
+                      (& occupancy)
+                      interval-index
+                      ref-counts
+                      var
+                      reg-arr
+                      caller-saved-count
+                      rcount
+                      (& forbidden))]
+                  (if (>= saved-csr 0)
+                    saved-csr
+                    (let
+                      [caller-free : i64
+                        (compiler-reg-greedy-last-free
+                          (& occupancy)
+                          interval-index
+                          ref-counts
+                          var
+                          reg-arr
+                          0
+                          caller-saved-count
+                          (& forbidden))]
+                      (if (>= caller-free 0)
+                        caller-free
+                        (compiler-reg-greedy-first-free
+                          (& occupancy)
+                          interval-index
+                          ref-counts
+                          var
+                          reg-arr
+                          caller-saved-count
+                          rcount
+                          (& forbidden))))))]
+              [else
+                (compiler-reg-greedy-first-free
+                  (& occupancy)
+                  interval-index
+                  ref-counts
+                  var
+                  reg-arr
+                  start-idx
+                  rcount
+                  (& forbidden))])]
           (if (>= free 0)
             (begin
               (compiler-reg-trace-note!
@@ -26586,17 +26897,44 @@
                   (compiler-reg-priority-key-weight (array-ref ref-counts var))
                   0)]
               [ev : i64
-                (compiler-reg-greedy-first-evictable
-                  occupancy
-                  interval-index
-                  ref-counts
-                  evict-count
-                  var
-                  weight
-                  reg-arr
-                  start-idx
-                  rcount
-                  (& forbidden))]
+                (if prefer-csr-first?
+                  (let
+                    [csr-ev : i64
+                      (compiler-reg-greedy-first-evictable
+                        occupancy
+                        interval-index
+                        ref-counts
+                        evict-count
+                        var
+                        weight
+                        reg-arr
+                        caller-saved-count
+                        rcount
+                        (& forbidden))]
+                    (if (>= csr-ev 0)
+                      csr-ev
+                      (compiler-reg-greedy-last-evictable
+                        occupancy
+                        interval-index
+                        ref-counts
+                        evict-count
+                        var
+                        weight
+                        reg-arr
+                        0
+                        caller-saved-count
+                        (& forbidden))))
+                  (compiler-reg-greedy-first-evictable
+                    occupancy
+                    interval-index
+                    ref-counts
+                    evict-count
+                    var
+                    weight
+                    reg-arr
+                    start-idx
+                    rcount
+                    (& forbidden)))]
               (if (>= ev 0)
                 (begin
                   (compiler-reg-trace-note!
@@ -27044,7 +27382,8 @@
   [callee-regs : (& CompilerRegIdSeq)]
   [caller-saved-count : i64]
   [unspillable-from : i64]
-  [scratch-excluded : (& scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]) : unit
+  [scratch-excluded : (& scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : unit
   (let
     [cursor : i64 start-cursor]
     [plen : i64 (array-length pending)]
@@ -27130,7 +27469,9 @@
           scratch-excluded
           (compiler-reg-global-shared-view pending)
           (compiler-reg-global-shared-view evict-count)
-          heap)))))
+          heap
+          in-loop
+          count)))))
 
 ;; Staged worklist driver (RAGreedy Component 1): re-entrant evict-and-requeue
 ;; priority worklist over the unassigned root set, processing highest-current-
@@ -27164,7 +27505,8 @@
   [callee-regs : (& CompilerRegIdSeq)]
   [caller-saved-count : i64]
   [unspillable-from : i64]
-  [scratch-excluded : (& (__tl_dyn-array CompilerRegIdSeq))]) : unit
+  [scratch-excluded : (& (__tl_dyn-array CompilerRegIdSeq))]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : unit
   (let
     [cap : i64
       (if (< n 1)
@@ -27227,7 +27569,8 @@
       callee-regs
       caller-saved-count
       unspillable-from
-      scratch-excluded)
+      scratch-excluded
+      in-loop)
     (when
       (>= unspillable-from 0)
       (compiler-reg-greedy-worklist-mark-pending!
@@ -27263,7 +27606,8 @@
         callee-regs
         caller-saved-count
         unspillable-from
-        scratch-excluded))))
+        scratch-excluded
+        in-loop))))
 
 ;; Unified Greedy integer register pool: the caller-saved registers
 ;; (%rax/%rsi/%rdi/%r9/%rcx/%rdx/%r10/%r11/%r8) FIRST so non-call-spanning
@@ -28408,7 +28752,8 @@
   [callee-regs : (& CompilerRegIdSeq)]
   [caller-saved-count : i64]
   [unspillable-from : i64]
-  [scratch-excluded : (& (__tl_dyn-array CompilerRegIdSeq))]) : CompilerRegAssignState
+  [scratch-excluded : (& (__tl_dyn-array CompilerRegIdSeq))]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : CompilerRegAssignState
   (let
     [n : i64 (array-length (compiler-reg-assignment-table-present assignments))]
     [rcount : i64 (compiler-reg-id-seq-count regs)]
@@ -28456,7 +28801,8 @@
         callee-regs
         caller-saved-count
         unspillable-from
-        scratch-excluded)
+        scratch-excluded
+        in-loop)
       (State (compiler-reg-active-seq-empty) assignments))))
 
 (define (compiler-reg-greedy-state
@@ -28476,7 +28822,8 @@
   [shift-points : (& shift-points live.CompilerLiveI64Set)]
   [callee-regs : (& CompilerRegIdSeq)]
   [caller-saved-count : i64]
-  [unspillable-from : i64]) : CompilerRegAssignState
+  [unspillable-from : i64]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : CompilerRegAssignState
   (compiler-reg-greedy-state-with-scratch-exclusions
     candidates
     (owned_view.compiler-owned-reference-shared-view regs)
@@ -28495,7 +28842,8 @@
     callee-regs
     caller-saved-count
     unspillable-from
-    (& (__tl_make-array CompilerRegIdSeq 0))))
+    (& (__tl_make-array CompilerRegIdSeq 0))
+    in-loop))
 
 ;; ============================================================================
 ;; GAP2b: register-PAIR homing for 16-byte group values. The greedy
@@ -30107,71 +30455,128 @@
   [call-points : (& call-points live.CompilerLiveI64Set)]
   [call-clobbers : (& CompilerRegCallClobbers)]
   [div-points : (& div-points live.CompilerLiveI64Set)]
-  [shift-points : (& shift-points live.CompilerLiveI64Set)]) : unit
-  (for [position (iterator.range 0 params.len)]
-    (match (ir.compiler-ir-param-seq-borrow params position)
-      [(Param _ _ var-id)
-        (match (compiler-reg-assignment-table-lookup assignments var-id)
-          [(Some location)
-            (match location
-              [(Register home)
-                (let
-                  [root : i64
-                    (if (and (>= var-id 0) (< var-id (array-length parents)))
-                      (array-ref parents var-id)
-                      var-id)]
-                  (if (and
-                    (= root var-id)
-                    (not (live.compiler-live-set-contains? blocked root))
-                    (compiler-reg-param-pin-clobber-free?
-                      target-abi
-                      eff-index
-                      call-points
-                      call-clobbers
-                      div-points
-                      shift-points
-                      var-id
-                      home))
-                    unit
-                    (begin
-                      (compiler-reg-assignment-table-unassign
-                        assignments
-                        var-id)
-                      unit)))]
-              [(RegisterPair r0 r1)
-                (let
-                  [root : i64
-                    (if (and (>= var-id 0) (< var-id (array-length parents)))
-                      (array-ref parents var-id)
-                      var-id)]
-                  (if (and
-                    (= root var-id)
-                    (compiler-reg-param-pin-clobber-free?
-                      target-abi
-                      eff-index
-                      call-points
-                      call-clobbers
-                      div-points
-                      shift-points
-                      var-id
-                      r0)
-                    (compiler-reg-param-pin-clobber-free?
-                      target-abi
-                      eff-index
-                      call-points
-                      call-clobbers
-                      div-points
-                      shift-points
-                      var-id
-                      r1))
-                    unit
-                    (begin
-                      (compiler-reg-assignment-table-unassign
-                        assignments
-                        var-id)
-                      unit)))]
-              [_ unit])]
-          [(No) unit])])))
+  [shift-points : (& shift-points live.CompilerLiveI64Set)]
+  [demote-gp-ipra-pins? : bool]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : unit
+  (let
+    [empty-clobbers : CompilerRegCallClobbers
+      (compiler-reg-call-clobbers-empty)]
+    (for [position (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params position)
+        [(Param _ _ var-id)
+          (match (compiler-reg-assignment-table-lookup assignments var-id)
+            [(Some location)
+              (match location
+                [(Register home)
+                  (let
+                    [root : i64
+                      (if (and (>= var-id 0) (< var-id (array-length parents)))
+                        (array-ref parents var-id)
+                        var-id)]
+                    [root-in-loop? : bool
+                      (and
+                        (>= root 0)
+                        (< root (array-length in-loop))
+                        (array-ref in-loop root))]
+                    [pin-ok? : bool
+                      (if (and
+                        demote-gp-ipra-pins?
+                        root-in-loop?
+                        (not (cabi.compiler-abi-xmm-register-id? home)))
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          (& empty-clobbers)
+                          div-points
+                          shift-points
+                          var-id
+                          home)
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          call-clobbers
+                          div-points
+                          shift-points
+                          var-id
+                          home))]
+                    (if (and
+                      (= root var-id)
+                      (not (live.compiler-live-set-contains? blocked root))
+                      pin-ok?)
+                      unit
+                      (begin
+                        (compiler-reg-assignment-table-unassign
+                          assignments
+                          var-id)
+                        unit)))]
+                [(RegisterPair r0 r1)
+                  (let
+                    [root : i64
+                      (if (and (>= var-id 0) (< var-id (array-length parents)))
+                        (array-ref parents var-id)
+                        var-id)]
+                    [root-in-loop? : bool
+                      (and
+                        (>= root 0)
+                        (< root (array-length in-loop))
+                        (array-ref in-loop root))]
+                    [pin0-ok? : bool
+                      (if (and
+                        demote-gp-ipra-pins?
+                        root-in-loop?
+                        (not (cabi.compiler-abi-xmm-register-id? r0)))
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          (& empty-clobbers)
+                          div-points
+                          shift-points
+                          var-id
+                          r0)
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          call-clobbers
+                          div-points
+                          shift-points
+                          var-id
+                          r0))]
+                    [pin1-ok? : bool
+                      (if (and
+                        demote-gp-ipra-pins?
+                        root-in-loop?
+                        (not (cabi.compiler-abi-xmm-register-id? r1)))
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          (& empty-clobbers)
+                          div-points
+                          shift-points
+                          var-id
+                          r1)
+                        (compiler-reg-param-pin-clobber-free?
+                          target-abi
+                          eff-index
+                          call-points
+                          call-clobbers
+                          div-points
+                          shift-points
+                          var-id
+                          r1))]
+                    (if (and (= root var-id) pin0-ok? pin1-ok?)
+                      unit
+                      (begin
+                        (compiler-reg-assignment-table-unassign
+                          assignments
+                          var-id)
+                        unit)))]
+                [_ unit])]
+            [(No) unit])]))))
 
 (define (compiler-reg-param-pins-demote!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -30183,7 +30588,9 @@
   [call-points : (& call-points live.CompilerLiveI64Set)]
   [call-clobbers : (& CompilerRegCallClobbers)]
   [div-points : (& div-points live.CompilerLiveI64Set)]
-  [shift-points : (& shift-points live.CompilerLiveI64Set)]) : unit
+  [shift-points : (& shift-points live.CompilerLiveI64Set)]
+  [demote-gp-ipra-pins? : bool]
+  [in-loop : (& in-loop (__tl_dyn-array bool))]) : unit
   (match func
     [(Function _ params _ _ _ _ _)
       (compiler-reg-param-pins-demote-walk!
@@ -30196,7 +30603,9 @@
         call-points
         call-clobbers
         div-points
-        shift-points)]))
+        shift-points
+        demote-gp-ipra-pins?
+        in-loop)]))
 
 ;; ---------------------------------------------------------------------------
 ;; RG-1 tracer: rendering one `regalloc-home|` line per homed scalar value.
@@ -31137,6 +31546,31 @@
         (live.compiler-live-set-union
           (live.clone-compiler-live-i64-set (& eff-blocked))
           (live.clone-compiler-live-i64-set (& vector-and-mask-vars))))]
+    [eff-intervals : CompilerRegIntervalSeq
+      (compiler-reg-interval-arrays-to-seq
+        eff-index.starts
+        eff-index.ends
+        (- (array-length eff-index.starts) 1)
+        (& (compiler-reg-interval-seq-empty)))]
+    [integer-candidates : CompilerRegIntervalSeq
+      (compiler-reg-candidates-unsorted
+        (compiler-reg-global-shared-view eff-intervals)
+        type-info
+        (& scalar-eff-blocked)
+        false)]
+    [base-eviction-spill-weights : CompilerRegSpillWeights
+      (compiler-reg-function-spill-weights-combined
+        func
+        coalesce
+        (array-length interval-index.starts))]
+    [fn-has-loop? : bool base-eviction-spill-weights.has-loop?]
+    [fn-in-loop : (__tl_dyn-array bool) base-eviction-spill-weights.in-loop]
+    [demote-gp-ipra-pins? : bool
+      (and
+        fn-has-loop?
+        (>
+          integer-candidates.len
+          (compiler-reg-greedy-caller-saved-count-for-abi target-abi)))]
     [_pin-demote : unit
       (compiler-reg-param-pins-demote!
         target-abi
@@ -31148,7 +31582,9 @@
         clobber-points
         (& call-clobbers)
         div-points
-        shift-points)]
+        shift-points
+        demote-gp-ipra-pins?
+        (& fn-in-loop))]
     [early-scratch-model : CompilerRegEarlyScratchModel
       (compiler-reg-early-scratch-model
         func
@@ -31161,12 +31597,6 @@
     [early-scratch-base : i64 early-scratch-model.scratch-base]
     [early-scratch-count : i64 early-scratch-model.scratch-count]
     [early-scratch-weights (& early-scratch-model.scratch-weights)]
-    [eff-intervals : CompilerRegIntervalSeq
-      (compiler-reg-interval-arrays-to-seq
-        eff-index.starts
-        eff-index.ends
-        (- (array-length eff-index.starts) 1)
-        (& (compiler-reg-interval-seq-empty)))]
     [allocation-intervals : CompilerRegIntervalSeq
       (if (= early-scratch-count 0)
         (owned_view.compiler-owned-shared-view eff-intervals)
@@ -31217,23 +31647,13 @@
             (& params)
             coalesce.parents
             (array-length interval-index.starts))])]
-    [integer-candidates : CompilerRegIntervalSeq
-      (compiler-reg-candidates-unsorted
-        (compiler-reg-global-shared-view eff-intervals)
-        type-info
-        (& scalar-eff-blocked)
-        false)]
     [scratch-candidates : CompilerRegIntervalSeq
       (compiler-reg-early-scratch-intervals
         allocation-intervals
         early-scratch-base)]
     [base-eviction-ref-counts : (__tl_dyn-array i64)
       (let
-        [weights : (__tl_dyn-array i64)
-          (compiler-reg-function-spill-weights-combined
-            func
-            coalesce
-            (array-length interval-index.starts))]
+        [weights : (__tl_dyn-array i64) base-eviction-spill-weights.weights]
         (match func
           [(Function _ _ _ _ blocks _ _)
             (compiler-reg-priority-keys! (&mut weights) (& blocks) eff-index)])
@@ -31276,7 +31696,8 @@
         shift-points
         (& integer-registers)
         (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
-        -1)]
+        -1
+        (& fn-in-loop))]
     [base-integer-assignments : CompilerRegAssignmentTable
       (match integer-state
         [(State _ assignments) assignments])]
@@ -31320,7 +31741,8 @@
           (& integer-registers)
           (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
           early-scratch-base
-          (& early-scratch-excluded)))]
+          (& early-scratch-excluded)
+          (& fn-in-loop)))]
     [integer-scratch-assignments : CompilerRegAssignmentTable
       (match scratch-state
         [(State _ assignments) assignments])]
@@ -31385,7 +31807,8 @@
           shift-points
           (& (compiler-reg-xmm-callee-registers-for-abi target-abi))
           (compiler-reg-xmm-caller-register-count-for-abi target-abi)
-          -1)
+          -1
+          (& fn-in-loop))
         (State (compiler-reg-active-seq-empty) integer-call-assignments))]
     [scalar-assignments : CompilerRegAssignmentTable
       (match scalar-state
@@ -31459,7 +31882,8 @@
             shift-points
             (& (compiler-reg-vector-callee-registers-for-abi target-abi))
             (compiler-reg-vector-caller-register-count-for-abi target-abi)
-            -1)))]
+            -1
+            (& fn-in-loop))))]
     [vector-assignments : CompilerRegAssignmentTable
       (match vector-state
         [(State _ assignments) assignments])]

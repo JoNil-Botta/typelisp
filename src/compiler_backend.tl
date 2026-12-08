@@ -28383,25 +28383,23 @@
                       acc.xmm
                       (bit-or acc.xmm (bit-and (shr cached 16) 65535)))))))))
         ;; Internal symbol lookup (any @PLT / extern / unemitted target fails closed).
-        (let
-          [sym : String (string.substring src lo (- hi lo))]
-          (match (backend_string_i64_map.get-borrowed sym-to-fn (& sym))
-            [(LookupFound callee-idx)
-              (cond
-                [(and
-                    (>= current-scc 0)
-                    (= (array-ref scc-id callee-idx) current-scc))
-                  ;; Intra-SCC edge: unioned across all members when the SCC completes.
-                  unit]
-                [(array-ref emitted-known callee-idx)
-                  (set!
-                    acc.gp
-                    (bit-or acc.gp (array-ref emitted-gp callee-idx)))
-                  (set!
-                    acc.xmm
-                    (bit-or acc.xmm (array-ref emitted-xmm callee-idx)))]
-                [else (set! acc.fail-closed? true)])]
-            [(LookupMissing) (set! acc.fail-closed? true)]))))))
+        (match (backend_string_i64_map.get-borrowed
+          sym-to-fn
+          (string.slice-view src lo (- hi lo)))
+          [(LookupFound callee-idx)
+            (cond
+              [(and
+                  (>= current-scc 0)
+                  (= (array-ref scc-id callee-idx) current-scc))
+                ;; Intra-SCC edge: unioned across all members when the SCC completes.
+                unit]
+              [(array-ref emitted-known callee-idx)
+                (set! acc.gp (bit-or acc.gp (array-ref emitted-gp callee-idx)))
+                (set!
+                  acc.xmm
+                  (bit-or acc.xmm (array-ref emitted-xmm callee-idx)))]
+              [else (set! acc.fail-closed? true)])]
+          [(LookupMissing) (set! acc.fail-closed? true)])))))
 
 (define (compiler-backend-ipra-scan-line!
   [acc : (&mut acc CompilerBackendIpraScanAcc)]

@@ -3901,6 +3901,29 @@
           "windows-"
           (& link.windows))])))
 
+;; Package lowering names declarations by owned `<package>/...` paths and the
+;; entry `main` by none. Report the declaring file as `check` does.
+(define (build-package-diagnostic-physical
+  [entry-path : String]
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : compiler_diagnostic.CompilerDiagnostic
+  (let
+    [located : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+        diag
+        entry-path)]
+    [path : String (compiler_diagnostic.compiler-diagnostic-path (& located))]
+    [physical : String
+      (compiler_driver_core.compiler-driver-diagnostic-physical-path
+        (string.copy (& path))
+        (& source.paths))]
+    (if (string.eq (& physical) (& path))
+      located
+      (compiler_diagnostic.compiler-diagnostic-with-path
+        (& located)
+        (& physical)))))
+
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
   [debug? : bool]
@@ -3912,7 +3935,8 @@
   [artifact-path : (& str)]
   [link-inputs : build_run_core.SourceToolLinkInputs]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& build_run_core.SourceToolCancel)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -3925,7 +3949,8 @@
         link-inputs
         debug?
         pdb-name
-        external-fallback)]
+        external-fallback
+        cancel)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -6990,6 +7015,18 @@
               [(Ok stage)
                 (let
                   [external-fallback : bool false]
+                  ;; Defer SIGINT/SIGTERM (or console events) over the link so
+                  ;; an interrupted build reaps the linker and its stage.
+                  [cancel-mask : i64
+                    (if runtime-dirty
+                      (build-package-publication-cancel-enter)
+                      -1)]
+                  [cancel : build_run_core.SourceToolCancel
+                    (if (< cancel-mask 0)
+                      (build_run_core.SourceToolCancel.NoCancel)
+                      (build_run_core.SourceToolCancel.Cancel
+                        cancel-mask
+                        build-package-publication-cancelled?))]
                   [runtime-status : build_run_core.SourceToolCommandStatus
                     (if runtime-dirty
                       (match (build-package-write-assembly
@@ -7009,8 +7046,29 @@
                             (& stage.artifact)
                             link-inputs
                             (build-package-pdb-name (& artifact-path))
-                            (&mut external-fallback))])
+                            (&mut external-fallback)
+                            (& cancel))])
                       Ok)]
+                  (when
+                    (>= cancel-mask 0)
+                    (let
+                      [interrupted : bool
+                        (build-package-publication-cancelled? cancel-mask)]
+                      (when interrupted (build-package-clean-stage (& stage)))
+                      ;; A deferred Linux signal is delivered here, after the
+                      ;; stage is gone. Windows reports its console event.
+                      (let
+                        [status : i64
+                          (build-package-publication-cancel-leave cancel-mask)]
+                        (when
+                          (= status 1)
+                          (unless
+                            interrupted
+                            (build-package-clean-stage (& stage)))
+                          (events.report-error
+                            "build: failed to restore cancellation delivery"))
+                        (when (!= status 0) (return status))
+                        (when interrupted (return 1)))))
                   (match runtime-status
                     [(Err message)
                       (build-package-clean-stage (& stage))
@@ -7099,6 +7157,13 @@
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
       [stdlib-inputs : String
         (build-package-stdlib-transcript (& scope.state.load-session))]
+      ;; Owned paths are virtual and the entry `main` has none. Snapshot
+      ;; their physical provenance before lowering consumes them.
+      [diagnostic-source : test_cli_core.TlTestDiagnosticSource
+        (test_cli_core.tltest-diagnostic-source
+          (string.copy (& entry-path))
+          (& decls)
+          (& owned-paths))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -7137,9 +7202,22 @@
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
-            (Err
-              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                (deref diag)))]
+            (let
+              [located : compiler_diagnostic.CompilerDiagnostic
+                (build-package-diagnostic-physical
+                  (string.copy (& entry-path))
+                  (& diagnostic-source)
+                  (deref diag))]
+              (Err
+                (if (events.machine?)
+                  (begin
+                    (compiler_driver_core.compiler-driver-emit-diagnostic!
+                      (& located))
+                    "")
+                  (test_cli_core.tltest-render-source-diagnostic
+                    (string.copy (& entry-path))
+                    diagnostic-source
+                    located))))]
           [(Ok asm advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))

@@ -51,6 +51,22 @@
 
 (clone_gen.gen-clone SourceToolCommandStatus)
 
+;; A package build defers SIGINT/SIGTERM (or Windows console events) around
+;; its native link. `Cancel` carries that scope's registration and query so
+;; the host tool runs contained and is reaped when cancellation arrives.
+(defenum SourceToolCancel
+  (NoCancel)
+  (Cancel i64 (-> i64 bool)))
+
+(defenum SourceToolCancellableOutcome
+  (ToolFinished process.ResultProcessOutput)
+  (ToolInterrupted))
+
+(define source-tool-cancel-poll-ms : i64
+  20)
+(define source-tool-interrupted-message : String
+  "build: native link interrupted")
+
 (defenum ResultSourceToolCommand
   (:must-use)
   (Ok process.ProcessCommand)
@@ -1105,12 +1121,52 @@
 
 ;; Run `command`; a failed linker names the declarations behind the libraries
 ;; it could not find (source-tool-link-failure-notes).
+;; Poll the contained child between cancellation queries. A timeout moves the
+;; live authority into the result, so each round owns exactly one child.
+(define (source-tool-await-cancellable
+  [child : (&mut process.ProcessChild)]
+  [mask : i64]
+  [cancelled? : (-> i64 bool)])
+  (:cold) : SourceToolCancellableOutcome
+  (match (process.wait-for child source-tool-cancel-poll-ms)
+    [(ProcessWaitReady output) (ToolFinished (OkProcessOutput output))]
+    [(ProcessWaitErr error) (ToolFinished (ErrProcessOutput error))]
+    [(ProcessWaitTimeout running)
+      (with
+        ([pending running process.cleanup-process-child])
+        (if (cancelled? mask)
+          (match (process.terminate-and-wait (&mut pending))
+            [(OkProcessOutput _) (ToolInterrupted)]
+            [(ErrProcessOutput error) (ToolFinished (ErrProcessOutput error))])
+          (source-tool-await-cancellable (&mut pending) mask cancelled?)))]))
+
+;; Inside a cancel scope the tool runs in an owned process group or Job, so
+;; reaping it also stops descendants such as `cc`'s linker. A host without
+;; contained children keeps the uncancellable run.
+(define (source-tool-run-output
+  [command : process.ProcessCommand]
+  [cancel : (& SourceToolCancel)])
+  (:cold) : SourceToolCancellableOutcome
+  (match cancel
+    [(NoCancel) (ToolFinished (process.output command))]
+    [(Cancel mask cancelled?)
+      (match (process.start-contained
+        (process.clone-process-command (& command)))
+        [(OkProcessChild started)
+          (with
+            ([child started process.cleanup-process-child])
+            (source-tool-await-cancellable (&mut child) mask cancelled?))]
+        [(ErrProcessChild (ProcessUnsupported _))
+          (ToolFinished (process.output command))]
+        [(ErrProcessChild error) (ToolFinished (ErrProcessOutput error))])]))
+
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
   [role : SourceToolRole]
   [target : be_state.CompilerBackendTarget]
   [command : process.ProcessCommand]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
     [role-name : String
@@ -1130,7 +1186,11 @@
     [tool : String (process.command-executable command)]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
-    (match (process.output command-to-run)
+    (match (match (source-tool-run-output command-to-run cancel)
+      [(ToolFinished result) result]
+      [(ToolInterrupted)
+        (source-tool-native-event! (& role-name) target (& tool) -1)
+        (return (Err (string.copy (& source-tool-interrupted-message))))])
       [(OkProcessOutput output)
         (source-tool-native-event!
           (& role-name)
@@ -1939,7 +1999,8 @@
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
@@ -2007,7 +2068,8 @@
           (Linker)
           target
           (source-tool-linker-command tools obj-path bin-path (& link-inputs))
-          link-inputs)
+          link-inputs
+          cancel)
           [(Ok) (Ok)]
           [(Err message)
             (if (deref external-fallback)
@@ -2102,7 +2164,8 @@
             (Linker)
             target
             command
-            link-inputs)
+            link-inputs
+            cancel)
             [(Ok) (Ok)]
             [(Err message)
               (Err
@@ -2120,7 +2183,8 @@
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -2137,7 +2201,8 @@
       link-inputs
       debug?
       pdb-name
-      external-fallback)))
+      external-fallback
+      cancel)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2165,7 +2230,8 @@
       link-inputs
       debug?
       pdb-name
-      (&mut fallback))))
+      (&mut fallback)
+      (& (NoCancel)))))
 
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
   (archive.profile-name target))

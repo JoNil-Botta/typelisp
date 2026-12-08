@@ -1,12 +1,16 @@
-;; Spawned tasks may safely call prebuilt stdlib helpers whose internal
-;; implementation updates stdlib-owned globals (such as stdlib.test assertions).
-(import stdlib.test)
+;; Spawned tasks may safely call synchronized stdlib helpers whose internal
+;; implementation updates lock/atomic-protected stdlib globals (such as
+;; `stdlib.crypto_secret/secret-generation`).
+(import stdlib.crypto_secret as secret)
 (import stdlib.thread)
 (import (thread.handle i64) as ti)
 
 (define (worker) : i64
-  (test.assert-i64-eq (+ 20 22) 42 "stdlib helper call in spawned task")
-  42)
+  (with
+    ([s (secret.fixed-zero (secret.Secret32)) secret.close-fixed])
+    (if (= (secret.fixed-length (& s)) 32)
+      42
+      1)))
 
 (define (main) : i64
   (match (ti.spawn

@@ -12,6 +12,11 @@
 (defstruct Thing
   (a i64))
 
+(defstruct Aligned
+  (:repr c)
+  (a u8)
+  (b u8))
+
 (define (show-val [v : Val]) : i64
   (match v
     [(Bx (box x)) x]

@@ -118159,8 +118159,9 @@
         (ctfe_support.ctfe-env-with-type-literals env resolutions)))
     env))
 
-;; Whether `expr` has a `(type T)` literal naming a type through a dotted alias
-;; or module name; composite written types count conservatively.
+;; Whether `expr` has a `(type T)` literal naming a nominal type (`Var` or
+;; `VarArgs`, whether bare or through a dotted alias or module name); composite
+;; written types count conservatively.
 (define (macro-expr-qualified-type-literal?
   [ctx : TcContext]
   [expr : ast.AstExpr]) : bool

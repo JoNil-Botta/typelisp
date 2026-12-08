@@ -207,7 +207,7 @@ exit nonzero
 stdout empty
 stderr contains error[E0305]: compiler-load: unqualified import 'answer'
 stderr contains ambiguous.tl:1:1
-stderr contains ambiguous.tl:2:22
+stderr contains ambiguous.tl:2:1
 stderr contains 'answer' is declared here
 step module-identity
 # An explicit module declaration overrides the inferred file identity.

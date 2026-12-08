@@ -1,6 +1,6 @@
-decl	macro:initial-total	macro	tools/stdlib-safety-audit/fixtures/core-expansions.tl	6	3	ordinary	-	-	-
+decl	macro:initial-total	macro	tools/stdlib-safety-audit/fixtures/core-expansions.tl	5	1	ordinary	-	-	-
 decl	struct:Sample	struct	tools/stdlib-safety-audit/fixtures/core-expansions.tl	8	1	ordinary	-	-	-
-decl	function:main	function	tools/stdlib-safety-audit/fixtures/core-expansions.tl	12	3	ordinary	-	-	-
+decl	function:main	function	tools/stdlib-safety-audit/fixtures/core-expansions.tl	11	1	ordinary	-	-	-
 enter	function:main	1	tools/stdlib-safety-audit/fixtures/core-expansions.tl	initial-total	6	4
 leave	1
 enter	function:main	1	stdlib/core_macros.tl	stdlib.core_macros/for	1404	26

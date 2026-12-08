@@ -63,7 +63,7 @@ entry_value_scope_p01_fn|check-fail|tests/safety/entry_value_scope_p01_fn.tl|tes
 entry_value_scope_p02_global|check-fail|tests/safety/entry_value_scope_p02_global.tl|tests/safety/entry_value_scope_p02_global_ng.tl:3:3|typecheck: unbound name limit
 entry_value_scope_p03_enum|check-fail|tests/safety/entry_value_scope_p03_enum.tl|tests/safety/entry_value_scope_p03_enum_ne.tl:3:10|typecheck: unbound name Red
 entry_value_scope_p04_structctor|check-fail|tests/safety/entry_value_scope_p04_structctor.tl|tests/safety/entry_value_scope_p04_structctor_ns.tl:4:9|typecheck: unbound name Foo
-entry_value_scope_p05_set|check-fail|tests/safety/entry_value_scope_p05_set.tl|tests/safety/entry_value_scope_p05_set_nset.tl:1:1|typecheck: unbound name counter
+entry_value_scope_p05_set|check-fail|tests/safety/entry_value_scope_p05_set.tl|tests/safety/entry_value_scope_p05_set_nset.tl:2:1|typecheck: unbound name counter
 entry_value_scope_p06_fnvalue|check-fail|tests/safety/entry_value_scope_p06_fnvalue.tl|tests/safety/entry_value_scope_p06_fnvalue_nfv.tl:4:8|typecheck: unbound name helper
 entry_value_scope_p12_macro_named|check-fail|tests/safety/entry_value_scope_p12_macro_named.tl|tests/safety/entry_value_scope_p12_macro_named_nmac.tl:3:5|typecheck: unbound name helper
 entry_value_scope_p15_borrow|check-fail|tests/safety/entry_value_scope_p15_borrow.tl|tests/safety/entry_value_scope_p15_borrow_nbor.tl:3:3|typecheck: unbound name counter

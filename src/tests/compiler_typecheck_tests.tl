@@ -12620,7 +12620,7 @@
                 "symbols: duplicate value declaration foo")
               (string.eq (cdiag.compiler-diagnostic-path value) "src/assets.tl")
               (= (cdiag.compiler-diagnostic-line value) 2)
-              (= (cdiag.compiler-diagnostic-col value) 31)))]
+              (= (cdiag.compiler-diagnostic-col value) 1)))]
         [(Ok _) false])]
     [(Err _) false]))
 

@@ -65,22 +65,22 @@ decl	extern:stdlib.runtime/runtime-backtrace-string-end	extern	stdlib/runtime.tl
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	96	5	unsafe	-	-	-
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	40	5	unsafe	-	-	-
 decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	372	5	unsafe	-	-	-
-decl	function:stdlib.runtime/abort-exit	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.runtime/abort-write-address	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.runtime/abort-write-backtrace	function	stdlib/runtime.tl	802	5	ordinary	-	-	-
-decl	function:stdlib.runtime/abort-write-hex	function	stdlib/runtime.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.runtime/backtrace-c-string-eq?	function	stdlib/runtime.tl	371	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-env-entry-value	function	stdlib/runtime.tl	398	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-env-value	function	stdlib/runtime.tl	436	5	ordinary	-	-	-
-decl	function:stdlib.runtime/backtrace-map-find	function	stdlib/runtime.tl	581	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-map-word	function	stdlib/runtime.tl	535	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-mode	function	stdlib/runtime.tl	510	5	ordinary	-	-	-
-decl	function:stdlib.runtime/backtrace-render-addresses	function	stdlib/runtime.tl	698	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-row-valid?	function	stdlib/runtime.tl	559	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-runtime-path?	function	stdlib/runtime.tl	599	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-string-range-valid?	function	stdlib/runtime.tl	545	5	ordinary	-	-	-
-decl	function:stdlib.runtime/backtrace-write-frame	function	stdlib/runtime.tl	632	7	unsafe	-	-	-
-decl	function:stdlib.runtime/backtrace-write-repeat	function	stdlib/runtime.tl	684	5	ordinary	-	-	-
+decl	function:stdlib.runtime/abort-exit	function	stdlib/runtime.tl	909	3	ordinary	-	-	-
+decl	function:stdlib.runtime/abort-write-address	function	stdlib/runtime.tl	357	3	ordinary	-	-	-
+decl	function:stdlib.runtime/abort-write-backtrace	function	stdlib/runtime.tl	799	3	ordinary	-	-	-
+decl	function:stdlib.runtime/abort-write-hex	function	stdlib/runtime.tl	343	3	ordinary	-	-	-
+decl	function:stdlib.runtime/backtrace-c-string-eq?	function	stdlib/runtime.tl	368	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-env-entry-value	function	stdlib/runtime.tl	396	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-env-value	function	stdlib/runtime.tl	435	3	ordinary	-	-	-
+decl	function:stdlib.runtime/backtrace-map-find	function	stdlib/runtime.tl	577	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-map-word	function	stdlib/runtime.tl	534	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-mode	function	stdlib/runtime.tl	509	3	ordinary	-	-	-
+decl	function:stdlib.runtime/backtrace-render-addresses	function	stdlib/runtime.tl	694	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-row-valid?	function	stdlib/runtime.tl	555	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-runtime-path?	function	stdlib/runtime.tl	598	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-string-range-valid?	function	stdlib/runtime.tl	540	3	ordinary	-	-	-
+decl	function:stdlib.runtime/backtrace-write-frame	function	stdlib/runtime.tl	631	5	unsafe	-	-	-
+decl	function:stdlib.runtime/backtrace-write-repeat	function	stdlib/runtime.tl	683	3	ordinary	-	-	-
 extern-link	extern:stdlib.runtime/runtime-backtrace-frame-pointer	tl_backtrace_frame_pointer
 extern-link	extern:stdlib.runtime/runtime-backtrace-map-begin	tl_backtrace_map_begin
 extern-link	extern:stdlib.runtime/runtime-backtrace-map-end	tl_backtrace_map_end

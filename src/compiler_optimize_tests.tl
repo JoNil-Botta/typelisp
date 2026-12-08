@@ -99355,9 +99355,10 @@ inl.entry.0.cont:
 
 (test
   opt-os-inline-tiny-multiblock-select-leaf
-  ;; Under -Os, a tiny acyclic multi-block select leaf (<= 4 blocks, <= 6 instrs,
-  ;; call-free, no bounds/sret/alloc) called at multiple sites with non-const
-  ;; args is inlined and collapses via join_select.
+  ;; Under -Os, a tiny 1-2 param acyclic multi-block select leaf (<= 4 blocks,
+  ;; <= 6 instrs, call-free, no bounds/sret/alloc) called at multiple sites is
+  ;; inlined and collapses via join_select, while a 3-param multi-block branch
+  ;; stays out-of-line across multiple call sites.
   (let
     [src : String
       "function @tiny_min(a=%0:i64, b=%1:i64) -> i64 vars 4 {
@@ -99369,19 +99370,34 @@ inl.entry.0.cont:
        no:
          return %1
        }
-       function @main(x=%0:i64, y=%1:i64, z=%2:i64) -> i64 vars 8 {
+       function @zero_sel(x=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 5 {
+       entry:
+         %3 = mov 0 : i64
+         %4 = lt %0, %3 : i64
+         branch %4, yes, no
+       yes:
+         return %1
+       no:
+         return %2
+       }
+       function @main(x=%0:i64, y=%1:i64, z=%2:i64) -> i64 vars 12 {
        entry:
          %3 = call tiny_min(%0, %1) : i64
          %4 = call tiny_min(%3, %2) : i64
-         return %4
+         %5 = call zero_sel(%4, %0, %1) : i64
+         %6 = call zero_sel(%5, %1, %2) : i64
+         return %6
        }"]
     [os-main : String (opt-test-render-named-func-at-level (& src) "main" 3)]
     (test.assert-false
       (string.contains (& os-main) "call tiny_min")
-      "-Os inlines tiny multi-block select leaf at multiple sites")
+      "-Os inlines 2-param tiny multi-block select leaf at multiple sites")
     (test.assert-true
       (string.contains (& os-main) "select ")
-      "-Os inlined select leaf folds via join_select")))
+      "-Os inlined select leaf folds via join_select")
+    (test.assert-true
+      (string.contains (& os-main) "call zero_sel")
+      "-Os keeps 3-param multi-block callee out-of-line at multiple sites")))
 
 (test
   opt-os-inline-pre-cleanup-small-program

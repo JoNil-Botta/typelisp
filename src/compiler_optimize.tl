@@ -121523,6 +121523,7 @@
                       callee-instrs)
                     (and
                       census.optimize-for-size
+                      (<= np 2)
                       (<= summary.block-count 4)
                       (<= summary.instr-count 6)
                       summary.acyclic?

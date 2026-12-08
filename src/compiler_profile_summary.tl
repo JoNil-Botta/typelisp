@@ -1,7 +1,6 @@
 ;; compiler_profile_summary.tl - bounded deterministic job-owned reports.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
-(import compiler_owned_view as owned_view)
 (import compiler_profile_state as profile_state)
 (import stdlib.hash)
 (import stdlib.io)
@@ -32,12 +31,6 @@
   4096)
 (define compiler-profile-summary-exact-table-capacity : i64
   8448)
-
-(defmacro (compiler-profile-summary-array-element-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
 
 (define (compiler-profile-summary-exact-scope? [scope : i64]) : bool
   (or
@@ -228,18 +221,14 @@
     [li : i64 (compiler-profile-summary-offset scope left)]
     [ri : i64 (compiler-profile-summary-offset scope right)]
     [key : i64 (array-ref keys li)]
-    [name : String
-      (compiler-profile-summary-array-element-shared-view names li)]
+    [name : String (replace! (array-ref names li) "")]
     [elapsed : i64 (array-ref elapsed-values li)]
     [calls : i64 (array-ref call-values li)]
     (set! (array-ref keys li) (array-ref keys ri))
-    (set!
-      (array-ref names li)
-      (compiler-profile-summary-array-element-shared-view names ri))
+    (set! (array-ref names li) (replace! (array-ref names ri) name))
     (set! (array-ref elapsed-values li) (array-ref elapsed-values ri))
     (set! (array-ref call-values li) (array-ref call-values ri))
     (set! (array-ref keys ri) key)
-    (set! (array-ref names ri) name)
     (set! (array-ref elapsed-values ri) elapsed)
     (set! (array-ref call-values ri) calls)))
 
@@ -443,10 +432,10 @@
     (set! (array-ref counts scope) top-count)))
 
 (define (compiler-profile-summary-line
-  [scope-name : String]
-  [kind : String]
+  [scope-name : (& str)]
+  [kind : (& str)]
   [rank : i64]
-  [name : String]
+  [name : (& str)]
   [elapsed : i64]
   [calls : i64]) : unit
   (io.print-error
@@ -520,25 +509,32 @@
           (if (compiler-profile-summary-exact-scope? scope)
             (array-ref exact-calls exact-index)
             (array-ref call-values index))]
-        (compiler-profile-summary-line
-          (owned_view.compiler-owned-shared-view scope-name)
-          (owned_view.compiler-owned-shared-view kind)
-          (+ rank 1)
-          (if (compiler-profile-summary-exact-scope? scope)
-            (if (string.eq kind "module")
+        (if (and
+          (compiler-profile-summary-exact-scope? scope)
+          (string.eq kind "module"))
+          (compiler-profile-summary-line
+            (& scope-name)
+            (& kind)
+            (+ rank 1)
+            (&
               (compiler-profile-summary-module
-                (array-ref exact-names exact-index))
-              (owned_view.compiler-owned-array-element-shared-view
-                exact-names
-                exact-index))
-            (owned_view.compiler-owned-array-element-shared-view names index))
-          elapsed
-          calls)
+                (array-ref exact-names exact-index)))
+            elapsed
+            calls)
+          (compiler-profile-summary-line
+            (& scope-name)
+            (& kind)
+            (+ rank 1)
+            (if (compiler-profile-summary-exact-scope? scope)
+              (& (array-ref exact-names exact-index))
+              (& (array-ref names index)))
+            elapsed
+            calls))
         (+= shown-elapsed elapsed)
         (+= shown-calls calls)))
     (compiler-profile-summary-line
-      (owned_view.compiler-owned-shared-view scope-name)
-      (owned_view.compiler-owned-shared-view kind)
+      (& scope-name)
+      (& kind)
       0
       "<remainder>"
       (- (array-ref total-elapsed scope) shown-elapsed)

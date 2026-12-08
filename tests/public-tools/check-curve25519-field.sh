@@ -201,7 +201,60 @@ function checkcall(name,op,    args,i,key,ret,gap) {
         if(substr(args,i,1)=="P" && state[abi[i]]) fail("secret supplied for public argument " i " to " key)
     return ret
 }
-function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
+function mark_all_volatile(f,    k) {
+    for(k in volatile) clobbers[f,volatile[k]]=1
+}
+function record_callee_clobbers(f,    k,t,op,n,a,d,key) {
+    clobbers[f,"rax"]=1
+    for(k=1;k<=flast[f];k++) {
+        t=fcode[f,k]; op=t; sub(/ .*/,"",op)
+        sub(/^[^ ]+ */, "",t); n=split(t,a,/, /); d=a[n]
+        if(op=="ret" || op=="pushq" || op ~ /^(cmp|test)q$/) continue
+        if(op ~ /^j/) {
+            if(op=="jmp" && !(d SUBSEP f in flabel_in)) {
+                if(d ~ /^tl_abort_thunk\./ || d==".L_tl_abort_tl_shift_abort_at") continue
+                if(index(d,prefix)==1) {
+                    key=substr(d,length(prefix)+1)
+                    if(key in has_body) cedge[f,key]=1
+                    else mark_all_volatile(f)
+                } else mark_all_volatile(f)
+            }
+            continue
+        }
+        if(op=="call") {
+            if(d ~ /^tl_abort_thunk\./ || d==".L_tl_abort_tl_shift_abort_at") continue
+            if(index(d,prefix)==1) {
+                key=substr(d,length(prefix)+1)
+                if(key in has_body) cedge[f,key]=1
+                else mark_all_volatile(f)
+            } else mark_all_volatile(f)
+            continue
+        }
+        if(op=="popq" || op=="leaq" || op ~ /^mov(q|l|b|zbl)$/ || op ~ /^(addq|subq|and[ql]|orq|xor[ql]|sh[lr]q|imulq|negq|notq)$/) {
+            if(parkxmm(d)) clobbers[f,substr(d,2)]=1
+            else if(d ~ /^%/ && d!="%rsp") clobbers[f,reg(d)]=1
+        } else {
+            mark_all_volatile(f)
+        }
+    }
+}
+function compute_clobbers(    i,f,e,parts,r,changed) {
+    for(i=1;i<=nfun;i++) record_callee_clobbers(fun_order[i])
+    changed=1
+    while(changed) {
+        changed=0
+        for(e in cedge) {
+            split(e,parts,SUBSEP)
+            for(i in volatile) {
+                r=volatile[i]
+                if(clobbers[parts[2],r] && !clobbers[parts[1],r]) {
+                    clobbers[parts[1],r]=1; changed=1
+                }
+            }
+        }
+    }
+}
+function analyze(    i,k,op,ops,n,a,d,v,ret,t,ckey) {
     if(!last || (last==1 && code[1]=="ret")) fail("empty body")
     if(seen[fun]++) fail("duplicate symbol")
     delete marked; delete saved; delete depth; delete queued; delete queue; delete state
@@ -255,7 +308,12 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
             # The analyzed internal callees store below their entry rsp.
             # An escaped frame address also permits writes to caller locals.
             invalidate(-frame,frameAlias ? 32 : sp-8)
-            for(k in volatile) state[volatile[k]]=1
+            if(index(d,prefix)==1 && (substr(d,length(prefix)+1) in has_body)) {
+                ckey=substr(d,length(prefix)+1)
+                for(k in volatile) if(clobbers[ckey,volatile[k]]) state[volatile[k]]=1
+            } else {
+                for(k in volatile) state[volatile[k]]=1
+            }
             state["rax"]=ret; state["flags"]=1
         } else if(op=="pushq") {
             v=value(d); sp-=8; state["stack" sp]=v
@@ -287,8 +345,15 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
         edge(pc+1)
     }
 }
-function finish() {
-    if(fun!="") analyze()
+function finish(    k,lbl) {
+    if(fun!="") {
+        if(fun in has_body) fail("duplicate symbol")
+        has_body[fun]=1
+        fun_order[++nfun]=fun
+        flast[fun]=last
+        for(k=1;k<=last;k++) fcode[fun,k]=code[k]
+        for(lbl in label) { flabel[fun,lbl]=label[lbl]; flabel_in[lbl,fun]=1 }
+    }
     fun=""; last=0; delete label; delete code
 }
 /^_tl_crypto_curve25519_field_stdlib_crypto_curve25519_field_width:$/ {prefix="_tl_crypto_curve25519_field_stdlib_crypto_curve25519_field_"}
@@ -307,6 +372,17 @@ fun!="" && /^[[:space:]]*[[:alpha:]]/ {
 END {
     if(!failed) {
         finish()
+        compute_clobbers()
+        for(fi=1;fi<=nfun;fi++) {
+            fun=fun_order[fi]; last=flast[fun]
+            delete code; delete label
+            for(k=1;k<=last;k++) code[k]=fcode[fun,k]
+            for(lp in flabel) {
+                split(lp,parts,SUBSEP)
+                if(parts[1]==fun) label[parts[2]]=flabel[lp]
+            }
+            analyze()
+        }
         for(name in sig) if(!(name in seen)) fail("missing " name)
         # Existing tree! gate verifies at least these depths below the call.
         for(name in sig) {

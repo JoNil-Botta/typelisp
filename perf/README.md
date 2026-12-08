@@ -604,12 +604,16 @@ only the change that moves a counter has to refresh its row:
   itself beyond the band and the PR's value is within the same tolerance of
   main's. An inherited row passes with a notice. Any other improvement fails
   as `IMPROVEMENT (refresh the row)`, and so does every improvement when no
-  reference is found (local runs, API errors), exactly as before.
+  reference is found (local runs, API errors), exactly as before. A number
+  main measures beyond the band is also held to main from above: rising more
+  than the tolerance above main's value fails as `REGRESSION against main`,
+  so a stale row cannot absorb a regression.
 - The ratchet holds on main: the workflow's `Compiler scaling ratchet` job runs
   `--main-check` on main's own record and fails while any row is outside its
-  band, a stale improvement included, until a PR refreshes the row. It is a
-  separate job, so the self_compile and insn-exec references never depend on
-  it.
+  band, a stale improvement included, until a PR refreshes the row. It also
+  fails when main published no record (a failed scaling measurement is
+  reported by the measure job but never fails it), so the self_compile and
+  insn-exec references never depend on compiler scaling.
 
 ```sh
 scripts/check-compiler-scaling.sh target/bootstrap-fixpoint/stage3

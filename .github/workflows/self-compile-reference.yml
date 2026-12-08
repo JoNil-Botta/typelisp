@@ -108,7 +108,11 @@ jobs:
           scripts/check-instruction-counts.sh reference --compiler "$stage2" --jobs 2 </dev/null >"$insn_log" 2>&1 &
           insn_pid=$!
           # Main's own scaling measurements: PR CI attributes improvements
-          # against them and the scaling-ratchet job checks them.
+          # against them and the scaling-ratchet job checks them. Their exit
+          # is reported, never this step's: a failed scaling measurement
+          # publishes no record, so scaling-ratchet fails for this commit and
+          # PR lookups walk past it, while the self_compile and insn-exec
+          # references stay valid.
           scripts/check-compiler-scaling.sh --write-reference target/compiler-scaling-reference/record.tsv "$stage2" </dev/null >"$scaling_log" 2>&1 &
           scaling_pid=$!
 
@@ -126,8 +130,12 @@ jobs:
           printf '\n=== compiler scaling reference measurement (exit %d) ===\n' "$scaling_rc"
           cat "$scaling_log"
 
-          if [ "$sc_rc" -ne 0 ] || [ "$insn_rc" -ne 0 ] || [ "$scaling_rc" -ne 0 ]; then
-            echo "parallel reference measurement failed: self_compile exit=$sc_rc, insn-exec exit=$insn_rc, compiler scaling exit=$scaling_rc" >&2
+          if [ "$scaling_rc" -ne 0 ]; then
+            echo "::warning::compiler scaling reference measurement failed (exit $scaling_rc); no compiler-scaling-reference is published and the Compiler scaling ratchet job fails"
+            rm -f target/compiler-scaling-reference/record.tsv
+          fi
+          if [ "$sc_rc" -ne 0 ] || [ "$insn_rc" -ne 0 ]; then
+            echo "parallel reference measurement failed: self_compile exit=$sc_rc, insn-exec exit=$insn_rc" >&2
             exit 1
           fi
 
@@ -185,7 +193,8 @@ jobs:
         with:
           name: compiler-scaling-reference
           path: target/compiler-scaling-reference/record.tsv
-          if-no-files-found: error
+          # Absent when the scaling measurement failed; scaling-ratchet then fails.
+          if-no-files-found: ignore
           retention-days: 90
           overwrite: true
 
@@ -204,7 +213,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A missing record (the measurement failed) must fail this job: the
+      # download is allowed to miss so the check below fails with its reason.
       - name: Download the compiler scaling reference record
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: compiler-scaling-reference

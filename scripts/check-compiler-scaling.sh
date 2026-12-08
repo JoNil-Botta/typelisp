@@ -27,9 +27,10 @@ set -eu
 # .github/workflows/self-compile-reference.yml). A pull_request run looks up
 # the nearest such reference on the first-parent chain from its base and
 # passes, with a notice, an improvement main already measured beyond the band
-# that the PR does not move beyond the same tolerance again. Every other
-# improvement fails the PR, and so does every improvement when no reference is
-# found. The ratchet then holds on main: that workflow's `Compiler scaling
+# that the PR does not move beyond the same tolerance again, and fails a PR
+# that moves such a number back up by more than the tolerance (a regression
+# against main). Every other improvement fails the PR, and so does every
+# improvement when no reference is found. The ratchet then holds on main: that workflow's `Compiler scaling
 # ratchet` job (--main-check) fails a main commit whose own measurements are
 # outside any checked band, until a PR refreshes the stale rows.
 #
@@ -173,9 +174,11 @@ validate_budgets() {
 #   REFERENCE: main's reference record (validate_reference) at REFERENCE_COMMIT
 # Prints one report line per budget row and fails on any row that is missing,
 # unmeasurable, regressed or improved beyond tolerance, and on any measurement
-# that has no budget row. A regression is judged against the checked row
-# alone. An improvement passes only when it is inherited from main: for each
-# improved number, the reference row (same sizes) is itself beyond the band
+# that has no budget row. A regression beyond the checked band always fails.
+# A number that main's reference row (same sizes) measures beyond the band is
+# also judged against main: rising more than the tolerance above main fails as
+# a regression against main. An improvement passes only when it is inherited
+# from main: for each improved number, the reference is itself beyond the band
 # and the measurement is within the same tolerance of the reference.
 compare() {
     awk -F '\t' \
@@ -246,17 +249,29 @@ compare() {
                 slack = want_marginal[key] * marginal_pct / 100
                 improved_marginal = (marginal < want_marginal[key] - slack)
                 improved_growth = (growth < want_growth[key] - growth_tol)
+                # A number main already measures beyond the band is judged
+                # against main, in both directions, until the row is refreshed.
+                stale_marginal = 0
+                stale_growth = 0
+                if (key in ref_marginal) {
+                    stale_marginal = (ref_marginal[key] < want_marginal[key] - slack)
+                    stale_growth = (ref_growth[key] < want_growth[key] - growth_tol)
+                    ref_slack = ref_marginal[key] * marginal_pct / 100
+                }
                 if (marginal > want_marginal[key] + slack || growth > want_growth[key] + growth_tol) {
                     status = "REGRESSION"
                     failed = 1
+                } else if ((stale_marginal && marginal > ref_marginal[key] + ref_slack) ||
+                    (stale_growth && growth > ref_growth[key] + growth_tol)) {
+                    status = sprintf("REGRESSION against %s (measures %d, %.3f)", \
+                        main_name, ref_marginal[key], ref_growth[key] / 1000)
+                    failed = 1
                 } else if (improved_marginal || improved_growth) {
-                    inherited = ((key in ref_marginal) ? 1 : 0)
-                    if (inherited && improved_marginal)
-                        inherited = (ref_marginal[key] < want_marginal[key] - slack &&
-                            marginal >= ref_marginal[key] - ref_marginal[key] * marginal_pct / 100)
+                    inherited = 1
+                    if (improved_marginal)
+                        inherited = (stale_marginal && marginal >= ref_marginal[key] - ref_slack)
                     if (inherited && improved_growth)
-                        inherited = (ref_growth[key] < want_growth[key] - growth_tol &&
-                            growth >= ref_growth[key] - growth_tol)
+                        inherited = (stale_growth && growth >= ref_growth[key] - growth_tol)
                     if (inherited) {
                         status = "improvement inherited from " main_name " (main must refresh the row)"
                     } else if (key in ref_marginal) {
@@ -538,13 +553,34 @@ self_test() {
     printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/m5"
     expect pr-crosses-growth-band 1 compare "$_st/budgets" "$_st/m5" "$_st/ref-drift" "$_st_main"
     expect_text pr-crosses-growth-band "decls check | 100 (100) | 0.880 (1.000) | - | IMPROVEMENT (refresh the row; main 111111111111 measures 100, 0.950)"
+    # Main is stale at 100 / 1.000 and the PR climbs back inside the checked
+    # band (180 / 1.800) or regresses one number (170 / 1.000): a regression
+    # against main, which the row would otherwise absorb for good.
+    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m6"
+    printf 'cfg\topt1\t50000\t60000\t96000\n' >> "$_st/m6"
+    expect regression-against-main 1 compare "$_st/budgets" "$_st/m6" "$_st/ref-improved" "$_st_main"
+    expect_text regression-against-main "cfg opt1 | 180 (200) | 1.800 (2.000) | #1 | REGRESSION against main 111111111111 (measures 100, 1.000)"
+    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m6"
+    printf 'cfg\topt1\t50000\t67000\t101000\n' >> "$_st/m6"
+    expect marginal-regression-against-main 1 compare "$_st/budgets" "$_st/m6" "$_st/ref-improved" "$_st_main"
+    expect_text marginal-regression-against-main "cfg opt1 | 170 (200) | 1.000 (2.000) | #1 | REGRESSION against main 111111111111 (measures 100, 1.000)"
+    # Growth alone climbs back: 104 / 1.300 against main's 100 / 1.000.
+    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m6"
+    printf 'cfg\topt1\t50000\t58000\t78800\n' >> "$_st/m6"
+    expect growth-regression-against-main 1 compare "$_st/budgets" "$_st/m6" "$_st/ref-improved" "$_st_main"
+    expect_text growth-regression-against-main "cfg opt1 | 104 (200) | 1.300 (2.000) | #1 | REGRESSION against main"
+    # Main is stale in growth only (190 / 1.000): a PR
+    # marginal of 199 stays within the checked band and is not held to main's.
+    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m6"
+    printf 'cfg\topt1\t50000\t69900\t109700\n' >> "$_st/m6"
+    reference_fixture ref-growth 'cfg	opt1	100	200	400	50000	69000	107000'
+    expect marginal-not-stale 0 compare "$_st/budgets" "$_st/m6" "$_st/ref-growth" "$_st_main"
     # Within tolerance of a stale main (105 / 1.050): still inherited.
     printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m2"
     printf 'cfg\topt1\t50000\t60000\t81000\n' >> "$_st/m2"
     expect inherited-within-tolerance 0 compare "$_st/budgets" "$_st/m2" "$_st/ref-improved" "$_st_main"
     # Main's growth is stale but its marginal is not: the PR's marginal
     # improvement is its own. Main 190 / 1.000: low 190, high 190.
-    reference_fixture ref-growth 'cfg	opt1	100	200	400	50000	69000	107000'
     expect pr-marginal-improvement 1 compare "$_st/budgets" "$_st/m" "$_st/ref-growth" "$_st_main"
     # A reference measured at other sizes attributes nothing.
     reference_fixture ref-sizes 'cfg	opt1	100	200	300	50000	60000	70000'
@@ -717,7 +753,9 @@ if [ -n "$MAIN_CHECK" ]; then
     [ -z "$COMPILER_ARG" ] || fail "--main-check does not accept a compiler"
     [ -f "$BUDGETS" ] || fail "missing budgets: $BUDGETS"
     validate_budgets "$BUDGETS" || fail "invalid budgets: $BUDGETS"
-    [ -f "$MAIN_CHECK" ] || fail "missing reference record: $MAIN_CHECK"
+    [ -f "$MAIN_CHECK" ] || fail "missing reference record: $MAIN_CHECK" \
+        "(main's compiler scaling measurement failed or published nothing; see the" \
+        "Self-compile reference (Linux) job's log)"
     commit=$(git rev-parse HEAD)
     mkdir -p "$WORKDIR"
     status=0

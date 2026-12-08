@@ -1159,38 +1159,35 @@
         : (MutPtr i64))
       ,value)))
 
-(defmacro (tc-define-job-state-setters [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [index : i64 (comptime.expr-list-length entries)]
-    (while (> index 0)
-      (set! index (- index 1))
-      (match (comptime.expr-list-nth entries index)
-        [(comptime.Expr.Call fn-name fields)
-          (let
-            [field-name : Expr (comptime.expr-list-nth fields 0)]
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,fn-name [state : TcJobState] [value : i64]) : unit
-                  (tc-job-state-set-field! state ,field-name value))
-                decls)))]
-        [_
-          (comptime-error
-            "tc-define-job-state-setters: entry must be (fn field)")]))
-    `(begin
-      ,@decls)))
+(define (tc-job-state-set-tli-facts-ptr! [state : TcJobState] [value : i64]) : unit
+  (tc-job-state-set-field! state tli-facts-ptr value))
 
-(tc-define-job-state-setters
-  (tc-job-state-set-tli-facts-ptr! tli-facts-ptr)
-  (tc-job-state-set-tli-replay-scope! tli-replay-scope-address)
-  (tc-job-state-set-type-env-scoped-state-address!
-    type-env-scoped-state-address)
-  (tc-job-state-set-type-env-scoped-state-arena! type-env-scoped-state-arena)
-  (tc-job-state-set-opaque-program! opaque-program)
-  (tc-job-state-set-policy-type-name! policy-type-name)
-  (tc-job-state-set-macro-program-view-address! macro-program-view-address)
-  (tc-job-state-set-parser-control! parser-control))
+(define (tc-job-state-set-tli-replay-scope! [state : TcJobState] [value : i64]) : unit
+  (tc-job-state-set-field! state tli-replay-scope-address value))
+
+(define (tc-job-state-set-type-env-scoped-state-address!
+  [state : TcJobState]
+  [value : i64]) : unit
+  (tc-job-state-set-field! state type-env-scoped-state-address value))
+
+(define (tc-job-state-set-type-env-scoped-state-arena!
+  [state : TcJobState]
+  [value : i64]) : unit
+  (tc-job-state-set-field! state type-env-scoped-state-arena value))
+
+(define (tc-job-state-set-opaque-program! [state : TcJobState] [value : i64]) : unit
+  (tc-job-state-set-field! state opaque-program value))
+
+(define (tc-job-state-set-policy-type-name! [state : TcJobState] [value : i64]) : unit
+  (tc-job-state-set-field! state policy-type-name value))
+
+(define (tc-job-state-set-macro-program-view-address!
+  [state : TcJobState]
+  [value : i64]) : unit
+  (tc-job-state-set-field! state macro-program-view-address value))
+
+(define (tc-job-state-set-parser-control! [state : TcJobState] [value : i64]) : unit
+  (tc-job-state-set-field! state parser-control value))
 
 (defstruct TcTliReplayScope
   (decls (Ptr ast.AstDeclList))
@@ -1214,94 +1211,135 @@
   (unsafe
     (ptr-read (ptr-offset (int->ptr (cast state.address : u64) : (Ptr i64)) 12))))
 
-(defmacro (tc-def-i64s [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call nm args)
-          (set!
-            decls
-            (comptime.expr-list-cons
-              `(define ,nm : i64
-                ,(comptime.expr-list-nth args 0))
-              decls))]
-        [_ (comptime-error "tc-def-i64s: bad entry")]))
-    `(begin
-      ,@decls)))
+(define (tc-selected-or-candidate-limit) : i64
+  256)
 
-(defmacro (tc-def-i64-fns [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call nm args)
-          (set!
-            decls
-            (comptime.expr-list-cons
-              `(define (,nm) : i64
-                ,(comptime.expr-list-nth args 0))
-              decls))]
-        [_ (comptime-error "tc-def-i64-fns: bad entry")]))
-    `(begin
-      ,@decls)))
+(define (tc-selected-form-code-array-push) : i64
+  104)
 
-(tc-def-i64-fns
-  (tc-selected-or-candidate-limit 256)
-  (tc-selected-form-code-array-push 104)
-  (tc-selected-form-code-array-set 105)
-  (tc-selected-form-code-fixed-element-set 126)
-  (tc-selected-form-code-global 108)
-  (tc-selected-form-code-box-set 111)
-  (tc-selected-form-code-in-arena 116)
-  (tc-selected-form-code-array-take 120)
-  (tc-selected-form-code-arena-handle 123)
-  (tc-selected-form-code-with-escape 128)
-  (tc-selected-form-code-slice-store 125)
-  (tc-selected-form-code-literal-select 154)
-  (tc-selected-form-code-fresh-data 153)
-  (tc-selected-form-code-spawn 136)
-  (tc-body-type-fact-initial-capacity 1024)
-  (tc-type-env-binding-segment-capacity 64)
-  (tc-type-env-cache-segment-capacity 8)
-  (tc-local-cache-threshold 32)
-  (tc-local-cache-partial-layer-cap 8)
-  (tc-chain-ref-slot-limit 262144)
-  (tc-selected-form-code-spmd-result 139)
-  (tc-lifetime-subst-binding-kind 0)
-  (tc-call-lifetime-expected-marker 5)
-  (tc-call-lifetime-shape-marker 6)
-  (tc-arena-safe-call-kind-none 0)
-  (tc-arena-safe-call-kind-phase 1)
-  (tc-arena-safe-call-kind-rewind 2)
-  (tc-arena-safe-call-kind-destroy 3)
-  (tc-arena-owner-kind-none 0)
-  (tc-arena-owner-kind-ordinary 1)
-  (tc-arena-owner-kind-atomic 2)
-  (tc-raw-place-lifetime-id -1)
-  (macro-expand-depth-limit 512))
+(define (tc-selected-form-code-array-set) : i64
+  105)
 
-(tc-def-i64s
-  (tc-macro-state-slot-module-env 0)
-  (tc-macro-state-slot-helper 1)
-  (tc-macro-state-slot-abstract 2)
-  (tc-macro-state-slot-walk 3)
-  (tc-macro-state-slot-generated-module 4)
-  (tc-macro-state-slot-generated-decls 5)
-  (tc-macro-state-slot-surface-call 6)
-  (tc-macro-state-slot-hygiene-produced 7)
-  (tc-macro-state-slot-import-index 8)
-  (tc-macro-state-slot-result-identity 9)
-  (tc-macro-state-slot-identity 10)
-  (tc-macro-state-slot-global-call-effects 11)
-  (tc-macro-state-slot-lazy-import 14)
-  (tc-macro-state-slot-nominal-cache 15)
-  (tc-macro-state-slot-module-decl-index 18))
+(define (tc-selected-form-code-fixed-element-set) : i64
+  126)
 
+(define (tc-selected-form-code-global) : i64
+  108)
+
+(define (tc-selected-form-code-box-set) : i64
+  111)
+
+(define (tc-selected-form-code-in-arena) : i64
+  116)
+
+(define (tc-selected-form-code-array-take) : i64
+  120)
+
+(define (tc-selected-form-code-arena-handle) : i64
+  123)
+
+(define (tc-selected-form-code-with-escape) : i64
+  128)
+
+(define (tc-selected-form-code-slice-store) : i64
+  125)
+
+(define (tc-selected-form-code-literal-select) : i64
+  154)
+
+(define (tc-selected-form-code-fresh-data) : i64
+  153)
+
+(define (tc-selected-form-code-spawn) : i64
+  136)
+
+(define (tc-body-type-fact-initial-capacity) : i64
+  1024)
+
+(define (tc-type-env-binding-segment-capacity) : i64
+  64)
+
+(define (tc-type-env-cache-segment-capacity) : i64
+  8)
+
+(define (tc-local-cache-threshold) : i64
+  32)
+
+(define (tc-local-cache-partial-layer-cap) : i64
+  8)
+
+(define (tc-chain-ref-slot-limit) : i64
+  262144)
+
+(define (tc-selected-form-code-spmd-result) : i64
+  139)
+
+(define (tc-lifetime-subst-binding-kind) : i64
+  0)
+
+(define (tc-call-lifetime-expected-marker) : i64
+  5)
+
+(define (tc-call-lifetime-shape-marker) : i64
+  6)
+
+(define (tc-arena-safe-call-kind-none) : i64
+  0)
+
+(define (tc-arena-safe-call-kind-phase) : i64
+  1)
+
+(define (tc-arena-safe-call-kind-rewind) : i64
+  2)
+
+(define (tc-arena-safe-call-kind-destroy) : i64
+  3)
+
+(define (tc-arena-owner-kind-none) : i64
+  0)
+
+(define (tc-arena-owner-kind-ordinary) : i64
+  1)
+
+(define (tc-arena-owner-kind-atomic) : i64
+  2)
+
+(define (tc-raw-place-lifetime-id) : i64
+  -1)
+
+(define (macro-expand-depth-limit) : i64
+  512)
+
+(define tc-macro-state-slot-module-env : i64
+  0)
+(define tc-macro-state-slot-helper : i64
+  1)
+(define tc-macro-state-slot-abstract : i64
+  2)
+(define tc-macro-state-slot-walk : i64
+  3)
+(define tc-macro-state-slot-generated-module : i64
+  4)
+(define tc-macro-state-slot-generated-decls : i64
+  5)
+(define tc-macro-state-slot-surface-call : i64
+  6)
+(define tc-macro-state-slot-hygiene-produced : i64
+  7)
+(define tc-macro-state-slot-import-index : i64
+  8)
+(define tc-macro-state-slot-result-identity : i64
+  9)
+(define tc-macro-state-slot-identity : i64
+  10)
+(define tc-macro-state-slot-global-call-effects : i64
+  11)
+(define tc-macro-state-slot-lazy-import : i64
+  14)
+(define tc-macro-state-slot-nominal-cache : i64
+  15)
+(define tc-macro-state-slot-module-decl-index : i64
+  18)
 (cfg
   (any compile-profile test)
   (define tc-macro-state-slot-profile-metrics : i64
@@ -1379,280 +1417,430 @@
   `(unsafe
     (ptr-write! (int->ptr (cast ,address : u64) : (MutPtr ,_payload)) ,data)))
 
-(defmacro (tc-def-cells [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call pref args)
-          (let
-            [p : String
-              (match pref
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-cells: bad prefix")])]
-            [sty : Expr (comptime.expr-list-nth args 0)]
-            [pty : Expr
-              (match sty
-                [(comptime.Expr.Var v)
-                  (comptime.expr-var (comptime.string-append v "Data"))]
-                [_ (comptime-error "tc-def-cells: bad state")])]
-            [fl : String
-              (match (comptime.expr-list-nth args 1)
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-cells: bad flags")])]
-            [has-s : bool
-              (match fl
-                [(or "pvds" "pds" "ds" "pvus") true]
-                [_ false])]
-            [has-u : bool (string.eq fl "pvus")]
-            [has-d : bool (not has-u)]
-            [has-v : bool
-              (match fl
-                [(or "pvd" "pvds" "pvus") true]
-                [_ false])]
-            [has-p : bool (not (string.eq fl "ds"))]
-            (when
-              has-s
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-data-set!"))
-                    [state : ,sty]
-                    [data : ,pty]) : unit
-                    (tc-state-cell-write! state.address ,pty data))
-                  decls)))
-            (when
-              has-u
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-data-value"))
-                    [state : ,sty]) : ,pty
-                    (tc-state-cell-read state.address ,pty))
-                  decls)))
-            (when
-              has-d
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-data"))
-                    [state : ,sty]) : ,pty
-                    (tc-state-cell-read state.address ,pty))
-                  decls)))
-            (when
-              has-v
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-view"))
-                    [state : ,sty]) : (Ptr ,pty)
-                    (tc-state-cell-view state.address ,pty))
-                  decls)))
-            (when
-              has-p
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-ptr"))
-                    [state : ,sty]) : (MutPtr ,pty)
-                    (tc-state-cell-ptr state.address ,pty))
-                  decls))))]
-        [_ (comptime-error "tc-def-cells: bad entry")]))
-    `(begin
-      ,@decls)))
+(define (tc-nominal-cache-state-ptr [state : TcNominalCacheState]) : (MutPtr
+    TcNominalCacheStateData)
+  (tc-state-cell-ptr state.address TcNominalCacheStateData))
 
-(defmacro (tc-def-mcells [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call pref args)
-          (let
-            [p : String
-              (match pref
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-mcells: bad prefix")])]
-            [pty : Expr (comptime.expr-list-nth args 0)]
-            [slot : Expr (comptime.expr-list-nth args 1)]
-            [fl : String
-              (match (comptime.expr-list-nth args 2)
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-mcells: bad flags")])]
-            [afn : Expr
-              (comptime.expr-var (comptime.string-append p "-address"))]
-            [ifn : Expr
-              (if (= (comptime.expr-list-length args) 4)
-                (comptime.expr-list-nth args 3)
-                (comptime.expr-var
-                  (comptime.string-append
-                    p
-                    (if (string.eq fl "pz")
-                      "-initialize"
-                      "-address-initialize"))))]
-            [has-s : bool
-              (match fl
-                [(or "pvds" "pds") true]
-                [_ false])]
-            [has-d : bool
-              (match fl
-                [(or "pvd" "pvds" "pds" "pd") true]
-                [_ false])]
-            [has-v : bool
-              (match fl
-                [(or "pvd" "pvds" "pv") true]
-                [_ false])]
-            (when
-              has-s
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-data-set!"))
-                    [state : TcMacroState]
-                    [data : ,pty]) : unit
-                    (tc-state-cell-write! (,afn state) ,pty data))
-                  decls)))
-            (when
-              has-d
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-data"))
-                    [state : TcMacroState]) : ,pty
-                    (tc-state-cell-read (,afn state) ,pty))
-                  decls)))
-            (when
-              has-v
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,(comptime.expr-var
-                      (comptime.string-append p "-view"))
-                    [state : TcMacroState]) : (Ptr ,pty)
-                    (tc-state-cell-view (,afn state) ,pty))
-                  decls)))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,(comptime.expr-var (comptime.string-append p "-ptr"))
-                  [state : TcMacroState]) : (MutPtr ,pty)
-                  (tc-state-cell-ptr (,afn state) ,pty))
-                decls))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,afn [state : TcMacroState]) : i64
-                  (tc-macro-state-address-fast state ,slot ,ifn))
-                decls))
-            (when
-              (> (comptime.expr-list-length args) 4)
-              (set!
-                decls
-                (comptime.expr-list-cons
-                  `(define (,ifn [state : TcMacroState]) : i64
-                    (tc-macro-state-cell-initialize
-                      state
-                      ,pty
-                      ,(comptime.expr-list-nth args 3)
-                      ,(comptime.expr-list-nth args 4)))
-                  decls))))]
-        [_ (comptime-error "tc-def-mcells: bad entry")]))
-    `(begin
-      ,@decls)))
+(define (tc-nominal-cache-state-data [state : TcNominalCacheState]) : TcNominalCacheStateData
+  (tc-state-cell-read state.address TcNominalCacheStateData))
 
-(tc-def-cells
-  (tc-nominal-cache-state TcNominalCacheState pd)
-  (tc-type-handle-cache-state TcTypeHandleCacheState pd)
-  (tc-scratch-arena-state TcScratchArenaState pd)
-  (tc-unused-unsafe-state TcUnusedUnsafeState pvds)
-  (tc-inlay-hint-state TcInlayHintState pvd)
-  (tc-macro-call-site-state TcMacroCallSiteState pvds)
-  (tc-checked-let-binding-fact-state TcCheckedLetBindingFactState pvds)
-  (tc-topenv-membership-state TcTopEnvMembershipState pds)
-  (tc-thread-name-kind-state TcThreadNameKindState ds)
-  (tc-type-resolution-cache-state TcTypeResolutionCacheState pd)
-  (tc-agg-scalar-cache-state TcAggScalarCacheState pvd)
-  (tc-body-state TcBodyState pvus)
-  (tc-agg-layout-cache-state TcAggLayoutCacheState pvd)
-  (tc-lazy-import-state TcLazyImportState pvd))
+(define (tc-type-handle-cache-state-ptr [state : TcTypeHandleCacheState]) : (MutPtr
+    TcTypeHandleCacheStateData)
+  (tc-state-cell-ptr state.address TcTypeHandleCacheStateData))
 
-(tc-def-mcells
-  (tc-macro-module-env-state
-    TcMacroModuleEnvStateData
+(define (tc-type-handle-cache-state-data [state : TcTypeHandleCacheState]) : TcTypeHandleCacheStateData
+  (tc-state-cell-read state.address TcTypeHandleCacheStateData))
+
+(define (tc-scratch-arena-state-ptr [state : TcScratchArenaState]) : (MutPtr
+    TcScratchArenaStateData)
+  (tc-state-cell-ptr state.address TcScratchArenaStateData))
+
+(define (tc-scratch-arena-state-data [state : TcScratchArenaState]) : TcScratchArenaStateData
+  (tc-state-cell-read state.address TcScratchArenaStateData))
+
+(define (tc-unused-unsafe-state-ptr [state : TcUnusedUnsafeState]) : (MutPtr
+    TcUnusedUnsafeStateData)
+  (tc-state-cell-ptr state.address TcUnusedUnsafeStateData))
+
+(define (tc-unused-unsafe-state-view [state : TcUnusedUnsafeState]) : (Ptr
+    TcUnusedUnsafeStateData)
+  (tc-state-cell-view state.address TcUnusedUnsafeStateData))
+
+(define (tc-unused-unsafe-state-data [state : TcUnusedUnsafeState]) : TcUnusedUnsafeStateData
+  (tc-state-cell-read state.address TcUnusedUnsafeStateData))
+
+(define (tc-unused-unsafe-state-data-set!
+  [state : TcUnusedUnsafeState]
+  [data : TcUnusedUnsafeStateData]) : unit
+  (tc-state-cell-write! state.address TcUnusedUnsafeStateData data))
+
+(define (tc-inlay-hint-state-ptr [state : TcInlayHintState]) : (MutPtr
+    TcInlayHintStateData)
+  (tc-state-cell-ptr state.address TcInlayHintStateData))
+
+(define (tc-inlay-hint-state-view [state : TcInlayHintState]) : (Ptr
+    TcInlayHintStateData)
+  (tc-state-cell-view state.address TcInlayHintStateData))
+
+(define (tc-inlay-hint-state-data [state : TcInlayHintState]) : TcInlayHintStateData
+  (tc-state-cell-read state.address TcInlayHintStateData))
+
+(define (tc-macro-call-site-state-ptr [state : TcMacroCallSiteState]) : (MutPtr
+    TcMacroCallSiteStateData)
+  (tc-state-cell-ptr state.address TcMacroCallSiteStateData))
+
+(define (tc-macro-call-site-state-view [state : TcMacroCallSiteState]) : (Ptr
+    TcMacroCallSiteStateData)
+  (tc-state-cell-view state.address TcMacroCallSiteStateData))
+
+(define (tc-macro-call-site-state-data [state : TcMacroCallSiteState]) : TcMacroCallSiteStateData
+  (tc-state-cell-read state.address TcMacroCallSiteStateData))
+
+(define (tc-macro-call-site-state-data-set!
+  [state : TcMacroCallSiteState]
+  [data : TcMacroCallSiteStateData]) : unit
+  (tc-state-cell-write! state.address TcMacroCallSiteStateData data))
+
+(define (tc-checked-let-binding-fact-state-ptr
+  [state : TcCheckedLetBindingFactState]) : (MutPtr
+    TcCheckedLetBindingFactStateData)
+  (tc-state-cell-ptr state.address TcCheckedLetBindingFactStateData))
+
+(define (tc-checked-let-binding-fact-state-view
+  [state : TcCheckedLetBindingFactState]) : (Ptr
+    TcCheckedLetBindingFactStateData)
+  (tc-state-cell-view state.address TcCheckedLetBindingFactStateData))
+
+(define (tc-checked-let-binding-fact-state-data
+  [state : TcCheckedLetBindingFactState]) : TcCheckedLetBindingFactStateData
+  (tc-state-cell-read state.address TcCheckedLetBindingFactStateData))
+
+(define (tc-checked-let-binding-fact-state-data-set!
+  [state : TcCheckedLetBindingFactState]
+  [data : TcCheckedLetBindingFactStateData]) : unit
+  (tc-state-cell-write! state.address TcCheckedLetBindingFactStateData data))
+
+(define (tc-topenv-membership-state-ptr [state : TcTopEnvMembershipState]) : (MutPtr
+    TcTopEnvMembershipStateData)
+  (tc-state-cell-ptr state.address TcTopEnvMembershipStateData))
+
+(define (tc-topenv-membership-state-data [state : TcTopEnvMembershipState]) : TcTopEnvMembershipStateData
+  (tc-state-cell-read state.address TcTopEnvMembershipStateData))
+
+(define (tc-topenv-membership-state-data-set!
+  [state : TcTopEnvMembershipState]
+  [data : TcTopEnvMembershipStateData]) : unit
+  (tc-state-cell-write! state.address TcTopEnvMembershipStateData data))
+
+(define (tc-thread-name-kind-state-data [state : TcThreadNameKindState]) : TcThreadNameKindStateData
+  (tc-state-cell-read state.address TcThreadNameKindStateData))
+
+(define (tc-thread-name-kind-state-data-set!
+  [state : TcThreadNameKindState]
+  [data : TcThreadNameKindStateData]) : unit
+  (tc-state-cell-write! state.address TcThreadNameKindStateData data))
+
+(define (tc-type-resolution-cache-state-ptr
+  [state : TcTypeResolutionCacheState]) : (MutPtr
+    TcTypeResolutionCacheStateData)
+  (tc-state-cell-ptr state.address TcTypeResolutionCacheStateData))
+
+(define (tc-type-resolution-cache-state-data
+  [state : TcTypeResolutionCacheState]) : TcTypeResolutionCacheStateData
+  (tc-state-cell-read state.address TcTypeResolutionCacheStateData))
+
+(define (tc-agg-scalar-cache-state-ptr [state : TcAggScalarCacheState]) : (MutPtr
+    TcAggScalarCacheStateData)
+  (tc-state-cell-ptr state.address TcAggScalarCacheStateData))
+
+(define (tc-agg-scalar-cache-state-view [state : TcAggScalarCacheState]) : (Ptr
+    TcAggScalarCacheStateData)
+  (tc-state-cell-view state.address TcAggScalarCacheStateData))
+
+(define (tc-agg-scalar-cache-state-data [state : TcAggScalarCacheState]) : TcAggScalarCacheStateData
+  (tc-state-cell-read state.address TcAggScalarCacheStateData))
+
+(define (tc-body-state-ptr [state : TcBodyState]) : (MutPtr TcBodyStateData)
+  (tc-state-cell-ptr state.address TcBodyStateData))
+
+(define (tc-body-state-view [state : TcBodyState]) : (Ptr TcBodyStateData)
+  (tc-state-cell-view state.address TcBodyStateData))
+
+(define (tc-body-state-data-value [state : TcBodyState]) : TcBodyStateData
+  (tc-state-cell-read state.address TcBodyStateData))
+
+(define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
+  (tc-state-cell-write! state.address TcBodyStateData data))
+
+(define (tc-agg-layout-cache-state-ptr [state : TcAggLayoutCacheState]) : (MutPtr
+    TcAggLayoutCacheStateData)
+  (tc-state-cell-ptr state.address TcAggLayoutCacheStateData))
+
+(define (tc-agg-layout-cache-state-view [state : TcAggLayoutCacheState]) : (Ptr
+    TcAggLayoutCacheStateData)
+  (tc-state-cell-view state.address TcAggLayoutCacheStateData))
+
+(define (tc-agg-layout-cache-state-data [state : TcAggLayoutCacheState]) : TcAggLayoutCacheStateData
+  (tc-state-cell-read state.address TcAggLayoutCacheStateData))
+
+(define (tc-lazy-import-state-ptr [state : TcLazyImportState]) : (MutPtr
+    TcLazyImportStateData)
+  (tc-state-cell-ptr state.address TcLazyImportStateData))
+
+(define (tc-lazy-import-state-view [state : TcLazyImportState]) : (Ptr
+    TcLazyImportStateData)
+  (tc-state-cell-view state.address TcLazyImportStateData))
+
+(define (tc-lazy-import-state-data [state : TcLazyImportState]) : TcLazyImportStateData
+  (tc-state-cell-read state.address TcLazyImportStateData))
+
+(define (tc-macro-module-env-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     0
-    pvd
-    tc-macro-module-env-state-address-initialize)
-  (tc-macro-helper-state
+    tc-macro-module-env-state-address-initialize))
+
+(define (tc-macro-module-env-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroModuleEnvStateData)
+  (tc-state-cell-ptr
+    (tc-macro-module-env-state-address state)
+    TcMacroModuleEnvStateData))
+
+(define (tc-macro-module-env-state-view [state : TcMacroState]) : (Ptr
+    TcMacroModuleEnvStateData)
+  (tc-state-cell-view
+    (tc-macro-module-env-state-address state)
+    TcMacroModuleEnvStateData))
+
+(define (tc-macro-module-env-state-data [state : TcMacroState]) : TcMacroModuleEnvStateData
+  (tc-state-cell-read
+    (tc-macro-module-env-state-address state)
+    TcMacroModuleEnvStateData))
+
+(define (tc-macro-helper-state-address-initialize [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcMacroHelperStateData
-    1
-    p
     tc-macro-state-slot-helper
-    (TcMacroHelperStateData false (tc-empty-env) false))
-  (tc-module-decl-index-state
+    (TcMacroHelperStateData false (tc-empty-env) false)))
+
+(define (tc-macro-helper-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast state 1 tc-macro-helper-state-address-initialize))
+
+(define (tc-macro-helper-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroHelperStateData)
+  (tc-state-cell-ptr
+    (tc-macro-helper-state-address state)
+    TcMacroHelperStateData))
+
+(define (tc-module-decl-index-state-initialize [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcModuleDeclIndexStateData
     tc-macro-state-slot-module-decl-index
-    pz
+    (tc-module-decl-index-state-new)))
+
+(define (tc-module-decl-index-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     tc-macro-state-slot-module-decl-index
-    (tc-module-decl-index-state-new))
-  (tc-macro-abstract-state
+    tc-module-decl-index-state-initialize))
+
+(define (tc-module-decl-index-state-ptr [state : TcMacroState]) : (MutPtr
+    TcModuleDeclIndexStateData)
+  (tc-state-cell-ptr
+    (tc-module-decl-index-state-address state)
+    TcModuleDeclIndexStateData))
+
+(define (tc-macro-abstract-state-address-initialize [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcMacroAbstractStateData
-    2
-    pvds
     tc-macro-state-slot-abstract
-    (TcMacroAbstractStateData false "" "" 0 0))
-  (tc-macro-identity-state
-    TcMacroIdentityStateData
+    (TcMacroAbstractStateData false "" "" 0 0)))
+
+(define (tc-macro-abstract-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
+    2
+    tc-macro-abstract-state-address-initialize))
+
+(define (tc-macro-abstract-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroAbstractStateData)
+  (tc-state-cell-ptr
+    (tc-macro-abstract-state-address state)
+    TcMacroAbstractStateData))
+
+(define (tc-macro-abstract-state-view [state : TcMacroState]) : (Ptr
+    TcMacroAbstractStateData)
+  (tc-state-cell-view
+    (tc-macro-abstract-state-address state)
+    TcMacroAbstractStateData))
+
+(define (tc-macro-abstract-state-data [state : TcMacroState]) : TcMacroAbstractStateData
+  (tc-state-cell-read
+    (tc-macro-abstract-state-address state)
+    TcMacroAbstractStateData))
+
+(define (tc-macro-abstract-state-data-set!
+  [state : TcMacroState]
+  [data : TcMacroAbstractStateData]) : unit
+  (tc-state-cell-write!
+    (tc-macro-abstract-state-address state)
+    TcMacroAbstractStateData
+    data))
+
+(define (tc-macro-identity-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     10
-    pd
-    tc-macro-identity-state-address-initialize)
-  (tc-macro-walk-state
+    tc-macro-identity-state-address-initialize))
+
+(define (tc-macro-identity-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroIdentityStateData)
+  (tc-state-cell-ptr
+    (tc-macro-identity-state-address state)
+    TcMacroIdentityStateData))
+
+(define (tc-macro-identity-state-data [state : TcMacroState]) : TcMacroIdentityStateData
+  (tc-state-cell-read
+    (tc-macro-identity-state-address state)
+    TcMacroIdentityStateData))
+
+(define (tc-macro-walk-state-address-initialize [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcMacroWalkStateData
-    3
-    pds
     tc-macro-state-slot-walk
-    (tc-macro-walk-state-new))
-  (tc-macro-generated-module-state
-    TcMacroGeneratedModuleStateData
+    (tc-macro-walk-state-new)))
+
+(define (tc-macro-walk-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast state 3 tc-macro-walk-state-address-initialize))
+
+(define (tc-macro-walk-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroWalkStateData)
+  (tc-state-cell-ptr (tc-macro-walk-state-address state) TcMacroWalkStateData))
+
+(define (tc-macro-walk-state-data [state : TcMacroState]) : TcMacroWalkStateData
+  (tc-state-cell-read (tc-macro-walk-state-address state) TcMacroWalkStateData))
+
+(define (tc-macro-walk-state-data-set!
+  [state : TcMacroState]
+  [data : TcMacroWalkStateData]) : unit
+  (tc-state-cell-write!
+    (tc-macro-walk-state-address state)
+    TcMacroWalkStateData
+    data))
+
+(define (tc-macro-generated-module-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     4
-    pv
-    tc-macro-generated-module-state-address-initialize)
-  (tc-macro-generated-decls-state
-    TcMacroGeneratedDeclsStateData
+    tc-macro-generated-module-state-address-initialize))
+
+(define (tc-macro-generated-module-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroGeneratedModuleStateData)
+  (tc-state-cell-ptr
+    (tc-macro-generated-module-state-address state)
+    TcMacroGeneratedModuleStateData))
+
+(define (tc-macro-generated-module-state-view [state : TcMacroState]) : (Ptr
+    TcMacroGeneratedModuleStateData)
+  (tc-state-cell-view
+    (tc-macro-generated-module-state-address state)
+    TcMacroGeneratedModuleStateData))
+
+(define (tc-macro-generated-decls-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     5
-    pv
-    tc-macro-generated-decls-state-address-initialize)
-  (tc-macro-surface-call-state
-    TcMacroSurfaceCallStateData
+    tc-macro-generated-decls-state-address-initialize))
+
+(define (tc-macro-generated-decls-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroGeneratedDeclsStateData)
+  (tc-state-cell-ptr
+    (tc-macro-generated-decls-state-address state)
+    TcMacroGeneratedDeclsStateData))
+
+(define (tc-macro-generated-decls-state-view [state : TcMacroState]) : (Ptr
+    TcMacroGeneratedDeclsStateData)
+  (tc-state-cell-view
+    (tc-macro-generated-decls-state-address state)
+    TcMacroGeneratedDeclsStateData))
+
+(define (tc-macro-surface-call-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     6
-    pv
-    tc-macro-surface-call-state-address-initialize)
-  (tc-macro-hygiene-produced-state
+    tc-macro-surface-call-state-address-initialize))
+
+(define (tc-macro-surface-call-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroSurfaceCallStateData)
+  (tc-state-cell-ptr
+    (tc-macro-surface-call-state-address state)
+    TcMacroSurfaceCallStateData))
+
+(define (tc-macro-surface-call-state-view [state : TcMacroState]) : (Ptr
+    TcMacroSurfaceCallStateData)
+  (tc-state-cell-view
+    (tc-macro-surface-call-state-address state)
+    TcMacroSurfaceCallStateData))
+
+(define (tc-macro-hygiene-produced-state-address-initialize
+  [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcMacroHygieneProducedStateData
-    7
-    pds
     tc-macro-state-slot-hygiene-produced
-    (TcMacroHygieneProducedStateData false 0 0 (__tl_make-array i64 0)))
-  (tc-macro-import-index-state
-    TcMacroImportIndexStateData
+    (TcMacroHygieneProducedStateData false 0 0 (__tl_make-array i64 0))))
+
+(define (tc-macro-hygiene-produced-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
+    7
+    tc-macro-hygiene-produced-state-address-initialize))
+
+(define (tc-macro-hygiene-produced-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroHygieneProducedStateData)
+  (tc-state-cell-ptr
+    (tc-macro-hygiene-produced-state-address state)
+    TcMacroHygieneProducedStateData))
+
+(define (tc-macro-hygiene-produced-state-data [state : TcMacroState]) : TcMacroHygieneProducedStateData
+  (tc-state-cell-read
+    (tc-macro-hygiene-produced-state-address state)
+    TcMacroHygieneProducedStateData))
+
+(define (tc-macro-hygiene-produced-state-data-set!
+  [state : TcMacroState]
+  [data : TcMacroHygieneProducedStateData]) : unit
+  (tc-state-cell-write!
+    (tc-macro-hygiene-produced-state-address state)
+    TcMacroHygieneProducedStateData
+    data))
+
+(define (tc-macro-import-index-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
     8
-    pv
-    tc-macro-import-index-state-address-initialize)
-  (tc-macro-result-identity-state
+    tc-macro-import-index-state-address-initialize))
+
+(define (tc-macro-import-index-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroImportIndexStateData)
+  (tc-state-cell-ptr
+    (tc-macro-import-index-state-address state)
+    TcMacroImportIndexStateData))
+
+(define (tc-macro-import-index-state-view [state : TcMacroState]) : (Ptr
+    TcMacroImportIndexStateData)
+  (tc-state-cell-view
+    (tc-macro-import-index-state-address state)
+    TcMacroImportIndexStateData))
+
+(define (tc-macro-result-identity-state-address-initialize
+  [state : TcMacroState]) : i64
+  (tc-macro-state-cell-initialize
+    state
     TcMacroResultIdentityStateData
-    9
-    pd
     tc-macro-state-slot-result-identity
     (TcMacroResultIdentityStateData -1 -1 -1 -1 -1)))
+
+(define (tc-macro-result-identity-state-address [state : TcMacroState]) : i64
+  (tc-macro-state-address-fast
+    state
+    9
+    tc-macro-result-identity-state-address-initialize))
+
+(define (tc-macro-result-identity-state-ptr [state : TcMacroState]) : (MutPtr
+    TcMacroResultIdentityStateData)
+  (tc-state-cell-ptr
+    (tc-macro-result-identity-state-address state)
+    TcMacroResultIdentityStateData))
+
+(define (tc-macro-result-identity-state-data [state : TcMacroState]) : TcMacroResultIdentityStateData
+  (tc-state-cell-read
+    (tc-macro-result-identity-state-address state)
+    TcMacroResultIdentityStateData))
 
 ;; #9581: the job's type-walk table, behind the job's lazy address directory
 ;; (`tc-macro-state-slot-type-walk`). The table and its arrays live in their
@@ -1722,45 +1910,50 @@
 ;; Per-family walk state, two separate words (no packing): the current root
 ;; walk's fan-out visits (counting stops at B = 64; 0 = no root walk in
 ;; progress) and its open serial (0 = none yet, -1 = stamping unavailable).
-(defmacro (tc-def-i64-zeros [xs : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length xs)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (set!
-        decls
-        (comptime.expr-list-cons
-          `(define ,(comptime.expr-list-nth xs i) : i64
-            0)
-          decls)))
-    `(begin
-      ,@decls)))
-
-(tc-def-i64-zeros
-  tc-walk-visits-0
-  tc-walk-serial-0
-  tc-walk-visits-1
-  tc-walk-serial-1
-  tc-walk-visits-2
-  tc-walk-serial-2
-  tc-walk-visits-3
-  tc-walk-serial-3
-  tc-walk-visits-4
-  tc-walk-serial-4
-  tc-walk-visits-5
-  tc-walk-serial-5
-  tc-walk-visits-6
-  tc-walk-serial-6
-  tc-walk-visits-7
-  tc-walk-serial-7
-  tc-walk-visits-8
-  tc-walk-serial-8
-  tc-walk-visits-9
-  tc-walk-serial-9
-  tc-walk-visits-10
-  tc-walk-serial-10)
-
+(define tc-walk-visits-0 : i64
+  0)
+(define tc-walk-serial-0 : i64
+  0)
+(define tc-walk-visits-1 : i64
+  0)
+(define tc-walk-serial-1 : i64
+  0)
+(define tc-walk-visits-2 : i64
+  0)
+(define tc-walk-serial-2 : i64
+  0)
+(define tc-walk-visits-3 : i64
+  0)
+(define tc-walk-serial-3 : i64
+  0)
+(define tc-walk-visits-4 : i64
+  0)
+(define tc-walk-serial-4 : i64
+  0)
+(define tc-walk-visits-5 : i64
+  0)
+(define tc-walk-serial-5 : i64
+  0)
+(define tc-walk-visits-6 : i64
+  0)
+(define tc-walk-serial-6 : i64
+  0)
+(define tc-walk-visits-7 : i64
+  0)
+(define tc-walk-serial-7 : i64
+  0)
+(define tc-walk-visits-8 : i64
+  0)
+(define tc-walk-serial-8 : i64
+  0)
+(define tc-walk-visits-9 : i64
+  0)
+(define tc-walk-serial-9 : i64
+  0)
+(define tc-walk-visits-10 : i64
+  0)
+(define tc-walk-serial-10 : i64
+  0)
 (define tc-walk-hit : i64
   0)
 
@@ -2273,47 +2466,53 @@
 (define (tc-job-state-nominal-cache [state : TcJobState]) : TcNominalCacheState
   (tc-macro-state-nominal-cache (tc-job-state-macro-state state)))
 
-(defmacro (tc-def-job-getters [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call fld args)
-          (let
-            [fn-name : Expr
-              (match fld
-                [(comptime.Expr.Var v)
-                  (comptime.expr-var (comptime.string-append "tc-job-state-" v))]
-                [_ (comptime-error "tc-def-job-getters: bad field")])]
-            [ty : Expr (comptime.expr-list-nth args 0)]
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,fn-name [state : TcJobState]) : ,ty
-                  (tc-job-state-field state ,fld ,ty))
-                decls)))]
-        [_ (comptime-error "tc-def-job-getters: bad entry")]))
-    `(begin
-      ,@decls)))
+(define (tc-job-state-source-key-cache [state : TcJobState]) : TcSourceKeyCacheState
+  (tc-job-state-field state source-key-cache TcSourceKeyCacheState))
 
-(tc-def-job-getters
-  (source-key-cache TcSourceKeyCacheState)
-  (topenv-membership TcTopEnvMembershipState)
-  (thread-name-kind TcThreadNameKindState)
-  (inlay-hints TcInlayHintState)
-  (macro-call-sites TcMacroCallSiteState)
-  (checked-let-binding-facts TcCheckedLetBindingFactState)
-  (unused-unsafe TcUnusedUnsafeState)
-  (spmd-traversal TcSpmdTraversalState)
-  (type-resolution-cache TcTypeResolutionCacheState)
-  (agg-scalar-caches TcAggScalarCacheState)
-  (type-env-scoped-state-address i64)
-  (agg-layout-cache-address i64)
-  (policy-count-name i64)
-  (type-env-scoped-state-arena i64)
-  (macro-program-view-address i64))
+(define (tc-job-state-topenv-membership [state : TcJobState]) : TcTopEnvMembershipState
+  (tc-job-state-field state topenv-membership TcTopEnvMembershipState))
+
+(define (tc-job-state-thread-name-kind [state : TcJobState]) : TcThreadNameKindState
+  (tc-job-state-field state thread-name-kind TcThreadNameKindState))
+
+(define (tc-job-state-inlay-hints [state : TcJobState]) : TcInlayHintState
+  (tc-job-state-field state inlay-hints TcInlayHintState))
+
+(define (tc-job-state-macro-call-sites [state : TcJobState]) : TcMacroCallSiteState
+  (tc-job-state-field state macro-call-sites TcMacroCallSiteState))
+
+(define (tc-job-state-checked-let-binding-facts [state : TcJobState]) : TcCheckedLetBindingFactState
+  (tc-job-state-field
+    state
+    checked-let-binding-facts
+    TcCheckedLetBindingFactState))
+
+(define (tc-job-state-unused-unsafe [state : TcJobState]) : TcUnusedUnsafeState
+  (tc-job-state-field state unused-unsafe TcUnusedUnsafeState))
+
+(define (tc-job-state-spmd-traversal [state : TcJobState]) : TcSpmdTraversalState
+  (tc-job-state-field state spmd-traversal TcSpmdTraversalState))
+
+(define (tc-job-state-type-resolution-cache [state : TcJobState]) : TcTypeResolutionCacheState
+  (tc-job-state-field state type-resolution-cache TcTypeResolutionCacheState))
+
+(define (tc-job-state-agg-scalar-caches [state : TcJobState]) : TcAggScalarCacheState
+  (tc-job-state-field state agg-scalar-caches TcAggScalarCacheState))
+
+(define (tc-job-state-type-env-scoped-state-address [state : TcJobState]) : i64
+  (tc-job-state-field state type-env-scoped-state-address i64))
+
+(define (tc-job-state-agg-layout-cache-address [state : TcJobState]) : i64
+  (tc-job-state-field state agg-layout-cache-address i64))
+
+(define (tc-job-state-policy-count-name [state : TcJobState]) : i64
+  (tc-job-state-field state policy-count-name i64))
+
+(define (tc-job-state-type-env-scoped-state-arena [state : TcJobState]) : i64
+  (tc-job-state-field state type-env-scoped-state-arena i64))
+
+(define (tc-job-state-macro-program-view-address [state : TcJobState]) : i64
+  (tc-job-state-field state macro-program-view-address i64))
 
 (define (tc-job-state-scratch-arenas [state : TcJobState]) : TcScratchArenaState
   (unsafe
@@ -29697,14 +29896,20 @@
       (compiler-tc-profile-metrics-address state)
       0)))
 
-(tc-def-i64s
-  (tc-type-handle-lookup-caller-resolver 0)
-  (tc-type-handle-lookup-caller-nominal-lifetime 1)
-  (tc-type-handle-lookup-caller-constructor 2)
-  (tc-type-handle-lookup-caller-aggregate-layout 3)
-  (tc-type-handle-lookup-caller-move-kind 4)
-  (tc-type-handle-lookup-caller-qualified-owner 5)
-  (tc-type-handle-lookup-caller-lazy-unique 6))
+(define tc-type-handle-lookup-caller-resolver : i64
+  0)
+(define tc-type-handle-lookup-caller-nominal-lifetime : i64
+  1)
+(define tc-type-handle-lookup-caller-constructor : i64
+  2)
+(define tc-type-handle-lookup-caller-aggregate-layout : i64
+  3)
+(define tc-type-handle-lookup-caller-move-kind : i64
+  4)
+(define tc-type-handle-lookup-caller-qualified-owner : i64
+  5)
+(define tc-type-handle-lookup-caller-lazy-unique : i64
+  6)
 
 (cfg
   compile-profile
@@ -32716,13 +32921,18 @@
         (set! head (tc-type-env-binding-parent-at binding-ptr))))
     count))
 
-(tc-def-i64s
-  (tc-env-cache-flag-default-shadow 1)
-  (tc-env-cache-flag-cleanup-owner 2)
-  (tc-env-cache-flag-ordinary-arena-owner 4)
-  (tc-env-cache-flag-atomic-arena-owner 8)
-  (tc-env-cache-flag-signature-lifetime 16)
-  (tc-env-cache-sidecar-position-scale 32))
+(define tc-env-cache-flag-default-shadow : i64
+  1)
+(define tc-env-cache-flag-cleanup-owner : i64
+  2)
+(define tc-env-cache-flag-ordinary-arena-owner : i64
+  4)
+(define tc-env-cache-flag-atomic-arena-owner : i64
+  8)
+(define tc-env-cache-flag-signature-lifetime : i64
+  16)
+(define tc-env-cache-sidecar-position-scale : i64
+  32)
 
 ;; Environment name IDs are non-negative.  Negative derived keys let the
 ;; existing relevance map index marker-owned lifetime spellings without
@@ -44975,145 +45185,203 @@
     (+ (* module-id k1) (* name-id k2))
     (- tc-source-key-cache-capacity 1)))
 
-(defmacro (tc-def-source-key-caches2 [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call pnode args)
-          (let
-            [p : String
-              (match pnode
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-source-key-caches2: bad prefix")])]
-            [c0 : Expr (comptime.expr-list-nth args 0)]
-            [c1 : Expr (comptime.expr-list-nth args 1)]
-            [c2 : Expr (comptime.expr-list-nth args 2)]
-            [k1 : Expr (comptime.expr-list-nth args 3)]
-            [k2 : Expr (comptime.expr-list-nth args 4)]
-            [mk : Expr (comptime.expr-list-nth args 5)]
-            [nk : Expr (comptime.expr-list-nth args 6)]
-            [vk : Expr (comptime.expr-list-nth args 7)]
-            [efn : Expr
-              (comptime.expr-var
-                (comptime.string-append p "-ensure-for-state!"))]
-            [gfn : Expr
-              (comptime.expr-var (comptime.string-append p "-get-for-state"))]
-            [pfn : Expr
-              (comptime.expr-var (comptime.string-append p "-put-for-state!"))]
-            [rfn : Expr
-              (comptime.expr-var (comptime.string-append p "-reset!"))]
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,rfn) : unit
-                  (tc-serial-job-state-reset-if-ready!))
-                decls))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,pfn
-                  [state : (& TcSourceKeyCacheState)]
-                  [table-id : i64]
-                  [generation : i64]
-                  [module-id : i64]
-                  [name-id : i64]
-                  [value : i64]) : unit
-                  (,efn state table-id generation)
-                  (let
-                    [c : i64
-                      (tc-source-key-cache-bucket module-id name-id ,k1 ,k2)]
-                    (owned_view.compiler-owned-cell-set!
-                      (__tl-project-field state ,mk)
-                      c
-                      (+ module-id 1))
-                    (owned_view.compiler-owned-cell-set!
-                      (__tl-project-field state ,nk)
-                      c
-                      (+ name-id 1))
-                    (owned_view.compiler-owned-cell-set!
-                      (__tl-project-field state ,vk)
-                      c
-                      value)))
-                decls))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,gfn
-                  [state : (& TcSourceKeyCacheState)]
-                  [table-id : i64]
-                  [generation : i64]
-                  [module-id : i64]
-                  [name-id : i64]) : i64
-                  (,efn state table-id generation)
-                  (let
-                    [c : i64
-                      (tc-source-key-cache-bucket module-id name-id ,k1 ,k2)]
-                    (if (and
-                      (=
-                        (array-ref (__tl-project-field state ,mk) c)
-                        (+ module-id 1))
-                      (=
-                        (array-ref (__tl-project-field state ,nk) c)
-                        (+ name-id 1)))
-                      (array-ref (__tl-project-field state ,vk) c)
-                      -2)))
-                decls))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,efn
-                  [state : (& state TcSourceKeyCacheState)]
-                  [table-id : i64]
-                  [generation : i64]) : unit
-                  (unless
-                    (and
-                      (= (array-ref state.control ,c2) 1)
-                      (= (array-ref state.control ,c0) table-id)
-                      (= (array-ref state.control ,c1) generation))
-                    (let
-                      [j : i64 0]
-                      (while (< j tc-source-key-cache-capacity)
-                        (owned_view.compiler-owned-cell-set!
-                          (__tl-project-field state ,mk)
-                          j
-                          0)
-                        (set! j (+ j 1))))
-                    (owned_view.compiler-owned-cell-set!
-                      state.control
-                      ,c0
-                      table-id)
-                    (owned_view.compiler-owned-cell-set!
-                      state.control
-                      ,c1
-                      generation)
-                    (owned_view.compiler-owned-cell-set! state.control ,c2 1)))
-                decls)))]
-        [_ (comptime-error "tc-def-source-key-caches2: bad entry")]))
-    `(begin
-      ,@decls)))
+(defmacro (tc-source-key-cache2-ensure-body!
+  [state : Expr]
+  [table-id : Expr]
+  [generation : Expr]
+  [c0 : Expr]
+  [c1 : Expr]
+  [c2 : Expr]
+  [mk : Expr]) : Expr
+  `(unless
+    (and
+      (= (array-ref (__tl-project-field ,state control) ,c2) 1)
+      (= (array-ref (__tl-project-field ,state control) ,c0) ,table-id)
+      (= (array-ref (__tl-project-field ,state control) ,c1) ,generation))
+    (let
+      [j : i64 0]
+      (while (< j tc-source-key-cache-capacity)
+        (owned_view.compiler-owned-cell-set!
+          (__tl-project-field ,state ,mk)
+          j
+          0)
+        (set! j (+ j 1))))
+    (owned_view.compiler-owned-cell-set!
+      (__tl-project-field ,state control)
+      ,c0
+      ,table-id)
+    (owned_view.compiler-owned-cell-set!
+      (__tl-project-field ,state control)
+      ,c1
+      ,generation)
+    (owned_view.compiler-owned-cell-set!
+      (__tl-project-field ,state control)
+      ,c2
+      1)))
 
-(tc-def-source-key-caches2
-  (tc-source-dotted-alias-key-cache
+(defmacro (tc-source-key-cache2-get-body
+  [efn : Expr]
+  [state : Expr]
+  [table-id : Expr]
+  [generation : Expr]
+  [module-id : Expr]
+  [name-id : Expr]
+  [k1 : Expr]
+  [k2 : Expr]
+  [mk : Expr]
+  [nk : Expr]
+  [vk : Expr]) : Expr
+  `(begin
+    (,efn ,state ,table-id ,generation)
+    (let
+      [c : i64 (tc-source-key-cache-bucket ,module-id ,name-id ,k1 ,k2)]
+      (if (and
+        (= (array-ref (__tl-project-field ,state ,mk) c) (+ ,module-id 1))
+        (= (array-ref (__tl-project-field ,state ,nk) c) (+ ,name-id 1)))
+        (array-ref (__tl-project-field ,state ,vk) c)
+        -2))))
+
+(defmacro (tc-source-key-cache2-put-body!
+  [efn : Expr]
+  [state : Expr]
+  [table-id : Expr]
+  [generation : Expr]
+  [module-id : Expr]
+  [name-id : Expr]
+  [value : Expr]
+  [k1 : Expr]
+  [k2 : Expr]
+  [mk : Expr]
+  [nk : Expr]
+  [vk : Expr]) : Expr
+  `(begin
+    (,efn ,state ,table-id ,generation)
+    (let
+      [c : i64 (tc-source-key-cache-bucket ,module-id ,name-id ,k1 ,k2)]
+      (owned_view.compiler-owned-cell-set!
+        (__tl-project-field ,state ,mk)
+        c
+        (+ ,module-id 1))
+      (owned_view.compiler-owned-cell-set!
+        (__tl-project-field ,state ,nk)
+        c
+        (+ ,name-id 1))
+      (owned_view.compiler-owned-cell-set!
+        (__tl-project-field ,state ,vk)
+        c
+        ,value))))
+
+(define (tc-source-dotted-alias-key-cache-ensure-for-state!
+  [state : (& state TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]) : unit
+  (tc-source-key-cache2-ensure-body!
+    state
+    table-id
+    generation
     0
     1
     2
+    dotted-alias-module-keys))
+
+(define (tc-source-dotted-alias-key-cache-get-for-state
+  [state : (& TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (tc-source-key-cache2-get-body
+    tc-source-dotted-alias-key-cache-ensure-for-state!
+    state
+    table-id
+    generation
+    module-id
+    name-id
     2654435761
     40503
     dotted-alias-module-keys
     dotted-alias-name-keys
-    dotted-alias-values)
-  (tc-source-dotted-full-path-key-cache
+    dotted-alias-values))
+
+(define (tc-source-dotted-alias-key-cache-put-for-state!
+  [state : (& TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]
+  [module-id : i64]
+  [name-id : i64]
+  [value : i64]) : unit
+  (tc-source-key-cache2-put-body!
+    tc-source-dotted-alias-key-cache-ensure-for-state!
+    state
+    table-id
+    generation
+    module-id
+    name-id
+    value
+    2654435761
+    40503
+    dotted-alias-module-keys
+    dotted-alias-name-keys
+    dotted-alias-values))
+
+(define (tc-source-dotted-alias-key-cache-reset!) : unit
+  (tc-serial-job-state-reset-if-ready!))
+
+(define (tc-source-dotted-full-path-key-cache-ensure-for-state!
+  [state : (& state TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]) : unit
+  (tc-source-key-cache2-ensure-body!
+    state
+    table-id
+    generation
     3
     4
     5
+    dotted-full-path-module-keys))
+
+(define (tc-source-dotted-full-path-key-cache-get-for-state
+  [state : (& TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (tc-source-key-cache2-get-body
+    tc-source-dotted-full-path-key-cache-ensure-for-state!
+    state
+    table-id
+    generation
+    module-id
+    name-id
     2246822519
     3266489917
     dotted-full-path-module-keys
     dotted-full-path-name-keys
     dotted-full-path-values))
+
+(define (tc-source-dotted-full-path-key-cache-put-for-state!
+  [state : (& TcSourceKeyCacheState)]
+  [table-id : i64]
+  [generation : i64]
+  [module-id : i64]
+  [name-id : i64]
+  [value : i64]) : unit
+  (tc-source-key-cache2-put-body!
+    tc-source-dotted-full-path-key-cache-ensure-for-state!
+    state
+    table-id
+    generation
+    module-id
+    name-id
+    value
+    2246822519
+    3266489917
+    dotted-full-path-module-keys
+    dotted-full-path-name-keys
+    dotted-full-path-values))
+
+(define (tc-source-dotted-full-path-key-cache-reset!) : unit
+  (tc-serial-job-state-reset-if-ready!))
 
 (define (tc-source-qualified-variant-key-cache-ensure-for-state!
   [state : (& state TcSourceKeyCacheState)]
@@ -45227,113 +45495,110 @@
 (define (tc-source-qualified-variant-key-cache-reset!) : unit
   (tc-serial-job-state-reset-if-ready!))
 
-(defmacro (tc-define-context-source-key-cache-adapters [entries : Expr ...]) : Decls
+(define (tc-context-source-dotted-alias-key-cache-get
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : i64
   (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [index : i64 (comptime.expr-list-length entries)]
-    (while (> index 0)
-      (set! index (- index 1))
-      (match (comptime.expr-list-nth entries index)
-        [(comptime.Expr.Call fn-name args)
-          (let
-            [target : Expr (comptime.expr-list-nth args 0)]
-            [kind : Expr (comptime.expr-list-nth args 1)]
-            [decl : Expr
-              (match kind
-                [(comptime.Expr.Var "get2")
-                  `(define (,fn-name
-                    [ctx : TcContext]
-                    [module-id : i64]
-                    [name-id : i64]) : i64
-                    (let
-                      [bs : TcBodyState (tc-context-body-state ctx)]
-                      (,target
-                        (& (tc-job-state-source-key-cache bs.job-state))
-                        bs.intern-table-id
-                        bs.intern-generation
-                        module-id
-                        name-id)))]
-                [(comptime.Expr.Var "get3")
-                  `(define (,fn-name
-                    [ctx : TcContext]
-                    [registry-id : i64]
-                    [module-id : i64]
-                    [name-id : i64]) : i64
-                    (let
-                      [bs : TcBodyState (tc-context-body-state ctx)]
-                      (,target
-                        (& (tc-job-state-source-key-cache bs.job-state))
-                        bs.intern-table-id
-                        bs.intern-generation
-                        registry-id
-                        module-id
-                        name-id)))]
-                [(comptime.Expr.Var "put3")
-                  `(define (,fn-name
-                    [ctx : TcContext]
-                    [module-id : i64]
-                    [name-id : i64]
-                    [value : i64]) : unit
-                    (let
-                      [bs : TcBodyState (tc-context-body-state ctx)]
-                      (,target
-                        (& (tc-job-state-source-key-cache bs.job-state))
-                        bs.intern-table-id
-                        bs.intern-generation
-                        module-id
-                        name-id
-                        value)))]
-                [(comptime.Expr.Var "put5")
-                  `(define (,fn-name
-                    [ctx : TcContext]
-                    [registry-id : i64]
-                    [module-id : i64]
-                    [name-id : i64]
-                    [value : i64]
-                    [handle : i64]) : unit
-                    (let
-                      [bs : TcBodyState (tc-context-body-state ctx)]
-                      (,target
-                        (& (tc-job-state-source-key-cache bs.job-state))
-                        bs.intern-table-id
-                        bs.intern-generation
-                        registry-id
-                        module-id
-                        name-id
-                        value
-                        handle)))]
-                [_
-                  (comptime-error
-                    "tc-define-context-source-key-cache-adapters: bad kind")])]
-            (set! decls (comptime.expr-list-cons decl decls)))]
-        [_
-          (comptime-error
-            "tc-define-context-source-key-cache-adapters: bad entry")]))
-    `(begin
-      ,@decls)))
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-dotted-alias-key-cache-get-for-state
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      module-id
+      name-id)))
 
-(tc-define-context-source-key-cache-adapters
-  (tc-context-source-dotted-alias-key-cache-get
-    tc-source-dotted-alias-key-cache-get-for-state
-    get2)
-  (tc-context-source-dotted-full-path-key-cache-get
-    tc-source-dotted-full-path-key-cache-get-for-state
-    get2)
-  (tc-context-source-qualified-variant-key-cache-get
-    tc-source-qualified-variant-key-cache-get-for-state
-    get3)
-  (tc-context-source-qualified-variant-handle-cache-get
-    tc-source-qualified-variant-handle-cache-get-for-state
-    get3)
-  (tc-context-source-dotted-alias-key-cache-put!
-    tc-source-dotted-alias-key-cache-put-for-state!
-    put3)
-  (tc-context-source-dotted-full-path-key-cache-put!
-    tc-source-dotted-full-path-key-cache-put-for-state!
-    put3)
-  (tc-context-source-qualified-variant-key-cache-put!
-    tc-source-qualified-variant-key-cache-put-for-state!
-    put5))
+(define (tc-context-source-dotted-full-path-key-cache-get
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-dotted-full-path-key-cache-get-for-state
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      module-id
+      name-id)))
+
+(define (tc-context-source-qualified-variant-key-cache-get
+  [ctx : TcContext]
+  [registry-id : i64]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-qualified-variant-key-cache-get-for-state
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      registry-id
+      module-id
+      name-id)))
+
+(define (tc-context-source-qualified-variant-handle-cache-get
+  [ctx : TcContext]
+  [registry-id : i64]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-qualified-variant-handle-cache-get-for-state
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      registry-id
+      module-id
+      name-id)))
+
+(define (tc-context-source-dotted-alias-key-cache-put!
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]
+  [value : i64]) : unit
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-dotted-alias-key-cache-put-for-state!
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      module-id
+      name-id
+      value)))
+
+(define (tc-context-source-dotted-full-path-key-cache-put!
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]
+  [value : i64]) : unit
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-dotted-full-path-key-cache-put-for-state!
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      module-id
+      name-id
+      value)))
+
+(define (tc-context-source-qualified-variant-key-cache-put!
+  [ctx : TcContext]
+  [registry-id : i64]
+  [module-id : i64]
+  [name-id : i64]
+  [value : i64]
+  [handle : i64]) : unit
+  (let
+    [bs : TcBodyState (tc-context-body-state ctx)]
+    (tc-source-qualified-variant-key-cache-put-for-state!
+      (& (tc-job-state-source-key-cache bs.job-state))
+      bs.intern-table-id
+      bs.intern-generation
+      registry-id
+      module-id
+      name-id
+      value
+      handle)))
 
 (define tc-lazy-import-stub-capacity : i64
   65536)
@@ -63553,15 +63818,22 @@
     [(= kind (tc-arena-safe-call-kind-destroy)) 12]
     [else 0]))
 
-(tc-def-i64s
-  (tc-arena-safe-stamp-owner 0)
-  (tc-arena-safe-stamp-generation -1)
-  (tc-arena-safe-phase-handle -1)
-  (tc-arena-safe-rewind-handle -1)
-  (tc-arena-safe-destroy-handle -1)
-  (tc-arena-safe-phase-index -1)
-  (tc-arena-safe-rewind-index -1)
-  (tc-arena-safe-destroy-index -1))
+(define tc-arena-safe-stamp-owner : i64
+  0)
+(define tc-arena-safe-stamp-generation : i64
+  -1)
+(define tc-arena-safe-phase-handle : i64
+  -1)
+(define tc-arena-safe-rewind-handle : i64
+  -1)
+(define tc-arena-safe-destroy-handle : i64
+  -1)
+(define tc-arena-safe-phase-index : i64
+  -1)
+(define tc-arena-safe-rewind-index : i64
+  -1)
+(define tc-arena-safe-destroy-index : i64
+  -1)
 
 ;; The value-map handle of `stdlib.arena`'s definition named `base`.
 (define (tc-arena-safe-declaration-handle [ctx : TcContext] [base : i64]) : i64
@@ -78792,90 +79064,84 @@
 
 ;; Batch prewarm: allocate a job's three scalar cache tables before its first
 ;; entry, so the fixed tables are part of the batch's baseline.
-(defmacro (tc-def-agg-caches [entries : Expr ...]) : Decls
-  (let
-    [decls : comptime.ExprList (comptime.expr-list-empty)]
-    [i : i64 (comptime.expr-list-length entries)]
-    (while (> i 0)
-      (set! i (- i 1))
-      (match (comptime.expr-list-nth entries i)
-        [(comptime.Expr.Call knode args)
-          (let
-            [k : String
-              (match knode
-                [(comptime.Expr.Var v) v]
-                [_ (comptime-error "tc-def-agg-caches: bad kind")])]
-            [cf : Expr (comptime.expr-list-nth args 0)]
-            [tf : Expr (comptime.expr-list-nth args 1)]
-            [gf : Expr (comptime.expr-list-nth args 2)]
-            [jfn : Expr
-              (comptime.expr-var
-                (comptime.string-append
-                  "tc-agg-"
-                  (comptime.string-append k "-cache-storage-ensure-for-job!")))]
-            [sfn : Expr
-              (comptime.expr-var
-                (comptime.string-append
-                  "tc-agg-"
-                  (comptime.string-append k "-cache-ensure-for-state!")))]
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,sfn
-                  [state : TcAggScalarCacheState]
-                  [source-names : ci.InternSourceNameSessionHandle]) : unit
-                  (let
-                    [data : (MutPtr TcAggScalarCacheStateData)
-                      (tc-agg-scalar-cache-state-ptr state)]
-                    [tid : i64
-                      (ci.intern-source-name-session-handle-table-id
-                        source-names)]
-                    [gen : i64
-                      (ci.intern-source-name-session-handle-reset-generation
-                        source-names)]
-                    (unsafe
-                      (unless
-                        (and
-                          (= (__tl-project-field (deref data) ,tf) tid)
-                          (= (__tl-project-field (deref data) ,gf) gen))
-                        (let
-                          [slots : (__tl_dyn-array i64)
-                            (__tl-project-field (deref data) ,cf)]
-                          (tc-agg-scalar-cache-storage-ensure!
-                            (&mut slots)
-                            (deref data).owner-arena)
-                          (tc-agg-scalar-cache-prepare!
-                            (&mut slots)
-                            source-names)
-                          (__tl-project-set-field (deref data) ,cf slots))
-                        (__tl-project-set-field (deref data) ,tf tid)
-                        (__tl-project-set-field (deref data) ,gf gen)))))
-                decls))
-            (set!
-              decls
-              (comptime.expr-list-cons
-                `(define (,jfn [job-state : TcJobState]) : unit
-                  (let
-                    [data : (MutPtr TcAggScalarCacheStateData)
-                      (tc-agg-scalar-cache-state-ptr
-                        (tc-job-state-agg-scalar-caches job-state))]
-                    (unsafe
-                      (let
-                        [slots : (__tl_dyn-array i64)
-                          (__tl-project-field (deref data) ,cf)]
-                        (tc-agg-scalar-cache-storage-ensure!
-                          (&mut slots)
-                          (deref data).owner-arena)
-                        (__tl-project-set-field (deref data) ,cf slots)))))
-                decls)))]
-        [_ (comptime-error "tc-def-agg-caches: bad entry")]))
-    `(begin
-      ,@decls)))
+(defmacro (tc-agg-cache-storage-ensure-body! [job-state : Expr] [cf : Expr]) : Expr
+  `(let
+    [data : (MutPtr TcAggScalarCacheStateData)
+      (tc-agg-scalar-cache-state-ptr
+        (tc-job-state-agg-scalar-caches ,job-state))]
+    (unsafe
+      (let
+        [slots : (__tl_dyn-array i64) (__tl-project-field (deref data) ,cf)]
+        (tc-agg-scalar-cache-storage-ensure!
+          (&mut slots)
+          (deref data).owner-arena)
+        (__tl-project-set-field (deref data) ,cf slots)))))
 
-(tc-def-agg-caches
-  (size size-cache size-intern-table-id size-intern-generation)
-  (align align-cache align-intern-table-id align-intern-generation)
-  (regwords regwords-cache regwords-intern-table-id regwords-intern-generation))
+(defmacro (tc-agg-cache-ensure-body!
+  [state : Expr]
+  [source-names : Expr]
+  [cf : Expr]
+  [tf : Expr]
+  [gf : Expr]) : Expr
+  `(let
+    [data : (MutPtr TcAggScalarCacheStateData)
+      (tc-agg-scalar-cache-state-ptr ,state)]
+    [tid : i64 (ci.intern-source-name-session-handle-table-id ,source-names)]
+    [gen : i64
+      (ci.intern-source-name-session-handle-reset-generation ,source-names)]
+    (unsafe
+      (unless
+        (and
+          (= (__tl-project-field (deref data) ,tf) tid)
+          (= (__tl-project-field (deref data) ,gf) gen))
+        (let
+          [slots : (__tl_dyn-array i64) (__tl-project-field (deref data) ,cf)]
+          (tc-agg-scalar-cache-storage-ensure!
+            (&mut slots)
+            (deref data).owner-arena)
+          (tc-agg-scalar-cache-prepare! (&mut slots) ,source-names)
+          (__tl-project-set-field (deref data) ,cf slots))
+        (__tl-project-set-field (deref data) ,tf tid)
+        (__tl-project-set-field (deref data) ,gf gen)))))
+
+(define (tc-agg-size-cache-storage-ensure-for-job! [job-state : TcJobState]) : unit
+  (tc-agg-cache-storage-ensure-body! job-state size-cache))
+
+(define (tc-agg-size-cache-ensure-for-state!
+  [state : TcAggScalarCacheState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
+  (tc-agg-cache-ensure-body!
+    state
+    source-names
+    size-cache
+    size-intern-table-id
+    size-intern-generation))
+
+(define (tc-agg-align-cache-storage-ensure-for-job! [job-state : TcJobState]) : unit
+  (tc-agg-cache-storage-ensure-body! job-state align-cache))
+
+(define (tc-agg-align-cache-ensure-for-state!
+  [state : TcAggScalarCacheState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
+  (tc-agg-cache-ensure-body!
+    state
+    source-names
+    align-cache
+    align-intern-table-id
+    align-intern-generation))
+
+(define (tc-agg-regwords-cache-storage-ensure-for-job! [job-state : TcJobState]) : unit
+  (tc-agg-cache-storage-ensure-body! job-state regwords-cache))
+
+(define (tc-agg-regwords-cache-ensure-for-state!
+  [state : TcAggScalarCacheState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
+  (tc-agg-cache-ensure-body!
+    state
+    source-names
+    regwords-cache
+    regwords-intern-table-id
+    regwords-intern-generation))
 
 (define (tc-inline-aggregate-scalar-cached
   [ctx : TcContext]
@@ -99913,20 +100179,32 @@
   `(unsafe
     (__tl-project-field (deref (tc-macro-walk-state-ptr ,state)) ,field)))
 
-(tc-def-i64s
-  (tc-dependency-tlci-catalog-hits 0)
-  (tc-dependency-tlci-catalog-misses 1)
-  (tc-dependency-tlci-load-failures 2)
-  (tc-dependency-tlci-interpreted-fallbacks 3)
-  (tc-dependency-tlci-native-dispatches 4)
-  (tc-dependency-tlci-shell-learns 5)
-  (tc-dependency-tlci-shell-cache-hits 6)
-  (tc-dependency-tlci-parameter-name-lookups 7)
-  (tc-dependency-tlci-native-expr-results 8)
-  (tc-dependency-tlci-direct-expr-results 9)
-  (tc-dependency-tlci-native-module-results 10)
-  (tc-dependency-tlci-native-decls-results 11)
-  (tc-dependency-tlci-direct-shell-env-folds 12))
+(define tc-dependency-tlci-catalog-hits : i64
+  0)
+(define tc-dependency-tlci-catalog-misses : i64
+  1)
+(define tc-dependency-tlci-load-failures : i64
+  2)
+(define tc-dependency-tlci-interpreted-fallbacks : i64
+  3)
+(define tc-dependency-tlci-native-dispatches : i64
+  4)
+(define tc-dependency-tlci-shell-learns : i64
+  5)
+(define tc-dependency-tlci-shell-cache-hits : i64
+  6)
+(define tc-dependency-tlci-parameter-name-lookups : i64
+  7)
+(define tc-dependency-tlci-native-expr-results : i64
+  8)
+(define tc-dependency-tlci-direct-expr-results : i64
+  9)
+(define tc-dependency-tlci-native-module-results : i64
+  10)
+(define tc-dependency-tlci-native-decls-results : i64
+  11)
+(define tc-dependency-tlci-direct-shell-env-folds : i64
+  12)
 
 (define (tc-dependency-tlci-route-counter-value
   [state : TcMacroState]

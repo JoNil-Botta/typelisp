@@ -1,5 +1,4 @@
 ;; Explicit compressed source inputs for the embedded stdlib payload.
-(import stdlib.string)
 (import compiler_embedded_stdlib_payload_dictionary as dictionary)
 
 (include-str-lzss payload-arena "../stdlib/arena.tl")
@@ -356,328 +355,584 @@
 
 (include-str-lzss payload-net-http-client "../stdlib/net/http_client.tl")
 
-(defenum CompilerEmbeddedStdlibPayload
-  (CompilerEmbeddedStdlibPayloadNone)
-  (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
+;; Embedded compressed buffers are immutable process-lifetime storage. The
+;; query functions this defines in the caller hand `consume` a borrow of the
+;; matched buffer, never a pointer read, so no caller's effect summary records a
+;; write to a payload global. The table is split into chains of at most 16
+;; arms: one body per group keeps the ownership graph of each small (one
+;; 149-arm body exceeded it, and stage0's memory). Add a new module to the
+;; last group; once it holds 16 arms, start a new group that the last one's
+;; `_` arm calls. scripts/verify-embedded-stdlib-payload.sh rejects a group of
+;; more than 16 arms. `consume` takes the buffer and the query; `missing`
+;; answers a suffix outside the table.
+(defmacro (compiler-embedded-stdlib-payload-define-query
+  [consume : Expr]
+  [query-type : Expr]
+  [answer-type : Expr]
+  [missing : Expr]) : Decls
+  `(begin
+    (define (compiler-embedded-stdlib-payload-query
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["arena.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-arena) query)]
+        ["atomic.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-atomic) query)]
+        ["args.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-args) query)]
+        ["base64.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-base64) query)]
+        ["byte_buf.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-byte-buf) query)]
+        ["byte_buf_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-byte-buf-core)
+            query)]
+        ["byte_le.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-byte-le) query)]
+        ["byte_reader.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-byte-reader)
+            query)]
+        ["clone.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-clone) query)]
+        ["cpu.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-cpu) query)]
+        ["checked_size.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-checked-size)
+            query)]
+        ["comptime.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-comptime) query)]
+        ["compress/adler32.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-compress-adler32)
+            query)]
+        ["compress/deflate.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-compress-deflate)
+            query)]
+        ["compress/zlib.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-compress-zlib)
+            query)]
+        ["concurrency_registry.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-concurrency-registry)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-1 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-1
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["core_macros.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-core-macros)
+            query)]
+        ["crypto_aes_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-aes-core)
+            query)]
+        ["crypto_hkdf_sha256.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-hkdf-sha256)
+            query)]
+        ["crypto_hmac_sha256.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-hmac-sha256)
+            query)]
+        ["crypto_secret.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-secret)
+            query)]
+        ["crypto_stack_scrub.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-stack-scrub)
+            query)]
+        ["crypto_sha1_git.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-sha1-git)
+            query)]
+        ["crypto_sha256.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-sha256)
+            query)]
+        ["crypto_sha512.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-sha512)
+            query)]
+        ["dense_list.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-dense-list)
+            query)]
+        ["env.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-env) query)]
+        ["eq.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-eq) query)]
+        ["ffi.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-ffi) query)]
+        ["fs.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-fs) query)]
+        ["fs_rooted.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-fs-rooted)
+            query)]
+        ["fs_rooted_linux.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-fs-rooted-linux)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-2 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-2
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["fs_rooted_windows.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-fs-rooted-windows)
+            query)]
+        ["debug.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-debug) query)]
+        ["debug_unordered.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-debug-unordered)
+            query)]
+        ["debug_unordered_hook.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-debug-unordered-hook)
+            query)]
+        ["format.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-format) query)]
+        ["format_writer_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-format-writer-core)
+            query)]
+        ["hash.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-hash) query)]
+        ["hashmap.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-hashmap) query)]
+        ["local_ipc.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-local-ipc)
+            query)]
+        ["net.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-net) query)]
+        ["net/dns/wire.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-dns-wire)
+            query)]
+        ["net/http_head_codec.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-head-codec)
+            query)]
+        ["net/http_trailer.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-trailer)
+            query)]
+        ["net/http_trailer_policy.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-trailer-policy)
+            query)]
+        ["net/http_types.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-types)
+            query)]
+        ["net/ip.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-net-ip) query)]
+        [_ (compiler-embedded-stdlib-payload-query-3 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-3
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["net/dns_name.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-dns-name)
+            query)]
+        ["net/resolver_config.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-config)
+            query)]
+        ["net/resolver_config_linux.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-net-resolver-config-linux)
+            query)]
+        ["net/tls_wire.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-wire)
+            query)]
+        ["net/tls_transcript.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-transcript)
+            query)]
+        ["io_core.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-io-core) query)]
+        ["io.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-io) query)]
+        ["iterator.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-iterator) query)]
+        ["json.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-json) query)]
+        ["math.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-math) query)]
+        ["msvc.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-msvc) query)]
+        ["process.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-process) query)]
+        ["process_borrowed.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-process-borrowed)
+            query)]
+        ["process_runtime.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-process-runtime)
+            query)]
+        ["profile.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-profile) query)]
+        ["queue.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-queue) query)]
+        [_ (compiler-embedded-stdlib-payload-query-4 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-4
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["random.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-random) query)]
+        ["result.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-result) query)]
+        ["runtime.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-runtime) query)]
+        ["serialize.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-serialize)
+            query)]
+        ["sort.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-sort) query)]
+        ["sync.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-sync) query)]
+        ["string.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-string) query)]
+        ["string_utf8.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-string-utf8)
+            query)]
+        ["str_cat.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-str-cat) query)]
+        ["str_cat_runtime.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-str-cat-runtime)
+            query)]
+        ["test.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-test) query)]
+        ["thread.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-thread) query)]
+        ["time.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-time) query)]
+        ["text_buf.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-text-buf) query)]
+        ["text_buf_borrowed.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-text-buf-borrowed)
+            query)]
+        ["text_buf_family.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-text-buf-family)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-5 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-5
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["vector.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-vector) query)]
+        ["io_caller_result.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-io-caller-result)
+            query)]
+        ["option.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-option) query)]
+        ["set.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-set) query)]
+        ["string_caller_result.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-string-caller-result)
+            query)]
+        ["asn1_der.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-asn1-der) query)]
+        ["pem.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-pem) query)]
+        ["x509_time.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-time)
+            query)]
+        ["x509.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-x509) query)]
+        ["leb128.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-leb128) query)]
+        ["process_harness.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-process-harness)
+            query)]
+        ["process_harness_record.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-process-harness-record)
+            query)]
+        ["crypto_random.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-random)
+            query)]
+        ["local_ipc_slots.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-local-ipc-slots)
+            query)]
+        ["net/connect.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-connect)
+            query)]
+        ["net/http_auth.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-auth)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-6 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-6
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["net/http_auth_wire.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-auth-wire)
+            query)]
+        ["net/http_body_decode.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-body-decode)
+            query)]
+        ["net/http_body_encode.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-body-encode)
+            query)]
+        ["net/http_body_source.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-body-source)
+            query)]
+        ["net/http_collect.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-collect)
+            query)]
+        ["net/http_connector.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-connector)
+            query)]
+        ["net/http_exchange.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-exchange)
+            query)]
+        ["net/http_origin_auth.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-origin-auth)
+            query)]
+        ["net/http_pool.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-pool)
+            query)]
+        ["net/http_redirect_chain.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-redirect-chain)
+            query)]
+        ["net/http_redirect.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-redirect)
+            query)]
+        ["net_linux_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-linux-core)
+            query)]
+        ["net_linux_sys.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-linux-sys)
+            query)]
+        ["net_linux.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-linux)
+            query)]
+        ["net/resolver_cache.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-cache)
+            query)]
+        ["net/resolver_config/adapters_windows.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-net-resolver-config-adapters-windows)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-7 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-7
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["net/resolver_config_windows.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-net-resolver-config-windows)
+            query)]
+        ["net/resolver_hosts_windows.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-net-resolver-hosts-windows)
+            query)]
+        ["net/resolver_iphelper_windows.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-net-resolver-iphelper-windows)
+            query)]
+        ["net/resolver_linux.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-linux)
+            query)]
+        ["net/resolver_policy.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-policy)
+            query)]
+        ["net/resolver_query.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-query)
+            query)]
+        ["net/resolver_socket.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-socket)
+            query)]
+        ["net/resolver.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver)
+            query)]
+        ["net/resolver_windows.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-resolver-windows)
+            query)]
+        ["net/url.tl"
+          (,consume (& compiler_embedded_stdlib_payload.payload-net-url) query)]
+        ["net_windows_socket.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-windows-socket)
+            query)]
+        ["net_windows_tcp.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-windows-tcp)
+            query)]
+        ["net_windows.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-windows)
+            query)]
+        ["net_windows_udp.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-windows-udp)
+            query)]
+        ["net_windows_winsock.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-windows-winsock)
+            query)]
+        ["crypto_aes256_ctr.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-aes256-ctr)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-8 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-8
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["crypto_bcrypt_pbkdf.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-bcrypt-pbkdf)
+            query)]
+        ["crypto_known_hosts_hmac_sha1.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-crypto-known-hosts-hmac-sha1)
+            query)]
+        ["crypto_operation_poll.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-operation-poll)
+            query)]
+        ["ssh_known_hosts_parse.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-ssh-known-hosts-parse)
+            query)]
+        ["crypto_ghash_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-ghash-core)
+            query)]
+        ["crypto_aes128_gcm.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-aes128-gcm)
+            query)]
+        ["crypto_p256.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-p256)
+            query)]
+        ["crypto_p256_secret.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-p256-secret)
+            query)]
+        ["crypto_p256_ecdh.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-p256-ecdh)
+            query)]
+        ["crypto_p256_ecdsa.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-p256-ecdsa)
+            query)]
+        ["crypto_rsa_core.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-rsa-core)
+            query)]
+        ["crypto_rsa_verify.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-rsa-verify)
+            query)]
+        ["x509_trust.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-trust)
+            query)]
+        ["x509_path.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-path)
+            query)]
+        ["tls_schedule.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-tls-schedule)
+            query)]
+        ["tls_record.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-tls-record)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-9 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-9
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["net/tls_client_hello.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-client-hello)
+            query)]
+        ["net/tls_client_keys.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-client-keys)
+            query)]
+        ["net/tls_client_verify.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-client-verify)
+            query)]
+        ["net/tls_client.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-tls-client)
+            query)]
+        ["net/http_client.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-net-http-client)
+            query)]
+        [_ ,missing]))))
 
-;; Embedded compressed buffers are immutable process-lifetime storage. Decoding
-;; allocates the uncompressed source independently, so copying every compressed
-;; byte here only adds transient work. Take an explicit shallow view of that
-;; permanent storage instead.
-(defmacro (compiler-embedded-stdlib-payload-copy [payload : Expr]) : CompilerEmbeddedStdlibPayload
-  `(CompilerEmbeddedStdlibPayloadSome
-    (unsafe
-      (ptr-read (ptr-addr-of ,payload)))))
-
-(define (compiler-embedded-stdlib-payload-dictionary) : (__tl_dyn-array u8)
-  (unsafe
-    (ptr-read (ptr-addr-of dictionary.payload-dictionary))))
-
-(define (compiler-embedded-stdlib-payload-lookup [suffix : String]) : CompilerEmbeddedStdlibPayload
-  (cond
-    [(string.eq suffix "arena.tl")
-      (compiler-embedded-stdlib-payload-copy payload-arena)]
-    [(string.eq suffix "atomic.tl")
-      (compiler-embedded-stdlib-payload-copy payload-atomic)]
-    [(string.eq suffix "args.tl")
-      (compiler-embedded-stdlib-payload-copy payload-args)]
-    [(string.eq suffix "base64.tl")
-      (compiler-embedded-stdlib-payload-copy payload-base64)]
-    [(string.eq suffix "byte_buf.tl")
-      (compiler-embedded-stdlib-payload-copy payload-byte-buf)]
-    [(string.eq suffix "byte_buf_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-byte-buf-core)]
-    [(string.eq suffix "byte_le.tl")
-      (compiler-embedded-stdlib-payload-copy payload-byte-le)]
-    [(string.eq suffix "byte_reader.tl")
-      (compiler-embedded-stdlib-payload-copy payload-byte-reader)]
-    [(string.eq suffix "clone.tl")
-      (compiler-embedded-stdlib-payload-copy payload-clone)]
-    [(string.eq suffix "cpu.tl")
-      (compiler-embedded-stdlib-payload-copy payload-cpu)]
-    [(string.eq suffix "checked_size.tl")
-      (compiler-embedded-stdlib-payload-copy payload-checked-size)]
-    [(string.eq suffix "comptime.tl")
-      (compiler-embedded-stdlib-payload-copy payload-comptime)]
-    [(string.eq suffix "compress/adler32.tl")
-      (compiler-embedded-stdlib-payload-copy payload-compress-adler32)]
-    [(string.eq suffix "compress/deflate.tl")
-      (compiler-embedded-stdlib-payload-copy payload-compress-deflate)]
-    [(string.eq suffix "compress/zlib.tl")
-      (compiler-embedded-stdlib-payload-copy payload-compress-zlib)]
-    [(string.eq suffix "concurrency_registry.tl")
-      (compiler-embedded-stdlib-payload-copy payload-concurrency-registry)]
-    [(string.eq suffix "core_macros.tl")
-      (compiler-embedded-stdlib-payload-copy payload-core-macros)]
-    [(string.eq suffix "crypto_aes_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-aes-core)]
-    [(string.eq suffix "crypto_hkdf_sha256.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-hkdf-sha256)]
-    [(string.eq suffix "crypto_hmac_sha256.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-hmac-sha256)]
-    [(string.eq suffix "crypto_secret.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-secret)]
-    [(string.eq suffix "crypto_stack_scrub.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-stack-scrub)]
-    [(string.eq suffix "crypto_sha1_git.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-sha1-git)]
-    [(string.eq suffix "crypto_sha256.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-sha256)]
-    [(string.eq suffix "crypto_sha512.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-sha512)]
-    [(string.eq suffix "dense_list.tl")
-      (compiler-embedded-stdlib-payload-copy payload-dense-list)]
-    [(string.eq suffix "env.tl")
-      (compiler-embedded-stdlib-payload-copy payload-env)]
-    [(string.eq suffix "eq.tl")
-      (compiler-embedded-stdlib-payload-copy payload-eq)]
-    [(string.eq suffix "ffi.tl")
-      (compiler-embedded-stdlib-payload-copy payload-ffi)]
-    [(string.eq suffix "fs.tl")
-      (compiler-embedded-stdlib-payload-copy payload-fs)]
-    [(string.eq suffix "fs_rooted.tl")
-      (compiler-embedded-stdlib-payload-copy payload-fs-rooted)]
-    [(string.eq suffix "fs_rooted_linux.tl")
-      (compiler-embedded-stdlib-payload-copy payload-fs-rooted-linux)]
-    [(string.eq suffix "fs_rooted_windows.tl")
-      (compiler-embedded-stdlib-payload-copy payload-fs-rooted-windows)]
-    [(string.eq suffix "debug.tl")
-      (compiler-embedded-stdlib-payload-copy payload-debug)]
-    [(string.eq suffix "debug_unordered.tl")
-      (compiler-embedded-stdlib-payload-copy payload-debug-unordered)]
-    [(string.eq suffix "debug_unordered_hook.tl")
-      (compiler-embedded-stdlib-payload-copy payload-debug-unordered-hook)]
-    [(string.eq suffix "format.tl")
-      (compiler-embedded-stdlib-payload-copy payload-format)]
-    [(string.eq suffix "format_writer_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-format-writer-core)]
-    [(string.eq suffix "hash.tl")
-      (compiler-embedded-stdlib-payload-copy payload-hash)]
-    [(string.eq suffix "hashmap.tl")
-      (compiler-embedded-stdlib-payload-copy payload-hashmap)]
-    [(string.eq suffix "local_ipc.tl")
-      (compiler-embedded-stdlib-payload-copy payload-local-ipc)]
-    [(string.eq suffix "net.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net)]
-    [(string.eq suffix "net/dns/wire.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-dns-wire)]
-    [(string.eq suffix "net/http_head_codec.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-head-codec)]
-    [(string.eq suffix "net/http_trailer.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-trailer)]
-    [(string.eq suffix "net/http_trailer_policy.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-trailer-policy)]
-    [(string.eq suffix "net/http_types.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-types)]
-    [(string.eq suffix "net/ip.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-ip)]
-    [(string.eq suffix "net/dns_name.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-dns-name)]
-    [(string.eq suffix "net/resolver_config.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-config)]
-    [(string.eq suffix "net/resolver_config_linux.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-config-linux)]
-    [(string.eq suffix "net/tls_wire.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-wire)]
-    [(string.eq suffix "net/tls_transcript.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-transcript)]
-    [(string.eq suffix "io_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-io-core)]
-    [(string.eq suffix "io.tl")
-      (compiler-embedded-stdlib-payload-copy payload-io)]
-    [(string.eq suffix "iterator.tl")
-      (compiler-embedded-stdlib-payload-copy payload-iterator)]
-    [(string.eq suffix "json.tl")
-      (compiler-embedded-stdlib-payload-copy payload-json)]
-    [(string.eq suffix "math.tl")
-      (compiler-embedded-stdlib-payload-copy payload-math)]
-    [(string.eq suffix "msvc.tl")
-      (compiler-embedded-stdlib-payload-copy payload-msvc)]
-    [(string.eq suffix "process.tl")
-      (compiler-embedded-stdlib-payload-copy payload-process)]
-    [(string.eq suffix "process_borrowed.tl")
-      (compiler-embedded-stdlib-payload-copy payload-process-borrowed)]
-    [(string.eq suffix "process_runtime.tl")
-      (compiler-embedded-stdlib-payload-copy payload-process-runtime)]
-    [(string.eq suffix "profile.tl")
-      (compiler-embedded-stdlib-payload-copy payload-profile)]
-    [(string.eq suffix "queue.tl")
-      (compiler-embedded-stdlib-payload-copy payload-queue)]
-    [(string.eq suffix "random.tl")
-      (compiler-embedded-stdlib-payload-copy payload-random)]
-    [(string.eq suffix "result.tl")
-      (compiler-embedded-stdlib-payload-copy payload-result)]
-    [(string.eq suffix "runtime.tl")
-      (compiler-embedded-stdlib-payload-copy payload-runtime)]
-    [(string.eq suffix "serialize.tl")
-      (compiler-embedded-stdlib-payload-copy payload-serialize)]
-    [(string.eq suffix "sort.tl")
-      (compiler-embedded-stdlib-payload-copy payload-sort)]
-    [(string.eq suffix "sync.tl")
-      (compiler-embedded-stdlib-payload-copy payload-sync)]
-    [(string.eq suffix "string.tl")
-      (compiler-embedded-stdlib-payload-copy payload-string)]
-    [(string.eq suffix "string_utf8.tl")
-      (compiler-embedded-stdlib-payload-copy payload-string-utf8)]
-    [(string.eq suffix "str_cat.tl")
-      (compiler-embedded-stdlib-payload-copy payload-str-cat)]
-    [(string.eq suffix "str_cat_runtime.tl")
-      (compiler-embedded-stdlib-payload-copy payload-str-cat-runtime)]
-    [(string.eq suffix "test.tl")
-      (compiler-embedded-stdlib-payload-copy payload-test)]
-    [(string.eq suffix "thread.tl")
-      (compiler-embedded-stdlib-payload-copy payload-thread)]
-    [(string.eq suffix "time.tl")
-      (compiler-embedded-stdlib-payload-copy payload-time)]
-    [(string.eq suffix "text_buf.tl")
-      (compiler-embedded-stdlib-payload-copy payload-text-buf)]
-    [(string.eq suffix "text_buf_borrowed.tl")
-      (compiler-embedded-stdlib-payload-copy payload-text-buf-borrowed)]
-    [(string.eq suffix "text_buf_family.tl")
-      (compiler-embedded-stdlib-payload-copy payload-text-buf-family)]
-    [(string.eq suffix "vector.tl")
-      (compiler-embedded-stdlib-payload-copy payload-vector)]
-    [(string.eq suffix "io_caller_result.tl")
-      (compiler-embedded-stdlib-payload-copy payload-io-caller-result)]
-    [(string.eq suffix "option.tl")
-      (compiler-embedded-stdlib-payload-copy payload-option)]
-    [(string.eq suffix "set.tl")
-      (compiler-embedded-stdlib-payload-copy payload-set)]
-    [(string.eq suffix "string_caller_result.tl")
-      (compiler-embedded-stdlib-payload-copy payload-string-caller-result)]
-    [(string.eq suffix "asn1_der.tl")
-      (compiler-embedded-stdlib-payload-copy payload-asn1-der)]
-    [(string.eq suffix "pem.tl")
-      (compiler-embedded-stdlib-payload-copy payload-pem)]
-    [(string.eq suffix "x509_time.tl")
-      (compiler-embedded-stdlib-payload-copy payload-x509-time)]
-    [(string.eq suffix "x509.tl")
-      (compiler-embedded-stdlib-payload-copy payload-x509)]
-    [(string.eq suffix "leb128.tl")
-      (compiler-embedded-stdlib-payload-copy payload-leb128)]
-    [(string.eq suffix "process_harness.tl")
-      (compiler-embedded-stdlib-payload-copy payload-process-harness)]
-    [(string.eq suffix "process_harness_record.tl")
-      (compiler-embedded-stdlib-payload-copy payload-process-harness-record)]
-    [(string.eq suffix "crypto_random.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-random)]
-    [(string.eq suffix "local_ipc_slots.tl")
-      (compiler-embedded-stdlib-payload-copy payload-local-ipc-slots)]
-    [(string.eq suffix "net/connect.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-connect)]
-    [(string.eq suffix "net/http_auth.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-auth)]
-    [(string.eq suffix "net/http_auth_wire.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-auth-wire)]
-    [(string.eq suffix "net/http_body_decode.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-body-decode)]
-    [(string.eq suffix "net/http_body_encode.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-body-encode)]
-    [(string.eq suffix "net/http_body_source.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-body-source)]
-    [(string.eq suffix "net/http_collect.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-collect)]
-    [(string.eq suffix "net/http_connector.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-connector)]
-    [(string.eq suffix "net/http_exchange.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-exchange)]
-    [(string.eq suffix "net/http_origin_auth.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-origin-auth)]
-    [(string.eq suffix "net/http_pool.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-pool)]
-    [(string.eq suffix "net/http_redirect_chain.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-redirect-chain)]
-    [(string.eq suffix "net/http_redirect.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-redirect)]
-    [(string.eq suffix "net_linux_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-linux-core)]
-    [(string.eq suffix "net_linux_sys.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-linux-sys)]
-    [(string.eq suffix "net_linux.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-linux)]
-    [(string.eq suffix "net/resolver_cache.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-cache)]
-    [(string.eq suffix "net/resolver_config/adapters_windows.tl")
-      (compiler-embedded-stdlib-payload-copy
-        payload-net-resolver-config-adapters-windows)]
-    [(string.eq suffix "net/resolver_config_windows.tl")
-      (compiler-embedded-stdlib-payload-copy
-        payload-net-resolver-config-windows)]
-    [(string.eq suffix "net/resolver_hosts_windows.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-hosts-windows)]
-    [(string.eq suffix "net/resolver_iphelper_windows.tl")
-      (compiler-embedded-stdlib-payload-copy
-        payload-net-resolver-iphelper-windows)]
-    [(string.eq suffix "net/resolver_linux.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-linux)]
-    [(string.eq suffix "net/resolver_policy.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-policy)]
-    [(string.eq suffix "net/resolver_query.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-query)]
-    [(string.eq suffix "net/resolver_socket.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-socket)]
-    [(string.eq suffix "net/resolver.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver)]
-    [(string.eq suffix "net/resolver_windows.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-resolver-windows)]
-    [(string.eq suffix "net/url.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-url)]
-    [(string.eq suffix "net_windows_socket.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-windows-socket)]
-    [(string.eq suffix "net_windows_tcp.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-windows-tcp)]
-    [(string.eq suffix "net_windows.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-windows)]
-    [(string.eq suffix "net_windows_udp.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-windows-udp)]
-    [(string.eq suffix "net_windows_winsock.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-windows-winsock)]
-    [(string.eq suffix "crypto_aes256_ctr.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-aes256-ctr)]
-    [(string.eq suffix "crypto_bcrypt_pbkdf.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-bcrypt-pbkdf)]
-    [(string.eq suffix "crypto_known_hosts_hmac_sha1.tl")
-      (compiler-embedded-stdlib-payload-copy
-        payload-crypto-known-hosts-hmac-sha1)]
-    [(string.eq suffix "crypto_operation_poll.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-operation-poll)]
-    [(string.eq suffix "ssh_known_hosts_parse.tl")
-      (compiler-embedded-stdlib-payload-copy payload-ssh-known-hosts-parse)]
-    [(string.eq suffix "crypto_ghash_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-ghash-core)]
-    [(string.eq suffix "crypto_aes128_gcm.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-aes128-gcm)]
-    [(string.eq suffix "crypto_p256.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-p256)]
-    [(string.eq suffix "crypto_p256_secret.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-secret)]
-    [(string.eq suffix "crypto_p256_ecdh.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-ecdh)]
-    [(string.eq suffix "crypto_p256_ecdsa.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-p256-ecdsa)]
-    [(string.eq suffix "crypto_rsa_core.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-rsa-core)]
-    [(string.eq suffix "crypto_rsa_verify.tl")
-      (compiler-embedded-stdlib-payload-copy payload-crypto-rsa-verify)]
-    [(string.eq suffix "x509_trust.tl")
-      (compiler-embedded-stdlib-payload-copy payload-x509-trust)]
-    [(string.eq suffix "x509_path.tl")
-      (compiler-embedded-stdlib-payload-copy payload-x509-path)]
-    [(string.eq suffix "tls_schedule.tl")
-      (compiler-embedded-stdlib-payload-copy payload-tls-schedule)]
-    [(string.eq suffix "tls_record.tl")
-      (compiler-embedded-stdlib-payload-copy payload-tls-record)]
-    [(string.eq suffix "net/tls_client_hello.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-hello)]
-    [(string.eq suffix "net/tls_client_keys.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-keys)]
-    [(string.eq suffix "net/tls_client_verify.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-client-verify)]
-    [(string.eq suffix "net/tls_client.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-tls-client)]
-    [(string.eq suffix "net/http_client.tl")
-      (compiler-embedded-stdlib-payload-copy payload-net-http-client)]
-    [else (CompilerEmbeddedStdlibPayloadNone)]))
+;; Hand `consume` a borrow of the shared dictionary frame.
+(defmacro (compiler-embedded-stdlib-payload-with-dictionary [consume : Expr]) : Expr
+  `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
   149)

@@ -541,46 +541,159 @@ verify_shape() {
         }
         return 1
     }
-    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, previous_instruction) {
+    function norm_gp64(r) {
+        if (r ~ /^%e(ax|bx|cx|dx|si|di|bp|sp)$/) return "%r" substr(r, 3)
+        if (r ~ /^%r([89]|1[0-5])[dwb]$/) { sub(/[dwb]$/, "", r); return r }
+        if (r ~ /^%r(ax|bx|cx|dx|si|di|bp|sp|[89]|1[0-5])$/) return r
+        return ""
+    }
+    function is_csr64(r) {
+        return r ~ /^%(rbx|rbp|r1[2-5])$/
+    }
+    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, size32,
+                                          previous_instruction, i, ins, op, rest, p, s, d, dn, sn,
+                                          val, k, saw_call, saw_size, saw_end,
+                                          handle_off, handle_reg, slot_off,
+                                          wrote_storage, wrote_ticket, wrote_tag,
+                                          base, off, ok) {
         path = work "/" sym ".body"
         n = 0
+        previous_instruction = ""
         while ((getline line < path) > 0) {
             if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) break
             if (line ~ /^[[:space:]]+[[:alpha:]]/) {
                 sub(/^[[:space:]]+/, "", line)
+                gsub(/\( +/, "(", line)
                 previous_instruction = line
             }
         }
-        while (n < 11 && (getline line < path) > 0) {
+        while (n < 16 && (getline line < path) > 0) {
             sub(/^[[:space:]]+/, "", line)
             gsub(/\( +/, "(", line)
             code[++n] = line
+            if (family == "aes" && line ~ /^jmp \.L[^[:space:]]+\.cont$/) break
+            if (family != "aes" && line ~ /^\.L[^[:space:]]+\.cont:$/) break
         }
         close(path)
         arg = target == "windows-x86_64" ? "%rdx" : "%rsi"
         size = target == "windows-x86_64" ? "%rcx" : "%rdi"
-        storage = target == "windows-x86_64" ? "%rcx" : "%rsi"
-        if (code[4] != "call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new") {
-            fail(sym ": missing storage allocation on the ticket path")
-        }
+        size32 = target == "windows-x86_64" ? "%ecx" : "%edi"
+        delete val
+        val["%rax"] = "ticket"
+        saw_call = 0; saw_size = 0; saw_end = 0
+        wrote_storage = 0; wrote_ticket = 0; wrote_tag = 0
+        handle_off = -1; handle_reg = ""
         if (family == "aes") {
-            if (code[1] != "movq %rax, %rbx" || code[2] != "movq %r15, " size ||
-                code[3] != "movq %rbx, " arg || code[5] != "movq %rax, 8(%r12)" ||
-                code[6] != "movq %rbx, 16(%r12)" || code[7] != "movq $0, (%r12)" ||
-                code[8] !~ /^jmp \.L[^[:space:]]+\.cont$/) {
-                fail(sym ": generation ticket does not reach storage and the retained handle")
+            if (previous_instruction ~ /^movq %r[a-z0-9]+, [0-9]+\(%rsp\)$/) {
+                split(previous_instruction, p, /,[[:space:]]*/)
+                val[p[2]] = "handle"
+                handle_off = int(p[2])
             }
         } else {
-            # The ticket at rsp+32 must survive the storage-pointer store at rbp+8.
-            if (previous_instruction != "leaq 512(%rsp), %rbp" ||
-                code[1] != "movq %rax, 32(%rsp)" ||
-                code[2] != "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") ||
-                code[3] != "movq %rax, " arg || code[5] != "movq %rax, " storage ||
-                code[6] != "leaq 8(%rbp), %rax" || code[7] != "movq " storage ", (%rax)" ||
-                code[8] != "movq 32(%rsp), %r8" || code[9] != "movq %r8, 16(%rbp)" ||
-                code[10] != "movq $0, (%rbp)" || code[11] !~ /^\.L[^[:space:]]+\.cont:$/) {
+            if (previous_instruction !~ /^leaq [0-9]+\(%rsp\), %r(bx|bp|1[2-5])$/) {
                 fail(sym ": generation ticket does not reach storage and the retained handle")
+                return
             }
+            split(previous_instruction, p, /,[[:space:]]*/)
+            sub(/^leaq /, "", p[1])
+            handle_off = int(p[1])
+            handle_reg = p[2]
+            val[handle_reg] = "handle"
+        }
+        ok = 1
+        for (i = 1; i <= n && ok; i++) {
+            ins = code[i]
+            if (ins == "call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new") {
+                if (saw_call) { ok = 0; break }
+                if (val[arg] != "ticket") { ok = 0; break }
+                if (!saw_size) { ok = 0; break }
+                saw_call = 1
+                # Fail closed on caller-saved registers across storage_new.
+                for (k in val) {
+                    if (k ~ /^%/ && !is_csr64(k)) delete val[k]
+                }
+                val["%rax"] = "storage"
+                continue
+            }
+            if (family == "aes" && ins ~ /^jmp \.L[^[:space:]]+\.cont$/) {
+                saw_end = 1
+                break
+            }
+            if (family != "aes" && ins ~ /^\.L[^[:space:]]+\.cont:$/) {
+                saw_end = 1
+                break
+            }
+            op = ins; sub(/[[:space:]].*$/, "", op)
+            rest = ins; sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
+            if (split(rest, p, /,[[:space:]]*/) != 2) { ok = 0; break }
+            s = p[1]; d = p[2]
+            if (!saw_call) {
+                if (op == "movq") {
+                    if (d ~ /^[0-9]+\(%rsp\)$/) {
+                        slot_off = int(d)
+                        if (val[s] == "ticket" && handle_off >= 0 && slot_off >= handle_off && slot_off < handle_off + 24) {
+                            ok = 0; break
+                        }
+                        val[d] = (s in val) ? val[s] : ""
+                    } else {
+                        dn = norm_gp64(d)
+                        if (dn == "") { ok = 0; break }
+                        if (dn == size && (s ~ /^%r(bx|bp|1[2-5])$/ || s ~ /^[0-9]+\(%rsp\)$/)) {
+                            saw_size = 1
+                        }
+                        val[dn] = (s in val) ? val[s] : ""
+                    }
+                } else if (op == "movl" && family != "aes" && s == "$176" && d == size32) {
+                    saw_size = 1
+                    val[size] = ""
+                } else {
+                    dn = norm_gp64(d)
+                    if (dn != "") val[dn] = ""
+                    else { ok = 0; break }
+                }
+            } else {
+                if (op == "leaq" && s ~ /^8\(%r[a-z0-9]+\)$/) {
+                    base = s; sub(/^8\(/, "", base); sub(/\)$/, "", base)
+                    dn = norm_gp64(d)
+                    if (dn == "") { ok = 0; break }
+                    if (val[base] == "handle") val[dn] = "handle+8"
+                    else val[dn] = ""
+                } else if (op == "movq" && d ~ /^(8|16)?\(%r[a-z0-9]+\)$/) {
+                    off = (d ~ /^\(/) ? 0 : int(d)
+                    base = d; sub(/^[0-9]*\(/, "", base); sub(/\)$/, "", base)
+                    if (family == "aes" && handle_reg == "" && val[base] != "handle" && is_csr64(base)) {
+                        handle_reg = base
+                        val[base] = "handle"
+                    }
+                    if (off == 0 && val[base] == "handle+8") {
+                        if (val[s] == "storage") wrote_storage = 1
+                        else { ok = 0; break }
+                    } else if (val[base] == "handle") {
+                        if (off == 8) {
+                            if (val[s] == "storage") wrote_storage = 1
+                            else { ok = 0; break }
+                        } else if (off == 16) {
+                            if (val[s] == "ticket") wrote_ticket = 1
+                            else { ok = 0; break }
+                        } else if (off == 0) {
+                            if (s == "$0") wrote_tag = 1
+                            else { ok = 0; break }
+                        } else { ok = 0; break }
+                    } else { ok = 0; break }
+                } else if (op == "movq") {
+                    dn = norm_gp64(d)
+                    if (dn == "") { ok = 0; break }
+                    val[dn] = (s in val) ? val[s] : ""
+                } else {
+                    ok = 0; break
+                }
+            }
+        }
+        if (!saw_call) {
+            fail(sym ": missing storage allocation on the ticket path")
+        }
+        if (!ok || !saw_end || !wrote_storage || !wrote_ticket || !wrote_tag) {
+            fail(sym ": generation ticket does not reach storage and the retained handle")
         }
     }
     function audit_function(sym,   path, line, lbl, op, ops, rest, target_lbl, norm_t,

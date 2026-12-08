@@ -8,12 +8,12 @@
 # that fixes it refreshes the row. Refresh with --update-budgets and review the
 # diff: a changed number needs its measured cause in the PR.
 decls	check	250	500	1000	166188	1001	-
-decls	opt1	250	500	1000	316971	932	-
+decls	opt1	250	500	1000	288988	926	-
 decls	opt2	125	250	500	532312	997	-
-cfg	check	250	500	1000	330733	1116	-
+cfg	check	250	500	1000	332316	1150	-
 cfg	opt1	250	500	1000	568540	1008	-
 cfg	opt2	500	1000	2000	1401585	1126	-
-fields	check	250	500	1000	129794	1001	-
-fields	opt1	250	500	1000	327912	1041	-
+fields	check	250	500	1000	118807	1001	-
+fields	opt1	250	500	1000	292237	1052	-
 fields	opt2	125	250	500	565412	1029	-
 expansions	check	250	500	1000	549207	1105	#8120

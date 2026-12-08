@@ -2535,32 +2535,26 @@
       (arena.from-raw-handle ,session))
     ,@body))
 
-;: Collect with the rules `policy` enables, then compose once under it.
-(define (lsp-lint-result
+;: The findings lint's own parse yields for the rules `policy` enables. The
+;: checked must-use findings come from the document's one index check.
+(define (lsp-lint-findings
   [path : (& str)]
   [text : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]
   [session : i64])
-  (:cold) : lint_result.LintResult
+  (:cold) : lint.LintFindings
   (let
     [source (string.copy text)]
-    [findings : lint.LintFindings
-      (lsp-in-compiler-session
-        session
-        (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
-          path
-          source
-          stdlib-roots
-          cfgs
-          policy))]
-    [indexed : cdiag.CompilerDiagnosticSource
-      (cdiag.compiler-diagnostic-source-index (string.copy text))]
-    (lint_result.lint-result-compose
-      (& findings)
-      (& (lint_driver_core.selfhost-lint-allow-flags (& indexed) (& findings)))
-      policy)))
+    (lsp-in-compiler-session
+      session
+      (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
+        path
+        source
+        stdlib-roots
+        cfgs
+        policy))))
 
 (define (lsp-compiler-diagnostics-for-uri
   [uri : (& str)]
@@ -2708,6 +2702,7 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [observer : compiler_check_core.CompilerCheckObserver]
   [session : i64]) : sem.ResultCompilerCheckWithSemanticIndex
   ;; The parser reads the entry source synchronously. Its AST and the paths
   ;; admitted into the loader cache must outlive the request.
@@ -2720,7 +2715,8 @@
         source
         stdlib-roots
         cfgs
-        project))))
+        project
+        observer))))
 
 (define (lsp-analyze-document
   [uri : (& str)]
@@ -2757,6 +2753,7 @@
         stdlib-roots
         cfgs
         project
+        compiler_check_core.CompilerCheckObserver.Unobserved
         session)
         [(Partial diagnostics semantic-index)
           (lsp-analyze-diagnostic-result
@@ -2785,18 +2782,49 @@
             (lsp-analyze-validation-error uri text version line col msg ctx))])]
     [(Valid)
       (let
-        [lint-result : lint_result.LintResult
-          (lsp-lint-result path text (& stdlib-roots) cfgs lint-policy session)]
-        [lint-diags : json.JsonSeq
-          (lsp-lint-result-to-json text version (& lint-result))]
-        [analysis : LspAnalyzeResult
-          (match (lsp-check-document-index
+        [findings : lint.LintFindings
+          (lsp-lint-findings
+            path
+            text
+            (& stdlib-roots)
+            cfgs
+            lint-policy
+            session)]
+        [must-use : lint_driver_core.SelfhostLintMustUseCollector
+          (lint_driver_core.selfhost-lint-must-use-collector path)]
+        [facts-arena : arena.Arena (arena.make)]
+        [checked : sem.ResultCompilerCheckWithSemanticIndex
+          (lsp-check-document-index
             path
             text
             stdlib-roots
             cfgs
             project
-            session)
+            (if (lint_policy.lint-policy-rule-enabled?
+              lint-policy
+              "unused-must-use-value")
+              (compiler_check_core.CompilerCheckObserver.Observed
+                (lint_driver_core.selfhost-lint-must-use-observation
+                  (& must-use)
+                  path
+                  (arena.raw-handle facts-arena)))
+              compiler_check_core.CompilerCheckObserver.Unobserved)
+            session)]
+        [_facts : unit (arena.destroy-safe! facts-arena)]
+        [lint-result : lint_result.LintResult
+          (lint_driver_core.selfhost-lint-compose-source
+            text
+            (lint_driver_core.selfhost-lint-findings-append
+              findings
+              (lint_driver_core.selfhost-lint-must-use-collector-finish!
+                must-use
+                path
+                text))
+            lint-policy)]
+        [lint-diags : json.JsonSeq
+          (lsp-lint-result-to-json text version (& lint-result))]
+        [analysis : LspAnalyzeResult
+          (match checked
             [(Ok _ semantic-index)
               (lsp-publish-diagnostics (& uri) lint-diags)
               (LspAnalyzeResult
@@ -3875,11 +3903,11 @@
     [ln : i64 0]
     [col : i64 0]
     (while (and (< i n) (< ln line0))
-      (when (= (string.string-ref text i) '\n') (+= ln 1))
+      (when (source_text.source-text-line-break-end? text i n) (+= ln 1))
       (+= i 1))
     (while (and
       (< i n)
-      (!= (string.string-ref text i) '\n')
+      (not (source_text.source-text-line-break-end? text i n))
       (or
         (< col char0)
         (and
@@ -3906,7 +3934,7 @@
       [ln : i64 0]
       [col : i64 0]
       (while (and (< i n) (< ln line0))
-        (when (= (string.string-ref text i) '\n') (+= ln 1))
+        (when (source_text.source-text-line-break-end? text i n) (+= ln 1))
         (+= i 1))
       (if (!= ln line0)
         Missing
@@ -3914,7 +3942,7 @@
           (while (and
             (< i n)
             (< col char0)
-            (!= (string.string-ref text i) '\n')
+            (not (source_text.source-text-line-break-end? text i n))
             (not
               (and
                 (= (string.string-ref text i) '\r')
@@ -4514,7 +4542,7 @@
           1)]
       [i : i64 start]
       (while (and (< i n) (< i off))
-        (if (= (string.string-ref text i) '\n')
+        (if (source_text.source-text-line-break-end? text i n)
           (begin
             (+= line 1)
             (set! col 1))
@@ -6914,27 +6942,10 @@
           (lsp-validation-error-message line col msg ctx)
           ""))]))
 
-;; Extract the line at position (1-based line)
+;; Text of 1-based line `line1`, without its terminator, or "" past the end.
 (define (lsp-line-at [text : (& text str)] [line1 : i64])
   (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [i : i64 0]
-    [current-line : i64 1]
-    [start : i64 0]
-    [done : bool false]
-    (while (and (< i n) (not done))
-      (if (= current-line line1)
-        (if (or (= i n) (= (string.string-ref text i) '\n'))
-          (set! done true)
-          (+= i 1))
-        (begin
-          (when (= (string.string-ref text i) '\n') (+= current-line 1))
-          (+= i 1)
-          (set! start i))))
-    (if (= current-line line1)
-      (string.substring text start (- i start))
-      "")))
+  (lsp-line-text-at text (- line1 1)))
 
 ;; Validate forms using real parser. Returns `LspValidationResult.Valid` on
 ;; success, or `Invalid` with line, col, message, and context on failure.
@@ -8603,7 +8614,8 @@
                       text
                       (lsp_svec.clone-vec (& resolved.stdlib-bindings))
                       (lsp-begin-semantic-check! (& resolved.values))
-                      (& project))
+                      (& project)
+                      compiler_check_core.CompilerCheckObserver.Unobserved)
                       [(Ok _ index) index]
                       [(Partial _ index) index]
                       [(Err _) (sem.compiler-semantic-source-index-empty)])])]
@@ -10392,7 +10404,7 @@
     [segment-start : i64 safe-start]
     (for [index (iterator.range safe-start safe-end)]
       (when
-        (= (string.string-ref text index) '\n')
+        (source_text.source-text-line-break-end? text index n)
         (let
           [segment-end : i64
             (if (and
@@ -11826,7 +11838,7 @@
           (+= i 1))))
     found))
 
-(define (lsp-line-text-at [text : String] [line0 : i64])
+(define (lsp-line-text-at [text : (& text str)] [line0 : i64])
   (:cold) : String
   (if (< line0 0)
     ""
@@ -11836,13 +11848,15 @@
       [line : i64 0]
       [start : i64 0]
       (while (and (< i n) (< line line0))
-        (when (= (string.string-ref text i) '\n') (+= line 1))
+        (when (source_text.source-text-line-break-end? text i n) (+= line 1))
         (+= i 1))
       (if (< line line0)
         ""
         (begin
           (set! start i)
-          (while (and (< i n) (!= (string.string-ref text i) '\n'))
+          (while (and
+            (< i n)
+            (not (source_text.source-text-line-break-end? text i n)))
             (+= i 1))
           (if (and (> i start) (= (string.string-ref text (- i 1)) '\r'))
             (string.substring text start (- (- i 1) start))
@@ -13272,7 +13286,10 @@
   (for [i (iterator.range from to)]
     (let
       [c : char (string.string-ref text i)]
-      (if (= c '\n')
+      (if (source_text.source-text-line-break-end?
+        text
+        i
+        (string.string-length text))
         (begin
           (+= cursor.line 1)
           (set! cursor.col 1)
@@ -13340,7 +13357,7 @@
       (let
         [c : char (string.string-ref text i)]
         (cond
-          [(= c '\n')
+          [(source_text.source-text-line-break-end? text i n)
             (+= cursor.line 1)
             (set! cursor.col 1)
             (set! cursor.code false)

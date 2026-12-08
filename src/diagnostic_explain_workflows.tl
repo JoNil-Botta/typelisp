@@ -161,7 +161,7 @@ Setup in an empty directory (shell):
     printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin))' > typelisp.pkg
 
 Minimal failing example:
-    printf '%s\\n' '(typelisp-lock (version \"v1\") (dependencies)' > typelisp.lock
+    printf '%s\\n' '(typelisp-lock (version \"v2\") (dependencies)' > typelisp.lock
     typelisp build --manifest-path typelisp.pkg
 
 Fix:
@@ -169,12 +169,12 @@ Fix:
     file aside and run `typelisp build` with `--update-lock`.
 
 Corrected example:
-    printf '%s\\n' '(typelisp-lock (version \"v1\") (dependencies))' > typelisp.lock
+    printf '%s\\n' '(typelisp-lock (version \"v2\") (dependencies))' > typelisp.lock
     typelisp build --manifest-path typelisp.pkg
 
 See also:
-    The lockfile is separate from typelisp.pkg. `--update-lock` resolves
-    valid inputs and still reports a malformed existing lockfile.
+    The lockfile is separate from typelisp.pkg. `--update-lock` rewrites
+    it from the manifest without reading the existing lockfile.
 ")
 
 (define (diagnostic-explain-e0407)
@@ -191,9 +191,10 @@ Setup in an empty directory (shell):
     printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin))' > typelisp.pkg
 
 Minimal failing example:
-    printf '%s\\n' '(typelisp-lock (version \"v1\") (dependencies
+    printf '%s\\n' '(typelisp-lock (version \"v2\") (dependencies
       (dependency (alias \"old\") (url \"https://github.com/acme/lib.git\")
-        (pin (tag \"v1\")) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))' > typelisp.lock
+        (pin (tag \"v1\")) (context normal) (targets all)
+        (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))' > typelisp.lock
     typelisp build --manifest-path typelisp.pkg --locked
 
 Fix:

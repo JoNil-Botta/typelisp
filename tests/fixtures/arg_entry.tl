@@ -3,7 +3,8 @@
 (define total : i64
   0)
 
-(define (record [value : i64] [limit : i64]) : i64
+(define (record [value : i64] [limit : i64])
+  (:export-symbol "_tl_arg_entry_record") : i64
   (let
     [i : i64 0]
     (while (< i limit)
@@ -11,7 +12,8 @@
       (+= i 1))
     total))
 
-(define (single [value : i64] [limit : i64]) : i64
+(define (single [value : i64] [limit : i64])
+  (:export-symbol "_tl_arg_entry_single") : i64
   (let
     [i : i64 0]
     (while (< i limit)

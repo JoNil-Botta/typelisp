@@ -104387,16 +104387,21 @@
 (define (macro-output-syntax-diag [origin : (& ast.AstExpr)] [message : String]) : cdiag.CompilerDiagnostic
   (ctfe_support.ctfe-diagnostic-at-expr (MacroOutput) (& origin) message))
 
-(define (macro-expansion-site-span [ctx : TcContext] [call-expr : ast.AstExpr]) : TcMaybeAstSourceSpan
-  (match (tc-global-shared-view call-expr)
+(define (macro-expansion-site-span
+  [ctx : TcContext]
+  [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
+  (match call-expr
     [(Spanned _ span) (Some span)]
     [(MacroExpansion inner-box _ _)
-      (macro-expansion-site-span ctx (tc-context-expr-get ctx inner-box))]
+      (macro-expansion-site-span ctx (& (tc-context-expr-get ctx inner-box)))]
     [(Call func-box _)
       (tc-expr-maybe-span
         (tc-context-expr-bases ctx)
         (tc-context-expr-get ctx func-box))]
-    [_ (tc-expr-maybe-span (tc-context-expr-bases ctx) call-expr)]))
+    [_
+      (tc-expr-maybe-span
+        (tc-context-expr-bases ctx)
+        (owned_view.compiler-owned-reference-shared-view call-expr))]))
 
 ;; Report the error of the operand a macro asked `expr-type` about, at the
 ;; operand, in place of the generic `expr-type` message (#8871). The transformer
@@ -104469,7 +104474,7 @@
   (:cold) : cdiag.CompilerDiagnostic
   (if (and decls-splice? (macro-diagnostic-author-error? (& diag)))
     diag
-    (match (macro-expansion-site-span ctx call-expr)
+    (match (macro-expansion-site-span ctx (& call-expr))
       [(Some span)
         (cdiag.compiler-diagnostic-with-macro-secondary-if-new
           diag
@@ -121576,13 +121581,6 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
-;; Match the native transformer's CTFE anchor. A bare call may have a
-;; callee span from generated syntax, which is not the span of the call.
-(define (macro-transformer-call-span [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (match call-expr
-    [(Spanned _ span) (Some span)]
-    [_ No]))
-
 (define (macro-eval-transformer-interpreted-with-env
   [ctx : TcContext]
   [fallback-module-id : i64]
@@ -121739,32 +121737,29 @@
                 expanded-args))
             (let
               [diagnostic (& (deref diag))]
+              [code : String
+                (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
               ;; CTFE uses a pathless point at 1:1 for an unspanned failure.
-              (if (and
-                (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
-                (= (cdiag.compiler-diagnostic-line diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-col diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))
-                (match invocation-span
-                  [(Some span)
-                    (Err
-                      (box
-                        (cdiag.compiler-diagnostic-with-primary-span
-                          diagnostic
-                          (macro-diagnostic-site-span "" span))))]
-                  [(No) (Err diag)])
-                ;; A spanned evaluation or fuel failure is in the macro's body.
+              [span-less? : bool
+                (and
+                  (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                  (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
+              (if (or span-less? (macro-stdlib-body? fallback-module-id))
+                (Err (macro-error-at-invocation ctx diag invocation-span))
+                ;; A spanned evaluation, fuel or `comptime-error` failure is
+                ;; in the macro's body.
                 ;; Without an invocation path the call-site frame is pathless
                 ;; and would take the filled path, so leave both pathless then.
                 (let
-                  [code : String
-                    (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
                   [path-id : i64
                     (if (and
                       (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
                       (not (string.eq (macro-invocation-path ctx) ""))
                       (or
+                        (string.eq (& code) "E0505")
                         (string.eq (& code) "E0506")
                         (string.eq (& code) "E0507")))
                       (macro-definition-path-id
@@ -121828,6 +121823,107 @@
       (cfg compile-profile (counters.bump! compiler-tc-walk-operand-captures))
       bind-result)))
 
+;; A failure in a stdlib macro's body is reported where the macro was invoked,
+;; as an external crate's macro is in Rust, on the interpreted and native routes
+;; alike; a user or package macro's is reported in its own body. Refs #7946.
+(define (macro-stdlib-body? [module-id : i64]) : bool
+  (ctfe_support.ctfe-string-prefix?
+    (& (macro-decl-module-display module-id))
+    "stdlib."))
+
+;; Place a transformer failure at the invocation site the expansion note names
+;; when the invocation is in source. An invocation in another macro's produced
+;; syntax has only template coordinates, which would be read in the file being
+;; checked, so that failure keeps CTFE's pathless point at 1:1.
+(define (macro-error-at-invocation
+  [ctx : TcContext]
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [invocation-span : TcMaybeAstSourceSpan])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-with-primary-span
+      (& (deref diag))
+      (match invocation-span
+        [(Some span)
+          (if (<
+            (tc-macro-call-site-state-expansion-path-id
+              (tc-job-state-macro-call-sites (tc-context-job-state ctx)))
+            0)
+            (macro-diagnostic-site-span "" span)
+            (cdiag.CompilerDiagnosticSpan "" 1 1 1 1))]
+        [(No) (cdiag.CompilerDiagnosticSpan "" 1 1 1 1)]))))
+
+;; Pause the macro profile for a native failure's interpreted re-run, which is
+;; not a dispatch, and answer whether it was recording.
+(cfg
+  compile-profile
+  (define (macro-native-rerun-profile-pause!) : bool
+    (let
+      [active : bool compiler-tc-macro-profile-active]
+      (set! compiler-tc-macro-profile-active false)
+      active)))
+
+(cfg
+  (not compile-profile)
+  (define (macro-native-rerun-profile-pause!) : bool
+    false))
+
+;; Native image code carries no source spans. A package macro's native failure
+;; (a stdlib one is placed at its invocation) is re-run on the interpreter, on
+;; the failure path only, and takes the interpreter's location
+;; when that run fails with the same code, so both routes attribute alike. A
+;; re-run that succeeds or fails differently leaves the native diagnostic. The
+;; re-run is not a dispatch, so the macro profile records only the native one.
+;; Refs #10871.
+(define (macro-native-error-located
+  [ctx : TcContext]
+  [fallback-module : String]
+  [fallback-module-id : i64]
+  [declaration-id : i64]
+  [macro-name-id : i64]
+  [macro-name : String]
+  [params : ast.AstMacroParamList]
+  [body : ast.AstExpr]
+  [depth : i64]
+  [expanded-args : ast.AstExprList]
+  [env : ctfe_support.CtfeEnv]
+  [invocation-span : TcMaybeAstSourceSpan]
+  [native : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (let
+    ;; lint-allow: unused-variable -- used by compile-profile builds.
+    [profiling : bool (macro-native-rerun-profile-pause!)]
+    [rerun : ResultMacroValueEnv
+      (macro-eval-transformer-interpreted-with-env
+        ctx
+        fallback-module-id
+        declaration-id
+        macro-name-id
+        macro-name
+        (& params)
+        body
+        depth
+        (macro-binding-prefix-transformer?
+          ctx
+          fallback-module
+          fallback-module-id
+          (& params))
+        expanded-args
+        env
+        invocation-span)]
+    (cfg compile-profile (set! compiler-tc-macro-profile-active profiling))
+    (match rerun
+      [(Err located)
+        (if (string.eq
+          (& (cdiag.compiler-diagnostic-code-or-empty (& (deref native))))
+          (cdiag.compiler-diagnostic-code-or-empty (& (deref located))))
+          (box
+            (cdiag.compiler-diagnostic-with-primary-span
+              (& (deref native))
+              (cdiag.compiler-diagnostic-primary-span (& (deref located)))))
+          native)]
+      [(Ok _ _) native])))
+
 ;; Run a macro transformer via CTFE. Module/declaration macro expansion also
 ;; needs the bound CTFE environment while normalizing generated import operands.
 (define (macro-eval-transformer-expanded-with-env
@@ -121860,7 +121956,7 @@
           (tc-global-shared-view expanded-args)
           (tc-global-shared-view call-expr)))]
     [invocation-span : TcMaybeAstSourceSpan
-      (macro-transformer-call-span (& call-expr))]
+      (macro-expansion-site-span ctx (& call-expr))]
     (begin
       ;; Both routes publish per-transformer syntax metadata. Reset before
       ;; native dispatch as well as before an interpreted fallback so an
@@ -121911,9 +122007,25 @@
               (compiler-tc-macro-profile-finish
                 (tc-context-macro-state ctx)
                 (ci.intern-composite-pair-id fallback-module-id macro-name-id)
-                macro-name
-                expanded-args))
-            (Err (box diag)))]
+                (string.copy (& macro-name))
+                (ast.clone-ast-expr-list (& expanded-args))))
+            (Err
+              (if (macro-stdlib-body? fallback-module-id)
+                (macro-error-at-invocation ctx (box diag) invocation-span)
+                (macro-native-error-located
+                  ctx
+                  fallback-module
+                  fallback-module-id
+                  declaration-id
+                  macro-name-id
+                  macro-name
+                  params
+                  body
+                  depth
+                  expanded-args
+                  env
+                  invocation-span
+                  (box diag)))))]
         [(or (No) (Shell))
           (macro-note-stdlib-tlci-route
             (tc-context-macro-state ctx)
@@ -122053,7 +122165,41 @@
     (tc-global-shared-view expanded-args)
     (tc-global-shared-view call-expr))
     [(Value value) (Ok value)]
-    [(Err diag) (Err diag)]
+    [(Err diag)
+      (let
+        [invocation-span : TcMaybeAstSourceSpan
+          (macro-expansion-site-span ctx (& call-expr))]
+        (match (macro-bind-transformer-expanded-profiled
+          ctx
+          decls
+          (string.copy (& fallback-module))
+          fallback-module-id
+          type-env
+          macro-name-id
+          (string.copy (& macro-name))
+          (ast.clone-ast-macro-param-list (& params))
+          (ast.clone-ast-expr-list (& expanded-args))
+          call-expr)
+          ;; Operands that bind put the failure in the transformer's body.
+          [(Ok env)
+            (Err
+              (if (macro-stdlib-body? fallback-module-id)
+                (macro-error-at-invocation ctx diag invocation-span)
+                (macro-native-error-located
+                  ctx
+                  fallback-module
+                  fallback-module-id
+                  declaration-id
+                  macro-name-id
+                  macro-name
+                  params
+                  body
+                  depth
+                  expanded-args
+                  env
+                  invocation-span
+                  diag)))]
+          [(Err _) (Err diag)]))]
     [(PreparedEnv env)
       (macro-eval-transformer-interpreted-value
         ctx
@@ -122067,11 +122213,11 @@
         depth
         expanded-args
         env
-        (macro-transformer-call-span (& call-expr)))]
+        (macro-expansion-site-span ctx (& call-expr)))]
     [(BoundFallback)
       (let
         [invocation-span : TcMaybeAstSourceSpan
-          (macro-transformer-call-span (& call-expr))]
+          (macro-expansion-site-span ctx (& call-expr))]
         [env
           (try
             (macro-bind-transformer-expanded-profiled

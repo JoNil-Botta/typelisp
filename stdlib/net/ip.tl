@@ -200,6 +200,7 @@
 
 ;: Return one IPv6 segment, trapping when `index` is outside `[0, 8)`.
 (define (ipv6-segment [address : (& address Ipv6Addr)] [index : i64]) : u16
+  (byte_buf.check-range 8 index 1)
   (let
     [byte-index : i64 (* index 2)]
     [high : i64 (cast (array-ref address.octets byte-index) : i64)]

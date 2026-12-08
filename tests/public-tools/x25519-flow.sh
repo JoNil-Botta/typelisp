@@ -8,8 +8,8 @@ case $target in
     windows-x86_64) work=%rdx extra=%r8 scalar=%r9 peer=%rsi out=%rdi floor=5360 ;;
     *) exit 2 ;;
 esac
-kernel=_tl___tl_lambda_crypto_x25519_derive_bang_0
-entry=.L_tl_fn_entry___tl_lambda_crypto_x25519_u2etl_colon_colonderive_bang_0
+kernel=_tl___tl_lambda_crypto_x25519_stdlib_crypto_x25519_derive_bang_0
+entry=.L_tl_fn_entry___tl_lambda_crypto_x25519_u2etl_colon_colonstdlib_u2ecrypto_x25519_slashderive_bang_0
 field=_tl_stdlib_crypto_curve25519_field_stdlib_crypto_curve25519_field_
 secret=_tl_stdlib_crypto_secret_stdlib_crypto_secret_
 probe=$dir/x25519-flow

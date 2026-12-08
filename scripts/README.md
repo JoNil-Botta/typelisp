@@ -184,14 +184,14 @@ the exact PR head; only a push to main can publish releases.
 | Fetch the published seed | `fetch-stage0.sh` / `fetch-stage0.ps1` |
 | Build a successor compiler | `build-stage0.sh` |
 | Prove self-host and same-commit TLCI handoff convergence | `check-bootstrap-fixpoint.sh` (`TYPELISP_BOOTSTRAP_PHASE=compiler`, then `parity`) |
-| Run the complete local CI suite | `ci-verify.sh` |
+| Run the complete local CI suite | `ci-verify.sh`; `ci-affected.sh` selects the local minimum, and its `--self-test` map audit is the Linux gate `ci-affected-selector-self-test` |
 | Check TypeLisp formatting and lint | `check-tl-format.sh`, `verify-format-large-crlf.sh`, `check-tl-lint.sh` |
 | Check compiler-source coverage | `verify-selfhost-compile-manifest.sh`, `verify-inline-tests.sh` |
 | Check ownership semantics | `verify-safety-corpus.sh` (located source diagnostics and runtime twins), `verify-ownership-model.sh` (independent finite model and typed-core comparisons at opt0/1/2), `verify-arena-sanitizer-selfhost.sh` (the compiler's check, opt1 self-compile and a batch of inline-test sessions under an arena-sanitizer build, Linux) |
 | Check the shared IR dependency boundary | `verify-core-ir-dependencies.sh` (canonical resolved closure, explicit module policy, source and fact-stream fixtures; bounded on both hosts) |
 | Check process-tree memory limiting | `verify-linux-memory-limit.sh` (covers `lib-linux-memory-limit.sh`), `verify-windows-memory-limit.ps1` (covers `run-bounded-process.ps1`) |
 | Check structural migration invariants | `check-zero-cons.sh` (`--fixtures` in CI; `--full` for the production backlog), `check-compiler-state-schema.sh` (packed compiler state stays behind its schema's typed accessors), `check-shared-view-count.sh` (the `*-shared-view` call count may only fall, compared against the git base commit via merge-base, or `HEAD`/`HEAD^1` when on the base branch; it also reports, without gating, the count weighted by the call sites of the function or macro that holds each view, with thin wrappers transparent so a copy weighs the same inside an accessor or at its call sites) |
-| Check public CLI behavior | `verify-public-tools.sh` (`affected-map`, `cli-transcripts-1` to `cli-transcripts-3` and `corpora`, one gate per part; the transcript parts are the `tests/cli/public-*.cases` transcripts in three balanced groups), `verify-selfhost-cli-build-run.sh`, `check-stage1-wrapper.sh` (CLI transcripts in `tests/cli/`, run by `verify-codegen-cases.sh`) |
+| Check public CLI behavior | `verify-public-tools.sh` (`cli-transcripts-1` to `cli-transcripts-3` and `corpora`, one gate per part; the transcript parts are the `tests/cli/public-*.cases` transcripts in three balanced groups), `verify-selfhost-cli-build-run.sh`, `check-stage1-wrapper.sh` (CLI transcripts in `tests/cli/`, run by `verify-codegen-cases.sh`) |
 | Check application workflows | `verify-app-corpus.sh` (the projects and scenario manifest in `tests/apps/`; see `tests/apps/README.md`) |
 | Check TLCI containers and package catalogs | `verify-tlci-corpus.sh`, `verify-tlci-native-route-stress.sh`, `verify-stdlib-tlci-identity-differential.sh` (all embedded identities; called by compile-profile), `verify-embedded-stdlib-tlci-resources.sh`, `verify-package-metadata-tlci.sh`, `verify-package-native-tlci.sh`, `verify-package-surface-tlci.sh` |
 | Check native behavior | `verify-integration.sh` (the native manifest corpus, one gate per `--shard` row; `integration_shards` in the script), `verify-native-link-linux.sh` (`tests/codegen/native-link.cases`), `verify-addr-taken-matrix.sh` (`tests/addr-taken-matrix/` at opt0/1/2 against each program's declared exit, Linux), `verify-native-link-windows.sh`, `verify-win64-seh-unwind.sh` (Windows unwind rows and a virtual unwind through framed prologues, `tests/fixtures/win64-seh/`), `verify-fs-rooted-linux.sh`, `verify-process-runtime-linux.sh` |
@@ -326,9 +326,7 @@ directory. A generated input that several gates write whole through a
 temporary file and `mv` is safe to share.
 
 The public tool surface is such a family. `verify-public-tools.sh` takes one
-part per gate: `affected-map` (the `ci-affected.sh --self-test` audit, which
-names no compiler, so it starts beside the bootstrap and runs on Linux only),
-the three `cli-transcripts-*` groups, and `corpora` (package artifact
+part per gate: the `cli-transcripts-*` groups and `corpora` (package artifact
 freshness, the LSP and REPL corpora, and the `SPEC.md` metadata examples in
 series). The transcript groups list their case files instead of globbing
 them, and every part checks that the three groups still cover each

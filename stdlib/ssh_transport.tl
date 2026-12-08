@@ -80,6 +80,7 @@
 
 ;: One adapter attempt. Progress is positive and at most the offered view.
 (defenum Io
+  (:must-use)
   (Progress i64)
   (WouldBlock)
   (Eof)

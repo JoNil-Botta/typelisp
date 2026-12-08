@@ -1,0 +1,63 @@
+# Safety corpus cases: adversarial safe stdlib API probes (#7063). Forged public fields, boundary indices and lengths, aliasing and stale handles that currently trap, return a checked fallback, or are rejected.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_stdlib_vec_get_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_get_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_view_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_view_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_set_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_set_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_push_forged_len_neg|run-trap|tests/safety/adversarial_stdlib_vec_push_forged_len_neg.tl|134|array index out of bounds
+adversarial_stdlib_vec_pop_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_pop_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_iter_forged_struct|run-trap|tests/safety/adversarial_stdlib_vec_iter_forged_struct.tl|134|array index out of bounds
+adversarial_stdlib_vec_itermut_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_itermut_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_for_forged_len|run-trap|tests/safety/adversarial_stdlib_vec_for_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_vec_get_boundaries|run-exit|tests/safety/adversarial_stdlib_vec_get_boundaries.tl|42|-
+adversarial_stdlib_vec_set_oob_noop|run-exit|tests/safety/adversarial_stdlib_vec_set_oob_noop.tl|42|-
+adversarial_stdlib_vec_into_forged_struct|run-exit|tests/safety/adversarial_stdlib_vec_into_forged_struct.tl|42|-
+adversarial_stdlib_hm_mutentry_forged_idx|run-trap|tests/safety/adversarial_stdlib_hm_mutentry_forged_idx.tl|134|array index out of bounds
+adversarial_stdlib_hm_mutentry_forged_neg|run-trap|tests/safety/adversarial_stdlib_hm_mutentry_forged_neg.tl|134|array index out of bounds
+adversarial_stdlib_hm_zii_insert_plain|run-exit|tests/safety/adversarial_stdlib_hm_zii_insert_plain.tl|42|-
+adversarial_stdlib_hm_zii_get|run-exit|tests/safety/adversarial_stdlib_hm_zii_get.tl|42|-
+adversarial_stdlib_hm_entry_at_oob|run-exit|tests/safety/adversarial_stdlib_hm_entry_at_oob.tl|42|-
+adversarial_stdlib_hm_tombstone_churn|run-exit|tests/safety/adversarial_stdlib_hm_tombstone_churn.tl|42|-
+adversarial_stdlib_set_zii_insert|run-exit|tests/safety/adversarial_stdlib_set_zii_insert.tl|42|-
+adversarial_stdlib_dq_forged_head_neg|run-trap|tests/safety/adversarial_stdlib_dq_forged_head_neg.tl|134|array index out of bounds
+adversarial_stdlib_dq_forged_len|run-trap|tests/safety/adversarial_stdlib_dq_forged_len.tl|134|array index out of bounds
+adversarial_stdlib_dq_zii_forged_len|run-trap|tests/safety/adversarial_stdlib_dq_zii_forged_len.tl|135|integer division or remainder error
+adversarial_stdlib_dq_zii_push|run-exit|tests/safety/adversarial_stdlib_dq_zii_push.tl|42|-
+adversarial_stdlib_bb_forged_len_asbytes|run-trap|tests/safety/adversarial_stdlib_bb_forged_len_asbytes.tl|134|array index out of bounds
+adversarial_stdlib_bb_forged_len_neg_push|run-trap|tests/safety/adversarial_stdlib_bb_forged_len_neg_push.tl|134|array index out of bounds
+adversarial_stdlib_bb_forged_len_append|run-trap|tests/safety/adversarial_stdlib_bb_forged_len_append.tl|134|array index out of bounds
+adversarial_stdlib_bb_forged_len_for|run-trap|tests/safety/adversarial_stdlib_bb_forged_len_for.tl|134|array index out of bounds
+adversarial_stdlib_bb_builder_forged_len_neg|run-trap|tests/safety/adversarial_stdlib_bb_builder_forged_len_neg.tl|134|array index out of bounds
+adversarial_stdlib_bb_builder_forged_len_append|run-trap|tests/safety/adversarial_stdlib_bb_builder_forged_len_append.tl|134|array index out of bounds
+adversarial_stdlib_bb_bytes_slice_oob|run-trap|tests/safety/adversarial_stdlib_bb_bytes_slice_oob.tl|134|array index out of bounds
+adversarial_stdlib_bb_bytes_set_oob|run-trap|tests/safety/adversarial_stdlib_bb_bytes_set_oob.tl|134|array index out of bounds
+adversarial_stdlib_br_forged_end|run-trap|tests/safety/adversarial_stdlib_br_forged_end.tl|134|array index out of bounds
+adversarial_stdlib_br_skip_overflow|run-exit|tests/safety/adversarial_stdlib_br_skip_overflow.tl|42|-
+adversarial_stdlib_ble_read_u64_end|run-trap|tests/safety/adversarial_stdlib_ble_read_u64_end.tl|134|array index out of bounds
+adversarial_stdlib_ble_set_u64_tail|run-trap|tests/safety/adversarial_stdlib_ble_set_u64_tail.tl|134|array index out of bounds
+adversarial_stdlib_str_sub_len_max|run-trap|tests/safety/adversarial_stdlib_str_sub_len_max.tl|134|array index out of bounds
+adversarial_stdlib_str_view_of_view|run-trap|tests/safety/adversarial_stdlib_str_view_of_view.tl|134|array index out of bounds
+adversarial_stdlib_str_ref_max|run-trap|tests/safety/adversarial_stdlib_str_ref_max.tl|134|array index out of bounds
+adversarial_stdlib_str_prefix_at_edges|run-exit|tests/safety/adversarial_stdlib_str_prefix_at_edges.tl|42|-
+adversarial_stdlib_str_index_of_byte_edges|run-exit|tests/safety/adversarial_stdlib_str_index_of_byte_edges.tl|42|-
+adversarial_stdlib_str_parse_edges|run-exit|tests/safety/adversarial_stdlib_str_parse_edges.tl|42|-
+adversarial_stdlib_utf8_decode_offsets|run-exit|tests/safety/adversarial_stdlib_utf8_decode_offsets.tl|42|-
+adversarial_stdlib_utf8_invalid_kinds|run-exit|tests/safety/adversarial_stdlib_utf8_invalid_kinds.tl|42|-
+adversarial_stdlib_utf8_iter_forged|run-exit|tests/safety/adversarial_stdlib_utf8_iter_forged.tl|42|-
+adversarial_stdlib_sl_view_len_overflow|run-trap|tests/safety/adversarial_stdlib_sl_view_len_overflow.tl|134|array index out of bounds
+adversarial_stdlib_fmt_dollar_width_neg|run-trap|tests/safety/adversarial_stdlib_fmt_dollar_width_neg.tl|134|format: dynamic width argument must be nonnegative
+adversarial_stdlib_fmt_star_prec_huge_float|run-trap|tests/safety/adversarial_stdlib_fmt_star_prec_huge_float.tl|134|format: fixed float output length overflow
+adversarial_stdlib_fmt_int_extremes|run-exit|tests/safety/adversarial_stdlib_fmt_int_extremes.tl|42|-
+adversarial_stdlib_tb_append_char_bad|run-trap|tests/safety/adversarial_stdlib_tb_append_char_bad.tl|134|text-buf: unsupported non-printable char
+adversarial_stdlib_tb_dense_clone_twin|run-exit|tests/safety/adversarial_stdlib_tb_dense_clone_twin.tl|42|-
+adversarial_stdlib_ar_phase_ok|run-exit|tests/safety/adversarial_stdlib_ar_phase_ok.tl|42|-
+adversarial_stdlib_ar_phase_swap_mark|run-trap|tests/safety/adversarial_stdlib_ar_phase_swap_mark.tl|134|tl: invalid region mark
+adversarial_stdlib_th_forged_wrong_kind|check-fail|tests/safety/adversarial_stdlib_th_forged_wrong_kind.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread/ThreadString with an opaque field outside its module family
+adversarial_stdlib_th_string_dup_join|check-fail|tests/safety/adversarial_stdlib_th_string_dup_join.tl|-|error[E0221]: typecheck: cannot access a private field of stdlib.thread/ThreadString with an opaque field outside its module family
+adversarial_stdlib_ch_share_close_use|run-exit|tests/safety/adversarial_stdlib_ch_share_close_use.tl|42|-
+adversarial_stdlib_ar_forge_mark_reject|check-fail|tests/safety/adversarial_stdlib_ar_forge_mark_reject.tl|-|cannot construct stdlib.arena/ArenaMark with an opaque field outside its module family
+adversarial_stdlib_ar_destroy_current|check-fail|tests/safety/adversarial_stdlib_ar_destroy_current.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
+adversarial_stdlib_mx_guard_forge_reject|check-fail|tests/safety/adversarial_stdlib_mx_guard_forge_reject.tl|-|with an opaque field outside its module family
+adversarial_stdlib_ch_send_ref_reject|check-fail|tests/safety/adversarial_stdlib_ch_send_ref_reject.tl|-|borrowed references cannot cross thread boundaries
+adversarial_stdlib_vec_push_while_view_reject|check-fail|tests/safety/adversarial_stdlib_vec_push_while_view_reject.tl|-|cannot mutably borrow borrowed place `v`
+adversarial_stdlib_hm_mutentry_then_insert_reject|check-fail|tests/safety/adversarial_stdlib_hm_mutentry_then_insert_reject.tl|-|cannot mutably borrow borrowed place `m`

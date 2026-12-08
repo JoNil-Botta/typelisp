@@ -318,10 +318,10 @@ collect identities.d "$(printf 'owner\tgenerator\titem\tspecialization')" > "$w/
 sed '/^-$/d' "$w/issue-fields" | sort -u > "$w/required-issues"
 if [ "$mode" = --refresh-gaps ]; then
     while IFS= read -r issue; do
-        case "$issue" in JoNil-Botta/typelisp#*) ;; *) die "invalid repository: $issue";; esac
+        case "$issue" in JoNil/typelisp#*|JoNil-Botta/typelisp#*) ;; *) die "invalid repository: $issue";; esac
         number=${issue#*#}
         case "$number" in ''|*[!0-9]*|0*) die "invalid issue: $issue";; esac
-        state=$(gh issue view "$number" --repo JoNil-Botta/typelisp --json state --jq .state)
+        state=$(gh issue view "$number" --repo JoNil/typelisp --json state --jq .state)
         [ "$state" = OPEN ] || die "$issue has state $state"
     done < "$w/required-issues"
     mv "$w/required-issues" "$tool/open-gaps.txt"

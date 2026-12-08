@@ -1,0 +1,54 @@
+# Safety corpus cases: comptime (macro CTFE and `(comptime ...)` folds) agrees with runtime
+# evaluation of the same expression, or rejects it with a diagnostic where runtime traps
+# (#7063, #7863).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_ctfe_i64_add_wraps|run-exit|tests/safety/adversarial_ctfe_i64_add_wraps.tl|42|-
+adversarial_ctfe_i64_sub_wraps|run-exit|tests/safety/adversarial_ctfe_i64_sub_wraps.tl|42|-
+adversarial_ctfe_i64_mul_wraps|run-exit|tests/safety/adversarial_ctfe_i64_mul_wraps.tl|42|-
+adversarial_ctfe_i64_neg_min|run-exit|tests/safety/adversarial_ctfe_i64_neg_min.tl|42|-
+adversarial_ctfe_i64_div_truncates|run-exit|tests/safety/adversarial_ctfe_i64_div_truncates.tl|42|-
+adversarial_ctfe_i64_rem_sign|run-exit|tests/safety/adversarial_ctfe_i64_rem_sign.tl|42|-
+adversarial_ctfe_i64_min_div_one|run-exit|tests/safety/adversarial_ctfe_i64_min_div_one.tl|42|-
+adversarial_ctfe_i64_shl_63|run-exit|tests/safety/adversarial_ctfe_i64_shl_63.tl|42|-
+adversarial_ctfe_i64_shr_arithmetic|run-exit|tests/safety/adversarial_ctfe_i64_shr_arithmetic.tl|42|-
+adversarial_ctfe_i64_shift_zero|run-exit|tests/safety/adversarial_ctfe_i64_shift_zero.tl|42|-
+adversarial_ctfe_i64_bitwise|run-exit|tests/safety/adversarial_ctfe_i64_bitwise.tl|42|-
+adversarial_ctfe_i64_bit_not|run-exit|tests/safety/adversarial_ctfe_i64_bit_not.tl|42|-
+adversarial_ctfe_i64_compare_extremes|run-exit|tests/safety/adversarial_ctfe_i64_compare_extremes.tl|42|-
+adversarial_ctfe_cast_i64_to_i8|run-exit|tests/safety/adversarial_ctfe_cast_i64_to_i8.tl|42|-
+adversarial_ctfe_cast_i8_to_u64|run-exit|tests/safety/adversarial_ctfe_cast_i8_to_u64.tl|42|-
+adversarial_ctfe_cast_u64_to_u32|run-exit|tests/safety/adversarial_ctfe_cast_u64_to_u32.tl|42|-
+adversarial_ctfe_cast_u8_to_i8|run-exit|tests/safety/adversarial_ctfe_cast_u8_to_i8.tl|42|-
+adversarial_ctfe_cast_i32_to_u16|run-exit|tests/safety/adversarial_ctfe_cast_i32_to_u16.tl|42|-
+adversarial_ctfe_i8_div_rem_in_range|run-exit|tests/safety/adversarial_ctfe_i8_div_rem_in_range.tl|42|-
+adversarial_ctfe_u8_compare|run-exit|tests/safety/adversarial_ctfe_u8_compare.tl|42|-
+adversarial_ctfe_u32_bit_xor|run-exit|tests/safety/adversarial_ctfe_u32_bit_xor.tl|42|-
+adversarial_ctfe_u64_low_half_div|run-exit|tests/safety/adversarial_ctfe_u64_low_half_div.tl|42|-
+adversarial_ctfe_i16_shr_min|run-exit|tests/safety/adversarial_ctfe_i16_shr_min.tl|42|-
+adversarial_ctfe_f64_add_rounding|run-exit|tests/safety/adversarial_ctfe_f64_add_rounding.tl|42|-
+adversarial_ctfe_f64_neg_zero|run-exit|tests/safety/adversarial_ctfe_f64_neg_zero.tl|42|-
+adversarial_ctfe_f64_subnormal|run-exit|tests/safety/adversarial_ctfe_f64_subnormal.tl|42|-
+adversarial_ctfe_f64_div_third|run-exit|tests/safety/adversarial_ctfe_f64_div_third.tl|42|-
+adversarial_ctfe_f64_max_sub|run-exit|tests/safety/adversarial_ctfe_f64_max_sub.tl|42|-
+adversarial_ctfe_f64_to_f32_round|run-exit|tests/safety/adversarial_ctfe_f64_to_f32_round.tl|42|-
+adversarial_ctfe_f64_to_i64_trunc|run-exit|tests/safety/adversarial_ctfe_f64_to_i64_trunc.tl|42|-
+adversarial_ctfe_int_to_f64_round|run-exit|tests/safety/adversarial_ctfe_int_to_f64_round.tl|42|-
+adversarial_ctfe_f64_compare_zero|run-exit|tests/safety/adversarial_ctfe_f64_compare_zero.tl|42|-
+adversarial_ctfe_string_length_utf8|run-exit|tests/safety/adversarial_ctfe_string_length_utf8.tl|42|-
+adversarial_ctfe_string_ref_byte|run-exit|tests/safety/adversarial_ctfe_string_ref_byte.tl|42|-
+adversarial_ctfe_string_slice_bounds|run-exit|tests/safety/adversarial_ctfe_string_slice_bounds.tl|42|-
+adversarial_ctfe_int_to_string_min|run-exit|tests/safety/adversarial_ctfe_int_to_string_min.tl|42|-
+adversarial_ctfe_string_to_int|run-exit|tests/safety/adversarial_ctfe_string_to_int.tl|42|-
+adversarial_ctfe_while_loop_sum|run-exit|tests/safety/adversarial_ctfe_while_loop_sum.tl|42|-
+adversarial_ctfe_macro_recursion_depth|run-exit|tests/safety/adversarial_ctfe_macro_recursion_depth.tl|42|-
+adversarial_ctfe_fold_div_zero_reject|check-fail|tests/safety/adversarial_ctfe_fold_div_zero_reject.tl|tests/safety/adversarial_ctfe_fold_div_zero_reject.tl:5:3|division by zero in comptime
+adversarial_ctfe_fold_rem_zero_reject|check-fail|tests/safety/adversarial_ctfe_fold_rem_zero_reject.tl|tests/safety/adversarial_ctfe_fold_rem_zero_reject.tl:3:3|modulo by zero in comptime
+adversarial_ctfe_macro_slice_oob_reject|check-fail|tests/safety/adversarial_ctfe_macro_slice_oob_reject.tl|-|string-slice range out of bounds
+adversarial_ctfe_macro_string_ref_oob_reject|check-fail|tests/safety/adversarial_ctfe_macro_string_ref_oob_reject.tl|-|string-ref index out of bounds
+adversarial_ctfe_fold_f64_div_zero_reject|check-fail|tests/safety/adversarial_ctfe_fold_f64_div_zero_reject.tl|-|float division by zero in comptime
+adversarial_ctfe_fold_f64_overflow_reject|check-fail|tests/safety/adversarial_ctfe_fold_f64_overflow_reject.tl|-|non-finite f64 result is not supported
+adversarial_ctfe_fold_f64_to_f32_overflow_reject|check-fail|tests/safety/adversarial_ctfe_fold_f64_to_f32_overflow_reject.tl|-|non-finite f32 result is not supported
+adversarial_ctfe_macro_fuel_reject|check-fail|tests/safety/adversarial_ctfe_macro_fuel_reject.tl|-|compile-time evaluation limit exceeded
+adversarial_ctfe_runtime_div_zero_trap|run-trap|tests/safety/adversarial_ctfe_runtime_div_zero_trap.tl|135|integer division or remainder error: dividend=1 divisor=0
+adversarial_ctfe_runtime_shift_trap|run-trap|tests/safety/adversarial_ctfe_runtime_shift_trap.tl|129|shift count out of range: count=64 width=64

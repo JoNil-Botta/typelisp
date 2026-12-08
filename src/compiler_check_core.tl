@@ -65,15 +65,115 @@
   (File String)
   (PackageEntry String String compiler_load.CompilerPkgDeps bool))
 
+;; What observes one check: the semantic observer installed on its job,
+;; whether its parse records binding tokens, and the consumer run once the
+;; check has ended while its facts are still live.
+(defstruct CompilerCheckObservation
+  (observer tc.TcSemanticObserver)
+  (binding-origins bool)
+  (consumer-context i64)
+  (consumer (-> i64 unit)))
+
 (defstruct CompilerObservedCheckRequest
   (input CompilerSemanticCheckInput)
   (stdlib-roots svec.Vec)
   (cfgs sym_i64_env.SymI64Env)
   (job-state tc.TcJobState)
-  (observer tc.TcSemanticObserver)
-  (binding-origins bool)
+  (observation CompilerCheckObservation))
+
+;; An installed observation. Parses that should carry its origins use
+;; `compiler-check-observe-cfgs`; `compiler-check-observe-finish!` restores the
+;; job and runs the consumer.
+(defstruct CompilerCheckObserving
+  (job tc.TcJobState)
+  (parse-state parser.CompilerParseState)
+  (previous-parser-control i64)
+  (previous tc.TcSemanticObserver)
   (consumer-context i64)
   (consumer (-> i64 unit)))
+
+;; A check observed only when a consumer asked for its facts.
+(defenum CompilerCheckObserver
+  (Unobserved)
+  (Observed CompilerCheckObservation))
+
+(defenum CompilerCheckObserverState
+  (Idle)
+  (Active CompilerCheckObserving))
+
+(define (compiler-check-observer-begin!
+  [job : tc.TcJobState]
+  [observer : CompilerCheckObserver])
+  (:cold) : CompilerCheckObserverState
+  (match observer
+    [(Unobserved) Idle]
+    [(Observed observation)
+      (Active (compiler-check-observe-begin! job observation))]))
+
+(define (compiler-check-observer-cfgs
+  [state : (& CompilerCheckObserverState)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : sym_i64_env.SymI64Env
+  (match state
+    [(Idle) cfgs]
+    [(Active observing) (compiler-check-observe-cfgs observing cfgs)]))
+
+(define (compiler-check-observer-finish! [state : CompilerCheckObserverState])
+  (:cold) : unit
+  (match state
+    [(Idle) unit]
+    [(Active observing) (compiler-check-observe-end! observing true)]))
+
+;: End an observation whose check did not run, delivering nothing.
+(define (compiler-check-observer-abandon! [state : CompilerCheckObserverState])
+  (:cold) : unit
+  (match state
+    [(Idle) unit]
+    [(Active observing) (compiler-check-observe-end! observing false)]))
+
+(define (compiler-check-observe-begin!
+  [job : tc.TcJobState]
+  [observation : CompilerCheckObservation])
+  (:cold) : CompilerCheckObserving
+  (let
+    [previous-parser-control : i64 (tc.tc-job-state-parser-control job)]
+    [parse-state : parser.CompilerParseState (parser.compiler-parse-state-new)]
+    [_binding-tokens : unit
+      (parser.compiler-parse-state-set-binding-origins!
+        (&mut parse-state)
+        observation.binding-origins)]
+    [previous : tc.TcSemanticObserver (tc.tc-job-state-semantic-observer job)]
+    (tc.tc-job-state-set-semantic-observer! job observation.observer)
+    (CompilerCheckObserving
+      job
+      parse-state
+      previous-parser-control
+      previous
+      observation.consumer-context
+      observation.consumer)))
+
+(define (compiler-check-observe-cfgs
+  [observing : (& CompilerCheckObserving)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : sym_i64_env.SymI64Env
+  (parser.compiler-parse-state-cfgs (& observing.parse-state) cfgs))
+
+(define (compiler-check-observe-finish! [observing : CompilerCheckObserving])
+  (:cold) : unit
+  (compiler-check-observe-end! observing true))
+
+(define (compiler-check-observe-end!
+  [observing : CompilerCheckObserving]
+  [deliver : bool])
+  (:cold) : unit
+  (tc.tc-job-state-set-semantic-observer! observing.job observing.previous)
+  (when deliver (observing.consumer observing.consumer-context))
+  (parser.compiler-parse-origin-reset!
+    (parser.compiler-parse-array-data-addr
+      observing.parse-state.semantic-origins))
+  (tc.tc-job-state-set-parser-control!
+    observing.job
+    observing.previous-parser-control))
 
 (defenum ResultCompilerCheck
   (Ok tc.CompilerTypecheckSummary cdiag.CompilerAdvisoryList)
@@ -470,6 +570,28 @@
     path
     stdlib-roots
     (compiler-check-language-cfgs)))
+
+;: Check `source` once with `observer` installed on the serial job.
+(define (compiler-check-source-observed
+  [path : String]
+  [source : String]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [observer : CompilerCheckObserver])
+  (:cold) : ResultCompilerCheck
+  (let
+    [job : tc.TcJobState (tc.tc-serial-job-state)]
+    [observing : CompilerCheckObserverState
+      (compiler-check-observer-begin! job observer)]
+    [result : ResultCompilerCheck
+      (compiler-check-source-with-roots-and-cfg-and-job-state
+        path
+        source
+        stdlib-roots
+        (compiler-check-observer-cfgs (& observing) cfgs)
+        job)]
+    (compiler-check-observer-finish! observing)
+    result))
 
 (define (compiler-check-file-with-roots-and-cfg
   [path : String]
@@ -874,22 +996,15 @@
   (:cold) : ResultCompilerCheck
   (let
     [job : tc.TcJobState request.job-state]
-    [previous-parser-control : i64 (tc.tc-job-state-parser-control job)]
-    [parse-state : parser.CompilerParseState (parser.compiler-parse-state-new)]
-    [_binding-tokens : unit
-      (parser.compiler-parse-state-set-binding-origins!
-        (&mut parse-state)
-        request.binding-origins)]
+    [observing : CompilerCheckObserving
+      (compiler-check-observe-begin! job request.observation)]
     ;; A parsed entry's cfgs already carry the caller's parse state.
     [parse-cfgs : sym_i64_env.SymI64Env
       (match (& request.input)
         [(or (PreparedSource _ (Parsed _) _)
              (PreparedPackageSource _ (Parsed _) _ _ _ _))
           request.cfgs]
-        [_ (parser.compiler-parse-state-cfgs (& parse-state) request.cfgs)])]
-    [previous : tc.TcSemanticObserver (tc.tc-job-state-semantic-observer job)]
-    [_install : unit
-      (tc.tc-job-state-set-semantic-observer! job request.observer)]
+        [_ (compiler-check-observe-cfgs (& observing) request.cfgs)])]
     [result : ResultCompilerCheck
       (match request.input
         [(Source path source)
@@ -940,11 +1055,7 @@
             job)
             [(Ok summary _ advisories) (Ok summary advisories)]
             [(Err diagnostics advisories) (Err diagnostics advisories)])])]
-    (tc.tc-job-state-set-semantic-observer! job previous)
-    (request.consumer request.consumer-context)
-    (parser.compiler-parse-origin-reset!
-      (parser.compiler-parse-array-data-addr parse-state.semantic-origins))
-    (tc.tc-job-state-set-parser-control! job previous-parser-control)
+    (compiler-check-observe-finish! observing)
     result))
 
 (define (compiler-check-source-prepared

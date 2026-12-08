@@ -179,7 +179,7 @@ verify_package_edit_interruptions() {
     reader_pid=$!
     wait_for_package_lock_text "$edit_release.ready" ready "$reader_pid" locked
     winner_lock="$WORKDIR/winner.lock"
-    echo '(typelisp-lock (version "v1") (dependencies (dependency (alias "winner") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "1111111111111111111111111111111111111111"))))' >"$winner_lock"
+    echo '(typelisp-lock (version "v2") (dependencies (dependency (alias "winner") (url "https://github.com/a/b.git") (pin (branch "main")) (context normal) (targets all) (commit "1111111111111111111111111111111111111111"))))' >"$winner_lock"
     "$edit_writer" "$edit_root" "$edit_new" "$winner_lock" || fail "concurrent edit failed"
     rm "$edit_release"
     wait "$reader_pid" || package_lock_wait_failure "admitted locked build failed"

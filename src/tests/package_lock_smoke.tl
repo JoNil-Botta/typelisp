@@ -1,4 +1,5 @@
 ;; package_lock_smoke.tl - Inline package lockfile helper tests.
+(import package_dep_core)
 (import package_lock_core)
 (cfg test (import package_lock_controls_core as lock_controls))
 (cfg test (import stdlib.byte_buf))
@@ -11,20 +12,20 @@
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 
 (define (package-lock-valid-source) : String
-  "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"zeta\") (url \"https://github.com/owner/zeta.git\") (pin (rev \"abcdef0123456789abcdef0123456789abcdef01\")) (commit \"abcdef0123456789abcdef0123456789abcdef01\")) (dependency (alias \"alpha\") (url \"https://github.com/owner/alpha.git\") (pin (branch \"main\")) (commit \"1111111111111111111111111111111111111111\"))))")
+  "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"zeta\") (url \"https://github.com/owner/zeta.git\") (pin (rev \"abcdef0123456789abcdef0123456789abcdef01\")) (context normal) (targets all) (commit \"abcdef0123456789abcdef0123456789abcdef01\")) (dependency (alias \"alpha\") (url \"https://github.com/owner/alpha.git\") (pin (branch \"main\")) (context normal) (targets all) (commit \"1111111111111111111111111111111111111111\"))))")
 
 (cfg
   test
   (define (package-lock-growth-source) : String
-    "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"foxtrot\") (url \"u\") (pin (rev \"f\")) (commit \"ffffffffffffffffffffffffffffffffffffffff\")) (dependency (alias \"alpha\") (url \"u\") (pin (rev \"a\")) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")) (dependency (alias \"echo\") (url \"u\") (pin (rev \"e\")) (commit \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\")) (dependency (alias \"bravo\") (url \"u\") (pin (rev \"b\")) (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\")) (dependency (alias \"delta\") (url \"u\") (pin (rev \"d\")) (commit \"dddddddddddddddddddddddddddddddddddddddd\")) (dependency (alias \"charlie\") (url \"u\") (pin (rev \"c\")) (commit \"cccccccccccccccccccccccccccccccccccccccc\"))))"))
+    "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"foxtrot\") (url \"u\") (pin (rev \"f\")) (context normal) (targets all) (commit \"ffffffffffffffffffffffffffffffffffffffff\")) (dependency (alias \"alpha\") (url \"u\") (pin (rev \"a\")) (context normal) (targets all) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")) (dependency (alias \"echo\") (url \"u\") (pin (rev \"e\")) (context normal) (targets all) (commit \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\")) (dependency (alias \"bravo\") (url \"u\") (pin (rev \"b\")) (context normal) (targets all) (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\")) (dependency (alias \"delta\") (url \"u\") (pin (rev \"d\")) (context normal) (targets all) (commit \"dddddddddddddddddddddddddddddddddddddddd\")) (dependency (alias \"charlie\") (url \"u\") (pin (rev \"c\")) (context normal) (targets all) (commit \"cccccccccccccccccccccccccccccccccccccccc\"))))"))
 
 (define (package-lock-expected-emitted) : String
   (str_cat.str-cat
     "(typelisp-lock\n"
-    "  (version \"v1\")\n"
+    "  (version \"v2\")\n"
     "  (dependencies\n"
-    "    (dependency\n      (alias \"alpha\")\n      (url \"https://github.com/owner/alpha.git\")\n      (pin (branch \"main\"))\n      (commit \"1111111111111111111111111111111111111111\"))\n"
-    "    (dependency\n      (alias \"zeta\")\n      (url \"https://github.com/owner/zeta.git\")\n      (pin (rev \"abcdef0123456789abcdef0123456789abcdef01\"))\n      (commit \"abcdef0123456789abcdef0123456789abcdef01\"))\n"
+    "    (dependency\n      (alias \"alpha\")\n      (url \"https://github.com/owner/alpha.git\")\n      (pin (branch \"main\"))\n      (context normal)\n      (targets all)\n      (commit \"1111111111111111111111111111111111111111\"))\n"
+    "    (dependency\n      (alias \"zeta\")\n      (url \"https://github.com/owner/zeta.git\")\n      (pin (rev \"abcdef0123456789abcdef0123456789abcdef01\"))\n      (context normal)\n      (targets all)\n      (commit \"abcdef0123456789abcdef0123456789abcdef01\"))\n"
     "  ))\n"))
 
 (define (package-lock-valid-parse-ok?) : bool
@@ -134,7 +135,7 @@
   (match (package_lock_core.package-lock-parse
     (&
       (str_cat.str-cat
-        "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"remote\") (url \"u\") (pin (branch \"main\")) (commit \""
+        "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"remote\") (url \"u\") (pin (branch \"main\")) (context normal) (targets all) (commit \""
         commit
         "\"))))")))
     [(Ok _) true]
@@ -158,19 +159,19 @@
 (define (package-lock-rejections-ok?) : bool
   (and
     (package-lock-parse-rejects?
-      "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"dup\") (url \"u\") (pin (rev \"a\")) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")) (dependency (alias \"dup\") (url \"u\") (pin (tag \"v1\")) (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"))))"
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"dup\") (url \"u\") (pin (rev \"a\")) (context normal) (targets all) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")) (dependency (alias \"dup\") (url \"u\") (pin (tag \"v1\")) (context normal) (targets all) (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"))))"
       "package-lock: duplicate dependency alias `dup`")
     (package-lock-parse-rejects?
-      "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"a\") (url \"u\") (pin (rev \"a\")))))"
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"a\") (url \"u\") (pin (rev \"a\")) (context normal) (targets all))))"
       "package-lock: dependency missing required field `commit`")
     (package-lock-parse-rejects?
-      "(typelisp-lock (version \"v1\") (dependencies (dependency (alias a) (url \"u\") (pin (rev \"a\")) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))"
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias a) (url \"u\") (pin (rev \"a\")) (context normal) (targets all) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))"
       "package-lock: field `alias` must have a string value")
     (package-lock-parse-rejects?
-      "(typelisp-lock (version \"v2\") (dependencies))"
-      "package-lock: unsupported version `v2`")
+      "(typelisp-lock (version \"v1\") (dependencies))"
+      "package-lock: unsupported version `v1`; run with --update-lock to regenerate typelisp.lock")
     (package-lock-parse-rejects?
-      "(typelisp-lock (version \"v1\") (dependencies (dependency (alias \"a\") (url \"u\") (pin (sha \"a\")) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))"
+      "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"a\") (url \"u\") (pin (sha \"a\")) (context normal) (targets all) (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))"
       "package-lock: pin kind must be `rev`, `tag`, or `branch`")))
 
 (cfg
@@ -292,11 +293,11 @@
             (package_lock_core.package-lock-stage-path (string.copy path) 1 0)]
           [collision-source : String "unrelated staging owner\n"]
           [source-a : String
-            "(typelisp-lock\n  (version \"v1\")\n  (dependencies\n  ))\n"]
+            "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n  ))\n"]
           [source-b : String
-            "(typelisp-lock\n  (version \"v1\")\n  (dependencies\n    (dependency\n      (alias \"dep\")\n      (url \"https://example.invalid/a.git\")\n      (pin (rev \"a\"))\n      (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))\n  ))\n"]
+            "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n    (dependency\n      (alias \"dep\")\n      (url \"https://example.invalid/a.git\")\n      (pin (rev \"a\"))\n      (context normal)\n      (targets all)\n      (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))\n  ))\n"]
           [source-c : String
-            "(typelisp-lock\n  (version \"v1\")\n  (dependencies\n    (dependency\n      (alias \"dep\")\n      (url \"https://example.invalid/a.git\")\n      (pin (rev \"b\"))\n      (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"))\n  ))\n"]
+            "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n    (dependency\n      (alias \"dep\")\n      (url \"https://example.invalid/a.git\")\n      (pin (rev \"b\"))\n      (context normal)\n      (targets all)\n      (commit \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"))\n  ))\n"]
           (match (io.try-write-file
             (& collision)
             (byte_buf.str-as-bytes (& collision-source)))
@@ -394,3 +395,104 @@
     (io.panic "package-lock: generated vector growth/order mismatch")))
 
 (test package-lock-atomic-transaction (package-lock-transaction-test))
+
+(define (package-lock-activation-row [qualifiers : String]) : String
+  (str_cat.str-cat
+    "(typelisp-lock (version \"v2\") (dependencies (dependency (alias \"kit\") (url \"u\") (pin (tag \"v1\")) "
+    qualifiers
+    " (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))))"))
+
+(define (package-lock-activation-round-trip-ok?) : bool
+  (match (package_lock_core.package-lock-parse
+    (& (package-lock-activation-row "(targets windows-x86_64) (context test)")))
+    [(Err _) false]
+    [(Ok lock)
+      (and
+        (string.eq
+          (package_lock_core.package-lock-emit (& lock))
+          "(typelisp-lock\n  (version \"v2\")\n  (dependencies\n    (dependency\n      (alias \"kit\")\n      (url \"u\")\n      (pin (tag \"v1\"))\n      (context test)\n      (targets windows-x86_64)\n      (commit \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))\n  ))\n")
+        (match (package_lock_core.package-lock-entry-list-lookup
+          (& lock.entries)
+          "kit")
+          [(No) false]
+          [(Some entry)
+            (and
+              entry.activation.test-only
+              (string.eq
+                (package_dep_core.package-dep-targets-name
+                  (& entry.activation.targets))
+                "windows-x86_64"))]))]))
+
+(define (package-lock-activation-rejections-ok?) : bool
+  (and
+    (package-lock-parse-rejects?
+      (package-lock-activation-row "(targets all)")
+      "package-lock: dependency missing required field `context`")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row "(context normal)")
+      "package-lock: dependency missing required field `targets`")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row
+        "(context normal) (context test) (targets all)")
+      "package-lock: duplicate dependency field `context`")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row "(context \"normal\") (targets all)")
+      "package-lock: field `context` takes a single symbol value")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row "(context dev) (targets all)")
+      "package-lock: unknown dependency context `dev`; expected normal or test")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row
+        "(context normal) (targets linux-x86_64 windows-x86_64)")
+      "package-lock: field `targets` takes a single symbol value")
+    (package-lock-parse-rejects?
+      (package-lock-activation-row "(context normal) (targets macos)")
+      "package-lock: unknown dependency targets `macos`")))
+
+(test
+  package-lock-activation-metadata
+  (if (and
+    (package-lock-activation-round-trip-ok?)
+    (package-lock-activation-rejections-ok?))
+    unit
+    (io.panic "package-lock: activation metadata mismatch")))
+
+(define (package-lock-ls-remote-is?
+  [output : String]
+  [ref : String]
+  [expected : String]) : bool
+  (match (package_lock_core.package-lock-ls-remote-commit (& output) (& ref))
+    [(Ok commit) (string.eq commit expected)]
+    [(Err message) (string.eq message expected)]))
+
+(test
+  package-lock-ls-remote-commit
+  (if (and
+    ;; An annotated tag reports its peeled commit, in either line order.
+    (package-lock-ls-remote-is?
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v1^{}\n"
+      "refs/tags/v1"
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    (package-lock-ls-remote-is?
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v1^{}\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\r\n"
+      "refs/tags/v1"
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    ;; Pattern tail matches under another name do not count.
+    (package-lock-ls-remote-is?
+      "cccccccccccccccccccccccccccccccccccccccc\trefs/heads/x/refs/heads/main\ndddddddddddddddddddddddddddddddddddddddd\trefs/heads/main"
+      "refs/heads/main"
+      "dddddddddddddddddddddddddddddddddddddddd")
+    (package-lock-ls-remote-is?
+      "cccccccccccccccccccccccccccccccccccccccc\trefs/heads/x/refs/heads/main\n"
+      "refs/heads/main"
+      "git ls-remote reported no `refs/heads/main`")
+    (package-lock-ls-remote-is?
+      ""
+      "refs/tags/v1"
+      "git ls-remote reported no `refs/tags/v1`")
+    (package-lock-ls-remote-is?
+      "ABC\trefs/tags/v1\n"
+      "refs/tags/v1"
+      "git ls-remote reported non-canonical commit for `refs/tags/v1`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))
+    unit
+    (io.panic "package-lock: ls-remote commit mismatch")))

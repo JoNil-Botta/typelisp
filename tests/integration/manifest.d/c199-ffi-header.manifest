@@ -1,0 +1,5 @@
+# Native integration cases: C headers rendered by `typelisp header` (#7396/#7397/#8737).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+ffi_header_basic|all|-|tests/integration/ffi_header_basic.tl|42|-|-|benchmarks/ffi_header_basic/baseline.c benchmarks/ffi_header_basic/ffi_header_basic.h|-
+ffi_header_opaque|all|-|tests/integration/ffi_header_opaque.tl|42|-|-|benchmarks/ffi_header_opaque/baseline.c benchmarks/ffi_header_opaque/ffi_header_opaque.h|-

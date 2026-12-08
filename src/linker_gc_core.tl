@@ -86,6 +86,14 @@
 (define discarded : i64
   3)
 
+;; Identical-code folding retired this live node after marking: the equal
+;; live node in its witness takes its place in the image. Its reason is
+;; `folded-id`, above every root, edge and discard reason.
+(define folded : i64
+  4)
+(define folded-id : i64
+  48)
+
 ;; Nodes stay below 2^28 so an edge key packs into one i64.
 (define max-nodes : i64
   268435456)
@@ -161,6 +169,10 @@
 
 (define (witness [c : (& Core)] [node : i64]) : i64
   (array-ref c.witnesses.slots node))
+
+;; The associative owner of a node, or -1.
+(define (owner [c : (& Core)] [node : i64]) : i64
+  (array-ref c.owners.slots node))
 
 (define (live? [c : (& Core)] [node : i64]) : bool
   (= (array-ref c.outcomes.slots node) live))
@@ -364,6 +376,21 @@
   (set! (deref c).finished true)
   (Ok))
 
+;; Retire a live node in favour of the equal live `keeper` once marking is
+;; finished.
+(define (fold! [c : (&mut Core)] [node : i64] [keeper : i64]) : Status
+  (unless
+    (and
+      c.finished
+      (!= node keeper)
+      (= (array-ref c.outcomes.slots node) live)
+      (= (array-ref c.outcomes.slots keeper) live))
+    (return (Err "linker GC: invalid fold")))
+  (set! (array-ref c.outcomes.slots node) folded)
+  (set! (array-ref c.reasons.slots node) folded-id)
+  (set! (array-ref c.witnesses.slots node) keeper)
+  (Ok))
+
 ;; Counters over sections and typed edges. Adapter relocation edges are
 ;; reported by the caller as (live, total).
 (define (summary
@@ -378,7 +405,10 @@
       (let
         [is-live : bool (!= (array-ref c.outcomes.slots i) unreached)]
         [is-live : bool
-          (and is-live (!= (array-ref c.outcomes.slots i) discarded))]
+          (and
+            is-live
+            (!= (array-ref c.outcomes.slots i) discarded)
+            (!= (array-ref c.outcomes.slots i) folded))]
         [edge : i64 (array-ref c.first-edge.slots i)]
         (when
           (!= (array-ref c.kinds.slots i) record)

@@ -1,0 +1,4 @@
+# Native integration cases: #8586 entry-module types named like an imported module's types.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c217_root_type_shadows_import|all|0,1,2|tests/integration/c217_root_type_shadows_import.tl|42|-|-|c217_root_type_shadows_import_dep.tl|-

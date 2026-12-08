@@ -560,6 +560,387 @@
       (string.eq (cdiag.compiler-diagnostic-message (__tl-box-place diag)) want)]
     [(Ok _ _) false]))
 
+;; Integer operators take the width and signedness of their static operand
+;; type: wrapping, unsigned u64 ordering and division, and a diagnostic for
+;; every runtime trap (#10920, #10921, #10941).
+(define (ctfe-int-test-typed [value : i64] [ty : ast.AstType]) : i64
+  (ast.ast-expr-cast
+    (ast.ast-node-push (Literal (ast.ast-lit-int value)))
+    (& ty)))
+
+(define (ctfe-int-test-bin
+  [op : ast.AstBinOp]
+  [a : i64]
+  [b : i64]
+  [ty : ast.AstType]) : i64
+  (ast.ast-node-push
+    (Binary
+      op
+      (ctfe-int-test-typed a (ast.clone-ast-type (& ty)))
+      (ctfe-int-test-typed b ty))))
+
+(define (ctfe-int-test-shift
+  [op : ast.AstBinOp]
+  [a : i64]
+  [count : i64]
+  [ty : ast.AstType]) : i64
+  (ast.ast-node-push
+    (Binary
+      op
+      (ctfe-int-test-typed a ty)
+      (ast.ast-node-push (Literal (ast.ast-lit-int count))))))
+
+(define (ctfe-int-test-unary [op : ast.AstUnOp] [a : i64] [ty : ast.AstType]) : i64
+  (ast.ast-node-push (Unary op (ctfe-int-test-typed a ty))))
+
+(define (ctfe-int-test-i64? [expr : i64] [want : i64]) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    (compiler-ctfe-eval-i64-ok? expr env want)))
+
+(define (ctfe-int-test-bool? [expr : i64] [want : bool]) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    (compiler-ctfe-eval-bool-ok? expr env want)))
+
+;; Trap kinds: 0 division by zero, 1 division overflow, 2 remainder overflow,
+;; 3 shift count out of range.
+(define (ctfe-int-test-error? [expr : i64] [kind : i64]) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    (compiler-ctfe-eval-error-ok?
+      expr
+      env
+      (cond
+        [(= kind 0) "division by zero in comptime"]
+        [(= kind 1)
+          "signed division overflow in comptime (minimum value divided by -1)"]
+        [(= kind 2)
+          "signed remainder overflow in comptime (minimum value modulo -1)"]
+        [else "shift count out of range in comptime"]))))
+
+;; CTFE evaluates a builtin's integer argument at i64 (`ctfe-eval-i64-param`),
+;; which is the declared type only while every integer parameter of a comptime
+;; builtin is i64. A narrower parameter would need its own expected type.
+(define (compiler-ctfe-builtin-int-params-ok?) : bool
+  (let
+    [source (byte_buf.to-string (io.read-file "stdlib/comptime.tl"))]
+    [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [program
+      (match (parser.parse-ast-source-with-cfg-and-pools
+        (& source)
+        (parser.compiler-cfg-empty)
+        pools)
+        [(Err message) (io.panic message)]
+        [(Ok parsed) parsed])]
+    [checked : i64 0]
+    (match program
+      [(Program boxed-decls)
+        (let
+          [decls (& (deref boxed-decls))]
+          (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+            (match (ast.ast-decl-list-ref-borrowed decls index)
+              [(DefFn _ _ params _ _ _)
+                (for [param-index
+                  (iterator.range 0 (ast.ast-param-list-len params))]
+                  (match (ast.ast-param-list-get
+                    params
+                    param-index
+                    (ast.ast-param-fallback))
+                    [(Param _ ty _)
+                      (match ty
+                        [(I64) (set! checked (+ checked 1))]
+                        [(or (I8) (U8) (I16) (U16) (I32) (U32) (U64))
+                          (return false)]
+                        [_ unit])]))]
+              [_ unit])))])
+    ;; expr-int, the index queries and the list accessors take i64 parameters.
+    (> checked 5)))
+
+;; Unannotated literals use the i32 default when nothing constrains them
+;; (SPEC 2.4); a bare literal under a cast keeps its written value.
+(define (compiler-ctfe-int-literal-default-ok?) : bool
+  (let
+    [lit : (-> i64 i64)
+      (lambda ([n : i64]) : i64
+        (ast.ast-node-push (Literal (ast.ast-lit-int n))))]
+    [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x")]
+    [literal-sum : i64
+      (ast.ast-node-push (Binary (Add) (lit 2147483647) (lit 1)))]
+    [let-sum : i64
+      (ast.ast-expr-let
+        (ast.ast-let-binding-cons
+          (& (ast.ast-let-binding-id x-id (No) (lit 2147483647)))
+          (& (ast.ast-let-binding-list-new)))
+        (ast.ast-node-push
+          (Binary (Add) (ast.ast-node-push (Var x-id)) (lit 1))))]
+    (and
+      (ctfe-int-test-i64? (ast.ast-expr-cast literal-sum (& (I64))) -2147483648)
+      (ctfe-int-test-i64? (ast.ast-expr-cast let-sum (& (I64))) -2147483648)
+      (ctfe-int-test-i64?
+        (ast.ast-expr-cast (lit 3000000000) (& (I64)))
+        3000000000)
+      (ctfe-int-test-error?
+        (ast.ast-node-push (Binary (Shl) (lit 1) (lit 40)))
+        3))))
+
+(define (compiler-ctfe-int-width-semantics-ok?) : bool
+  (and
+    (compiler-ctfe-builtin-int-params-ok?)
+    (compiler-ctfe-int-literal-default-ok?)
+    ;; An unannotated literal operand takes the other operand's type.
+    (ctfe-int-test-i64?
+      (ast.ast-node-push
+        (Binary
+          (Add)
+          (ctfe-int-test-typed 127 (I8))
+          (ast.ast-node-push (Literal (ast.ast-lit-int 1)))))
+      -128)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) 127 1 (I8)) -128)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) -128 1 (I8)) 127)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 127 2 (I8)) -2)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) -128 (I8)) -128)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (I8)) -1)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 127 3 (I8)) 42)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 127 7 (I8)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 127 0 (I8)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) -128 -1 (I8)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Mod) -128 -1 (I8)) 2)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) -128 7 (I8)) -18)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) -128 1 (I8)) -64)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 127 (I8)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 127 1 (I8)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 127 (I8)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 127 1 (I8)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) -128 127 (I8)) true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 7 (I8)) -128)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 127 1 (I8)) -2)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 127 1 (I8)) 63)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 127 7 (I8)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 8 (I8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 8 (I8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (I8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (I8)) 3)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) 255 1 (U8)) 0)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) 0 1 (U8)) 255)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 255 2 (U8)) 254)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) 1 (U8)) 255)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (U8)) 255)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 255 3 (U8)) 85)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 255 7 (U8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 255 0 (U8)) 0)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 255 (U8)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 255 1 (U8)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 255 (U8)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 255 1 (U8)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 0 255 (U8)) true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 7 (U8)) 128)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 255 1 (U8)) 254)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 255 1 (U8)) 127)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 255 7 (U8)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 8 (U8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 8 (U8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (U8)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (U8)) 3)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) 32767 1 (I16)) -32768)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) -32768 1 (I16)) 32767)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 32767 2 (I16)) -2)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) -32768 (I16)) -32768)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (I16)) -1)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 32767 3 (I16)) 10922)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 32767 7 (I16)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 32767 0 (I16)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) -32768 -1 (I16)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Mod) -32768 -1 (I16)) 2)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) -32768 7 (I16)) -4681)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) -32768 1 (I16)) -16384)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 32767 (I16)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 32767 1 (I16)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 32767 (I16)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 32767 1 (I16)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) -32768 32767 (I16)) true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 15 (I16)) -32768)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 32767 1 (I16)) -2)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 32767 1 (I16)) 16383)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 32767 15 (I16)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 16 (I16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 16 (I16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (I16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (I16)) 3)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) 65535 1 (U16)) 0)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) 0 1 (U16)) 65535)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 65535 2 (U16)) 65534)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) 1 (U16)) 65535)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (U16)) 65535)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 65535 3 (U16)) 21845)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 65535 7 (U16)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 65535 0 (U16)) 0)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 65535 (U16)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 65535 1 (U16)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 65535 (U16)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 65535 1 (U16)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 0 65535 (U16)) true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 15 (U16)) 32768)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 65535 1 (U16)) 65534)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 65535 1 (U16)) 32767)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 65535 15 (U16)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 16 (U16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 16 (U16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (U16)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (U16)) 3)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Add) 2147483647 1 (I32))
+      -2147483648)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Sub) -2147483648 1 (I32))
+      2147483647)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 2147483647 2 (I32)) -2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-unary (Neg) -2147483648 (I32))
+      -2147483648)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (I32)) -1)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 2147483647 3 (I32)) 715827882)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 2147483647 7 (I32)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 2147483647 0 (I32)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) -2147483648 -1 (I32)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Mod) -2147483648 -1 (I32)) 2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Div) -2147483648 7 (I32))
+      -306783378)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) -2147483648 1 (I32))
+      -1073741824)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 2147483647 (I32)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 2147483647 1 (I32)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 2147483647 (I32)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 2147483647 1 (I32)) false)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Lt) -2147483648 2147483647 (I32))
+      true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 31 (I32)) -2147483648)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 2147483647 1 (I32)) -2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) 2147483647 1 (I32))
+      1073741823)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 2147483647 31 (I32)) 0)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 32 (I32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 32 (I32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (I32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (I32)) 3)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) 4294967295 1 (U32)) 0)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) 0 1 (U32)) 4294967295)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) 4294967295 2 (U32)) 4294967294)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) 1 (U32)) 4294967295)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (U32)) 4294967295)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Div) 4294967295 3 (U32)) 1431655765)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 4294967295 7 (U32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) 4294967295 0 (U32)) 0)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 4294967295 (U32)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) 4294967295 1 (U32)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 4294967295 (U32)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) 4294967295 1 (U32)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 0 4294967295 (U32)) true)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) 1 31 (U32)) 2147483648)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shl) 4294967295 1 (U32))
+      4294967294)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) 4294967295 1 (U32))
+      2147483647)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) 4294967295 31 (U32)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 32 (U32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 32 (U32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (U32)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 63 (U32)) 3)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Add) 9223372036854775807 1 (I64))
+      -9223372036854775808)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Sub) -9223372036854775808 1 (I64))
+      9223372036854775807)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Mul) 9223372036854775807 2 (I64))
+      -2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-unary (Neg) -9223372036854775808 (I64))
+      -9223372036854775808)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (I64)) -1)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Div) 9223372036854775807 3 (I64))
+      3074457345618258602)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) 9223372036854775807 7 (I64)) 0)
+    (ctfe-int-test-error?
+      (ctfe-int-test-bin (Div) 9223372036854775807 0 (I64))
+      0)
+    (ctfe-int-test-error?
+      (ctfe-int-test-bin (Div) -9223372036854775808 -1 (I64))
+      1)
+    (ctfe-int-test-error?
+      (ctfe-int-test-bin (Mod) -9223372036854775808 -1 (I64))
+      2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Div) -9223372036854775808 7 (I64))
+      -1317624576693539401)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) -9223372036854775808 1 (I64))
+      -4611686018427387904)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Lt) 1 9223372036854775807 (I64))
+      true)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Gt) 9223372036854775807 1 (I64))
+      true)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Ge) 1 9223372036854775807 (I64))
+      false)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Le) 9223372036854775807 1 (I64))
+      false)
+    (ctfe-int-test-bool?
+      (ctfe-int-test-bin (Lt) -9223372036854775808 9223372036854775807 (I64))
+      true)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shl) 1 63 (I64))
+      -9223372036854775808)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shl) 9223372036854775807 1 (I64))
+      -2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) 9223372036854775807 1 (I64))
+      4611686018427387903)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) 9223372036854775807 63 (I64))
+      0)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 64 (I64)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 64 (I64)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (I64)) 3)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Add) -1 1 (U64)) 0)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Sub) 0 1 (U64)) -1)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mul) -1 2 (U64)) -2)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (Neg) 1 (U64)) -1)
+    (ctfe-int-test-i64? (ctfe-int-test-unary (BitNot) 0 (U64)) -1)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-bin (Div) -1 3 (U64))
+      6148914691236517205)
+    (ctfe-int-test-i64? (ctfe-int-test-bin (Mod) -1 7 (U64)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-bin (Div) -1 0 (U64)) 0)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 1 -1 (U64)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Gt) -1 1 (U64)) true)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Ge) 1 -1 (U64)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Le) -1 1 (U64)) false)
+    (ctfe-int-test-bool? (ctfe-int-test-bin (Lt) 0 -1 (U64)) true)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shl) 1 63 (U64))
+      -9223372036854775808)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shl) -1 1 (U64)) -2)
+    (ctfe-int-test-i64?
+      (ctfe-int-test-shift (Shr) -1 1 (U64))
+      9223372036854775807)
+    (ctfe-int-test-i64? (ctfe-int-test-shift (Shr) -1 63 (U64)) 1)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 64 (U64)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shr) 1 64 (U64)) 3)
+    (ctfe-int-test-error? (ctfe-int-test-shift (Shl) 1 -1 (U64)) 3)))
+
 (define (compiler-ctfe-f64-ok?) : bool
   (let
     [one-five : i64 (ast.ast-node-push (Literal (Float "1.5")))]
@@ -5364,6 +5745,7 @@
     (unless (compiler-ctfe-slice-type-head-ok?) (return 1))
     (unless (compiler-ctfe-f64-ok?) (return 1))
     (unless (compiler-ctfe-f32-binary32-ok?) (return 1))
+    (unless (compiler-ctfe-int-width-semantics-ok?) (return 1))
     (unless (compiler-ctfe-layout-query-ok?) (return 1))
     (unless (compiler-ctfe-tuple-layout-ok?) (return 1))
     (unless (compiler-ctfe-reflection-query-ok?) (return 1))

@@ -12,7 +12,8 @@
 ;; target/handle-arg-gate.sh additionally asserts the asm shape.
 ;; Recursive on purpose: a trivial leaf would be inlined at opt2, deleting the
 ;; call (and the handle arg) with it. probe(xs, i) = i + xs[0].
-(define (probe [xs : (& xs (__tl_dyn-array i64))] [i : i64]) : i64
+(define (probe [xs : (& xs (__tl_dyn-array i64))] [i : i64])
+  (:export-symbol "_tl_handle_arg_csr_probe") : i64
   (if (<= i 0)
     (array-ref xs 0)
     (+ 1 (probe xs (- i 1)))))

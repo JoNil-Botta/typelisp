@@ -1,0 +1,105 @@
+# Line terminators: `\n`, `\r\n` and a lone `\r` each end exactly one line, so
+# the same error on line 3 of an LF, a CRLF and a CR-only file reports the same
+# line and column and draws the same snippet, with no stray CR. A `;` comment
+# still runs to the next `\n` (SPEC 2.2), but a lone CR inside it ends a line
+# for positions (gate stage2-public-tool-cli-transcripts-3).
+do none
+target -
+opt -
+
+file type.tl
+(define (main) : i64
+  0)
+(define (bad) : i64 true)
+end-file
+
+file lex.tl
+(define (main) : i64 0)
+
+(define x : i64 $)
+end-file
+
+file eof.tl
+(define (main) : i64
+  0)
+(define (open) : i64
+  0
+end-file
+
+case line-terminators-same-position
+sh for f in type lex eof; do mkdir -p "{{dir}}/lf" "{{dir}}/crlf" "{{dir}}/cr" && cp "{{work}}/$f.tl" "{{dir}}/lf/$f.tl" && awk '{printf "%s\r\n", $0}' "{{work}}/$f.tl" > "{{dir}}/crlf/$f.tl" && tr '\n' '\r' < "{{work}}/$f.tl" > "{{dir}}/cr/$f.tl" || exit 1; done
+sh test "$(tr -cd '\r' < "{{dir}}/cr/type.tl" | wc -c)" -eq 3 && test "$(tr -cd '\n' < "{{dir}}/cr/type.tl" | wc -c)" -eq 0
+step type-lf
+cwd {{dir}}/lf
+run check type.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> type.tl:3:21
+stderr contains  3 | (define (bad) : i64 true)
+sh cp "{{stderr}}" "{{dir}}/type-lf.err"
+step type-crlf
+cwd {{dir}}/crlf
+run check type.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/type-lf.err"
+step type-cr
+cwd {{dir}}/cr
+run check type.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/type-lf.err"
+step lex-lf
+cwd {{dir}}/lf
+run check lex.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> lex.tl:3:17
+stderr contains  3 | (define x : i64 $)
+sh cp "{{stderr}}" "{{dir}}/lex-lf.err"
+step lex-crlf
+cwd {{dir}}/crlf
+run check lex.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/lex-lf.err"
+step lex-cr
+cwd {{dir}}/cr
+run check lex.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/lex-lf.err"
+step eof-lf
+cwd {{dir}}/lf
+run check eof.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> eof.tl:3:1
+stderr contains  3 | (define (open) : i64
+stderr contains reached end of input
+sh cp "{{stderr}}" "{{dir}}/eof-lf.err"
+step eof-crlf
+cwd {{dir}}/crlf
+run check eof.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/eof-lf.err"
+step eof-cr
+cwd {{dir}}/cr
+run check eof.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+sh ! grep -q "$(printf '\r')" "{{stderr}}"
+same "{{stderr}}" "{{dir}}/eof-lf.err"
+
+case line-terminators-comment-runs-to-newline
+step cr-only-comment
+sh printf '(define (main) : i64 0) ; c\r(define (bad) : i64 true)\r' > "{{dir}}/comment-cr.tl"
+run check "{{dir}}/comment-cr.tl" --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains Type checking passed!
+stderr empty
+step lone-cr-in-comment
+cwd {{dir}}
+sh printf '; c\r(junk $\n(define (bad) : i64 true)\n' > "{{dir}}/comment-mixed.tl"
+run check comment-mixed.tl --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> comment-mixed.tl:3:21
+stderr contains  3 | (define (bad) : i64 true)
+stderr not-contains unexpected character

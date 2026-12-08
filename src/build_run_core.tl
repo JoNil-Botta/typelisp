@@ -88,7 +88,9 @@
   ;; archives may reference each other.
   (archives process.ProcessStringList)
   ;; Every declaration, kept even when a merge drops its input as a duplicate.
-  (origins SourceToolLinkOrigins))
+  (origins SourceToolLinkOrigins)
+  ;; Where `--link-explain` writes the link's explanation, or "".
+  (explain-path String))
 
 (clone_gen.gen-clone SourceToolLinkInputs)
 
@@ -316,7 +318,8 @@
     (process.args-empty)
     (process.args-empty)
     (process.args-empty)
-    (source-tool-link-origins-empty)))
+    (source-tool-link-origins-empty)
+    ""))
 
 ;; Wrap fully-resolved package dependency static archives as link inputs.
 (define (source-tool-link-inputs-from-archives
@@ -327,7 +330,8 @@
     (process.args-empty)
     (process.args-empty)
     archives
-    (source-tool-link-origins-empty)))
+    (source-tool-link-origins-empty)
+    ""))
 
 (define (source-tool-link-inputs-libs
   [inputs : (& inputs SourceToolLinkInputs)])
@@ -418,7 +422,8 @@
     (source-tool-link-inputs-search-dirs inputs)
     (source-tool-link-inputs-raw-args inputs)
     (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)))
+    (source-tool-link-inputs-origins inputs)
+    (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-search-dir
   [inputs : SourceToolLinkInputs]
@@ -431,7 +436,8 @@
       (& dir))
     (source-tool-link-inputs-raw-args inputs)
     (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)))
+    (source-tool-link-inputs-origins inputs)
+    (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-raw-arg
   [inputs : SourceToolLinkInputs]
@@ -444,7 +450,8 @@
       (source-tool-link-inputs-raw-args inputs)
       (& arg-value))
     (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)))
+    (source-tool-link-inputs-origins inputs)
+    (string.copy (& inputs.explain-path))))
 
 (define (source-tool-link-inputs-add-archive-unique
   [inputs : SourceToolLinkInputs]
@@ -460,7 +467,8 @@
         (source-tool-link-inputs-search-dirs inputs)
         (source-tool-link-inputs-raw-args inputs)
         (source-tool-args-append archives (& archive))
-        (source-tool-link-inputs-origins inputs)))))
+        (source-tool-link-inputs-origins inputs)
+        (string.copy (& inputs.explain-path))))))
 
 (define (source-tool-link-inputs-with-hydrated-archives
   [inputs : SourceToolLinkInputs])
@@ -541,7 +549,10 @@
       (source-tool-link-inputs-archives right))
     (source-tool-link-origins-append
       (source-tool-link-inputs-origins left)
-      (source-tool-link-inputs-origins right))))
+      (source-tool-link-inputs-origins right))
+    (if (string.eq (& left.explain-path) "")
+      (string.copy (& right.explain-path))
+      (string.copy (& left.explain-path)))))
 
 (define (source-tool-link-inputs-add-ast
   [inputs : SourceToolLinkInputs]
@@ -556,7 +567,8 @@
         (source-tool-link-inputs-search-dirs inputs)
         (source-tool-link-inputs-raw-args inputs)
         (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs))]
+        (source-tool-link-inputs-origins inputs)
+        (string.copy (& inputs.explain-path)))]
     [(Search dir)
       (SourceToolLinkInputs
         (source-tool-link-inputs-libs inputs)
@@ -565,7 +577,8 @@
           dir)
         (source-tool-link-inputs-raw-args inputs)
         (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs))]
+        (source-tool-link-inputs-origins inputs)
+        (string.copy (& inputs.explain-path)))]
     [(Arg arg-value)
       (SourceToolLinkInputs
         (source-tool-link-inputs-libs inputs)
@@ -574,7 +587,8 @@
           (source-tool-link-inputs-raw-args inputs)
           arg-value)
         (source-tool-link-inputs-archives inputs)
-        (source-tool-link-inputs-origins inputs))]))
+        (source-tool-link-inputs-origins inputs)
+        (string.copy (& inputs.explain-path)))]))
 
 (defstruct ExternLinkOrigins
   (kinds cli_svec.Vec)
@@ -1767,6 +1781,70 @@
       [reason (source-tool-pe-host-reason (& native))]
       (string.eq (& reason) ""))))
 
+;; `--link-explain`: the internal link's explanation, or why the host linker
+;; links instead. A host route overwrites what an abandoned internal link
+;; wrote, so the file never describes a link that did not produce the output.
+(define (source-tool-write-link-explanation!
+  [inputs : (& SourceToolLinkInputs)]
+  [text : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (if (string.eq (& inputs.explain-path) "")
+    (Ok)
+    (match (io.try-write-file
+      (& inputs.explain-path)
+      (byte_buf.str-as-bytes text))
+      [(OkIoUnit) (Ok)]
+      [(ErrIoUnit error) (Err (io.error-message error))])))
+
+(define (source-tool-explaining? [inputs : (& SourceToolLinkInputs)])
+  (:cold) : bool
+  (not (string.eq (& inputs.explain-path) "")))
+
+;; The static link's result once its explanation is written; a write failure
+;; is an output-write failure of the link.
+(define (source-tool-explained-elf
+  [inputs : (& SourceToolLinkInputs)]
+  [linked : static_elf.Explained])
+  (:cold) : static_elf.LinkResult
+  (match (source-tool-write-link-explanation! inputs (& linked.explanation))
+    [(Ok) linked.result]
+    [(Err why)
+      (static_elf.Failed (link_graph.Failure (link_graph.OutputWrite) why))]))
+
+(define (source-tool-explained-pe
+  [inputs : (& SourceToolLinkInputs)]
+  [linked : static_pe.Explained])
+  (:cold) : static_pe.ResultLink
+  (match (source-tool-write-link-explanation! inputs (& linked.explanation))
+    [(Ok) linked.result]
+    [(Err why)
+      (static_pe.ResultLink.Failed
+        (link_graph.Failure (link_graph.OutputWrite) why))]))
+
+(define (source-tool-explained-pe-debug
+  [inputs : (& SourceToolLinkInputs)]
+  [linked : static_pe.ExplainedDebug])
+  (:cold) : static_pe.ResultDebugLink
+  (match (source-tool-write-link-explanation! inputs (& linked.explanation))
+    [(Ok) linked.result]
+    [(Err why)
+      (static_pe.ResultDebugLink.Failed
+        (link_graph.Failure (link_graph.OutputWrite) why))]))
+
+(define (source-tool-explain-host-link!
+  [inputs : (& SourceToolLinkInputs)]
+  [why : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (match (source-tool-write-link-explanation!
+    inputs
+    (&
+      (str_cat.str-cat
+        "link explanation v1\ninternal linker not used: "
+        (string.copy why)
+        "\n")))
+    [(Ok) (Ok)]
+    [(Err why) (Err (source-tool-output-write-error why))]))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -1790,14 +1868,17 @@
                 (process.args-ref link-inputs.archives 0)
                 "")]
             (match (with-scratch
-              (static_elf.link-with-debug-sections
-                (& obj-path)
-                (& archive)
-                (& bin-path)
-                (static_elf.compiler-link-origins)
-                (if debug?
-                  (static_elf.RequireDwarf)
-                  (static_elf.Preserve))))
+              (source-tool-explained-elf
+                (& link-inputs)
+                (static_elf.link-with-debug-sections
+                  (& obj-path)
+                  (& archive)
+                  (& bin-path)
+                  (static_elf.compiler-link-origins)
+                  (if debug?
+                    (static_elf.RequireDwarf)
+                    (static_elf.Preserve))
+                  (source-tool-explaining? (& link-inputs)))))
               [(Linked)
                 (source-tool-native-event!
                   "linker"
@@ -1826,6 +1907,15 @@
                         (& failure)))))
                 (set! capacity failure.message)
                 (set! (deref external-fallback) true)])))
+        (try
+          (source-tool-explain-host-link!
+            (& link-inputs)
+            (&
+              (cond
+                [(not (string.eq (& capacity) "")) (string.copy (& capacity))]
+                [(source-tool-linux-crt-entry? target (& link-inputs))
+                  "native link options need the host linker"]
+                [else "the link has archives the internal linker does not take"]))))
         (match (source-tool-run-command-for
           tools
           (Linker)
@@ -1852,11 +1942,14 @@
             [result : SourceToolCommandStatus
               (with-scratch
                 (if debug?
-                  (match (static_pe.link-debug
-                    (& obj-path)
-                    (& native.archives)
-                    (process.args-count link-inputs.libs)
-                    (& pdb-name))
+                  (match (source-tool-explained-pe-debug
+                    (& link-inputs)
+                    (static_pe.link-debug
+                      (& obj-path)
+                      (& native.archives)
+                      (process.args-count link-inputs.libs)
+                      (& pdb-name)
+                      (source-tool-explaining? (& link-inputs))))
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
@@ -1871,10 +1964,13 @@
                         (& pdb-name)
                         (& pair.image.bytes)
                         (& pair.pdb))])
-                  (match (static_pe.link
-                    (& obj-path)
-                    (& native.archives)
-                    (process.args-count link-inputs.libs))
+                  (match (source-tool-explained-pe
+                    (& link-inputs)
+                    (static_pe.link
+                      (& obj-path)
+                      (& native.archives)
+                      (process.args-count link-inputs.libs)
+                      (source-tool-explaining? (& link-inputs))))
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]
@@ -1904,6 +2000,7 @@
               [(Err why) (set! reason why)]
               [(Ok) unit])))
         (source-tool-link-plan! target (& link-inputs.origins) (& reason))
+        (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let
           [command
             (try

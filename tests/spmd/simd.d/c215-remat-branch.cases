@@ -1,0 +1,26 @@
+# #10919: a Remat/RematLoad branch operand must never be materialised into a
+# fixed %rax. The fixture sums a spmd-reduce across five more live dyn-arrays,
+# so the group-remainder branch test decides the exit status.
+target -
+opt -
+
+case c215-remat-branch-run
+source tests/spmd/c215_remat_branch_avx2.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2
+exit 66
+in stderr
+empty
+
+# The group remainder branches on a rematerialised constant. Its old shape,
+# `movl $1, %eax` + `testq %rax, %rax`, overwrote the live induction index.
+# The constant now folds to the jump it already was.
+case c215-remat-branch-remainder-shape
+source tests/spmd/c215_remat_branch_avx2.tl
+mode sse2 avx2
+opt 0 1 2
+in fn main
+narrow ranges:^[.]L[^ ]*_spmd_reduce_group_remainder[.][0-9]+:$~^[.]L[^ ]*_spmd_reduce_(avx2_header|avx2_body|tail_init)[.][0-9]+:$
+not-contains testq %rax, %rax
+not-contains movl $1, %eax

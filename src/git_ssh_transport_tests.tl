@@ -9,6 +9,13 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.ssh_wire_core as wire)
+(import stdlib.net)
+(import stdlib.net.ip)
+(import stdlib.ssh_client as ssh)
+(import stdlib.ssh_key_login as keys)
+(import stdlib.ssh_private_key as private_key)
+(cfg linux (import stdlib.net_linux as sockets))
+(cfg windows (import stdlib.net_windows as sockets))
 (import stdlib.ssh_session as sess)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.tests.ssh_transport_api as tx)
@@ -776,3 +783,109 @@
       "InvalidRequest"
       "a command that is not the remote's")
     (gh.gh-require (= st-execs 0) "nothing executed")))
+
+;; --- remote dispatch ------------------------------------------------------------
+;: The clear Ed25519 key fixture of the dispatch test.
+(include-str st-clear-key "stdlib/tests/fixtures/openssh-private-key/clear.txt")
+
+;: The parsed request for `text`.
+(define (st-parsed [text : (& str)]) : remote.GitSshUploadPackRequest
+  (match (remote.git-ssh-upload-pack-request text)
+    [(Ok request) request]
+    [(Err _) (io.panic "remote fixture")]))
+
+;: Bind a listener on an ephemeral loopback port.
+(define (st-listen) : net.TcpListener
+  (match (net.socket-addr-v4 (ip.ipv4 127 0 0 1) 0)
+    [(Address loopback)
+      (match (net.tcp-listener-bind
+        (sockets.adapter)
+        loopback
+        (net.default-limits))
+        [(ListenerOk listener) listener]
+        [(ListenerError _) (io.panic "loopback bind")])]
+    [(AddressError _) (io.panic "loopback address")]))
+
+;: Connect to a loopback port and adopt the stream as an SSH socket.
+(define (st-socket [port : i64] [conf : (& ssh.Config)]) : ssh.Socket
+  (match (net.socket-addr-v4 (ip.ipv4 127 0 0 1) port)
+    [(Address peer)
+      (match (net.tcp-stream-connect
+        (sockets.adapter)
+        peer
+        (net.NetLimits (net.Deadline conf.deadline) net.never-canceled 1024))
+        [(StreamOk stream) (ssh.socket stream conf)]
+        [(StreamError _) (io.panic "loopback connect")])]
+    [(AddressError _) (io.panic "loopback peer address")]))
+
+;: The probe of the dispatch test.
+(define (st-never) : bool
+  false)
+
+(test
+  git-ssh-remote-endpoint-is-the-lookup-identity
+  (let
+    [scp (st-parsed "example.com:repo.git")]
+    [e (gs.git-ssh-endpoint (& scp.remote) "git")]
+    (gh.gh-require (string.eq (& e.user) "git") "login fallback user")
+    (gh.gh-require (string.eq (& e.host) "example.com") "scp host")
+    (gh.gh-require (= e.port 22) "default port"))
+  (let
+    [uri (st-parsed "ssh://alice@[::1]:2222/srv/repo.git")]
+    [e (gs.git-ssh-endpoint (& uri.remote) "git")]
+    (gh.gh-require (string.eq (& e.user) "alice") "remote user")
+    (gh.gh-require (string.eq (& e.host) "::1") "bracket-free IPv6 host")
+    (gh.gh-require
+      (match (& e.kind)
+        [(KnownHostsHostIpv6) true]
+        [_ false])
+      "IPv6 lookup kind")
+    (gh.gh-require (= e.port 2222) "explicit port")))
+
+(test
+  git-ssh-remote-start-logs-in-through-ssh-client
+  (with
+    ([listener (st-listen) net.cleanup-tcp-listener])
+    (let
+      [port
+        (match (net.tcp-listener-local-address! (&mut listener))
+          [(Address local) (net.socket-addr-port local)]
+          [(AddressError _) (io.panic "loopback port")])]
+      [text
+        (str_cat.str-cat
+          "ssh://alice@127.0.0.1:"
+          (string.int->string port)
+          "/repo.git")]
+      [sources (array (buf.from-bytes (buf.str-as-bytes "")))]
+      [conf (ssh.config (+ (ssh.now) 300) st-never)]
+      [attempts (private_key.attempts 0)]
+      (match (keys.unlock-key
+        (buf.str-as-bytes (& st-clear-key))
+        private_key.no-passphrase
+        (&mut attempts)
+        (& conf))
+        [(Rejected _) (gh.gh-require false "clear key fixture")]
+        [(Unlocked key)
+          (with
+            ([owned key private_key.close-key])
+            (match (gs.git-ssh-remote-start
+              (st-socket port (& conf))
+              (st-parsed (& text))
+              "git"
+              (& sources)
+              (&mut owned)
+              (& conf)
+              (proto.git-session-new
+                (gh.gh-wants 1)
+                (proto.GitFetchOptions true true false)
+                (proto.git-protocol-default-limits))
+              (st-limits))
+              [(GitSshRemoteStarted pumped)
+                (gs.git-ssh-close-pumped pumped)
+                (gh.gh-require false "a silent peer started a fetch")]
+              [(GitSshRemoteRefused why)
+                (gh.gh-require
+                  (match why
+                    [(TimedOut) true]
+                    [_ false])
+                  "the silent peer's deadline from ssh_client")]))]))))

@@ -1,0 +1,6 @@
+# Safety corpus cases: #8587 duplicate definitions are reported at the duplicate declaration, not its body.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+symbols_duplicate_function_at_decl|check-fail|tests/safety/c217_symbols/duplicate_function.tl|tests/safety/c217_symbols/duplicate_function.tl:4:1|symbols: duplicate value declaration f
+symbols_duplicate_value_at_decl|check-fail|tests/safety/c217_symbols/duplicate_value.tl|tests/safety/c217_symbols/duplicate_value.tl:3:1|symbols: duplicate value declaration x
+symbols_duplicate_macro_at_decl|check-fail|tests/safety/c217_symbols/duplicate_macro.tl|tests/safety/c217_symbols/duplicate_macro.tl:4:1|symbols: duplicate macro declaration m

@@ -121,8 +121,8 @@
       "_"
       (spec-type-list-key-at types (+ index 1)))))
 
-(define (spec-type-list-key [types : ast.AstTypeList]) : String
-  (spec-type-list-key-at (& types) 0))
+(define (spec-type-list-key [types : (& ast.AstTypeList)]) : String
+  (spec-type-list-key-at types 0))
 
 (define (spec-lifetime-list-key-at
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
@@ -162,7 +162,7 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (spec-type-list-key (ast.ast-type-list-box-shared-view args))
+        (spec-type-list-key (& (deref args)))
         "_to_"
         (spec-type-key (ast.ty-node-get ret)))]
     [(CFunc signature mode)
@@ -172,9 +172,7 @@
         "_"
         (spec-type-key (ast.ty-node-get signature)))]
     [(Tuple elems)
-      (str_cat.str-cat
-        "tuple_"
-        (spec-type-list-key (ast.ast-type-list-box-shared-view elems)))]
+      (str_cat.str-cat "tuple_" (spec-type-list-key (& (deref elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
@@ -237,7 +235,7 @@
         "_"
         (spec-lifetime-list-key (deref lifetimes)))]))
 
-(define (spec-value-key [value : ctfe.CompilerCtfeValue]) : String
+(define (spec-value-key [value : (& ctfe.CompilerCtfeValue)]) : String
   (match value
     [(I64 n) (str_cat.str-cat "i64_" (spec.spec-int-key n))]
     [(F64 n)
@@ -259,7 +257,8 @@
     [(String text _) (spec.spec-string-key (& text))]
     [(Name text _) (spec.spec-string-key (& text))]
     [(Unit) "unit"]
-    [(Type ty) (str_cat.str-cat "type_" (spec-type-key ty))]
+    [(Type ty)
+      (str_cat.str-cat "type_" (spec-type-key (ast.clone-ast-type ty)))]
     [(Expr _ _) "Expr"]
     [(CapturedExpr _ _ _) "Expr"]
     [(ExprList _) "expr-list"]
@@ -276,8 +275,10 @@
     [(MatchArmList _) "match-arm-list"]
     [(LetBinding _) "let-binding"]
     [(LetBindingList _) "let-binding-list"]
-    [(TypeInfo ty) (str_cat.str-cat "typeinfo_" (spec-type-key ty))]
-    [(TypeInfoBox ty) (str_cat.str-cat "typeinfo-box_" (spec-type-key ty))]
+    [(TypeInfo ty)
+      (str_cat.str-cat "typeinfo_" (spec-type-key (ast.clone-ast-type ty)))]
+    [(TypeInfoBox ty)
+      (str_cat.str-cat "typeinfo-box_" (spec-type-key (ast.clone-ast-type ty)))]
     [(TypeInfoList _) "typeinfo-list"]
     [(TypeField _ _) "type-field"]
     [(TypeFieldList _) "type-field-list"]
@@ -293,7 +294,7 @@
   (if (>= at values.len)
     "none"
     (str_cat.str-cat
-      (spec-value-key (spec.spec-array-shared-view values.slots at))
+      (spec-value-key (& (array-ref values.slots at)))
       "_"
       (spec-values-key-at values (+ at 1)))))
 
@@ -374,9 +375,9 @@
       (ast.ast-node-pool-context-install! pools))
     result))
 
-(define (compiler-specialize-needed? [program : ast.AstProgram]) : bool
+(define (compiler-specialize-needed? [program : (& ast.AstProgram)]) : bool
   (spec.compiler-specialize-needed-with-pools
-    (& program)
+    program
     (ast.ast-node-pool-context-capture-active)))
 
 (define (compiler-specialize-type-param-ok?) : bool
@@ -391,8 +392,7 @@
           (match specialized
             [(Program decls-box)
               (let
-                [decls : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls-box)]
+                [decls : ast.AstDeclList (deref decls-box)]
                 (and
                   (not
                     (spec.compiler-specialize-decl-list-defines? decls "alloc"))
@@ -433,8 +433,7 @@
           (match specialized
             [(Program decls-box)
               (let
-                [decls : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls-box)]
+                [decls : ast.AstDeclList (deref decls-box)]
                 [original : bool
                   (spec.compiler-specialize-decl-list-defines? decls "scale")]
                 [generated : bool
@@ -717,8 +716,7 @@
           (match specialized
             [(Program decls-box)
               (let
-                [decls : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls-box)]
+                [decls : ast.AstDeclList (deref decls-box)]
                 (spec.compiler-specialize-decl-list-defines?
                   decls
                   "__tl_specialized_pick_type_i64_none"))])]
@@ -811,7 +809,7 @@
       (string.eq
         (spec-specialized-name "pair" vals-multi)
         "__tl_specialized_pair_type_i64_i64_5_none")
-      (string.eq (spec-value-key (I64 (- 0 3))) "i64_m3")
+      (string.eq (spec-value-key (& (I64 (- 0 3)))) "i64_m3")
       (string.eq
         (spec-specialized-name "name" vals-string)
         "__tl_specialized_name_string_3_97_32_98_none"))))
@@ -834,13 +832,13 @@
     [nested-b : ast.AstType (ast.ast-ty-ptr-with-pools pools-b (& array-b))]
     [values-a : spec.SpecValueList
       (spec.spec-value-cons
-        (Type (ast.ast-place-shared-view nested-a))
+        (Type (ast.clone-ast-type (& nested-a)))
         (spec.spec-value-cons
           (I64 -3)
           (spec.spec-value-cons (String "a b" 1) (spec.spec-value-list-new))))]
     [values-a-name : spec.SpecValueList
       (spec.spec-value-cons
-        (Type (ast.ast-place-shared-view nested-a))
+        (Type (ast.clone-ast-type (& nested-a)))
         (spec.spec-value-cons
           (I64 -3)
           (spec.spec-value-cons (Name "a b" 999) (spec.spec-value-list-new))))]
@@ -967,16 +965,14 @@
 
 (define (compiler-specialize-decl-list-count-visible
   [decls : ast.AstDeclList]
-  [name : String]) : i64
+  [name : (& str)]) : i64
   (match (ast.ast-decl-list-step decls)
     [(Nil) 0]
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
         [tail-count : i64
-          (compiler-specialize-decl-list-count-visible
-            rest
-            (spec.spec-place-shared-view name))]
+          (compiler-specialize-decl-list-count-visible rest name)]
         (match (spec.gen-decl-visible-name (& decl))
           [(Some found)
             (if (string.eq found name)
@@ -1004,8 +1000,7 @@
           (match specialized
             [(Program decls-box)
               (let
-                [decls : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls-box)]
+                [decls : ast.AstDeclList (deref decls-box)]
                 (and
                   (not
                     (spec.compiler-specialize-decl-list-defines? decls "alloc"))
@@ -1031,7 +1026,7 @@
 
 (define (compiler-specialize-program-decls [program : ast.AstProgram]) : ast.AstDeclList
   (match program
-    [(Program decls-box) (ast.ast-decl-list-box-shared-view decls-box)]))
+    [(Program decls-box) (deref decls-box)]))
 
 ;: `decls` behind a module marker, each with `path`.
 (define (compiler-specialize-push-module!
@@ -1336,8 +1331,7 @@
                 (match specialized
                   [(Program decls-box)
                     (let
-                      [decls : ast.AstDeclList
-                        (ast.ast-decl-list-box-shared-view decls-box)]
+                      [decls : ast.AstDeclList (deref decls-box)]
                       (spec.compiler-specialize-decl-list-defines?
                         decls
                         (specialize-point-reflection-symbol)))])))]
@@ -1385,8 +1379,7 @@
     (match program
       [(Program decls-box)
         (let
-          [decls : ast.AstDeclList
-            (ast.ast-decl-list-box-shared-view decls-box)]
+          [decls : ast.AstDeclList (deref decls-box)]
           [args : ast.AstExprList (ast.ast-expr-list-new)]
           (ast.ast-expr-list-push
             (&mut args)
@@ -1469,11 +1462,9 @@
     "same-key")
     [(Err _) false]
     [(Ok program)
-      (match (ast.ast-place-shared-view program)
-        [(Program decls-box)
+      (match (& program)
+        [(Program decls)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
             [equal? : bool
               (spec.gen-decl-eq?
                 (& (ast.ast-decl-list-ref decls 0))
@@ -1488,7 +1479,7 @@
                       [(Program normalized-box)
                         (let
                           [normalized-decls : ast.AstDeclList
-                            (ast.ast-decl-list-box-shared-view normalized-box)]
+                            (deref normalized-box)]
                           (and
                             (= (ast.ast-decl-list-len (& normalized-decls)) 1)
                             (=
@@ -1499,8 +1490,7 @@
                               marked?)))]))]
                 [(Err diag)
                   (let
-                    [value : cdiag.CompilerDiagnostic
-                      (cdiag.compiler-diagnostic-box-shared-view diag)]
+                    [value : cdiag.CompilerDiagnostic (deref diag)]
                     (and
                       (not reuse?)
                       (string.eq
@@ -1547,14 +1537,13 @@
   (match (compiler-generated-decl-reuse-program)
     [(Ok program)
       (and
-        (compiler-specialize-needed? (ast.ast-place-shared-view program))
+        (compiler-specialize-needed? program)
         (match (spec.compiler-specialize-program (& program))
           [(Ok normalized)
             (match normalized
               [(Program decls-box)
                 (let
-                  [decls : ast.AstDeclList
-                    (ast.ast-decl-list-box-shared-view decls-box)]
+                  [decls : ast.AstDeclList (deref decls-box)]
                   (=
                     (compiler-specialize-decl-list-count-visible
                       decls
@@ -1571,8 +1560,7 @@
           (match normalized
             [(Program decls-box)
               (let
-                [decls : ast.AstDeclList
-                  (ast.ast-decl-list-box-shared-view decls-box)]
+                [decls : ast.AstDeclList (deref decls-box)]
                 (=
                   (compiler-specialize-decl-list-count-defs
                     decls
@@ -1596,8 +1584,7 @@
         [(Ok _) false]
         [(Err diag)
           (let
-            [value : cdiag.CompilerDiagnostic
-              (cdiag.compiler-diagnostic-box-shared-view diag)]
+            [value : cdiag.CompilerDiagnostic (deref diag)]
             [notes : cdiag.CompilerDiagnosticNoteList
               (cdiag.compiler-diagnostic-notes value)]
             (and
@@ -1629,8 +1616,7 @@
         [(Ok _ _) false]
         [(Err diag)
           (let
-            [value : cdiag.CompilerDiagnostic
-              (cdiag.compiler-diagnostic-box-shared-view diag)]
+            [value : cdiag.CompilerDiagnostic (deref diag)]
             (string.eq
               (cdiag.compiler-diagnostic-path value)
               "generated/second.tl"))])]
@@ -1915,7 +1901,7 @@
       [(Ok rewritten)
         (match (ast.ast-node-get rewritten)
           [(WithResource resource)
-            (match (ast.ast-with-resource-box-shared-view resource)
+            (match (deref resource)
               [(WithResource bindings body)
                 (and
                   (= bindings.len 2)

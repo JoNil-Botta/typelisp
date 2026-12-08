@@ -30978,10 +30978,11 @@
           (tc_core.tc-ctfe-env-for-comptime
             scope.ctx
             (lower-global-shared-view inner))]
-        (match (ctfe.compiler-ctfe-eval
+        (match (ctfe.compiler-ctfe-eval-at-type
           (& inner)
           ctfe-env
-          (ctfe.ctfe-fuel-limit))
+          (ctfe.ctfe-fuel-limit)
+          (& expr-ty))
           [(Ok value _)
             (match (& value)
               [(Type ty)

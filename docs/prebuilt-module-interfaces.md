@@ -229,7 +229,7 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    the arena-store graph reaches the whole callable union, bit15
    `ARENA_CALLBACK` when the function's value escapes in its module, so a
    consumer makes it a callback of its parameter types' arena-store bucket
-   as a source reference does; never set on a dispatch). The producer checks the same
+   as a source reference does). The producer checks the same
    transitive body property as a source consumer. A caller can use a
    lane-safe callee as part of its own proof. `SPMD_SCALAR` additionally
    requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs
@@ -292,7 +292,8 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    with the same encoding as a function's. A dispatch call runs one of its
    variants, so the summary is their join: `PURE` and `NEVER` only when every
    variant has them, every other effect, arena-argument store and global
-   write when any variant has it. A dispatch summary never carries a compact
+   write when any variant has it. `ARENA_CALLBACK` is the dispatch's own: set
+   when the dispatch's value escapes, never joined from a variant. A dispatch summary never carries a compact
    body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,
    `call_memory` is `-1`, and the inline-IR slice and digest are zero. O2
    external summaries cover a dispatch's archive symbol like a function's.

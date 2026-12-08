@@ -97554,33 +97554,44 @@
                           (arena.tl_arena_set enclosing))))
                     (tc-global-effect-add-call! collector index node)))))
             ;; A function whose value escapes in its module is a callback
-            ;; of its parameter types' bucket, as its source references make
-            ;; it (#11063).
+            ;; of its parameter types' bucket, or of the plain union, as its
+            ;; source references make it (#11063).
             (when
-              (and
-                collector.arena
-                (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0))
-              (match (csym.compiler-symbols-decl-at-index
-                (tc-context-symbols owner)
-                index)
-                [(Ok (Extern _ _ (Function) _ ty))
-                  (match (tc-type-strip-region (tc-resolve-type owner ty))
-                    [(Func args _)
-                      (let
-                        [hash : i64
-                          (tc-arena-store-types-hash (& (deref args)) 3)]
-                        (set! collector.contributes true)
-                        (global_effects.add-call!
-                          (&mut collector.graph)
-                          (if (< hash 0)
-                            (tc-arena-store-wild-node collector.graph.indirect)
-                            (tc-arena-store-bucket-node
-                              owner
-                              (ast.ast-type-list-len (& (deref args)))
-                              hash))
-                          index))]
-                    [_ unit])]
-                [_ unit]))
+              (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+              (if collector.arena
+                (match (csym.compiler-symbols-decl-at-index
+                  (tc-context-symbols owner)
+                  index)
+                  [(Ok (Extern _ _ (Function) _ ty))
+                    (match (tc-type-strip-region (tc-resolve-type owner ty))
+                      [(Func args _)
+                        (let
+                          [hash : i64
+                            (tc-arena-store-types-hash (& (deref args)) 3)]
+                          (set! collector.contributes true)
+                          (global_effects.add-call!
+                            (&mut collector.graph)
+                            (if (< hash 0)
+                              (tc-arena-store-wild-node
+                                collector.graph.indirect)
+                              (tc-arena-store-bucket-node
+                                owner
+                                (ast.ast-type-list-len (& (deref args)))
+                                hash))
+                            index))]
+                      [_ unit])]
+                  [_ unit])
+                (begin
+                  (set! collector.contributes true)
+                  (tc-global-effect-record!
+                    collector
+                    collector.graph.indirect
+                    0
+                    index)
+                  (tc-global-effect-insert-call!
+                    collector
+                    collector.graph.indirect
+                    index))))
             (for [wi (iterator.range 0 (array-length row.global-writes))]
               (let
                 [w : tli_hydrate.TliHydratedGlobalWrite

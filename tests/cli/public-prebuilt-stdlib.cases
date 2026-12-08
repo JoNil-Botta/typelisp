@@ -696,3 +696,105 @@ step source-other-bucket
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0
 stderr empty
+
+# A prebuilt defdispatch returned as a value carries its own ARENA_CALLBACK:
+# a call through a value of its type that may store into a global stays
+# E0205 on both routes.
+case arena-escaping-dispatch-value-extra-tli
+file lib/escape_disp.tl
+(import stdlib.string)
+
+(define lib-kept : String "")
+
+(define (store-a! [n : u8]) : unit
+  (set! lib-kept (string.concat "a" "!")))
+
+(define (store-b! [n : u8]) : unit
+  (set! lib-kept (string.concat "b" "!")))
+
+(defdispatch store-u8 (scalar store-a!) (avx2 store-b!) (avx512 store-b!))
+
+(define (get-dispatch) : (-> u8 unit)
+  store-u8)
+end-file
+file lib/root.tl
+(import escape_disp)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import escape_disp)
+
+(define (noop [n : u8]) : unit
+  unit)
+
+(define saved : (-> u8 unit) noop)
+
+(define (main) : i64
+  (set! saved (escape_disp.get-dispatch))
+  (with-arena scratch (saved (cast 1 : u8)))
+  0)
+end-file
+step emit-dispatch-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/disp.tli"
+exit 0
+stderr empty
+step prebuilt-escaping-dispatch-stores
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/disp.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step source-escaping-dispatch-stores
+sh cp "{{dir}}/lib/escape_disp.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+
+# A prebuilt function returned as a value joins the plain indirect union
+# too: a call through a function value may assign a borrowed global, so it
+# stays E0222 on both routes.
+case global-escaping-function-value-extra-tli
+file lib/escape_gl.tl
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define (reset! [n : i64]) : unit
+  (set! g (Cell n)))
+
+(define (get-reset) : (-> i64 unit)
+  reset!)
+end-file
+file lib/root.tl
+(import escape_gl)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import escape_gl)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (observe [c : (& c escape_gl.Cell)]) : i64
+  (saved 2)
+  c.value)
+
+(define (main) : i64
+  (set! saved (escape_gl.get-reset))
+  (observe (& escape_gl.g)))
+end-file
+step emit-global-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/gl.tli"
+exit 0
+stderr empty
+step prebuilt-escaping-value-assigns
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/gl.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `observe` while global `escape_gl.g` is borrowed: it may assign `escape_gl.g`
+step source-escaping-value-assigns
+sh cp "{{dir}}/lib/escape_gl.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `observe` while global `escape_gl.g` is borrowed: it may assign `escape_gl.g`

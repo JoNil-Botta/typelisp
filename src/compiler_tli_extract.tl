@@ -1069,12 +1069,14 @@
 ;; A dispatch call runs exactly one of its variants, so its summary is their
 ;; join: PURE and NEVER only when every variant has them, every other effect
 ;; and arena-argument store when any variant has it. An unresolved variant
-;; keeps only conservative facts.
+;; keeps only conservative facts. ARENA_CALLBACK is the dispatch's own: its
+;; value escapes when a union node of the arena-store graph calls it.
 (define (tli-extract-dispatch-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
   [roots : (& (TliExtractRoots s m o))]
   [facts : (& facts TliExtractEffects)]
+  [index : i64]
   [variant-indices : (& (__tl_dyn-array i64))]
   [sig : (& ast.AstType)]
   [unsafe-decl : bool]
@@ -1091,7 +1093,12 @@
         [_ (ast.AstType.Unit)])]
     [all-flags : i64 12]
     [any-flags : i64
-      (+ (tli-extract-flag unsafe-decl 1) (tli-extract-flag must-use 128))]
+      (+
+        (tli-extract-flag unsafe-decl 1)
+        (tli-extract-flag must-use 128)
+        (tli-extract-flag
+          (tli-extract-arena-callback? (& facts.arena-graph) index)
+          tli.tli-fn-arena-callback))]
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
     [writes-out : writes.Vec (writes.new)]
@@ -2176,6 +2183,7 @@
               ctx
               roots
               facts
+              index
               (& variant-indices)
               (& sig-ast)
               unsafe-decl

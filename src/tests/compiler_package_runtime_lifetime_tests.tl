@@ -60,8 +60,7 @@
                             "owner_smoke"
                             target
                             (Scalar)
-                            (owned_view.compiler-owned-box-shared-view
-                              decls-box)
+                            (deref decls-box)
                             (ast.ast-decl-path-list-new)
                             (cfg_core.compiler-cfg-empty)
                             level))]
@@ -82,7 +81,7 @@
                           (in-arena
                             home
                             (driver.compiler-driver-render-source-diagnostic
-                              (owned_view.compiler-owned-box-shared-view diag)))]))])]))]
+                              (deref diag)))]))])]))]
         (in-arena
           job
           (unsafe
@@ -248,8 +247,7 @@
                 (cfg_core.compiler-cfg-empty)))
               [(Ok _ _ _ _) "loaded"]
               [(Err diag)
-                (driver.compiler-driver-render-source-diagnostic
-                  (owned_view.compiler-owned-box-shared-view diag))]))]
+                (driver.compiler-driver-render-source-diagnostic (deref diag))]))]
         (unsafe
           ;; unsafe: installs global intern state; replaced before this arena ends
           (driver.compiler-driver-package-runtime-scope-release! scope))

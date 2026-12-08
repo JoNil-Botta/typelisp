@@ -2049,7 +2049,8 @@
           [else 42])))))
 
 ;; Staged boolean/if rules: one line per finding of either rule, as
-;; `line:col rule message` plus the machine-applicable edit, if any.
+;; `line:col rule message`, its edit (`fix` when machine-applicable, `suggest`
+;; when maybe-incorrect) or withheld reason, and any secondary label.
 (define (lint-driver-smoke-boolean-if-summary
   [findings : lint_core.LintFindings]) : String
   (let
@@ -2082,7 +2083,9 @@
                   (let
                     [edit (array-ref fix.edits.slots 0)]
                     (str_cat.str-cat
-                      " fix "
+                      (match (& fix.applicability)
+                        [(CompilerDiagnosticMachineApplicable) " fix "]
+                        [_ " suggest "])
                       (string.int->string edit.span.start-line)
                       ":"
                       (string.int->string edit.span.start-col)
@@ -2094,7 +2097,34 @@
                       (string.copy (& edit.replacement))))]
                 [(LintFixUnavailable reason _)
                   (str_cat.str-cat " nofix " (string.copy reason))])
+              (lint-driver-smoke-labels-summary (& finding.secondary))
               "\n")))))
+    out))
+
+(define (lint-driver-smoke-labels-summary
+  [labels : (& diag.CompilerDiagnosticLabelList)]) : String
+  (let
+    [out : String ""]
+    (for [index (iterator.range 0 labels.len)]
+      (let
+        [label : diag.CompilerDiagnosticLabel
+          (diag.compiler-diagnostic-label-list-get labels index)]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            " label "
+            (string.int->string label.span.start-line)
+            ":"
+            (string.int->string label.span.start-col)
+            "-"
+            (string.int->string label.span.end-line)
+            ":"
+            (string.int->string label.span.end-col)
+            "="
+            (match (& label.label)
+              [(CompilerDiagnosticSomeString text) (string.copy text)]
+              [(CompilerDiagnosticNoString) ""])))))
     out))
 
 (define (lint-driver-smoke-boolean-if-source) : String
@@ -2149,7 +2179,12 @@
     (if c (cfg windows 1 2) 2)
     (if c 2 (cfg windows 1 2))))
 (define (cfg-unit [c : bool]) : unit
-  (if c (cfg test (guard c) unit) unit))")
+  (if c (cfg test (guard c) unit) unit))
+(define (effect [n : i64]) : i64
+  (if (> (bump n) 0) 7 7))
+(define (commented-if [c : bool]) : i64
+  (if c 1 ; keep
+    1))")
 
 (define (lint-driver-smoke-boolean-if-expected) : (__tl_dyn-array String)
   (__tl_make-array
@@ -2161,8 +2196,10 @@
     "11:7 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) nofix overlaps-enclosing-fix\n"
     "13:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) nofix comment-in-replaced-region\n"
     "16:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a 1) fix 16:3-16:16=(!= a 1)\n"
-    "30:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix condition-still-evaluated\n"
-    "34:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix condition-still-evaluated\n"))
+    "30:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated fix 30:3-32:13=(+ x 1) label 30:7-30:7=this condition is still evaluated even though both branches are the same\n"
+    "34:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated suggest 34:3-36:31=(begin (= x 0) (let [y : i64 x] (+ y 1))) label 34:7-34:13=this condition is still evaluated even though both branches are the same\n"
+    "54:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated suggest 54:3-54:26=(begin (> (bump n) 0) 7) label 54:7-54:20=this condition is still evaluated even though both branches are the same\n"
+    "56:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix comment-in-replaced-region label 56:7-56:7=this condition is still evaluated even though both branches are the same\n"))
 
 ;; Every expected summary line occurs, and nothing else was reported.
 (define (lint-driver-smoke-boolean-if-summary-ok? [summary : (& summary str)]) : bool
@@ -2176,8 +2213,10 @@
         (+= total (string.string-length line))))
     (= total (string.string-length summary))))
 
-;; Plan every machine-applicable boolean edit of `source` as one batch.
-(define (lint-driver-smoke-boolean-fix-plan [source : String]) : planner.LintFixPlan
+;; Plan every boolean/if edit of `source` that `policy` admits as one batch.
+(define (lint-driver-smoke-boolean-fix-plan-with
+  [source : String]
+  [policy : planner.LintFixPolicy]) : planner.LintFixPlan
   (let
     [findings : lint_core.LintFindings
       (driver_tests.selfhost-lint-source-with-roots
@@ -2214,13 +2253,22 @@
     (planner.plan
       (planner.LintFixSnapshotSeq (__tl_make-array snap) 1)
       (planner.LintFixCandidateSeq slots count)
-      (planner.machine-only))))
+      policy)))
+
+(define (lint-driver-smoke-boolean-fix-plan [source : String]) : planner.LintFixPlan
+  (lint-driver-smoke-boolean-fix-plan-with source (planner.machine-only)))
 
 ;; Apply one publishable batch and return the fixed source, or "" when the
 ;; batch is not publishable or plans no edit.
 (define (lint-driver-smoke-boolean-fix-once [source : String]) : String
+  (lint-driver-smoke-boolean-fix-once-with source (planner.machine-only)))
+
+(define (lint-driver-smoke-boolean-fix-once-with
+  [source : String]
+  [policy : planner.LintFixPolicy]) : String
   (let
-    [batch : planner.LintFixPlan (lint-driver-smoke-boolean-fix-plan source)]
+    [batch : planner.LintFixPlan
+      (lint-driver-smoke-boolean-fix-plan-with source policy)]
     (if (and batch.publishable (> batch.edits.len 0))
       (let
         [applied : planner.LintFixSnapshotSeq (planner.apply batch)]
@@ -2279,6 +2327,111 @@
   (!= c ';'))
 "))
 
+;; An atomic identical-if condition is dropped by one machine-applicable
+;; edit; the result formats unchanged and a second run plans nothing.
+(define (lint-driver-smoke-identical-if-fix-round-trip-ok?) : bool
+  (let
+    [fixed : String
+      (lint-driver-smoke-boolean-fix-once
+        "(define (same [c : bool] [x : i64]) : i64
+  (if c
+    (+ x 1)
+    (+ x 1)))
+")]
+    [again : planner.LintFixPlan
+      (lint-driver-smoke-boolean-fix-plan (string.copy (& fixed)))]
+    (and
+      (string.eq fixed "(define (same [c : bool] [x : i64]) : i64
+  (+ x 1))
+")
+      again.publishable
+      (= again.edits.len 0)
+      (= again.outcomes.len 0))))
+
+;; An identical-if suggestion around machine-applicable edits covers nothing:
+;; a machine-only run applies the inner edits, and a run admitting the
+;; suggestion withholds it while they apply, then offers it alone.
+(define (lint-driver-smoke-identical-if-overlap-ok?) : bool
+  (let
+    [source : String
+      "(define (pick [a : i64] [b : i64]) : bool
+  (if (f) (not (= a b)) (not (= a b))))
+"]
+    [inner : String
+      "(define (pick [a : i64] [b : i64]) : bool
+  (if (f) (!= a b) (!= a b)))
+"]
+    [admit : planner.LintFixPolicy (planner.LintFixPolicy true false false)]
+    [admitted : planner.LintFixPlan
+      (lint-driver-smoke-boolean-fix-plan-with (string.copy (& source)) admit)]
+    [withheld : i64 0]
+    (for [index (iterator.range 0 admitted.outcomes.len)]
+      (match (array-ref admitted.outcomes.slots index).reason
+        [(OverlapWithheld) (+= withheld 1)]
+        [_ unit]))
+    (and
+      (string.eq
+        (lint-driver-smoke-boolean-fix-once (string.copy (& source)))
+        (string.copy (& inner)))
+      admitted.publishable
+      (= admitted.edits.len 2)
+      (= withheld 1)
+      (string.eq
+        (lint-driver-smoke-boolean-fix-once-with (string.copy (& source)) admit)
+        (string.copy (& inner)))
+      (string.eq
+        (lint-driver-smoke-boolean-fix-once-with inner admit)
+        "(define (pick [a : i64] [b : i64]) : bool
+  (begin (f) (!= a b)))
+"))))
+
+;; The source of the once-evaluation check below. Its fixed text, formatted,
+;; is the definition of `lint-driver-smoke-identical-if-once`.
+(define (lint-driver-smoke-identical-if-once-source) : String
+  "(define (lint-driver-smoke-identical-if-once [n : (&mut i64)]) : i64
+  (+ 0 (if (lint-driver-smoke-identical-if-bump! n) 7 7)))
+")
+
+(define (lint-driver-smoke-identical-if-bump! [n : (&mut i64)]) : bool
+  (set! (deref n) (+ (deref n) 1))
+  (> (deref n) 0))
+
+(define (lint-driver-smoke-identical-if-once [n : (&mut i64)]) : i64
+  (+
+    0
+    (begin
+      (lint-driver-smoke-identical-if-bump! n)
+      7)))
+
+;; A mutating condition is never dropped: a machine-only run excludes the
+;; `(begin c a)` suggestion, and once a human admits it, the rewritten
+;; function evaluates the condition exactly once and keeps the branch value.
+(define (lint-driver-smoke-identical-if-once-ok?) : bool
+  (let
+    [machine : planner.LintFixPlan
+      (lint-driver-smoke-boolean-fix-plan
+        (lint-driver-smoke-identical-if-once-source))]
+    [suggested : String
+      (lint-driver-smoke-boolean-fix-once-with
+        (lint-driver-smoke-identical-if-once-source)
+        (planner.LintFixPolicy true false false))]
+    [count : i64 0]
+    [value : i64 (lint-driver-smoke-identical-if-once (&mut count))]
+    (and
+      machine.publishable
+      (= machine.edits.len 0)
+      (= machine.outcomes.len 1)
+      (match (& (array-ref machine.outcomes.slots 0).reason)
+        [(ApplicabilityExcluded) true]
+        [_ false])
+      (string.eq
+        suggested
+        "(define (lint-driver-smoke-identical-if-once [n : (&mut i64)]) : i64
+  (+ 0 (begin (lint-driver-smoke-identical-if-bump! n) 7)))
+")
+      (= count 1)
+      (= value 7))))
+
 ;; The default-on rules report exactly the core spellings, render the
 ;; replacement, and offer one edit only when no comment is replaced.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
@@ -2295,6 +2448,9 @@
         210]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [(not (lint-driver-smoke-boolean-fix-char-literals-ok?)) 214]
+      [(not (lint-driver-smoke-identical-if-fix-round-trip-ok?)) 215]
+      [(not (lint-driver-smoke-identical-if-once-ok?)) 216]
+      [(not (lint-driver-smoke-identical-if-overlap-ok?)) 217]
       [else 42])))
 
 (define (main) : i64

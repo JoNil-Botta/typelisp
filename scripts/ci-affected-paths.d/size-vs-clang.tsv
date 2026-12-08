@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/benchmark-size-vs-clang.sh	size-vs-clang-elf-metrics-self-test	-	Local size instrument; its --self-test checks the readelf parser on a fixture listing.

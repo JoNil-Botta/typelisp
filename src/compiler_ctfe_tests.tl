@@ -1545,6 +1545,50 @@
         env
         "fixed array byte size exceeds the supported layout range"))))
 
+;; A struct with no recorded layout is unknown: `size-of` and `align-of`
+;; reject it, alone or as a tuple or array element, instead of reporting a
+;; guessed 8-byte word (#11045). A struct with a layout still answers it.
+(define (compiler-ctfe-unknown-struct-layout-ok?) : bool
+  (let
+    [layouts : ctfe.CtfeLayoutInfoList
+      (ctfe.ctfe-layout-info-list-push-id
+        (ctfe.ctfe-layout-info-list-with-capacity 1)
+        (Info "Packet" true 16 8 (ctfe.ctfe-layout-field-list-empty))
+        cbi.compiler-builtin-id-fix-Packet)]
+    [env : ctfe.CtfeEnv (ctfe-env-with-layouts layouts)]
+    [unknown : String "size-of expects a known type argument"]
+    [point : ast.AstType (Struct cbi.compiler-builtin-id-fix-Point)]
+    (and
+      (compiler-ctfe-type-layout-is?
+        (Struct cbi.compiler-builtin-id-fix-Packet)
+        env
+        16
+        8)
+      (compiler-ctfe-type-layout-error-is?
+        (ast.clone-ast-type (& point))
+        env
+        (string.copy unknown))
+      (compiler-ctfe-eval-error-ok?
+        (compiler-ctfe-call1
+          (ctfe.ctfe-builtin "align-of")
+          (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& point)))))
+        env
+        "align-of expects a known type argument")
+      (compiler-ctfe-type-layout-error-is?
+        (StructArgs
+          cbi.compiler-builtin-id-fix-Point
+          (box (ast.ast-lifetime-list-new)))
+        env
+        (string.copy unknown))
+      (compiler-ctfe-type-layout-error-is?
+        (compiler-ctfe-tuple2 (U8) (ast.clone-ast-type (& point)))
+        env
+        (string.copy unknown))
+      (compiler-ctfe-type-layout-error-is?
+        (ast.ast-ty-array (& point) 3)
+        env
+        unknown))))
+
 (define (compiler-ctfe-reflection-env) : ctfe.CtfeEnv
   (let
     [point-fields : ctfe.CtfeReflectFieldList
@@ -5748,6 +5792,7 @@
     (unless (compiler-ctfe-int-width-semantics-ok?) (return 1))
     (unless (compiler-ctfe-layout-query-ok?) (return 1))
     (unless (compiler-ctfe-tuple-layout-ok?) (return 1))
+    (unless (compiler-ctfe-unknown-struct-layout-ok?) (return 1))
     (unless (compiler-ctfe-reflection-query-ok?) (return 1))
     (unless (compiler-ctfe-type-expr-foreign-pool-ok?) (return 1))
     (unless (compiler-ctfe-type-expr-roundtrip-ok?) (return 1))

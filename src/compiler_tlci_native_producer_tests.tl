@@ -198,6 +198,42 @@
       1
       "a shadowing initializer reads the enclosing slot")))
 
+;; Every native loop iteration charges comptime fuel through the host, as the
+;; interpreter does, so a comptime `while` that never ends stops with the fuel
+;; diagnostic instead of hanging the compiler (#11045). The entry charges once.
+(test
+  native-source-loop-charges-fuel
+  (let
+    [fuel-check : String "(comptime-host-fuel-check host session 0 0 0)"]
+    [spin : String
+      (producer-native-source!
+        "(defmacro (probe [item : Expr]) : i64
+  (let [n : i64 0]
+    (while true
+      (set! n (+ n 1)))
+    (comptime.expr-int n)))"
+        1)]
+    [nested : String
+      (producer-native-source!
+        "(defmacro (probe [items : Expr ...]) : i64
+  (let [outer : i64 (comptime.expr-list-length items)] [total : i64 0]
+    (while (> outer 0)
+      (set! outer (- outer 1))
+      (let [inner : i64 outer]
+        (while (> inner 0)
+          (set! inner (- inner 1))
+          (set! total (+ total 1)))))
+    (comptime.expr-int total)))"
+        1)]
+    (test.assert-i64-eq
+      (occurrences (& spin) (string.copy (& fuel-check)))
+      2
+      "an endless loop charges fuel on entry and on every iteration")
+    (test.assert-i64-eq
+      (occurrences (& nested) fuel-check)
+      3
+      "each nested loop charges fuel on its own iterations")))
+
 (define (platform-entry-source [live-results : i64]) : String
   (let
     [source

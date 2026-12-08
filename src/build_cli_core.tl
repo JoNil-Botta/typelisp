@@ -3903,26 +3903,73 @@
 
 ;; Package lowering names declarations by owned `<package>/...` paths and the
 ;; entry `main` by none. Report the declaring file as `check` does.
+(define (build-package-diagnostic-physical-path
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [path : String])
+  (:cold) : String
+  ;; An empty label path names the primary file; keep it empty.
+  (if (string.eq (& path) "")
+    path
+    (compiler_driver_core.compiler-driver-diagnostic-physical-path
+      path
+      (& source.paths))))
+
 (define (build-package-diagnostic-physical
   [entry-path : String]
   [source : (& test_cli_core.TlTestDiagnosticSource)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : compiler_diagnostic.CompilerDiagnostic
   (let
-    [located : compiler_diagnostic.CompilerDiagnostic
+    [fallback : compiler_diagnostic.CompilerDiagnostic
       (compiler_diagnostic.compiler-diagnostic-with-fallback-path
         diag
         entry-path)]
-    [path : String (compiler_diagnostic.compiler-diagnostic-path (& located))]
-    [physical : String
-      (compiler_driver_core.compiler-driver-diagnostic-physical-path
-        (string.copy (& path))
-        (& source.paths))]
-    (if (string.eq (& physical) (& path))
-      located
+    [located : compiler_diagnostic.CompilerDiagnostic
       (compiler_diagnostic.compiler-diagnostic-with-path
-        (& located)
-        (& physical)))))
+        (& fallback)
+        (&
+          (build-package-diagnostic-physical-path
+            source
+            (compiler_diagnostic.compiler-diagnostic-path (& fallback)))))]
+    [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-secondary-spans (& located))]
+    [count : i64
+      (compiler_diagnostic.compiler-diagnostic-label-list-count (& labels))]
+    [mapped : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-label-list-empty)]
+    ;; Prepend from the last label to keep the established order.
+    (for [index (iterator.range 0 count)]
+      (let
+        [entry : compiler_diagnostic.CompilerDiagnosticLabel
+          (compiler_diagnostic.compiler-diagnostic-label-list-get
+            (& labels)
+            (- count (+ index 1)))]
+        (set!
+          mapped
+          (compiler_diagnostic.compiler-diagnostic-label-list-prepend
+            (compiler_diagnostic.CompilerDiagnosticLabel
+              (compiler_diagnostic.CompilerDiagnosticSpan
+                (build-package-diagnostic-physical-path
+                  source
+                  (compiler_diagnostic.compiler-diagnostic-span-path
+                    (& entry.span)))
+                entry.span.start-line
+                entry.span.start-col
+                entry.span.end-line
+                entry.span.end-col)
+              entry.label
+              entry.macro-name)
+            mapped))))
+    (compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-message (& located))
+      (compiler_diagnostic.compiler-diagnostic-level (& located))
+      (compiler_diagnostic.compiler-diagnostic-code (& located))
+      (compiler_diagnostic.compiler-diagnostic-category (& located))
+      (compiler_diagnostic.compiler-diagnostic-primary-span (& located))
+      (compiler_diagnostic.compiler-diagnostic-help (& located))
+      mapped
+      (compiler_diagnostic.compiler-diagnostic-notes (& located))
+      (compiler_diagnostic.compiler-diagnostic-fixes (& located)))))
 
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]

@@ -147,6 +147,9 @@ write_failure_source() {
         fuel)
             invocation='(right.fuel-failure bool)'
             ;;
+        loop)
+            invocation='(right.loop-failure bool)'
+            ;;
         *) fail "unknown dependency failure fixture: $case_name" ;;
     esac
     cat > "$output" <<EOF
@@ -433,6 +436,19 @@ EOF
           (comptime.pattern-list-bindings "fuel" 100001)]
         `0)]))
 
+;; A transformer loop that never ends. The native route charges comptime fuel
+;; on every iteration, so it stops with the same fuel diagnostic as the source
+;; route instead of hanging the compiler (#11045).
+(defmacro (loop-failure [T : type]) : Expr
+  (match (type-kind T)
+    ["i64" `0]
+    [_
+      (let
+        [n : i64 0]
+        (while true
+          (set! n (+ n 1)))
+        `0)]))
+
 (define (same [value : i64]) : i64
   (+ value 21))
 
@@ -596,6 +612,8 @@ EOF
     run_failure_pair authored "surface-right authored diagnostic" E0505 :19:8
     echo "[package-surface-tlci] dependency fuel diagnostic differential"
     run_failure_pair fuel "compile-time evaluation limit exceeded" E0507 :27:11
+    echo "[package-surface-tlci] dependency endless loop fuel differential"
+    run_failure_pair loop "compile-time evaluation limit exceeded" E0507 :40:22
 
     echo "[package-surface-tlci] interleaved source + TLI dependency hydration"
     cat > "$CONSUMER/src/main.tl" <<'EOF'

@@ -2,4 +2,4 @@ path	required	advisory	reason
 src/compiler_sframe_v3.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Must-use SFrame v3 encoding, decoding, planning and lookup results.
 src/compiler_machine_x64.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Must-use x64 MachineCheck instruction encoding rejection.
 src/compiler_windows_coff_core.tl	stage2-must-use-metadata-and-abi-codegen,stage2-inline-typelisp-tests	@compiler	Must-use Windows batch artifact and the fatal COFF serializer Err mapping test.
-src/compiler_object_must_use_tests.tl	stage2-inline-typelisp-tests	@compiler	Object, unwind and machine-check must-use declaration gate.
+src/compiler_object_must_use_tests.tl	stage2-inline-typelisp-tests	@compiler	Object, unwind, machine-check, driver and command-frontend must-use declaration gates.

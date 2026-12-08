@@ -516,6 +516,7 @@ stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type 
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
 stdlib/tests/crypto_aes256_ctr_inline.tl|pass|-
+stdlib/tests/crypto_bcrypt_pbkdf_inline.tl|pass|-
 stdlib/tests/crypto_aes256_ctr_clone_reject.tl|fail|CtrResult at clone.deep
 stdlib/tests/crypto_aes256_ctr_key_reuse_reject.tl|fail|use of moved value `key`
 stdlib/tests/crypto_aes256_ctr_plaintext_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage

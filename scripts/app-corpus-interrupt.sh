@@ -67,7 +67,10 @@ app_tree_self_check() {
 # cwd) in the process-tree containment of
 # scripts/run-memory-bounded.sh, which ends the whole tree after TIMEOUT
 # seconds, and fails unless the containment timed out (status 124) and no
-# process of the tree survived it.
+# process of the tree survived it. The memory cap only keeps a runaway tree
+# from exhausting the runner; it is not a memory budget for the command
+# (the Windows compiler commits arenas in 4 MiB steps and peaked within
+# 1 MiB of a 512 MiB cap).
 app_interrupt_contained() {
     _ai_root=$1
     _ai_dir=$2
@@ -75,7 +78,7 @@ app_interrupt_contained() {
     _ai_timeout=$4
     shift 5
     app_tree_watch "$_ai_out" $((_ai_timeout + 30)) 10 -- \
-        "$_ai_root/scripts/run-memory-bounded.sh" --limit-mib 512 \
+        "$_ai_root/scripts/run-memory-bounded.sh" --limit-mib 768 \
         --timeout-seconds "$_ai_timeout" --working-directory "$_ai_dir" --report "$_ai_out.report" -- "$@" || return 1
     if [ "$app_tree_survivor" -ne 0 ]; then
         echo "app-interrupt: a process of the interrupted tree survived its containment" >&2

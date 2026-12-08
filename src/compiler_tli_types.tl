@@ -666,6 +666,15 @@
 (define (tli-module-init-symbol [module-name : (& str)]) : String
   (str_cat.str-cat "__tl_mod_init_" (string.copy module-name)))
 
+;; The synthetic function row standing for the lambdas of module
+;; `module-name` in the `ordinal`th arena-store bucket they join (#11068).
+(define (tli-lambda-callback-name [module-name : (& str)] [ordinal : i64]) : String
+  (str_cat.str-cat
+    "__tl_lambda_callback_"
+    (string.copy module-name)
+    "_"
+    (string.int->string ordinal)))
+
 (define (tli-package-module-init-symbol [module-name : (& str)]) : String
   (tli-package-runtime-name (& (tli-module-init-symbol module-name))))
 

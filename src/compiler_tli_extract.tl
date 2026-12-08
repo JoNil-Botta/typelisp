@@ -91,7 +91,9 @@
   (call-types call_types.Vec)
   (call-sets call_sets.Vec)
   (call-type-slots i64_map.Map)
-  (call-set-slots i64_map.Map))
+  (call-set-slots i64_map.Map)
+  ;; The arena-store union nodes that already have a lambda callback row.
+  (lambda-nodes i64_map.Map))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -736,6 +738,10 @@
     (for [index (iterator.range 0 count)]
       (tc.tc-global-call-effects-collect! ctx state index false)
       (tc.tc-global-call-effects-collect! ctx state index true))
+    ;; Scan the callable union even when no body calls through a function
+    ;; value: lambda bodies and escaping functions are its callbacks.
+    (tc.tc-global-call-effects-collect! ctx state count false)
+    (tc.tc-global-call-effects-collect! ctx state count true)
     (let
       [graph : effects.Graph
         (unsafe
@@ -743,9 +749,10 @@
       [arena-graph : effects.Graph
         (unsafe
           (deref state).arena-graph)]
+      ;; Declarations, then the indirect union of lambda callback rows.
       [global-writes : (__tl_dyn-array writes.Vec)
-        (__tl_make-array writes.Vec count)]
-      (for [index (iterator.range 0 count)]
+        (__tl_make-array writes.Vec (+ count 1))]
+      (for [index (iterator.range 0 (+ count 1))]
         (set! (array-ref global-writes index) (writes.new)))
       (for [index (iterator.range 0 count)]
         (when
@@ -755,7 +762,7 @@
               (tli-extract-symbol-at ctx sources root-origins index)]
             [summary : (__tl_dyn-array i64)
               (effects.summary! (&mut graph) index)]
-            (for [node (iterator.range 0 count)]
+            (for [node (iterator.range 0 (+ count 1))]
               (let
                 [witness : i64 (array-ref summary node)]
                 (when
@@ -791,10 +798,12 @@
             (effects.add-write! (&mut graph) index (+ count 1))))
         ;; Name each arena-store union node by a synthetic negative key, so a
         ;; summary marks every declaration that calls into it.
+        ;; Declarations, then the union nodes: indirect, wild and buckets.
         (let
           [buckets : i64 (- (tc.tc-arena-store-union-nodes state) 1)]
-          [any : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [sets : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [nodes : i64 (+ count (+ 2 buckets))]
+          [any : (__tl_dyn-array i64) (__tl_make-array i64 nodes)]
+          [sets : (__tl_dyn-array i64) (__tl_make-array i64 nodes)]
           [parent : indices.Vec (indices.new)]
           [bucket-of : indices.Vec (indices.new)]
           [children : i64_map.Map (i64_map.with-capacity 0)]
@@ -810,7 +819,8 @@
           (let
             [whole : (__tl_dyn-array i64)
               (effects.summary! (&mut arena-graph) (- -1 count))]
-            (for [index (iterator.range 0 count)]
+            (for [index
+              (iterator.range 0 (math.i64-min nodes (array-length whole)))]
               (set! (array-ref any index) (array-ref whole index))))
           (for [bucket (iterator.range 0 buckets)]
             (let
@@ -818,7 +828,8 @@
               [named : bool (> (indices.len (& (array-ref calls bucket))) 0)]
               [reach : (__tl_dyn-array i64)
                 (effects.summary! (&mut arena-graph) (- -1 node))]
-              (for [index (iterator.range 0 count)]
+              (for [index
+                (iterator.range 0 (math.i64-min nodes (array-length reach)))]
                 (when
                   (and
                     (!= (array-ref reach index) 0)
@@ -1047,6 +1058,164 @@
       0
       0
       (make-array u8 32))))
+
+;; A source check adds every runtime lambda body to the arena-store bucket of
+;; its parameter types and to the plain indirect union, whether or not the
+;; lambda escapes. A prebuilt record has no bodies, so each bucket a module's
+;; lambdas join gets one never-called ARENA_CALLBACK row with that bucket's
+;; arena-store effects and the indirect union's global writes, which a
+;; consumer seeds as it seeds an escaping function (#11068).
+(define (tli-extract-lambda-summary
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [node : i64])
+  (:cold) : tli.TliFnSummary
+  (let
+    [indirect : i64 facts.arena-graph.indirect]
+    (tli.TliFnSummary
+      (+
+        tli.tli-fn-arena-callback
+        (tli-extract-flag
+          (!= (array-ref facts.indirect indirect) 0)
+          tli.tli-fn-has-indirect-effects)
+        (tli-extract-flag (tli-extract-node-fact? facts.global-arena node) 16)
+        (tli-extract-flag
+          (tli-extract-node-fact? facts.param-arena node)
+          tli.tli-fn-stores-ambient-arena-arg)
+        (tli-extract-flag
+          (!= (array-ref facts.arena-any node) 0)
+          tli.tli-fn-arena-calls-any))
+      0
+      (__tl_make-array i64 0)
+      (tli-extract-fn-call-set! out ctx roots facts node)
+      (tli-extract-copy-writes (& (array-ref facts.globals indirect)))
+      -1
+      (cast 0 : u8)
+      0
+      0
+      0
+      (make-array u8 32))))
+
+;; Whether arena-store summary `reach` marks `node`; a union node past its
+;; end was never reached.
+(define (tli-extract-node-fact? [reach : (& (__tl_dyn-array i64))] [node : i64])
+  (:cold) : bool
+  (and
+    (< node (array-length (deref reach)))
+    (!= (array-ref (deref reach) node) 0)))
+
+;; The callback row of the bucket of a lambda with parameters `params`, once
+;; per bucket and module. A bucket the effect scan never saw has no facts.
+(define (tli-extract-lambda-row!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [module-name : (& str)]
+  [raw-module-name : (& str)]
+  [decl-path : (& str)]
+  [is-stdlib : bool]
+  [package-archive : bool]
+  [params : (& ast.AstParamList)])
+  (:cold) : unit
+  (let
+    [node : i64
+      (tc.tc-arena-store-param-list-node ctx facts.arena-graph.indirect params)]
+    (when
+      (and
+        (< node (array-length facts.arena-set))
+        (not (i64_map.contains? (& out.lambda-nodes) node)))
+      (let
+        [spelling : String
+          (tli.tli-lambda-callback-name
+            module-name
+            (i64_map.len (& out.lambda-nodes)))]
+        [fn-symbol : String
+          (tli-extract-native-symbol
+            is-stdlib
+            package-archive
+            module-name
+            raw-module-name
+            decl-path
+            (& spelling))]
+        [summary : tli.TliFnSummary
+          (tli-extract-lambda-summary out ctx roots facts node)]
+        (i64_map.insert-ref! (&mut out.lambda-nodes) node 0)
+        (functions.push-ref!
+          (&mut out.functions)
+          (tli.TliFnDecl
+            spelling
+            (string.copy module-name)
+            fn-symbol
+            0
+            0
+            ""
+            false
+            0
+            (__tl_make-array tli.TliExternLinkInput 0)
+            (tli-extract-params ctx roots params)
+            (tli-extract-type-in ctx roots (ast.AstType.Unit))
+            summary))))))
+
+;; Whether body `root` holds a lambda, and with `emit` the callback rows of
+;; its lambdas. Quoted and comptime code holds no runtime lambda, as for the
+;; source effect scan.
+(define (tli-extract-lambda-rows!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [module-name : (& str)]
+  [raw-module-name : (& str)]
+  [decl-path : (& str)]
+  [is-stdlib : bool]
+  [package-archive : bool]
+  [root : i64]
+  [emit : bool])
+  (:cold) : bool
+  (let
+    [pending : indices.Vec (indices.new)]
+    [cursor : i64 0]
+    [found : bool false]
+    (indices.push-ref! (&mut pending) root)
+    (while (< cursor (indices.len (& pending)))
+      (let
+        [id : i64 (indices.get (& pending) cursor -1)]
+        [walk : bool
+          (match (tc.tc-context-expr-get ctx id)
+            [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) false]
+            [(Lambda payload)
+              (set! found true)
+              (when
+                emit
+                (match (__tl-box-place payload)
+                  [(Lambda params _ _)
+                    (tli-extract-lambda-row!
+                      out
+                      ctx
+                      roots
+                      facts
+                      module-name
+                      raw-module-name
+                      decl-path
+                      is-stdlib
+                      package-archive
+                      (& params))]))
+              emit]
+            [_ true])]
+        (+= cursor 1)
+        (when
+          walk
+          (let
+            [children : ast.AstExprChildList
+              (ast.ast-expr-children (tc.tc-context-expr-get ctx id))]
+            (for [k (iterator.range 0 children.len)]
+              (match (array-ref children.slots k)
+                [(Expr child) (indices.push-ref! (&mut pending) child)]
+                [_ unit]))))))
+    found))
 
 ;; The declaration index of each defdispatch variant, or -1 when unresolved.
 (define (tli-extract-dispatch-variant-indices
@@ -2043,6 +2212,47 @@
         (tli-extract-flag comptime-only 4)
         (tli-extract-flag unsafe-decl 8))]
     (when (!= (bit-and type-flags 2) 0) (set! out.flags (bit-or out.flags 4)))
+    ;; The source effect scan skips only uninstantiated templates.
+    (unless
+      (and
+        (ast.ast-decl-comptime-only? decl)
+        (match (ast.ast-decl-generated-meta decl)
+          [(No) true]
+          [_ false]))
+      (match (ast.ast-decl-unwrapped decl)
+        [(or (DefFn _ _ _ _ body _) (Def _ _ _ body))
+          ;; Few bodies hold a lambda: find them without keeping the walk.
+          (when
+            (with-scratch
+              ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
+              (unsafe
+                (tli-extract-lambda-rows!
+                  out
+                  ctx
+                  roots
+                  facts
+                  (& module-name)
+                  raw-module-name
+                  decl-path
+                  is-stdlib
+                  package-archive
+                  body
+                  false)))
+            (begin
+              (tli-extract-lambda-rows!
+                out
+                ctx
+                roots
+                facts
+                (& module-name)
+                raw-module-name
+                decl-path
+                is-stdlib
+                package-archive
+                body
+                true)
+              unit))]
+        [_ unit]))
     (match (ast.ast-decl-unwrapped decl)
       [(Def _ name _ expr)
         (tli-extract-value!
@@ -2383,7 +2593,7 @@
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
-    [(TliExtractModule flags imps tys fns vals macs disps calls sets _ _)
+    [(TliExtractModule flags imps tys fns vals macs disps calls sets _ _ _)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -2427,6 +2637,7 @@
     (dispatches.new)
     (call_types.new)
     (call_sets.new)
+    (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)))
 

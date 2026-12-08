@@ -1,0 +1,350 @@
+# A lambda created in a prebuilt library is a callback of its parameter
+# types' arena-store bucket and of the plain indirect union, as its source
+# body makes it: the prebuilt (--extra-tli) route rejects what the source
+# route rejects (#11068). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+# A returned lambda that assigns a global stays E0222 on both routes.
+case lambda-global-borrow-extra-tli
+file lib/lam_gl.tl
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define (get-lam) : (-> i32 unit)
+  (lambda ([n : i32]) : unit (set! g (Cell 3))))
+end-file
+file lib/root.tl
+(import lam_gl)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import lam_gl)
+
+(define (noop [n : i32]) : unit
+  unit)
+
+(define saved : (-> i32 unit) noop)
+
+(define (observe [c : (& c lam_gl.Cell)]) : i64
+  (saved (cast 2 : i32))
+  c.value)
+
+(define (main) : i64
+  (set! saved (lam_gl.get-lam))
+  (observe (& lam_gl.g)))
+end-file
+step emit-lambda-global-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/gl.tli"
+exit 0
+stderr empty
+step prebuilt-lambda-assigns
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/gl.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_gl.g` is borrowed: it may assign `lam_gl.g`
+step source-lambda-assigns
+sh cp "{{dir}}/lib/lam_gl.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_gl.g` is borrowed: it may assign `lam_gl.g`
+
+# A returned lambda that stores into a global inside an arena stays E0205 on
+# both routes; a call through a value of another bucket stays accepted.
+case lambda-arena-store-extra-tli
+file lib/lam_arena.tl
+(import stdlib.string)
+
+(define lib-kept : String "")
+
+(define (get-lam) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! lib-kept (string.concat "x" "!"))))
+end-file
+file lib/root.tl
+(import lam_arena)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import lam_arena)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (main) : i64
+  (set! saved (lam_arena.get-lam))
+  (with-arena scratch (saved 1))
+  0)
+end-file
+file use/ok.tl
+(import lam_arena)
+
+(define (noop [b : bool]) : unit
+  unit)
+
+(define saved : (-> bool unit) noop)
+
+(define (main) : i64
+  ((lam_arena.get-lam) 1)
+  (with-arena scratch (saved true))
+  0)
+end-file
+step emit-lambda-arena-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/arena.tli"
+exit 0
+stderr empty
+step prebuilt-lambda-stores
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/arena.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-other-bucket
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/arena.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-lambda-stores
+sh cp "{{dir}}/lib/lam_arena.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step source-other-bucket
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+
+# A lambda escapes through a struct field, a global and a capturing closure
+# returned by a named function: each one stays E0222 on both routes.
+case lambda-escape-routes-extra-tli
+file lib/lam_routes.tl
+(defstruct Cell (value i64))
+
+(defstruct Holder (action (-> i64 unit)))
+
+(define g : Cell (Cell 1))
+
+(define kept : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! g (Cell n))))
+
+(define (get-holder) : Holder
+  (Holder (lambda ([n : i64]) : unit (set! g (Cell (+ n 1))))))
+
+(define (make-store [tag : i64]) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! g (Cell (+ n tag)))))
+end-file
+file lib/root.tl
+(import lam_routes)
+
+(define (main) : i64 0)
+end-file
+file use/via_global.tl
+(import lam_routes)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (observe [c : (& c lam_routes.Cell)]) : i64
+  (saved 2)
+  c.value)
+
+(define (main) : i64
+  (set! saved lam_routes.kept)
+  (observe (& lam_routes.g)))
+end-file
+file use/via_field.tl
+(import lam_routes)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (observe [c : (& c lam_routes.Cell)]) : i64
+  (saved 2)
+  c.value)
+
+(define (main) : i64
+  (set! saved (lam_routes.get-holder).action)
+  (observe (& lam_routes.g)))
+end-file
+file use/via_closure.tl
+(import lam_routes)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (observe [c : (& c lam_routes.Cell)]) : i64
+  (saved 2)
+  c.value)
+
+(define (main) : i64
+  (set! saved (lam_routes.make-store 7))
+  (observe (& lam_routes.g)))
+end-file
+step emit-routes-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/routes.tli"
+exit 0
+stderr empty
+step prebuilt-via-global
+run compile "{{dir}}/use/via_global.tl" --extra-tli "{{dir}}/routes.tli" --target {{host-target}} -o "{{dir}}/global.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+step prebuilt-via-field
+run compile "{{dir}}/use/via_field.tl" --extra-tli "{{dir}}/routes.tli" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+step prebuilt-via-closure
+run compile "{{dir}}/use/via_closure.tl" --extra-tli "{{dir}}/routes.tli" --target {{host-target}} -o "{{dir}}/closure.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+step source-routes
+sh cp "{{dir}}/lib/lam_routes.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/via_global.tl" --target {{host-target}} -o "{{dir}}/global.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+step source-via-field
+run compile "{{dir}}/use/via_field.tl" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+step source-via-closure
+run compile "{{dir}}/use/via_closure.tl" --target {{host-target}} -o "{{dir}}/closure.s"
+exit nonzero
+stderr contains cannot call `observe` while global `lam_routes.g` is borrowed: it may assign `lam_routes.g`
+
+# Two prebuilt libraries with lambdas of the same signature both contribute
+# to that bucket: each library's lambda stays E0205 beside the other.
+case lambda-two-libraries-extra-tli
+file a/lam_a.tl
+(import stdlib.string)
+
+(define kept-a : String "")
+
+(define (get-a) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! kept-a (string.concat "a" "!"))))
+end-file
+file a/root.tl
+(import lam_a)
+
+(define (main) : i64 0)
+end-file
+file b/lam_b.tl
+(import stdlib.string)
+
+(define kept-b : String "")
+
+(define (get-b) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! kept-b (string.concat "b" "!"))))
+end-file
+file b/root.tl
+(import lam_b)
+
+(define (main) : i64 0)
+end-file
+file use/neg_a.tl
+(import lam_a)
+(import lam_b)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (main) : i64
+  ((lam_b.get-b) 1)
+  (set! saved (lam_a.get-a))
+  (with-arena scratch (saved 1))
+  0)
+end-file
+file use/neg_b.tl
+(import lam_a)
+(import lam_b)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (main) : i64
+  ((lam_a.get-a) 1)
+  (set! saved (lam_b.get-b))
+  (with-arena scratch (saved 1))
+  0)
+end-file
+step emit-a-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/a.tli"
+exit 0
+stderr empty
+step emit-b-tli
+run compile "{{dir}}/b/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/b.tli"
+exit 0
+stderr empty
+step prebuilt-first-library
+run compile "{{dir}}/use/neg_a.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/neg_a.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-second-library
+run compile "{{dir}}/use/neg_b.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/neg_b.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step source-two-libraries
+sh cp "{{dir}}/a/lam_a.tl" "{{dir}}/b/lam_b.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg_b.tl" --target {{host-target}} -o "{{dir}}/neg_b.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+
+# Benign lambdas, escaping or not, add no effect: both routes accept the same
+# borrow and arena calls.
+case lambda-benign-extra-tli
+file lib/lam_ok.tl
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define (bump [x : i64]) : i64
+  (let [f : (-> i64 i64) (lambda ([y : i64]) : i64 (+ y 1))]
+    (f x)))
+
+(define (get-benign) : (-> i64 unit)
+  (lambda ([n : i64]) : unit unit))
+end-file
+file lib/root.tl
+(import lam_ok)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import lam_ok)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (observe [c : (& c lam_ok.Cell)]) : i64
+  (saved 2)
+  c.value)
+
+(define (main) : i64
+  (set! saved (lam_ok.get-benign))
+  (with-arena scratch (saved (lam_ok.bump 1)))
+  (observe (& lam_ok.g)))
+end-file
+step emit-benign-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ok.tli"
+exit 0
+stderr empty
+step prebuilt-benign
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/ok.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-benign
+sh cp "{{dir}}/lib/lam_ok.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty

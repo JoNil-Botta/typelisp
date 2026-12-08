@@ -575,3 +575,40 @@
       untyped.summary.arena-call-set
       -1
       "the whole union names no call set")))
+
+;; Each arena-store bucket that the module's lambdas join gets one callback
+;; row with the effects a source check gives the lambda bodies (#11068).
+(test
+  tli-lambda-callback-rows-summarize-buckets
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(define counter : i64 0)
+(define (get-bump) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! counter n)))
+(define (get-reset) : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! counter 0)))
+(define (get-flag) : (-> bool unit)
+  (lambda ([b : bool]) : unit unit))
+"))]
+    [int-row (extract-fixture-fn (& row) "__tl_lambda_callback_fixture_0")]
+    [bool-row (extract-fixture-fn (& row) "__tl_lambda_callback_fixture_1")]
+    (test.assert-i64-eq
+      (array-length row.functions)
+      5
+      "lambdas of one bucket share a row")
+    (test.assert-i64-eq
+      (bit-and
+        (bit-and int-row.summary.effect-flags bool-row.summary.effect-flags)
+        tli.tli-fn-arena-callback)
+      tli.tli-fn-arena-callback
+      "a lambda row is a callback of its bucket")
+    (test.assert-i64-eq
+      (array-length int-row.params)
+      1
+      "the row takes the lambda's parameters")
+    (test.assert-true
+      (> (array-length int-row.summary.global-writes) 0)
+      "the row names the global writes of the indirect union")))

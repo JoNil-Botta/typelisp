@@ -168,6 +168,19 @@ primary_location() {
     sed -n 's/^  --> //p' "$1" | head -n 1 | sed 's/^.*\(:[0-9][0-9]*:[0-9][0-9]*\)$/\1/'
 }
 
+# Bound each failure build, so a comptime loop that stops charging fuel fails
+# this gate instead of hanging it (#11045). Same helper as
+# scripts/run-diff-fuzzer.sh; MSYS2 ships coreutils `timeout` too.
+FAILURE_BUILD_SECONDS=300
+
+run_with_timeout() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${FAILURE_BUILD_SECONDS}s" "$@"
+    else
+        "$@"
+    fi
+}
+
 run_failure_pair() {
     case_name=$1
     expected=$2
@@ -180,7 +193,7 @@ run_failure_pair() {
     unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
     rm -rf "$CONSUMER/target"
     set +e
-    "$COMPILER" build --release \
+    run_with_timeout "$COMPILER" build --release \
         --manifest-path "$CONSUMER/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" \
         --backend-mode scalar \
@@ -188,6 +201,8 @@ run_failure_pair() {
         2> "$WORKDIR/failure-$case_name-native.err"
     native_status=$?
     set -e
+    [ "$native_status" -ne 124 ] ||
+        fail "$case_name native route timed out after ${FAILURE_BUILD_SECONDS}s"
     [ "$native_status" -ne 0 ] || fail "$case_name native route did not fail"
     assert_catalog_state "$case_name native" \
         "$WORKDIR/failure-$case_name-native.err" 0 3
@@ -201,7 +216,7 @@ run_failure_pair() {
     export TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE
     rm -rf "$CONSUMER/target"
     set +e
-    "$COMPILER" build --release \
+    run_with_timeout "$COMPILER" build --release \
         --manifest-path "$CONSUMER/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" \
         --backend-mode scalar \
@@ -209,6 +224,8 @@ run_failure_pair() {
         2> "$WORKDIR/failure-$case_name-source.err"
     source_status=$?
     set -e
+    [ "$source_status" -ne 124 ] ||
+        fail "$case_name source route timed out after ${FAILURE_BUILD_SECONDS}s"
     [ "$source_status" -ne 0 ] || fail "$case_name source route did not fail"
     assert_catalog_state "$case_name source" \
         "$WORKDIR/failure-$case_name-source.err" 3 0

@@ -370,3 +370,158 @@ exec "{{compiler}}" lint --generate-baseline typed.jsonl
 exit 1
 stdout contains forbid
 sh test ! -f "{{dir}}/pkg/typed.jsonl"
+
+# One must-use fixture through lint, check and LSP (#7351): each surface takes
+# the finding from its own single check and publishes the same rule, severity
+# and location, honors the same `lint-allow`, and a project deny fails all three.
+case must-use-cross-surface
+file mu.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  (make)
+  ;; lint-allow: unused-must-use-value
+  (make)
+  0)
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+text='(defstruct Marked (:must-use) (number i64))\n(define (make) : Marked (Marked 1))\n(define (main) : i64\n  (make)\n  ;; lint-allow: unused-must-use-value\n  (make)\n  0)\n'
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/mu.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+step lint-warns
+run lint "{{dir}}/mu.tl"
+exit 0
+stdout contains warning[unused-must-use-value]: unused must-use value of type Marked
+stdout contains mu.tl:4:3
+stdout not-contains mu.tl:6:
+stdout contains lint: 1 finding(s)
+step check-warns
+run check "{{dir}}/mu.tl"
+exit 0
+stdout contains Type checking passed!
+stderr contains warning[unused-must-use-value]: unused must-use value of type Marked
+stderr contains mu.tl:4:3
+stderr not-contains mu.tl:6:
+step lsp-warns
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout match "range":\{"start":\{"line":3,"character":2\},[^}]*\}\},"severity":2,"source":"typelisp-lint","code":"unused-must-use-value","message":"unused must-use value of type Marked"
+count-fixed = 1 "code":"unused-must-use-value"
+
+case must-use-cross-surface-deny
+file pkg/typelisp.pkg
+(package (name "deny-must-use") (version "1") (kind "bin")
+  (lint (rule unused-must-use-value deny)))
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  (make)
+  0)
+end-file
+cwd pkg
+step lint-denies
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[unused-must-use-value]
+stdout contains main.tl:4:3
+step check-denies
+exec "{{compiler}}" check
+exit 1
+stdout not-contains Type checking passed!
+stderr contains error[unused-must-use-value]
+stderr contains main.tl:4:3
+
+# Recorded baseline debt is matched as lint matches it: check neither reports
+# it nor fails on it, while a new discard still fails both surfaces.
+case must-use-cross-surface-baseline
+file pkg/typelisp.pkg
+(package (name "mu-base") (version "1") (kind "bin")
+  (lint (rule unused-must-use-value deny) (baseline check "debt.jsonl")))
+end-file
+file pkg/debt.jsonl
+{"version":1,"package":"mu-base"}
+{"path":"src/main.tl","owner":"semantic-v1/22:decl-v1/6:define4:main4:main","rule":"unused-must-use-value","kind":"tokens-v1","anchor":"19:1/1:(12/4:make2/1:)0:0:0:","provenance":"editable-source","occurrence":0}
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  (make)
+  0)
+end-file
+cwd pkg
+step lint-matches-debt
+exec "{{compiler}}" lint
+exit 0
+stdout contains new=0 matched-debt=1
+step check-matches-debt
+exec "{{compiler}}" check
+exit 0
+stdout contains Type checking passed!
+stderr not-contains unused-must-use-value
+step add-new-discard
+sh printf '(define (other) : i64\n  (make)\n  1)\n' >> "{{dir}}/pkg/src/main.tl"
+step lint-denies-new
+exec "{{compiler}}" lint
+exit 1
+stdout contains matched-debt=1 stale=0
+step check-denies-new
+exec "{{compiler}}" check
+exit 1
+stdout not-contains Type checking passed!
+stderr contains main.tl:7:3
+stderr not-contains main.tl:4:3
+
+# Macro provenance agrees too: forwarded arguments report at the call site and
+# wholly synthetic expansions are skipped on every surface.
+case must-use-cross-surface-macro
+file mm.tl
+(defstruct Marked (:must-use) (value i64))
+(defmacro (discard-argument [x : Expr]) : Expr `(begin ,x unit))
+(defmacro (forward [x : Expr]) : Expr `(discard-argument ,x))
+(defmacro (synthetic) : Expr `(discard-argument (Marked 42)))
+
+(define (main) : unit
+  (synthetic)
+  (forward (Marked 1)))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+text='(defstruct Marked (:must-use) (value i64))\n(defmacro (discard-argument [x : Expr]) : Expr `(begin ,x unit))\n(defmacro (forward [x : Expr]) : Expr `(discard-argument ,x))\n(defmacro (synthetic) : Expr `(discard-argument (Marked 42)))\n\n(define (main) : unit\n  (synthetic)\n  (forward (Marked 1)))\n'
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/mm.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+step lint
+run lint "{{dir}}/mm.tl" --format flat
+exit 0
+stdout contains mm.tl:8:12: unused must-use value of type Marked
+stdout not-contains mm.tl:4:
+stdout contains lint: 1 finding(s)
+step check
+run check "{{dir}}/mm.tl"
+exit 0
+stderr contains mm.tl:8:12
+stderr not-contains mm.tl:4:
+step lsp
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout match "range":\{"start":\{"line":7,"character":11\},[^}]*\}\},"severity":2,"source":"typelisp-lint","code":"unused-must-use-value"
+count-fixed = 1 "code":"unused-must-use-value"

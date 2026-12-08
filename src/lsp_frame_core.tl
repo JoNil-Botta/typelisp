@@ -2535,32 +2535,26 @@
       (arena.from-raw-handle ,session))
     ,@body))
 
-;: Collect with the rules `policy` enables, then compose once under it.
-(define (lsp-lint-result
+;: The findings lint's own parse yields for the rules `policy` enables. The
+;: checked must-use findings come from the document's one index check.
+(define (lsp-lint-findings
   [path : (& str)]
   [text : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]
   [session : i64])
-  (:cold) : lint_result.LintResult
+  (:cold) : lint.LintFindings
   (let
     [source (string.copy text)]
-    [findings : lint.LintFindings
-      (lsp-in-compiler-session
-        session
-        (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
-          path
-          source
-          stdlib-roots
-          cfgs
-          policy))]
-    [indexed : cdiag.CompilerDiagnosticSource
-      (cdiag.compiler-diagnostic-source-index (string.copy text))]
-    (lint_result.lint-result-compose
-      (& findings)
-      (& (lint_driver_core.selfhost-lint-allow-flags (& indexed) (& findings)))
-      policy)))
+    (lsp-in-compiler-session
+      session
+      (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
+        path
+        source
+        stdlib-roots
+        cfgs
+        policy))))
 
 (define (lsp-compiler-diagnostics-for-uri
   [uri : (& str)]
@@ -2708,6 +2702,7 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [observer : compiler_check_core.CompilerCheckObserver]
   [session : i64]) : sem.ResultCompilerCheckWithSemanticIndex
   ;; The parser reads the entry source synchronously. Its AST and the paths
   ;; admitted into the loader cache must outlive the request.
@@ -2720,7 +2715,8 @@
         source
         stdlib-roots
         cfgs
-        project))))
+        project
+        observer))))
 
 (define (lsp-analyze-document
   [uri : (& str)]
@@ -2757,6 +2753,7 @@
         stdlib-roots
         cfgs
         project
+        compiler_check_core.CompilerCheckObserver.Unobserved
         session)
         [(Partial diagnostics semantic-index)
           (lsp-analyze-diagnostic-result
@@ -2785,18 +2782,49 @@
             (lsp-analyze-validation-error uri text version line col msg ctx))])]
     [(Valid)
       (let
-        [lint-result : lint_result.LintResult
-          (lsp-lint-result path text (& stdlib-roots) cfgs lint-policy session)]
-        [lint-diags : json.JsonSeq
-          (lsp-lint-result-to-json text version (& lint-result))]
-        [analysis : LspAnalyzeResult
-          (match (lsp-check-document-index
+        [findings : lint.LintFindings
+          (lsp-lint-findings
+            path
+            text
+            (& stdlib-roots)
+            cfgs
+            lint-policy
+            session)]
+        [must-use : lint_driver_core.SelfhostLintMustUseCollector
+          (lint_driver_core.selfhost-lint-must-use-collector path)]
+        [facts-arena : arena.Arena (arena.make)]
+        [checked : sem.ResultCompilerCheckWithSemanticIndex
+          (lsp-check-document-index
             path
             text
             stdlib-roots
             cfgs
             project
-            session)
+            (if (lint_policy.lint-policy-rule-enabled?
+              lint-policy
+              "unused-must-use-value")
+              (compiler_check_core.CompilerCheckObserver.Observed
+                (lint_driver_core.selfhost-lint-must-use-observation
+                  (& must-use)
+                  path
+                  (arena.raw-handle facts-arena)))
+              compiler_check_core.CompilerCheckObserver.Unobserved)
+            session)]
+        [_facts : unit (arena.destroy-safe! facts-arena)]
+        [lint-result : lint_result.LintResult
+          (lint_driver_core.selfhost-lint-compose-source
+            text
+            (lint_driver_core.selfhost-lint-findings-append
+              findings
+              (lint_driver_core.selfhost-lint-must-use-collector-finish!
+                must-use
+                path
+                text))
+            lint-policy)]
+        [lint-diags : json.JsonSeq
+          (lsp-lint-result-to-json text version (& lint-result))]
+        [analysis : LspAnalyzeResult
+          (match checked
             [(Ok _ semantic-index)
               (lsp-publish-diagnostics (& uri) lint-diags)
               (LspAnalyzeResult
@@ -8586,7 +8614,8 @@
                       text
                       (lsp_svec.clone-vec (& resolved.stdlib-bindings))
                       (lsp-begin-semantic-check! (& resolved.values))
-                      (& project))
+                      (& project)
+                      compiler_check_core.CompilerCheckObserver.Unobserved)
                       [(Ok _ index) index]
                       [(Partial _ index) index]
                       [(Err _) (sem.compiler-semantic-source-index-empty)])])]

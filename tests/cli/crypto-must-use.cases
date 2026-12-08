@@ -55,7 +55,8 @@ cwd {{dir}}
 step check-source
 run check crypto_results.tl --cfg discard-crypto-results --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 7 must-use findings from its own check (#7351).
+stderr count-fixed = 7 unused must-use value of type
 step discarded-source
 run lint crypto_results.tl --cfg discard-crypto-results --format flat --check --stdlib-root "{{root}}/stdlib"
 exit nonzero

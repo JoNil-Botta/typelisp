@@ -1,0 +1,7 @@
+path	required	advisory	reason
+src/compiler_ffi_abi.tl	ffi-header-c-consumer	@compiler	Canonical C ABI export table rendered into the header goldens.
+src/ffi_header_core.tl	ffi-header-c-consumer	@compiler	C header renderer whose output the goldens pin.
+src/header_cli_core.tl	ffi-header-c-consumer	@compiler	The header command that regenerates the goldens.
+scripts/verify-ffi-header-c.sh	ffi-header-c-consumer	@corpus	The header golden and strict C consumer check itself.
+tests/integration/ffi_header_*	ffi-header-c-consumer,stage2-native-integration-corpus	@corpus	Header fixtures, their C drivers and the committed header and ABI goldens.
+benchmarks/ffi_header_*	ffi-header-c-consumer,stage2-native-integration-corpus	@corpus	Golden C headers and C drivers of the ffi_header integration fixtures.

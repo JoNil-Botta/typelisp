@@ -101,7 +101,7 @@
       (doc_import_form_vec.push-ref! (&mut forms) (string.int->string index))
       (doc_macro_import_example_vec.push-ref!
         (&mut macro-examples)
-        (doc_expand.DocMacroImportExample (string.int->string index) ""))
+        (doc_expand.DocMacroImportExample "" (string.int->string index) ""))
       (doc_generated_target_example_vec.push-ref!
         (&mut targets)
         (doc_expand.DocGeneratedTargetExample (string.int->string index) ""))
@@ -216,6 +216,145 @@
       ok
       (io.panic "doc-expand: explicit owner context followed active decoy"))))
 
+;; Every generated section for `path` must list exactly `expected`: one
+;; GeneratedImport signature per line, in first-seen order.
+(define (doc-generated-sections-have-forms?
+  [modules : (& modules doc_module_vec.Vec)]
+  [path : (& path str)]
+  [expected : (& expected str)]) : bool
+  (let
+    [sections : i64 0]
+    [ok : bool true]
+    (for [module (doc_module_vec.view modules)]
+      (when
+        (string.eq
+          (doc_render.doc-module-path (doc_render.doc-module-copy module))
+          path)
+        (+= sections 1)
+        (match (doc_render.doc-module-docs (doc_render.doc-module-copy module))
+          [(Extraction _ items)
+            (let
+              [forms : String ""]
+              (for [item (doc_item_vec.view (& items))]
+                (match item
+                  [(Item (GeneratedImport) _ _ signature _)
+                    (set!
+                      forms
+                      (doc_expand.doc-cat2
+                        forms
+                        (doc_expand.doc-cat2 (string.copy signature) "\n")))]
+                  [_ unit]))
+              (unless (string.eq (& forms) expected) (set! ok false)))])))
+    (and ok (> sections 0))))
+
+(define (doc-generated-target-pairs
+  [targets : (& targets doc_generated_target_example_vec.Vec)]) : String
+  (let
+    [out : String ""]
+    (for [example (doc_generated_target_example_vec.view targets)]
+      (set!
+        out
+        (doc_expand.doc-cat2
+          out
+          (doc_expand.doc-cat2
+            (doc_expand.doc-cat2 (string.copy (& example.target)) "=")
+            (doc_expand.doc-cat2 (string.copy (& example.form)) ";")))))
+    out))
+
+;; Collection keeps every distinct (target, form) pair in first-seen order,
+;; pairs a macro alias only with its own owner, and flushes every form.
+(define (doc-generated-collection-smoke) : i64
+  (let
+    [targets : doc_generated_target_example_vec.Vec
+      (doc_generated_target_example_vec.new)]
+    [macro-examples : doc_macro_import_example_vec.Vec
+      (doc_macro_import_example_vec.new)]
+    [items : doc_item_vec.Vec (doc_item_vec.new)]
+    [modules : doc_module_vec.Vec (doc_module_vec.new)]
+    (doc_expand.doc-generated-target-example-add!
+      (&mut targets)
+      "g.i64"
+      "(import (vector.vector i64) as ivec)")
+    (doc_expand.doc-generated-target-example-add!
+      (&mut targets)
+      "g.i64"
+      "(import (sort.vec i64) as isort)")
+    (doc_expand.doc-generated-target-example-add!
+      (&mut targets)
+      "g.i64"
+      "(import (vector.vector i64) as ivec)")
+    (doc_expand.doc-generated-target-example-add!
+      (&mut targets)
+      "g.u8"
+      "(import (vector.vector i64) as ivec)")
+    (doc_expand.doc-generated-target-example-add!
+      (&mut targets)
+      ""
+      "(import (vector.vector i64) as ivec)")
+    (doc_expand.doc-generated-target-example-add! (&mut targets) "g.i64" "")
+    (doc_macro_import_example_vec.push-ref!
+      (&mut macro-examples)
+      (doc_expand.DocMacroImportExample
+        "m.a"
+        "v"
+        "(import (vector.vector i64) as v)"))
+    (doc_macro_import_example_vec.push-ref!
+      (&mut macro-examples)
+      (doc_expand.DocMacroImportExample
+        "m.b"
+        "v"
+        "(import (vector.vector u8) as v)"))
+    (doc_item_vec.push-ref!
+      (&mut items)
+      (doc_extract.DocItem.Item (Function) "push!" "" "(define (push! ...))" 0))
+    (doc_expand.doc-generated-flush-module!
+      "g.i64"
+      (& items)
+      true
+      (& targets)
+      (&mut modules))
+    (doc_expand.doc-generated-flush-module!
+      "g.u8"
+      (& items)
+      false
+      (& targets)
+      (&mut modules))
+    (doc_expand.doc-generated-flush-module!
+      "g.none"
+      (& items)
+      true
+      (& targets)
+      (&mut modules))
+    (if (and
+      (string.eq
+        (doc-generated-target-pairs (& targets))
+        "g.i64=(import (vector.vector i64) as ivec);g.i64=(import (sort.vec i64) as isort);g.u8=(import (vector.vector i64) as ivec);")
+      (string.eq
+        (doc_expand.doc-macro-import-example-find (& macro-examples) "m.a" "v")
+        "(import (vector.vector i64) as v)")
+      (string.eq
+        (doc_expand.doc-macro-import-example-find (& macro-examples) "m.b" "v")
+        "(import (vector.vector u8) as v)")
+      (string.eq
+        (doc_expand.doc-macro-import-example-find (& macro-examples) "m.c" "v")
+        "")
+      (= (doc_render.doc-module-list-count modules) 1)
+      (doc-generated-sections-have-forms?
+        (& modules)
+        "g.i64"
+        "(import (vector.vector i64) as ivec)\n(import (sort.vec i64) as isort)\n")
+      (match (doc_render.doc-module-docs
+        (doc_render.doc-module-list-ref (& modules) 0))
+        [(Extraction _ flushed)
+          (and
+            (= (doc_extract.doc-item-list-count flushed) 3)
+            (string.eq
+              (doc_extract.doc-item-name
+                (doc_extract.doc-item-list-ref flushed 2))
+              "push!"))]))
+      42
+      (io.panic "doc-expand: generated import collection mismatch"))))
+
 (define (doc-expand-smoke) : i64
   (let
     [roots : doc_svec.Vec (doc_svec.new)]
@@ -240,6 +379,18 @@
       (define (value [b : (& b Box)]) : ,T
         b.value))))
 
+(defmacro (boxext [T : type]) : Module
+  (let
+    [module-name : comptime.Expr
+      (comptime.expr-var \"doc.generated.fixture.box_i64\")]
+    `(begin
+      (module ,module-name)
+      (define (twice [value : ,T]) : ,T
+        (+ value value)))))
+
+(import (boxmod i64) as ibox)
+(import (boxext i64) as iboxext)
+(import (boxmod i64) as ibox2)
 (import (boxmod i64) as ibox)"
       (sym_i64_env.sym-i64-empty)
       (& roots))
@@ -266,7 +417,13 @@
                   (string.contains rendered "(import (boxmod i64) as ibox)")
                   (string.contains rendered "### Box")
                   (string.contains rendered "### Status")
-                  (string.contains rendered "### new"))
+                  (string.contains rendered "### new")
+                  (string.contains rendered "### twice")
+                  (doc-generated-sections-have-forms?
+                    (& modules)
+                    "doc.generated.fixture.box_i64"
+                    "(import (boxmod i64) as ibox)\n(import (boxext i64) as iboxext)\n(import (boxmod i64) as ibox2)\n")
+                  (= (doc-generated-collection-smoke) 42))
                   42
                   (io.panic "doc-expand: generated module docs smoke mismatch")))]
             [(Err diag)

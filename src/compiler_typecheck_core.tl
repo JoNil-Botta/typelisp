@@ -47845,27 +47845,16 @@
                                   base-id)
                                   [(Some unique-key-id) (Some unique-key-id)]
                                   [(No) None])]))]))]))))))]
-    [source-result : ResultTcString
-      (if (>= current-dotted-id 0)
-        (Ok (tc-nominal-name-id-display current-dotted-id))
-        (match direct-source-key
-          [(Some _) (Ok (tc-global-shared-view name))]
-          [(None)
-            (tc-dotted-type-name-lookup-key-from-id
-              ctx
-              (tc-global-shared-view name)
-              name-id)]))]
-    [source-name : String
-      (match (tc-global-shared-view source-result)
-        [(Ok key) key]
-        [(Err _) (owned_view.compiler-owned-shared-view name)])]
     [source-id : i64
       (if (>= current-dotted-id 0)
         current-dotted-id
         (match direct-source-key
           [(Some key-id) key-id]
           [(None)
-            (match source-result
+            (match (tc-dotted-type-name-lookup-key-from-id
+              ctx
+              (tc-global-shared-view name)
+              name-id)
               [(Ok key)
                 (if (string.eq key name)
                   name-id
@@ -48019,9 +48008,7 @@
                     (tc-resolved-nominal-type-id owner-id handle)))])))]
       [(and
           (tc-name-qualified-id? (tc-context-structural-session ctx) source-id)
-          (match (tc-context-enum-variants-id ctx source-id source-name)
-            [(Ok _) true]
-            [(Err _) false]))
+          (tc-context-enum-known-id? ctx source-id))
         (if has-args
           (ast.ast-ty-enum-args source-id lifetimes)
           (Enum source-id))]
@@ -77307,6 +77294,10 @@
   -1)
 (define tc-program-enum-index-decl-offset : i64
   -1)
+(define tc-program-enum-index-decl-slots : i64
+  0)
+(define tc-program-enum-index-table-id : i64
+  -1)
 (define tc-program-enum-index-generation : i64
   -1)
 (define tc-program-enum-index-arena : i64
@@ -77318,6 +77309,8 @@
   (set! tc-program-enum-index-ready false)
   (set! tc-program-enum-index-decl-count -1)
   (set! tc-program-enum-index-decl-offset -1)
+  (set! tc-program-enum-index-decl-slots 0)
+  (set! tc-program-enum-index-table-id -1)
   (unless
     (= tc-program-enum-index-arena 0)
     (unsafe
@@ -77349,43 +77342,75 @@
     position))
 
 (define (tc-program-enum-index-ensure! [decls : (& decls ast.AstDeclList)]) : unit
-  (unless
-    (and
-      tc-program-enum-index-ready
-      (= tc-program-enum-index-decl-count decls.len)
-      (= tc-program-enum-index-decl-offset decls.offset)
-      (= tc-program-enum-index-generation (ci.intern-generation)))
-    (let
-      [_reset : unit (tc-program-enum-index-reset!)]
-      [count : i64 decls.len]
-      [decl-offset : i64 decls.offset]
-      [prev-arena : i64 (arena.tl_arena_current)]
-      [index-arena : i64 (arena.tl_arena_make)]
-      [_switch : unit
+  (let
+    [decl-slots : i64 (macro-decl-list-slots-data-addr decls)]
+    [table-id : i64 (ci.intern-active-table-id)]
+    (unless
+      (and
+        tc-program-enum-index-ready
+        (= tc-program-enum-index-decl-count decls.len)
+        (= tc-program-enum-index-decl-offset decls.offset)
+        (= tc-program-enum-index-decl-slots decl-slots)
+        (= tc-program-enum-index-table-id table-id)
+        (= tc-program-enum-index-generation (ci.intern-generation)))
+      (let
+        [_reset : unit (tc-program-enum-index-reset!)]
+        [count : i64 decls.len]
+        [decl-offset : i64 decls.offset]
+        [prev-arena : i64 (arena.tl_arena_current)]
+        [index-arena : i64 (arena.tl_arena_make)]
+        [_switch : unit
+          (unsafe
+            (arena.tl_arena_set index-arena))]
+        [positions : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8192)]
+        [module-id : i64 (csym.compiler-symbol-root-module-id)]
+        ;; Tags are read through a borrow: no row is copied to find the few
+        ;; module markers and enum definitions among them.
+        (for [position (iterator.range 0 count)]
+          (match (ast.ast-decl-list-ref-borrowed (deref decls) position)
+            [(Module next-module) (set! module-id next-module)]
+            [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+              (tc-program-enum-index-bind-name!
+                (&mut positions)
+                module-id
+                name
+                position)]
+            [_ unit]))
+        (set! tc-program-enum-index-positions positions)
+        (set! tc-program-enum-index-decl-count count)
+        (set! tc-program-enum-index-decl-offset decl-offset)
+        (set! tc-program-enum-index-decl-slots decl-slots)
+        (set! tc-program-enum-index-table-id table-id)
+        (set! tc-program-enum-index-generation (ci.intern-generation))
+        (set! tc-program-enum-index-arena (arena.tl_arena_current))
         (unsafe
-          (arena.tl_arena_set index-arena))]
-      [positions : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8192)]
-      [module-id : i64 (csym.compiler-symbol-root-module-id)]
-      ;; Tags are read through a borrow: no row is copied to find the few
-      ;; module markers and enum definitions among them.
-      (for [position (iterator.range 0 count)]
-        (match (ast.ast-decl-list-ref-borrowed (deref decls) position)
-          [(Module next-module) (set! module-id next-module)]
-          [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
-            (tc-program-enum-index-bind-name!
-              (&mut positions)
-              module-id
-              name
-              position)]
-          [_ unit]))
-      (set! tc-program-enum-index-positions positions)
-      (set! tc-program-enum-index-decl-count count)
-      (set! tc-program-enum-index-decl-offset decl-offset)
-      (set! tc-program-enum-index-generation (ci.intern-generation))
-      (set! tc-program-enum-index-arena (arena.tl_arena_current))
-      (unsafe
-        (arena.tl_arena_set prev-arena))
-      (set! tc-program-enum-index-ready true))))
+          (arena.tl_arena_set prev-arena))
+        (set! tc-program-enum-index-ready true)))))
+
+(define (tc-context-enum-known-id? [ctx : TcContext] [enum-name-id : i64]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols-ref (& ctx))
+        enum-name-id
+        (csym.compiler-symbols-missing-handle))]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-defenum))
+      (let
+        [program : ast.AstProgram (tc-context-program ctx)]
+        (match (& program)
+          [(Program decls)
+            (tc-program-enum-index-ensure! decls)
+            (match (tc_i64_i64_map.get
+              (& tc-program-enum-index-positions)
+              (csym.compiler-symbol-name-id-key enum-name-id))
+              [(LookupFound position)
+                (match (ast.ast-decl-list-ref-borrowed decls position)
+                  [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _)) true]
+                  [_ false])]
+              [(LookupMissing) false])])))))
 
 (define (tc-context-enum-variants-id
   [ctx : TcContext]
@@ -112979,11 +113004,12 @@
 ;; the intern generation gate additionally covers intern-reset! boundaries.
 (define (macro-alias-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (tc-module-decl-index-reset! state)
+  (tc-program-enum-index-reset!)
   (macro-import-derived-cache-reset-for-state! state))
 
-;; A splice that keeps the context's flat program keeps its module decl index:
-;; the index covers exactly that list, while the import-derived caches below
-;; also read the segmented view the splice changed.
+;; A splice that keeps the context's flat program keeps its module decl index
+;; and program enum index: both cover only that flat list, while the
+;; import-derived caches below also read the segmented view the splice changed.
 (define (macro-alias-index-invalidate! [state : TcMacroState]) : unit
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
@@ -112994,7 +113020,6 @@
   (macro-import-derived-cache-reset-except-alias! state))
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
-  (tc-program-enum-index-reset!)
   (tc-macro-import-index-control-set! state 14 0)
   (tc-macro-import-index-control-set! state 18 0)
   (macro-surface-call-decl-cache-reset! state)

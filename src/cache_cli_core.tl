@@ -3,9 +3,11 @@
 (import cli_event_core as events)
 (import cli_option_core as cli)
 (import compiler_load as load)
+(import compiler_target_cfg_core as target_cfg)
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_prune as prune)
+(import package_dep_core)
 (import package_lock_core as lock)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
@@ -433,6 +435,8 @@
         [(Present) (cache-directory git)]
         [(Missing) (Missing)]
         [(Unavailable) (Unavailable)])]
+    [host : String
+      (target_cfg.compiler-target-name (target_cfg.compiler-target-cfg-host))]
     [ok : bool true]
     [view : (& refs (Slice lock.PackageLockEntry)) (lock_entries.view entries)]
     (for [index (iterator.range 0 (array-length view))]
@@ -444,7 +448,7 @@
             (string.copy (& entry.commit)))]
         [component (cache.package-cache-entry-component (& key))]
         [slot (cache-display-slot (& component))]
-        [observation : CacheObservation
+        [observed : CacheObservation
           (match git-state
             [(Missing) (CacheObservation "missing" "" -1)]
             [(Unavailable)
@@ -458,6 +462,16 @@
                 (& key)
                 false
                 verify)])]
+        ;; A row this host never activates, even for tests, is never fetched.
+        [observation : CacheObservation
+          (if (or
+            (not (string.eq (& observed.state) "missing"))
+            (package_dep_core.package-dep-active?
+              (& entry.activation)
+              (package_dep_core.PackageDepContext.TestContext)
+              (& host)))
+            observed
+            (CacheObservation "inactive" "" -1))]
         (names.push-ref! referenced (string.copy (& component)))
         (cache-observation-report
           (& observation)
@@ -468,7 +482,10 @@
         (when
           (or
             (string.eq (& observation.state) "unavailable")
-            (and verify (not (string.eq (& observation.state) "verified"))))
+            (and
+              verify
+              (not (string.eq (& observation.state) "verified"))
+              (not (string.eq (& observation.state) "inactive"))))
           (set! ok false))))
     ok))
 
@@ -528,6 +545,7 @@
                         ""
                         (Rev)
                         ""
+                        (package_dep_core.package-dep-activation-default)
                         (if (string.eq (& observation.state) "unreferenced")
                           (cache.package-cache-observed-orphan-commit
                             (& path)

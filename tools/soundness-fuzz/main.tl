@@ -17,8 +17,8 @@
 ;; operation the static state admits. The valid program prints
 ;; `out=<value> hits=<cleanup-sum>`, both computed by the generator's model.
 (import stdlib.byte_buf)
+(import gen)
 (import stdlib.io)
-(import stdlib.random)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
@@ -117,16 +117,6 @@
 (define violation-class-count : i64
   20)
 
-(defstruct GenState
-  (seed i64)
-  (good svec.Vec)
-  (bad svec.Vec)
-  (names i64)
-  (viol-scen i64)
-  (viol-block i64)
-  (viol-class i64)
-  (viol-wrap i64))
-
 ;; Per-scenario model: static state and run-time value of every tracked leaf.
 ;; Leaves [0, nbox) are Box places; leaf `nbox` is the enum local when present.
 (defstruct Model
@@ -153,86 +143,6 @@
   (as (Array i64 6))
   (bs (Array i64 6))
   (len i64))
-
-;; The stdlib generator is linear, so neighbouring seeds would start with
-;; correlated draws. Xor-shift rounds make the start state nonlinear in `seed`.
-(define (scramble-seed [seed : i64]) : i64
-  (let
-    [v : i64
-      (bit-and
-        (if (< seed 0)
-          (neg seed)
-          seed)
-        2147483647)]
-    [round : i64 0]
-    (while (< round 4)
-      (set! v (bit-xor (% (+ (* v 48271) 12345) 2147483647) (shr v 11)))
-      (+= round 1))
-    v))
-
-(define (gen-init [seed : i64]) : GenState
-  (let
-    [mixed : i64 (scramble-seed seed)]
-    [s0 : random.RandomState (random.seed mixed)]
-    [d1 : random.RandomDraw (random.next s0)]
-    [d2 : random.RandomDraw (random.next (random.draw-state d1))]
-    (GenState
-      (random.state-seed (random.draw-state d2))
-      (svec.new)
-      (svec.new)
-      0
-      -1
-      -1
-      0
-      0)))
-
-(define (gen-next! [g : (&mut g GenState)]) : i64
-  (let
-    [draw : random.RandomDraw (random.next (random.seed g.seed))]
-    [v : i64 (random.draw-value draw)]
-    (set! g.seed (random.state-seed (random.draw-state draw)))
-    (if (< v 0)
-      (bit-and (neg v) 1073741823)
-      v)))
-
-(define (gen-range! [g : (&mut g GenState)] [lo : i64] [hi : i64]) : i64
-  (let
-    [span : i64 (- hi lo)]
-    (if (<= span 0)
-      lo
-      (+ lo (% (gen-next! g) span)))))
-
-(define (fresh-name! [g : (&mut g GenState)] [prefix : (& prefix str)]) : String
-  (set! g.names (+ g.names 1))
-  (str_cat.str-cat (string.copy prefix) (string.int->string g.names)))
-
-;; Append to both the valid program and its invalid twin.
-(define (emit! [g : (&mut g GenState)] [text : String]) : unit
-  (svec.push-ref! (&mut g.bad) (string.copy (& text)))
-  (svec.push-ref! (&mut g.good) text)
-  (svec.push-ref! (&mut g.good) "\n")
-  (svec.push-ref! (&mut g.bad) "\n"))
-
-;; Append to the invalid twin only.
-(define (emit-bad! [g : (&mut g GenState)] [text : String]) : unit
-  (svec.push-ref! (&mut g.bad) text)
-  (svec.push-ref! (&mut g.bad) "\n"))
-
-(define (render-chunks [chunks : (& chunks svec.Vec)]) : String
-  (let
-    [buf : text_buf.TextBuf (text_buf.empty)]
-    [n : i64 (svec.len chunks)]
-    [i : i64 0]
-    (while (< i n)
-      (text_buf.append! buf (svec.get chunks i ""))
-      (+= i 1))
-    (text_buf.render buf)))
-
-(define (num [v : i64]) : String
-  (string.int->string v))
-
-(define (mix [a : i64] [x : i64]) : i64
-  (bit-and (+ (* a 3) x) 1048575))
 
 ;; ---------------------------------------------------------------------------
 ;; Places
@@ -281,33 +191,34 @@
     [v2 : i64 (array-ref m.vals 2)]
     [v3 : i64 (array-ref m.vals 3)]
     (cond
-      [(= sc.shape 0) (str_cat.str-cat "[o : (Box i64) (box " (num v0) ")]")]
+      [(= sc.shape 0)
+        (str_cat.str-cat "[o : (Box i64) (box " (gen.num v0) ")]")]
       [(= sc.shape 1)
-        (str_cat.str-cat "[o : Inner (Inner 1 (box " (num v0) "))]")]
+        (str_cat.str-cat "[o : Inner (Inner 1 (box " (gen.num v0) "))]")]
       [(= sc.shape 2)
         (str_cat.str-cat
           "[o : Outer (Outer 1 (Inner 2 (box "
-          (num v0)
+          (gen.num v0)
           ")) (tuple 4 (box "
-          (num v1)
+          (gen.num v1)
           ")) (array (box "
-          (num v2)
+          (gen.num v2)
           ") (box "
-          (num v3)
+          (gen.num v3)
           ")))]")]
       [(= sc.shape 3)
         (str_cat.str-cat
           "[o : (Tuple i64 Inner (Box i64)) (tuple 1 (Inner 2 (box "
-          (num v0)
+          (gen.num v0)
           ")) (box "
-          (num v1)
+          (gen.num v1)
           "))]")]
       [else
         (str_cat.str-cat
           "[o : (Array Inner 2) (array (Inner 1 (box "
-          (num v0)
+          (gen.num v0)
           ")) (Inner 2 (box "
-          (num v1)
+          (gen.num v1)
           ")))]")])))
 
 (define (enum-leaf? [sc : Scen] [leaf : i64]) : bool
@@ -333,7 +244,7 @@
     0))
 
 (define (m-acc! [m : (&mut m Model)] [x : i64]) : unit
-  (when m.live (set! m.acc (mix m.acc x))))
+  (when m.live (set! m.acc (gen.mix m.acc x))))
 
 (define (m-hit! [m : (&mut m Model)] [x : i64]) : unit
   (when m.live (set! m.hits (+ m.hits x))))
@@ -467,7 +378,7 @@
         (when
           (< sc.k b)
           (when m.live (set! sig sig-return))
-          (m-return! m (mix m.acc (m-val m leaf))))]
+          (m-return! m (gen.mix m.acc (m-val m leaf))))]
       [(or (= kind c-transfer) (= kind c-with-from-let))
         (m-acc! m a)
         (m-hit! m a)]
@@ -498,12 +409,12 @@
         (when
           (< sc.k b)
           (when m.live (set! sig sig-return))
-          (m-return! m (mix m.acc a)))]
+          (m-return! m (gen.mix m.acc a)))]
       [(= kind c-ret)
         (when
           (< sc.k b)
           (when m.live (set! sig sig-return))
-          (m-return! m (mix m.acc 1)))]
+          (m-return! m (gen.mix m.acc 1)))]
       [(= kind l-break-take)
         (when
           (= i a)
@@ -514,7 +425,7 @@
         (when
           (= i a)
           (when m.live (set! sig sig-return))
-          (m-return! m (mix m.acc 5)))]
+          (m-return! m (gen.mix m.acc 5)))]
       [(= kind l-with-cont)
         (m-hit! m b)
         (if (= i a)
@@ -526,7 +437,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Rendering
 (define (render-op
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [sc : Scen]
   [kind : i64]
   [leaf : i64]
@@ -538,9 +449,9 @@
       [(= kind k-read)
         (str_cat.str-cat "(set! acc (mix acc (peek (& " p "))))")]
       [(= kind k-deref) (str_cat.str-cat "(set! acc (mix acc (deref " p ")))")]
-      [(= kind k-bump) (str_cat.str-cat "(bump (&mut " p ") " (num a) ")")]
+      [(= kind k-bump) (str_cat.str-cat "(bump (&mut " p ") " (gen.num a) ")")]
       [(= kind k-take) (str_cat.str-cat "(set! acc (mix acc (take " p ")))")]
-      [(= kind k-reinit) (str_cat.str-cat "(set! " p " (box " (num a) "))")]
+      [(= kind k-reinit) (str_cat.str-cat "(set! " p " (box " (gen.num a) "))")]
       [(= kind k-share2)
         (let
           [p2 : String (leaf-path sc leaf)]
@@ -555,14 +466,14 @@
           "(let [m1 (&mut "
           p
           ")] (bump m1 "
-          (num a)
+          (gen.num a)
           ") (set! acc (mix acc (peek m1))))")]
       [(= kind k-replace)
         (str_cat.str-cat
           "(set! acc (mix acc (take (replace! "
           p
           " (box "
-          (num a)
+          (gen.num a)
           ")))))")]
       [(= kind k-take-reinit)
         (let
@@ -573,19 +484,19 @@
             "))) (set! "
             p2
             " (box "
-            (num a)
+            (gen.num a)
             "))"))]
       [(= kind k-swap)
         (str_cat.str-cat
           "(set! acc (mix acc (swap-in (&mut "
           p
           ") "
-          (num a)
+          (gen.num a)
           ")))")]
       [(= kind k-take-either)
         (str_cat.str-cat
           "(set! acc (mix acc (take (if (< k "
-          (num b)
+          (gen.num b)
           ") "
           p
           " "
@@ -609,22 +520,22 @@
       [(= kind c-ret-take)
         (str_cat.str-cat
           "(when (< k "
-          (num b)
+          (gen.num b)
           ") (return (mix acc (take "
           p
           "))))")]
       [(= kind c-transfer)
         (str_cat.str-cat
           "(let [q : Res (Res "
-          (num a)
+          (gen.num a)
           ")] (set! acc (mix acc (consume-res q))))")]
       [(= kind c-with-from-let)
         (let
-          [r : String (fresh-name! g "r")]
+          [r : String (gen.fresh-name! g "r")]
           [r2 : String (string.copy (& r))]
           (str_cat.str-cat
             "(let [q : Res (Res "
-            (num a)
+            (gen.num a)
             ")] (with (["
             r
             " q drop-res]) (set! acc (mix acc (read-res (& "
@@ -632,15 +543,15 @@
             "))))))"))]
       [(= kind l-with-break)
         (let
-          [r : String (fresh-name! g "r")]
+          [r : String (gen.fresh-name! g "r")]
           [r2 : String (string.copy (& r))]
           (str_cat.str-cat
             "(with (["
             r
             " (Res "
-            (num b)
+            (gen.num b)
             ") drop-res]) (when (= i "
-            (num a)
+            (gen.num a)
             ") (break)) (set! acc (mix acc (read-res (& "
             r2
             ")))))"))]
@@ -655,7 +566,14 @@
           p
           " [(Full b n) (+ (take b) n)] [(Empty) 7])))")]
       [(= kind e-set-full)
-        (str_cat.str-cat "(set! " p " (Full (box " (num a) ") " (num b) "))")]
+        (str_cat.str-cat
+          "(set! "
+          p
+          " (Full (box "
+          (gen.num a)
+          ") "
+          (gen.num b)
+          "))")]
       [(= kind e-set-empty) (str_cat.str-cat "(set! " p " Empty)")]
       [(= kind e-take-reinit)
         (let
@@ -666,32 +584,32 @@
             " [(Full b n) (+ (take b) n)] [(Empty) 7]))) (set! "
             p2
             " (Full (box "
-            (num a)
+            (gen.num a)
             ") "
-            (num b)
+            (gen.num b)
             "))"))]
       [(= kind c-with)
         (let
-          [r : String (fresh-name! g "r")]
+          [r : String (gen.fresh-name! g "r")]
           [r2 : String (string.copy (& r))]
           (str_cat.str-cat
             "(with (["
             r
             " (Res "
-            (num a)
+            (gen.num a)
             ") drop-res]) (set! acc (mix acc (read-res (& "
             r2
             ")))))"))]
       [(= kind c-let)
         (let
-          [r : String (fresh-name! g "q")]
+          [r : String (gen.fresh-name! g "q")]
           [r2 : String (string.copy (& r))]
           [r3 : String (string.copy (& r))]
           (str_cat.str-cat
             "(let ["
             r
             " : Res (Res "
-            (num a)
+            (gen.num a)
             ")] (set! acc (mix acc (read-res (& "
             r2
             ")))) (drop-res "
@@ -700,57 +618,58 @@
       [(= kind c-arena)
         (str_cat.str-cat
           "(with-arena ar (let [t : (Box i64) (box "
-          (num a)
+          (gen.num a)
           ")] [u : Inner (Inner 1 (box "
-          (num b)
+          (gen.num b)
           "))] (set! acc (mix acc (+ (deref t) (take u.bx))))))")]
       [(= kind c-with-ret)
         (let
-          [r : String (fresh-name! g "r")]
+          [r : String (gen.fresh-name! g "r")]
           [r2 : String (string.copy (& r))]
           (str_cat.str-cat
             "(with (["
             r
             " (Res "
-            (num a)
+            (gen.num a)
             ") drop-res]) (when (< k "
-            (num b)
+            (gen.num b)
             ") (return (mix acc (read-res (& "
             r2
             "))))))"))]
       [(= kind c-ret)
-        (str_cat.str-cat "(when (< k " (num b) ") (return (mix acc 1)))")]
+        (str_cat.str-cat "(when (< k " (gen.num b) ") (return (mix acc 1)))")]
       [(= kind l-break-take)
         (str_cat.str-cat
           "(when (= i "
-          (num a)
+          (gen.num a)
           ") (set! acc (mix acc (take "
           p
           "))) (break))")]
-      [(= kind l-cont) (str_cat.str-cat "(when (= i " (num a) ") (continue))")]
+      [(= kind l-cont)
+        (str_cat.str-cat "(when (= i " (gen.num a) ") (continue))")]
       [(= kind l-ret)
-        (str_cat.str-cat "(when (= i " (num a) ") (return (mix acc 5)))")]
+        (str_cat.str-cat "(when (= i " (gen.num a) ") (return (mix acc 5)))")]
       [else
         (let
-          [r : String (fresh-name! g "r")]
+          [r : String (gen.fresh-name! g "r")]
           [r2 : String (string.copy (& r))]
           (str_cat.str-cat
             "(with (["
             r
             " (Res "
-            (num b)
+            (gen.num b)
             ") drop-res]) (when (= i "
-            (num a)
+            (gen.num a)
             ") (continue)) (set! acc (mix acc (read-res (& "
             r2
             ")))))"))])))
 
 ;; ---------------------------------------------------------------------------
 ;; Operation choice
-(define (pick-kind! [g : (&mut g GenState)] [in-loop : bool]) : i64
+(define (pick-kind! [g : (&mut g gen.GenState)] [in-loop : bool]) : i64
   (if in-loop
     (let
-      [r : i64 (gen-range! g 0 21)]
+      [r : i64 (gen.gen-range! g 0 21)]
       (cond
         [(= r 17) k-closure-peek]
         [(= r 18) e-replace]
@@ -774,7 +693,7 @@
         [(= r 15) l-with-cont]
         [else c-arena]))
     (let
-      [r : i64 (gen-range! g 0 32)]
+      [r : i64 (gen.gen-range! g 0 32)]
       (cond
         [(= r 24) k-take-either]
         [(= r 25) k-match-struct]
@@ -808,7 +727,7 @@
 
 ;; Choose an admitted operation. Returns kind; writes leaf/a/b into `out`.
 (define (choose-op!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [in-loop : bool]
@@ -820,7 +739,7 @@
     [found : bool false]
     (while (and (not found) (< tries 16))
       (set! kind (pick-kind! g in-loop))
-      (set! leaf (gen-range! g 0 (leaf-count sc)))
+      (set! leaf (gen.gen-range! g 0 (leaf-count sc)))
       (set! found (op-ok? m sc kind leaf in-loop))
       (+= tries 1))
     (unless found (set! kind c-with) (set! leaf 0))
@@ -833,19 +752,19 @@
         (= kind l-ret)
         (= kind l-with-cont)
         (= kind l-with-break))
-        (gen-range! g 1 6)
-        (gen-range! g 1 40)))
+        (gen.gen-range! g 1 6)
+        (gen.gen-range! g 1 40)))
     (set!
       (array-ref out 2)
       (cond
         [(or (= kind c-ret) (= kind c-with-ret) (= kind c-ret-take))
-          (gen-range! g 0 4)]
-        [(= kind k-take-either) (gen-range! g 0 10)]
-        [else (gen-range! g 1 30)]))
+          (gen.gen-range! g 0 4)]
+        [(= kind k-take-either) (gen.gen-range! g 0 10)]
+        [else (gen.gen-range! g 1 30)]))
     kind))
 
 (define (gen-simple!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [indent : (& indent str)]) : unit
@@ -856,23 +775,23 @@
     [a : i64 (array-ref args 1)]
     [b : i64 (array-ref args 2)]
     [text : String (render-op g sc kind leaf a b)]
-    (emit! g (str_cat.str-cat (string.copy indent) text))
+    (gen.emit! g (str_cat.str-cat (string.copy indent) text))
     (apply-op! m sc kind leaf a b 0)
     unit))
 
 ;; Loop: the body only uses state-preserving operations, recorded and then
 ;; replayed by the model once per executed iteration.
 (define (gen-loop!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [indent : (& indent str)]) : unit
   (let
-    [n : i64 (gen-range! g 2 7)]
-    [c : i64 (gen-range! g 0 (+ n 1))]
-    [d : i64 (gen-range! g 1 (+ n 3))]
-    [form : i64 (gen-range! g 0 2)]
-    [nbody : i64 (gen-range! g 1 5)]
+    [n : i64 (gen.gen-range! g 2 7)]
+    [c : i64 (gen.gen-range! g 0 (+ n 1))]
+    [d : i64 (gen.gen-range! g 1 (+ n 3))]
+    [form : i64 (gen.gen-range! g 0 2)]
+    [nbody : i64 (gen.gen-range! g 1 5)]
     [body : Body
       (Body
         (make-array i64 6)
@@ -883,28 +802,28 @@
     [args : (Array i64 4) (make-array i64 4)]
     [breaks : (Array i64 6) (make-array i64 6)]
     [pad : String (str_cat.str-cat (string.copy indent) "  ")]
-    (emit! g (str_cat.str-cat (string.copy indent) "(let [i : i64 0]"))
+    (gen.emit! g (str_cat.str-cat (string.copy indent) "(let [i : i64 0]"))
     (if (= form 0)
-      (emit!
+      (gen.emit!
         g
-        (str_cat.str-cat (string.copy indent) " (while (< i " (num n) ")"))
-      (emit! g (str_cat.str-cat (string.copy indent) " (while true")))
-    (emit! g (str_cat.str-cat (string.copy (& pad)) "(+= i 1)"))
+        (str_cat.str-cat (string.copy indent) " (while (< i " (gen.num n) ")"))
+      (gen.emit! g (str_cat.str-cat (string.copy indent) " (while true")))
+    (gen.emit! g (str_cat.str-cat (string.copy (& pad)) "(+= i 1)"))
     (when
       (= form 1)
-      (emit!
+      (gen.emit!
         g
         (str_cat.str-cat
           (string.copy (& pad))
           "(when (> i "
-          (num n)
+          (gen.num n)
           ") (break))")))
-    (emit!
+    (gen.emit!
       g
       (str_cat.str-cat
         (string.copy (& pad))
         "(when (= i "
-        (num c)
+        (gen.num c)
         ") (continue))"))
     (while (< body.len nbody)
       (let
@@ -917,7 +836,7 @@
         (when
           (= kind l-break-take)
           (set! (array-ref breaks (array-ref args 0)) 1))
-        (emit!
+        (gen.emit!
           g
           (str_cat.str-cat
             (string.copy (& pad))
@@ -929,12 +848,12 @@
               (array-ref args 1)
               (array-ref args 2))))
         (set! body.len (+ body.len 1))))
-    (emit!
+    (gen.emit!
       g
       (str_cat.str-cat
         (string.copy (& pad))
         "(when (= i "
-        (num d)
+        (gen.num d)
         ") (break))))"))
     ;; Replay the executed iterations.
     (let
@@ -982,27 +901,29 @@
     unit))
 
 (define (gen-arm-item!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [indent : (& indent str)]) : unit
-  (if (< (gen-range! g 0 4) 1)
+  (if (< (gen.gen-range! g 0 4) 1)
     (gen-loop! g m sc indent)
     (gen-simple! g m sc indent)))
 
 (define (gen-arm!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [indent : (& indent str)]
   [close : (& close str)]) : unit
   (let
-    [n : i64 (gen-range! g 0 3)]
+    [n : i64 (gen.gen-range! g 0 3)]
     [j : i64 0]
     (while (< j n)
       (gen-arm-item! g m sc indent)
       (+= j 1))
-    (emit! g (str_cat.str-cat (string.copy indent) "unit" (string.copy close)))))
+    (gen.emit!
+      g
+      (str_cat.str-cat (string.copy indent) "unit" (string.copy close)))))
 
 (define (join-into! [m : (&mut m Model)] [a : (& a Model)] [b : (& b Model)]) : unit
   (let
@@ -1030,7 +951,7 @@
 ;; if / match over the scenario parameter; every arm starts from the same
 ;; state and the static states join afterwards.
 (define (gen-branch!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]
   [use-match : bool]) : unit
@@ -1039,7 +960,7 @@
       (if use-match
         3
         2)]
-    [c : i64 (gen-range! g 0 10)]
+    [c : i64 (gen.gen-range! g 0 10)]
     [taken : i64
       (if use-match
         (% sc.k 3)
@@ -1049,11 +970,11 @@
     [arms : (Array Model 3) (array (deref m) (deref m) (deref m))]
     [j : i64 0]
     (if use-match
-      (emit! g "    (match (% k 3)")
-      (emit! g (str_cat.str-cat "    (if (< k " (num c) ")")))
+      (gen.emit! g "    (match (% k 3)")
+      (gen.emit! g (str_cat.str-cat "    (if (< k " (gen.num c) ")")))
     (while (< j narms)
       (set! (array-ref arms j).live (and m.live (= j taken)))
-      (emit!
+      (gen.emit!
         g
         (cond
           [(not use-match) "      (begin"]
@@ -1069,7 +990,7 @@
           "]"
           ")"))
       (+= j 1))
-    (emit! g "      )")
+    (gen.emit! g "      )")
     (copy-values! m (& (array-ref arms taken)))
     (join-into! m (& (array-ref arms 0)) (& (array-ref arms 1)))
     (when
@@ -1080,23 +1001,23 @@
     unit))
 
 (define (gen-with-block!
-  [g : (&mut g GenState)]
+  [g : (&mut g gen.GenState)]
   [m : (&mut m Model)]
   [sc : Scen]) : unit
   (let
-    [a : i64 (gen-range! g 1 30)]
-    [r : String (fresh-name! g "w")]
+    [a : i64 (gen.gen-range! g 1 30)]
+    [r : String (gen.fresh-name! g "w")]
     [r2 : String (string.copy (& r))]
     [entered : bool m.live]
-    [n : i64 (gen-range! g 1 4)]
+    [n : i64 (gen.gen-range! g 1 4)]
     [j : i64 0]
-    (emit!
+    (gen.emit!
       g
       (str_cat.str-cat
         "    (with (["
         r
         " (Res "
-        (num a)
+        (gen.num a)
         ") drop-res]) (set! acc (mix acc (read-res (& "
         r2
         "))))"))
@@ -1104,7 +1025,7 @@
     (while (< j n)
       (gen-arm-item! g m sc "      ")
       (+= j 1))
-    (emit! g "      )")
+    (gen.emit! g "      )")
     ;; The cleanup runs on every exit, including an early return inside.
     (when entered (set! m.hits (+ m.hits a)))
     unit))
@@ -1150,11 +1071,14 @@
     [(= wrap 3) "while"]
     [else "with"]))
 
-(define (violation-snippet [g : (&mut g GenState)] [sc : Scen] [class : i64]) : String
+(define (violation-snippet
+  [g : (&mut g gen.GenState)]
+  [sc : Scen]
+  [class : i64]) : String
   (let
-    [leaf : i64 (gen-range! g 0 sc.nbox)]
-    [c : i64 (gen-range! g 1 9)]
-    [variant : i64 (gen-range! g 0 2)]
+    [leaf : i64 (gen.gen-range! g 0 sc.nbox)]
+    [c : i64 (gen.gen-range! g 1 9)]
+    [variant : i64 (gen.gen-range! g 0 2)]
     [p1 : String (leaf-path sc leaf)]
     [p2 : String (leaf-path sc leaf)]
     [p3 : String (leaf-path sc leaf)]
@@ -1196,7 +1120,7 @@
           (str_cat.str-cat
             pre
             "(if (< k "
-            (num c)
+            (gen.num c)
             ") (set! acc (mix acc (take "
             p2
             "))) unit) (set! acc (mix acc (take "
@@ -1206,7 +1130,7 @@
           (str_cat.str-cat
             pre
             "(let [vi : i64 0] (while (< vi 3) (+= vi 1) (when (= vi "
-            (num (% c 3))
+            (gen.num (% c 3))
             ") (set! acc (mix acc (take "
             p2
             "))) (break)))) (set! acc (mix acc (peek (& "
@@ -1295,7 +1219,7 @@
         (str_cat.str-cat
           pre
           "(let [vb : (Box i64) (box 3)] (set! acc (mix acc (take (if (< k "
-          (num c)
+          (gen.num c)
           ") "
           p2
           " vb)))) (set! acc (mix acc (peek (& vb)))))"
@@ -1305,7 +1229,7 @@
       [else
         "(let [vt : (Tuple (Box i64) (Box i64)) (tuple (box 1) (box 2))] (match vt [(tuple va _) (set! acc (mix acc (take va)))]) (set! acc (mix acc (peek (& (tuple-ref vt 0))))))"])))
 
-(define (emit-violation! [g : (&mut g GenState)] [sc : Scen]) : unit
+(define (emit-violation! [g : (&mut g gen.GenState)] [sc : Scen]) : unit
   ;; Let-bound `&mut` of a whole register-resident local is rejected for an
   ;; unrelated reason (SPEC 3.10); use a class that needs no such binding.
   (when
@@ -1320,16 +1244,16 @@
   (let
     [class : i64 g.viol-class]
     [wrap : i64 g.viol-wrap]
-    [c : i64 (gen-range! g 1 9)]
+    [c : i64 (gen.gen-range! g 1 9)]
     [snip : String (violation-snippet g sc class)]
-    (emit-bad!
+    (gen.emit-bad!
       g
       (cond
         [(= wrap 0) (str_cat.str-cat "    " snip)]
         [(= wrap 1)
           (str_cat.str-cat
             "    (if (< k "
-            (num c)
+            (gen.num c)
             ") (begin "
             snip
             " unit) unit)")]
@@ -1344,92 +1268,97 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Programs
-(define (emit-prelude! [g : (&mut g GenState)]) : unit
-  (emit! g "(import stdlib.runtime)")
-  (emit! g "")
-  (emit! g "(extern (tl_arena_poison_enable) : unit)")
-  (emit! g "")
-  (emit! g "(define (write-str [s : (& s str)]) : unit")
-  (emit! g "  (let [len : i64 (runtime.string-length s)]")
-  (emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
-  (emit! g "    unit))")
-  (emit! g "")
-  (emit! g "(define (report [out : i64] [hits : i64]) : unit")
-  (emit!
+(define (emit-prelude! [g : (&mut g gen.GenState)]) : unit
+  (gen.emit! g "(import stdlib.runtime)")
+  (gen.emit! g "")
+  (gen.emit! g "(extern (tl_arena_poison_enable) : unit)")
+  (gen.emit! g "")
+  (gen.emit! g "(define (write-str [s : (& s str)]) : unit")
+  (gen.emit! g "  (let [len : i64 (runtime.string-length s)]")
+  (gen.emit! g "    (unsafe (runtime.os-write 1 (string-data s) len))")
+  (gen.emit! g "    unit))")
+  (gen.emit! g "")
+  (gen.emit! g "(define (report [out : i64] [hits : i64]) : unit")
+  (gen.emit!
     g
     "  (let [s1 : String (runtime.int-to-string out)] [s2 : String (runtime.int-to-string hits)]")
-  (emit! g "    (write-str \"out=\")")
-  (emit! g "    (write-str (& s1))")
-  (emit! g "    (write-str \" hits=\")")
-  (emit! g "    (write-str (& s2))")
-  (emit! g "    (write-str \"\\n\")))")
-  (emit! g "")
-  (emit! g "(define cleanup-hits : i64 0)")
-  (emit! g "")
-  (emit! g "(define (drop-i64 [v : i64]) : unit")
-  (emit! g "  (set! cleanup-hits (+ cleanup-hits v))")
-  (emit! g "  unit)")
-  (emit! g "")
-  (emit! g "(defstruct Res (:cleanup drop-res) (v i64 (:cleanup drop-i64)))")
-  (emit! g "(defstruct Inner (tag i64) (bx (Box i64)))")
-  (emit!
+  (gen.emit! g "    (write-str \"out=\")")
+  (gen.emit! g "    (write-str (& s1))")
+  (gen.emit! g "    (write-str \" hits=\")")
+  (gen.emit! g "    (write-str (& s2))")
+  (gen.emit! g "    (write-str \"\\n\")))")
+  (gen.emit! g "")
+  (gen.emit! g "(define cleanup-hits : i64 0)")
+  (gen.emit! g "")
+  (gen.emit! g "(define (drop-i64 [v : i64]) : unit")
+  (gen.emit! g "  (set! cleanup-hits (+ cleanup-hits v))")
+  (gen.emit! g "  unit)")
+  (gen.emit! g "")
+  (gen.emit!
+    g
+    "(defstruct Res (:cleanup drop-res) (v i64 (:cleanup drop-i64)))")
+  (gen.emit! g "(defstruct Inner (tag i64) (bx (Box i64)))")
+  (gen.emit!
     g
     "(defstruct Outer (id i64) (inner Inner) (tp (Tuple i64 (Box i64))) (arr (Array (Box i64) 2)))")
-  (emit! g "(defenum Slot (Empty) (Full (Box i64) i64))")
-  (emit! g "")
-  (emit!
+  (gen.emit! g "(defenum Slot (Empty) (Full (Box i64) i64))")
+  (gen.emit! g "")
+  (gen.emit!
     g
     "(define (mix [a : i64] [x : i64]) : i64 (bit-and (+ (* a 3) x) 1048575))")
-  (emit! g "(define (take [b : (Box i64)]) : i64 (deref b))")
-  (emit! g "(define (peek [b : (& (Box i64))]) : i64 (deref (deref b)))")
-  (emit! g "(define (bump [b : (&mut (Box i64))] [d : i64]) : unit")
-  (emit! g "  (set! (deref (deref b)) (+ (deref (deref b)) d)))")
-  (emit! g "(define (swap-in [b : (&mut (Box i64))] [d : i64]) : i64")
-  (emit! g "  (take (replace! (deref b) (box d))))")
-  (emit! g "(define (read-res [r : (& Res)]) : i64 r.v)")
-  (emit! g "(define (take-inner [x : Inner]) : i64 (+ x.tag (deref x.bx)))")
-  (emit!
+  (gen.emit! g "(define (take [b : (Box i64)]) : i64 (deref b))")
+  (gen.emit! g "(define (peek [b : (& (Box i64))]) : i64 (deref (deref b)))")
+  (gen.emit! g "(define (bump [b : (&mut (Box i64))] [d : i64]) : unit")
+  (gen.emit! g "  (set! (deref (deref b)) (+ (deref (deref b)) d)))")
+  (gen.emit! g "(define (swap-in [b : (&mut (Box i64))] [d : i64]) : i64")
+  (gen.emit! g "  (take (replace! (deref b) (box d))))")
+  (gen.emit! g "(define (read-res [r : (& Res)]) : i64 r.v)")
+  (gen.emit! g "(define (take-inner [x : Inner]) : i64 (+ x.tag (deref x.bx)))")
+  (gen.emit!
     g
     "(define (consume-res [r : Res]) : i64 (let [v : i64 r.v] (drop-res r) v))")
-  (emit! g ""))
+  (gen.emit! g ""))
 
 ;; Emit scenario `index`; returns its model (result value and cleanup hits).
-(define (gen-scenario! [g : (&mut g GenState)] [index : i64] [k : i64]) : Model
+(define (gen-scenario! [g : (&mut g gen.GenState)] [index : i64] [k : i64]) : Model
   (let
-    [shape : i64 (gen-range! g 0 5)]
-    [sc : Scen (Scen shape (shape-box-count shape) (< (gen-range! g 0 3) 2) k)]
+    [shape : i64 (gen.gen-range! g 0 5)]
+    [sc : Scen
+      (Scen shape (shape-box-count shape) (< (gen.gen-range! g 0 3) 2) k)]
     [m : Model (new-model)]
-    [nblocks : i64 (gen-range! g 4 10)]
+    [nblocks : i64 (gen.gen-range! g 4 10)]
     [j : i64 0]
     (let
       [leaf : i64 0]
       (while (< leaf 6)
-        (set! (array-ref m.vals leaf) (gen-range! g 1 50))
-        (set! (array-ref m.nval leaf) (gen-range! g 1 20))
+        (set! (array-ref m.vals leaf) (gen.gen-range! g 1 50))
+        (set! (array-ref m.nval leaf) (gen.gen-range! g 1 20))
         (set! (array-ref m.full leaf) 1)
         (+= leaf 1)))
     (when
       (= index g.viol-scen)
-      (set! g.viol-block (gen-range! g 0 (+ nblocks 1))))
-    (emit! g (str_cat.str-cat "(define (sc" (num index) " [k : i64]) : i64"))
-    (emit! g (str_cat.str-cat "  (let " (shape-decl sc (&mut m))))
+      (set! g.viol-block (gen.gen-range! g 0 (+ nblocks 1))))
+    (gen.emit!
+      g
+      (str_cat.str-cat "(define (sc" (gen.num index) " [k : i64]) : i64"))
+    (gen.emit! g (str_cat.str-cat "  (let " (shape-decl sc (&mut m))))
     (when
       sc.has-enum
-      (emit!
+      (gen.emit!
         g
         (str_cat.str-cat
           "    [e : Slot (Full (box "
-          (num (array-ref m.vals sc.nbox))
+          (gen.num (array-ref m.vals sc.nbox))
           ") "
-          (num (array-ref m.nval sc.nbox))
+          (gen.num (array-ref m.nval sc.nbox))
           ")]")))
-    (emit! g "    [acc : i64 0]")
+    (gen.emit! g "    [acc : i64 0]")
     (while (< j nblocks)
       (when
         (and (= index g.viol-scen) (= j g.viol-block))
         (emit-violation! g sc))
       (let
-        [r : i64 (gen-range! g 0 12)]
+        [r : i64 (gen.gen-range! g 0 12)]
         (cond
           [(< r 2) (gen-branch! g (&mut m) sc false)]
           [(< r 3) (gen-branch! g (&mut m) sc true)]
@@ -1440,53 +1369,79 @@
     (when
       (and (= index g.viol-scen) (= nblocks g.viol-block))
       (emit-violation! g sc))
-    (emit! g "    acc))")
-    (emit! g "")
+    (gen.emit! g "    acc))")
+    (gen.emit! g "")
     m))
 
 ;; Generates both programs; returns the expected stdout of the valid one.
-(define (generate! [g : (&mut g GenState)]) : String
+(define (generate! [g : (&mut g gen.GenState)]) : String
   (let
-    [nscen : i64 (gen-range! g 2 5)]
+    [nscen : i64 (gen.gen-range! g 2 5)]
     [ks : (Array i64 6) (make-array i64 6)]
     [out : i64 0]
     [hits : i64 0]
     [j : i64 0]
-    (set! g.viol-scen (gen-range! g 0 nscen))
-    (set! g.viol-class (gen-range! g 0 violation-class-count))
-    (set! g.viol-wrap (gen-range! g 0 5))
+    (set! g.viol-scen (gen.gen-range! g 0 nscen))
+    (set! g.viol-class (gen.gen-range! g 0 violation-class-count))
+    (set! g.viol-wrap (gen.gen-range! g 0 5))
     (emit-prelude! g)
     (while (< j nscen)
       (let
-        [k : i64 (gen-range! g 0 10)]
+        [k : i64 (gen.gen-range! g 0 10)]
         [m : Model (gen-scenario! g j k)]
         (set! (array-ref ks j) k)
         (set!
           out
-          (mix
+          (gen.mix
             out
             (if m.done
               m.ret
               m.acc)))
         (set! hits (+ hits m.hits)))
       (+= j 1))
-    (emit! g "(define (main) : i64")
-    (emit! g "  (tl_arena_poison_enable)")
-    (emit! g "  (let [out : i64 0]")
+    (gen.emit! g "(define (main) : i64")
+    (gen.emit! g "  (tl_arena_poison_enable)")
+    (gen.emit! g "  (let [out : i64 0]")
     (set! j 0)
     (while (< j nscen)
-      (emit!
+      (gen.emit!
         g
         (str_cat.str-cat
           "    (set! out (mix out (sc"
-          (num j)
+          (gen.num j)
           " "
-          (num (array-ref ks j))
+          (gen.num (array-ref ks j))
           ")))"))
       (+= j 1))
-    (emit! g "    (report out cleanup-hits)")
-    (emit! g "    0))")
-    (str_cat.str-cat "out=" (num out) " hits=" (num hits))))
+    (gen.emit! g "    (report out cleanup-hits)")
+    (gen.emit! g "    0))")
+    (str_cat.str-cat "out=" (gen.num out) " hits=" (gen.num hits))))
+
+;; ---------------------------------------------------------------------------
+;; Families
+(define (core-case [seed : i64]) : gen.Case
+  (let
+    [g : gen.GenState (gen.gen-init seed)]
+    [expect : String (generate! (&mut g))]
+    (gen.finish
+      (& g)
+      (violation-name g.viol-class)
+      (wrap-name g.viol-wrap)
+      (violation-code g.viol-class)
+      expect)))
+
+;; Seeds at or above family-count * family-span name no family.
+(define family-count : i64
+  1)
+
+;; Every seed in [first, first + count) names a family.
+(define (seeds-known? [first : i64] [count : i64]) : bool
+  (<= (+ first count) (* family-count gen.family-span)))
+
+(define (generate-case [seed : i64]) : gen.Case
+  (let
+    [_family : i64 (/ seed gen.family-span)]
+    (cond [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI
@@ -1520,26 +1475,25 @@
     (while (< i count)
       (let
         [seed : i64 (+ seed-start i)]
-        [g : GenState (gen-init seed)]
-        [expect : String (generate! (&mut g))]
-        [good : String (render-chunks (& g.good))]
-        [bad : String (render-chunks (& g.bad))]
+        [c : gen.Case (generate-case seed)]
         [stem : String
-          (str_cat.str-cat (string.copy (& out-dir)) "/seed_" (num seed))]
-        (write-text (str_cat.str-cat (string.copy (& stem)) ".tl") (& good))
-        (write-text (str_cat.str-cat (string.copy (& stem)) "_bad.tl") (& bad))
+          (str_cat.str-cat (string.copy (& out-dir)) "/seed_" (gen.num seed))]
+        (write-text (str_cat.str-cat (string.copy (& stem)) ".tl") (& c.good))
+        (write-text
+          (str_cat.str-cat (string.copy (& stem)) "_bad.tl")
+          (& c.bad))
         (text_buf.append!
           manifest
           (str_cat.str-cat
-            (num seed)
+            (gen.num seed)
             "\t"
-            (violation-name g.viol-class)
+            (string.copy (& c.class))
             "\t"
-            (wrap-name g.viol-wrap)
+            (string.copy (& c.wrap))
             "\t"
-            (violation-code g.viol-class)
+            (string.copy (& c.code))
             "\t"
-            expect
+            (string.copy (& c.expect))
             "\n")))
       (+= i 1))
     (let
@@ -1549,19 +1503,11 @@
 
 (define (print-one [seed : i64] [what : (& what str)]) : i64
   (let
-    [g : GenState (gen-init seed)]
-    [expect : String (generate! (&mut g))]
+    [c : gen.Case (generate-case seed)]
     (cond
-      [(string.eq what "valid")
-        (io.print-format "{}" (render-chunks (& g.good)))]
-      [(string.eq what "invalid")
-        (io.print-format "{}" (render-chunks (& g.bad)))]
-      [else
-        (io.print-format
-          "{}\t{}\t{}\n"
-          expect
-          (violation-name g.viol-class)
-          (wrap-name g.viol-wrap))])
+      [(string.eq what "valid") (io.print-format "{}" c.good)]
+      [(string.eq what "invalid") (io.print-format "{}" c.bad)]
+      [else (io.print-format "{}\t{}\t{}\n" c.expect c.class c.wrap)])
     0))
 
 (define (main) : i64
@@ -1577,7 +1523,8 @@
           (if (and
             (string.eq (& flag) "--batch")
             (is-decimal-int? (& start-s))
-            (is-decimal-int? (& count-s)))
+            (is-decimal-int? (& count-s))
+            (seeds-known? (string.>int (& start-s)) (string.>int (& count-s))))
             (run-batch
               (string.>int (& start-s))
               (string.>int (& count-s))
@@ -1590,7 +1537,9 @@
             (if (= argc 3)
               (io.arg 2)
               "valid")]
-          (if (is-decimal-int? (& seed-s))
+          (if (and
+            (is-decimal-int? (& seed-s))
+            (seeds-known? (string.>int (& seed-s)) 1))
             (print-one (string.>int (& seed-s)) (& what))
             (usage)))]
       [else (usage)])))

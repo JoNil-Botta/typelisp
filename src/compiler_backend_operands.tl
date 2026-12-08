@@ -3765,20 +3765,12 @@
                 backend-state
                 offset)
               "\n")]
-          ;; Rematerialise into %rax, then test it (constant branch conditions are
-          ;; normally folded away, so this is rare but must stay correct).
-          [(RematLoad name)
-            (str_cat.str-cat
-              (compiler-backend-remat-load-asm backend-state name "%rax")
-              "    testq %rax, %rax\n")]
-          [(Remat value)
-            (str_cat.str-cat
-              (compiler-backend-load-value-asm
-                (compiler_regalloc.compiler-reg-assignment-table-empty)
-                value
-                "%rax"
-                backend-state)
-              "    testq %rax, %rax\n")])]
+          ;; A rematerialised home names no register to test here, and this
+          ;; function is also a pure query. Decline like the forwarded-addr arm
+          ;; above, so the caller materialises the value into a scavenged
+          ;; register (and flushes the emergency restore) instead of hardcoding
+          ;; %rax over a live value (#10919).
+          [_ ""])]
       [(No)
         (str_cat.str-cat
           "    cmpq $0, "

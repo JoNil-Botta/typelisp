@@ -3,6 +3,7 @@
 ;; not interpret either. Local relocation targets retain their object index.
 ;; Liveness belongs to the typed GC core: adapters add roots and edges here.
 (import linker_gc_core as gc)
+(import linker_explain as explain)
 (import compiler_eh_frame as eh)
 (import stdlib.vector)
 (import stdlib.hashmap)
@@ -13,6 +14,7 @@
 (import (vector.vector LinkSection core) as sections)
 (import (vector.vector LinkSymbol core) as symbols)
 (import (vector.vector LinkEdge core) as edges)
+(import (vector.vector i64 core) as ints)
 (import stdlib.iterator)
 
 (defstruct LinkSection
@@ -67,9 +69,12 @@
   (unwind-images unwind-images.Vec)
   (globals names.Map)
   (gc gc.Core)
+  (explain explain.Ledger)
   ;; Dense winner per symbol, valid while `winners-current` holds.
   (winners (__tl_dyn-array i32))
   (winners-current bool)
+  ;; Selected COMDAT sections an adapter offers to identical-code folding.
+  (foldable ints.Vec)
   (failure FailureKind))
 
 ;; Why a link stopped. A classified kind names a cause the user can fix;
@@ -111,8 +116,10 @@
     (unwind-images.new)
     (names.with-capacity 256)
     (gc.new)
+    (explain.new)
     (__tl_make-array i32 0)
     false
+    (ints.new)
     (Invariant)))
 
 ;; Record why the link stops and return `reason` for the failing status.
@@ -154,6 +161,9 @@
     [id : i64 (push-section! g s gc.section)]
     (gc.add-synthetic! (&mut g.gc) id root)))
 
+(define (foldable! [g : (&mut Graph)] [section : i64]) : unit
+  (ints.push-ref! (&mut g.foldable) section))
+
 (define (node [g : (& Graph)] [section : i64]) : i64
   (array-ref g.sections.slots section).node)
 
@@ -166,8 +176,8 @@
 (define (root! [g : (&mut Graph)] [section : i64] [root : gc.Root]) : unit
   (gc.add-root! (&mut g.gc) (node g section) root))
 
-(define (discard! [g : (&mut Graph)] [section : i64]) : unit
-  (gc.discard! (&mut g.gc) (node g section)))
+(define (discard! [g : (&mut Graph)] [section : i64] [why : gc.Discard]) : unit
+  (gc.discard! (&mut g.gc) (node g section) why))
 
 ;; Whether marking could still reach and expand this section.
 (define (expandable? [g : (& Graph)] [section : i64]) : bool
@@ -223,6 +233,19 @@
   (set! (array-ref g.sections.slots source).first-edge g.edges.len)
   (edges.push-ref! (&mut g.edges) edge))
 
+;; Note a contested definition: a strong override names the new symbol's
+;; section first, every other decision the prior winner's.
+(define (decide!
+  [g : (&mut Graph)]
+  [code : i64]
+  [s : (& LinkSymbol)]
+  [prior : i64]) : unit
+  (let
+    [kept : i64 (array-ref g.symbols.slots prior).section]
+    (if (= code explain.symbol-overrides)
+      (explain.note! (&mut g.explain) code (& s.name) s.section kept)
+      (explain.note! (&mut g.explain) code (& s.name) kept s.section))))
+
 (define (add-symbol! [g : (&mut Graph)] [s : LinkSymbol]) : Status
   ;; Any new symbol invalidates the dense winners until they are rebuilt.
   (set! (deref g).winners-current false)
@@ -251,6 +274,7 @@
           (return
             (Err (cat.str-cat "TLS/common symbol type mismatch: " s.name)))]
         [(and s.common (array-ref g.symbols.slots prior).common)
+          (decide! g explain.symbol-common-merged (& s) prior)
           (let
             [section : i64 (array-ref g.symbols.slots prior).section]
             [alignment : i64 (array-ref g.sections.slots s.section).alignment]
@@ -262,22 +286,30 @@
               (set! (array-ref g.sections.slots section).size s.size)
               (set! (array-ref g.symbols.slots prior).size s.size)))]
         [(and
-            (not s.weak)
-            (or
-              (array-ref g.symbols.slots prior).weak
-              (and (not s.common) (array-ref g.symbols.slots prior).common)))
+          (not s.weak)
+          (or
+            (array-ref g.symbols.slots prior).weak
+            (and (not s.common) (array-ref g.symbols.slots prior).common)))
+          (decide! g explain.symbol-overrides (& s) prior)
           (names.insert-ref!
             (&mut g.globals)
             (string.copy (& s.name))
             g.symbols.len)]
         [(and (not s.weak) (not s.common))
+          (decide! g explain.symbol-duplicate (& s) prior)
           (return
             (Err
               (fail!
                 g
                 (DuplicateSymbol)
-                (cat.str-cat "duplicate symbol: " s.name))))]
-        [else unit])))
+                (cat.str-cat
+                  "duplicate symbol: "
+                  s.name
+                  (explain.duplicate-note
+                    (& g.explain)
+                    (array-ref g.symbols.slots prior).section
+                    s.section)))))]
+        [else (decide! g explain.symbol-kept (& s) prior)])))
   (symbols.push-ref! (&mut g.symbols) s)
   (Ok))
 
@@ -319,6 +351,12 @@
               (and
                 (< (resolved g symbol) 0)
                 (not (array-ref g.symbols.slots symbol).weak))
+              (explain.note!
+                (&mut g.explain)
+                explain.symbol-unresolved
+                (& (array-ref g.symbols.slots symbol).name)
+                i
+                -1)
               (return
                 (Err
                   (fail!
@@ -326,7 +364,11 @@
                     (UndefinedSymbol)
                     (cat.str-cat
                       "undefined reference to "
-                      (string.copy (& (array-ref g.symbols.slots symbol).name))))))))
+                      (string.copy (& (array-ref g.symbols.slots symbol).name))
+                      (explain.reference-note
+                        (& g.explain)
+                        (& (array-ref g.sections.slots i).name)
+                        i)))))))
           (set! edge (array-ref g.edges.slots edge).next)))))
   (Ok))
 

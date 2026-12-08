@@ -1,7 +1,7 @@
 path	required	advisory	reason
 src/compiler_archive.tl	stage2-owned-archive-oracles,stage2-selfhost-compile-manifest	@compiler	Canonical GNU and Microsoft archive layout and indexes.
 src/compiler_archive_tests.tl	stage2-owned-archive-oracles,stage2-selfhost-compile-manifest	@compiler	Canonical owned archive profile fixtures.
-src/compiler_object_archive.tl	stage2-owned-archive-oracles,stage2-selfhost-compile-manifest	@compiler	Archive export inventory and logical member admission.
+src/compiler_object_archive.tl	stage2-owned-archive-oracles,stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Archive export inventory and logical member admission.
 scripts/verify-owned-archives.sh	stage2-owned-archive-oracles	@compiler	Independent GNU and LLVM package archive oracles on both hosts.
 scripts/verify-package-artifact-freshness.sh	stage2-public-tool-corpora	@compiler	Archive failure and freshness coverage.
 scripts/verify-native-link-windows.sh	windows-native-link-build-run	@compiler	Hosted MSVC and LLD archive consumption and determinism.

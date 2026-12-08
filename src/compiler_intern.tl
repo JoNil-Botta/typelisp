@@ -2144,12 +2144,12 @@
   [state : (&mut state InternCompatState)]
   [id : i64]) : unit
   (let
-    [name : String (intern-array-shared-view state.pool-slots id)]
+    [name : (& state str) (& (array-ref state.pool-slots id))]
     [hash : i64
       (cfg
         compile-profile
-        (intern-compat-state-hash-ref (& state) (& name))
-        (intern-hash (& name)))]
+        (intern-compat-state-hash-ref (& state) name)
+        (intern-hash name))]
     [capacity : i64 (array-length state.map-id-slots)]
     (intern-compat-state-map-insert-existing-from!
       state
@@ -2357,7 +2357,7 @@
                   (owned_view.compiler-owned-cell-set!
                     state.pool-slots
                     id
-                    (owned_view.compiler-owned-shared-view persistent-name))
+                    persistent-name)
                   (intern-map-dirty-note!
                     state.map-dirty-log
                     (intern-map-dirty-source-base)
@@ -2382,7 +2382,7 @@
                   (intern-compat-state-record-qualified-metadata-ref!
                     state
                     id
-                    persistent-name)
+                    (& (array-ref state.pool-slots id)))
                   (set! out id)
                   (set! done true)))))
           (let
@@ -2472,7 +2472,7 @@
                     (owned_view.compiler-owned-cell-set!
                       state.pool-slots
                       id
-                      (owned_view.compiler-owned-shared-view persistent-name))
+                      persistent-name)
                     (intern-map-dirty-note!
                       state.map-dirty-log
                       (intern-map-dirty-source-base)
@@ -2497,7 +2497,7 @@
                     (intern-compat-state-record-qualified-metadata-ref!
                       state
                       id
-                      persistent-name)
+                      (& (array-ref state.pool-slots id)))
                     (set! out id)
                     (set! done true)))))
             (let
@@ -3338,7 +3338,7 @@
   (if (or (intern-composite-pair-id? id) (intern-composite-triple-id? id))
     (owned_view.compiler-owned-element-view
       (__tl-project-field
-        (array-ref (intern-global-shared-view intern-structural-table-cell) 0)
+        (array-ref intern-structural-table-cell 0)
         rendered-names)
       (- (bit-and id (intern-structural-key-index-mask)) 1))
     ""))
@@ -3996,9 +3996,12 @@
   [base-id : i64]) : i64
   (let
     [index : i64 (- (bit-and key (intern-structural-key-index-mask)) 1)]
-    [table : InternStructuralTable
-      (intern-array-shared-view state.structural-table-cell 0)]
-    [existing : InternSlotId (array-ref table.generated-symbol-handles index)]
+    [existing : InternSlotId
+      (array-ref
+        (__tl-project-field
+          (array-ref state.structural-table-cell 0)
+          generated-symbol-handles)
+        index)]
     (if (not (intern-id-slot-empty? existing))
       (let
         [id : i64 (intern-id-slot-decode existing)]
@@ -4102,11 +4105,12 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-compat-state-generated-role-symbol-materialize!: invalid generated name role\n")
     (let
-      [cached : String (intern-array-shared-view state.pool-slots id)]
+      [cached-empty? : bool
+        (= (intern-private-string-length (& (array-ref state.pool-slots id))) 0)]
       [rendered : String
         (intern-compat-state-generated-symbol-materialize! state id name)]
       (when
-        (= (intern-private-string-length cached) 0)
+        cached-empty?
         (set!
           (array-ref state.pool-macro-prefix-class-slots id)
           (intern-private-macro-prefix-class rendered))
@@ -4157,9 +4161,12 @@
   [base-id : i64]) : i64
   (let
     [index : i64 (- (bit-and key (intern-structural-key-index-mask)) 1)]
-    [table : InternStructuralTable
-      (intern-array-shared-view intern-structural-table-cell 0)]
-    [existing : InternSlotId (array-ref table.generated-symbol-handles index)]
+    [existing : InternSlotId
+      (array-ref
+        (__tl-project-field
+          (array-ref intern-structural-table-cell 0)
+          generated-symbol-handles)
+        index)]
     (if (not (intern-id-slot-empty? existing))
       (intern-id-slot-decode existing)
       (let
@@ -4236,8 +4243,8 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : InternStructuralTable
-      (intern-array-shared-view state.structural-table-cell 0)]
+    [table : (& state InternStructuralTable)
+      (& (array-ref state.structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (let
@@ -4250,8 +4257,8 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : InternStructuralTable
-      (intern-array-shared-view state.structural-table-cell 0)]
+    [table : (& state InternStructuralTable)
+      (& (array-ref state.structural-table-cell 0))]
     (if (or
       (< index 0)
       (>= index table.len)
@@ -4267,8 +4274,8 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : InternStructuralTable
-      (intern-array-shared-view state.structural-table-cell 0)]
+    [table : (& state InternStructuralTable)
+      (& (array-ref state.structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.middles index))))
@@ -4277,8 +4284,8 @@
   [state : (& state InternCompatState)]
   [index : i64]) : i64
   (let
-    [table : InternStructuralTable
-      (intern-array-shared-view state.structural-table-cell 0)]
+    [table : (& state InternStructuralTable)
+      (& (array-ref state.structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
       (array-ref table.rights index))))
@@ -4310,9 +4317,6 @@
     (let
       [persistent-name : String (intern-persistent-copy name)]
       [id : i64 (intern-generated-id-allocate!)]
-      (set!
-        (array-ref intern-pool-slots id)
-        (owned_view.compiler-owned-shared-view persistent-name))
       (set! (array-ref intern-pool-qualified-slots id) qualified)
       (set!
         (array-ref intern-pool-macro-prefix-class-slots id)
@@ -4322,6 +4326,7 @@
         (if qualified
           (cast (intern-private-last-slash persistent-name) : i32)
           (cast -1 : i32)))
+      (set! (array-ref intern-pool-slots id) persistent-name)
       (set! (array-ref intern-pool-first-dot-slots id) (cast -1 : i32))
       (set!
         (array-ref intern-pool-leading-dot-id-slots id)

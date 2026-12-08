@@ -83,7 +83,9 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
-                tests/cli/public-prebuilt-vector-macro.cases
+                tests/cli/public-line-terminators.cases \
+                tests/cli/public-prebuilt-vector-macro.cases \
+                tests/cli/public-installed-stdlib.cases
             ;;
         4)
             printf '%s\n' \

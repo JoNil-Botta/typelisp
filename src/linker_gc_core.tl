@@ -32,6 +32,12 @@
   (UnwindCie)
   (DebugDependency))
 
+;; Why a node can never become live.
+(defenum Discard
+  (GroupLoser)
+  (ComdatLoser)
+  (NotAllocated))
+
 ;; Stable reason IDs. Roots are below every edge reason.
 (define (root-id [root : Root]) : i64
   (match root
@@ -54,6 +60,12 @@
     [(UnwindCie) 20]
     [(DebugDependency) 21]))
 
+(define (discard-id [why : Discard]) : i64
+  (match why
+    [(GroupLoser) 32]
+    [(ComdatLoser) 33]
+    [(NotAllocated) 34]))
+
 ;; Node kinds. A section is expanded by its adapter's relocations as well; a
 ;; record is a subsection such as an FDE or CIE; metadata is retained only
 ;; through its owners and never expanded, so it cannot root code.
@@ -73,6 +85,14 @@
   2)
 (define discarded : i64
   3)
+
+;; Identical-code folding retired this live node after marking: the equal
+;; live node in its witness takes its place in the image. Its reason is
+;; `folded-id`, above every root, edge and discard reason.
+(define folded : i64
+  4)
+(define folded-id : i64
+  48)
 
 ;; Nodes stay below 2^28 so an edge key packs into one i64.
 (define max-nodes : i64
@@ -150,6 +170,10 @@
 (define (witness [c : (& Core)] [node : i64]) : i64
   (array-ref c.witnesses.slots node))
 
+;; The associative owner of a node, or -1.
+(define (owner [c : (& Core)] [node : i64]) : i64
+  (array-ref c.owners.slots node))
+
 (define (live? [c : (& Core)] [node : i64]) : bool
   (= (array-ref c.outcomes.slots node) live))
 
@@ -173,10 +197,11 @@
     id))
 
 ;; A resolver, group, or COMDAT loser. It can never become live.
-(define (discard! [c : (&mut Core)] [node : i64]) : unit
+(define (discard! [c : (&mut Core)] [node : i64] [why : Discard]) : unit
   (when
     (= (array-ref c.outcomes.slots node) unreached)
-    (set! (array-ref c.outcomes.slots node) discarded)))
+    (set! (array-ref c.outcomes.slots node) discarded)
+    (set! (array-ref c.reasons.slots node) (discard-id why))))
 
 ;; A linker-generated contribution is live by construction; its producer
 ;; adds whatever it needs directly, so it is not expanded.
@@ -351,6 +376,21 @@
   (set! (deref c).finished true)
   (Ok))
 
+;; Retire a live node in favour of the equal live `keeper` once marking is
+;; finished.
+(define (fold! [c : (&mut Core)] [node : i64] [keeper : i64]) : Status
+  (unless
+    (and
+      c.finished
+      (!= node keeper)
+      (= (array-ref c.outcomes.slots node) live)
+      (= (array-ref c.outcomes.slots keeper) live))
+    (return (Err "linker GC: invalid fold")))
+  (set! (array-ref c.outcomes.slots node) folded)
+  (set! (array-ref c.reasons.slots node) folded-id)
+  (set! (array-ref c.witnesses.slots node) keeper)
+  (Ok))
+
 ;; Counters over sections and typed edges. Adapter relocation edges are
 ;; reported by the caller as (live, total).
 (define (summary
@@ -365,7 +405,10 @@
       (let
         [is-live : bool (!= (array-ref c.outcomes.slots i) unreached)]
         [is-live : bool
-          (and is-live (!= (array-ref c.outcomes.slots i) discarded))]
+          (and
+            is-live
+            (!= (array-ref c.outcomes.slots i) discarded)
+            (!= (array-ref c.outcomes.slots i) folded))]
         [edge : i64 (array-ref c.first-edge.slots i)]
         (when
           (!= (array-ref c.kinds.slots i) record)

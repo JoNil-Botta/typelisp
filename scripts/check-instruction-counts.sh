@@ -369,7 +369,7 @@ insn_reference_record_provenance_check() {
         echo "record authority is $(sc_record_get "$_irrc_ref" authority), not hosted"
         _irrc_status=1
     }
-    [ "$(sc_record_get "$_irrc_ref" run.repository 2>/dev/null || true)" = "$2" ] || {
+    sc_same_repository "$(sc_record_get "$_irrc_ref" run.repository 2>/dev/null || true)" "$2" || {
         echo "record repository $(sc_record_get "$_irrc_ref" run.repository 2>/dev/null || true) is not $2"
         _irrc_status=1
     }
@@ -385,13 +385,10 @@ insn_reference_record_provenance_check() {
         echo "record event $(sc_record_get "$_irrc_ref" run.event 2>/dev/null || true) is not push"
         _irrc_status=1
     }
-    case "$(sc_record_get "$_irrc_ref" run.workflow_ref 2>/dev/null || true)" in
-        "$2/$SC_REFERENCE_WORKFLOW@refs/heads/main") ;;
-        *)
-            echo "record workflow $(sc_record_get "$_irrc_ref" run.workflow_ref 2>/dev/null || true) is not $2/$SC_REFERENCE_WORKFLOW@refs/heads/main"
-            _irrc_status=1
-            ;;
-    esac
+    sc_same_workflow_ref "$(sc_record_get "$_irrc_ref" run.workflow_ref 2>/dev/null || true)" "$2" || {
+        echo "record workflow $(sc_record_get "$_irrc_ref" run.workflow_ref 2>/dev/null || true) is not $2/$SC_REFERENCE_WORKFLOW@refs/heads/main"
+        _irrc_status=1
+    }
     return "$_irrc_status"
 }
 
@@ -1801,6 +1798,15 @@ self_test() {
     if insn_reference_record_check "$SELF_TEST_DIR/ref-vg.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
         "test/repo" 100 1 "$_st_sha" reference >/dev/null 2>&1; then
         echo "self-test ref-vg: accepted mismatched valgrind" >&2; _st_status=1
+    fi
+    # The one pre-move slug names JoNil/typelisp (#10940); no other does.
+    sed 's|test/repo|JoNil-Botta/typelisp|' "$SELF_TEST_DIR/ref-good.tsv" > "$SELF_TEST_DIR/ref-moved.tsv"
+    insn_reference_record_check "$SELF_TEST_DIR/ref-moved.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
+        "JoNil/typelisp" 100 1 "$_st_sha" reference >/dev/null ||
+        { echo "self-test ref-moved: refused a record from before the repository move" >&2; _st_status=1; }
+    if insn_reference_record_check "$SELF_TEST_DIR/ref-moved.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
+        "other/typelisp" 100 1 "$_st_sha" reference >/dev/null 2>&1; then
+        echo "self-test ref-moved: accepted the old slug for another repository" >&2; _st_status=1
     fi
 
     # 5. Per-benchmark manifest invariants (fixtures + committed perf/benchmarks/).

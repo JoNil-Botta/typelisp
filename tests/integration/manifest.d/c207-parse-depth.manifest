@@ -1,0 +1,4 @@
+# #10913: expressions nested to the parser's 4096-level limit compile and run.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+parse_depth_at_limit|all|0,1,2|tests/integration/parse_depth_at_limit.tl|42|-|-|-|-

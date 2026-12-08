@@ -2003,10 +2003,12 @@
     (compiler-parse-semantic-origin-lookup-cache-reset!)))
 
 (defenum ResultAstType
+  (:must-use)
   (Ok ast.AstType)
   (Err String))
 
 (defenum ResultAstReduceOp
+  (:must-use)
   (Ok ast.AstReduceOp)
   (Err String))
 
@@ -2017,6 +2019,7 @@
   (end reader.SpannedSexpr))
 
 (defenum ResultParseAstSpmdTypedRangeBinding
+  (:must-use)
   (Ok ParseAstSpmdTypedRangeBinding)
   (Err String))
 
@@ -2026,6 +2029,7 @@
   (init reader.SpannedSexpr))
 
 (defenum ResultParseAstSpmdStateBinding
+  (:must-use)
   (Ok ParseAstSpmdStateBinding)
   (Err String))
 
@@ -2034,99 +2038,123 @@
   (ty ast.AstType))
 
 (defenum ResultParseAstSpmdTypedBinding
+  (:must-use)
   (Ok ParseAstSpmdTypedBinding)
   (Err String))
 
 (defenum ResultAstFuncTypeParts
+  (:must-use)
   (Ok ast.AstTypeList ast.AstType)
   (Err String))
 
 (defenum ResultAstTypeList
+  (:must-use)
   (Ok ast.AstTypeList)
   (Err String))
 
 (defenum ResultAstTypeListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstLifetimeList
+  (:must-use)
   (Ok ast.AstLifetimeList)
   (Err String))
 
 (defenum ResultAstLifetimeListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstParam
+  (:must-use)
   (Ok ast.AstParam)
   (Err String))
 
 (defenum ResultAstParamList
+  (:must-use)
   (Ok ast.AstParamList)
   (Err String))
 
 (defenum ResultAstParamListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstMacroParam
+  (:must-use)
   (Ok ast.AstMacroParam)
   (Err String))
 
 (defenum ResultAstMacroTypeKindList
+  (:must-use)
   (Ok ast.AstMacroTypeKindList)
   (Err String))
 
 (defenum ResultAstMacroTypeKindCount
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultAstMacroParamList
+  (:must-use)
   (Ok ast.AstMacroParamList)
   (Err String))
 
 (defenum ResultAstMacroParamListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstFieldDefList
+  (:must-use)
   (Ok ast.AstFieldDefList)
   (Err String))
 
 (defenum ResultAstFieldCleanup
+  (:must-use)
   (Ok ast.AstFieldCleanup)
   (Err String))
 
 (defenum ResultAstStructRepr
+  (:must-use)
   (Ok ast.AstStructRepr)
   (Err String))
 
 (defenum ResultAstDeclaredAlign
+  (:must-use)
   (Ok i64)
   (Err String))
 
 ;; A parsed field and its declared `(:align N)` value (0 when absent).
 (defenum ResultAstFieldParts
+  (:must-use)
   (Ok ast.AstFieldDef i64)
   (Err String))
 
 (defenum ResultAstStructCleanup
+  (:must-use)
   (Ok ast.AstStructCleanup)
   (Err String))
 
 (defenum ResultAstEnumCleanup
+  (:must-use)
   (Ok ast.AstEnumCleanup)
   (Err String))
 
 (defenum ResultAstVariantPayloadCleanup
+  (:must-use)
   (Ok ast.AstVariantPayloadCleanup)
   (Err String))
 
 (defenum ResultAstVariantPayloadParts
+  (:must-use)
   (Ok ast.AstTypeList ast.AstVariantPayloadCleanupList)
   (Err String))
 
 (defenum ResultAstStructDefParts
+  (:must-use)
   (Ok
     ast.AstLifetimeList
     ast.AstStructRepr
@@ -2136,38 +2164,47 @@
   (Err String))
 
 (defenum ResultAstEnumDefParts
+  (:must-use)
   (Ok ast.AstLifetimeList ast.AstEnumCleanup i64 ast.AstVariantDefList)
   (Err String))
 
 (defenum ResultAstExternAbi
+  (:must-use)
   (Ok ast.AstExternAbi)
   (Err String))
 
 (defenum ResultAstExternSymbol
+  (:must-use)
   (Ok String ci.InternId)
   (Err String))
 
 (defenum ResultAstFnExport
+  (:must-use)
   (Ok ast.AstFnExport)
   (Err String))
 
 (defenum ResultAstSpmdParamClassList
+  (:must-use)
   (Ok ast.AstSpmdParamClassList)
   (Err String))
 
 (defenum ResultAstSpmdResultClass
+  (:must-use)
   (Ok ast.AstSpmdResultClass)
   (Err String))
 
 (defenum ResultAstSpmdIndexParam
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultAstSpmdSpecialization
+  (:must-use)
   (Ok ast.AstSpmdSpecialization)
   (Err String))
 
 (defenum ResultAstSpmdCallable
+  (:must-use)
   (Ok ast.AstSpmdCallable)
   (Err String))
 
@@ -2182,10 +2219,12 @@
   (seen-index-param bool))
 
 (defenum ResultAstSpmdSpecializationParseState
+  (:must-use)
   (Ok AstSpmdSpecializationParseState)
   (Err String))
 
 (defenum ResultAstExternParts
+  (:must-use)
   (Ok ast.AstExternAbi ci.InternId bool ast.AstType)
   (Err String))
 
@@ -2195,129 +2234,160 @@
   (VarargsTyped ast.AstType))
 
 (defenum ResultAstExternHeadItem
+  (:must-use)
   (Ok AstExternHeadItem)
   (Err String))
 
 (defenum ResultAstExternHeader
+  (:must-use)
   (Ok i64 ast.AstTypeList ast.AstExternAbi)
   (Err String))
 
 (defenum ResultAstVariantDef
+  (:must-use)
   (Ok ast.AstVariantDef)
   (Err String))
 
 (defenum ResultAstVariantDefList
+  (:must-use)
   (Ok ast.AstVariantDefList)
   (Err String))
 
 (defenum ResultAstDispatchIsa
+  (:must-use)
   (Ok ast.AstDispatchIsa)
   (Err String))
 
 (defenum ResultAstDispatchVariant
+  (:must-use)
   (Ok ast.AstDispatchVariant)
   (Err String))
 
 (defenum ResultAstDispatchVariantList
+  (:must-use)
   (Ok ast.AstDispatchVariantList)
   (Err String))
 
 (defenum ResultAstDispatchVariantListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstPattern
+  (:must-use)
   (Ok ast.AstPattern)
   (Err String))
 
 (defenum ResultAstPatternList
+  (:must-use)
   (Ok ast.AstPatternList)
   (Err String))
 
 (defenum ResultAstPatternListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstLetBinding
+  (:must-use)
   (Ok ast.AstLetBinding)
   (Err String))
 
 (defenum ResultAstResourceBinding
+  (:must-use)
   (Ok ast.AstResourceBinding)
   (Err String))
 
 (defenum ResultAstResourceBindingList
+  (:must-use)
   (Ok ast.AstResourceBindingList)
   (Err String))
 
 (defenum ResultAstResourceBindingListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstLetParts
+  (:must-use)
   (Ok ast.AstLetBindingList i64)
   (Err String))
 
 (defenum ResultAstMatchArm
+  (:must-use)
   (Ok ast.AstMatchArm)
   (Err String))
 
 (defenum ResultAstMatchArmList
+  (:must-use)
   (Ok ast.AstMatchArmList)
   (Err String))
 
 (defenum ResultAstMatchArmListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstExpr
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultAstExprList
+  (:must-use)
   (Ok ast.AstExprList)
   (Err String))
 
 (defenum ResultAstExprListBuild
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultAstDecl
+  (:must-use)
   (Ok ast.AstDecl)
   (Err String))
 
 (defenum ResultAstTestMetadataForms
+  (:must-use)
   (Ok ast.AstTestMetadata reader.SpannedSexpr)
   (Err String))
 
 (defenum ResultAstMaybeDecl
+  (:must-use)
   (NoDecl)
   (SomeDecl ast.AstDecl)
   (Decls ast.AstDeclList)
   (Err String))
 
 (defenum ResultAstDeclList
+  (:must-use)
   (Ok ast.AstDeclList)
   (Err String))
 
 (defenum ResultParseAstDeclVec
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultParseAstDeclVecDiagnostic
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultAstMaybeExpr
+  (:must-use)
   (NoExpr)
   (SomeExpr i64)
   (Err String))
 
 (defenum ResultCompilerCfg
+  (:must-use)
   (Ok bool)
   (Err String))
 
 (defenum ResultAstProgram
+  (:must-use)
   (Ok ast.AstProgram)
   (Err String))
 
@@ -2336,14 +2406,17 @@
 ;; A REPL parse error is a parse-coded diagnostic located in the input, with an
 ;; empty path the REPL names.
 (defenum ResultAstReplItem
+  (:must-use)
   (Ok AstReplItem)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultAstDeclListDiagnostic
+  (:must-use)
   (Ok ast.AstDeclList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultAstProgramDiagnostic
+  (:must-use)
   (Ok ast.AstProgram)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -2352,6 +2425,7 @@
 ;; exhausted its diagnostic budget. Callers must not treat Parsed as successful unless the
 ;; diagnostic list is empty.
 (defenum ResultAstProgramRecovery
+  (:must-use)
   (Parsed ast.AstProgram (Box cdiag.CompilerDiagnosticList))
   (Fatal (Box cdiag.CompilerDiagnosticList)))
 
@@ -3219,6 +3293,19 @@
 (define compiler-parse-quote-depth : i64
   0)
 
+;; Nesting depth of the list forms `parse-ast-expr-with-pools` is walking.
+;; Later passes recurse once or more per nesting level, so a form nested past
+;; `compiler-parse-expr-depth-limit` is rejected here with a diagnostic rather
+;; than overflowing the stack of a later recursion (#10913).
+(define compiler-parse-expr-depth : i64
+  0)
+
+;; The ownership checker already rejects bodies nested this deep, so the limit
+;; turns away no program that compiles; typecheck, the deepest consumer, would
+;; overflow the 1 GiB main stack only near 30000 levels.
+(define (compiler-parse-expr-depth-limit) : i64
+  4096)
+
 ;; Parser syntax is a closed set, but the scoped symbol environment stores it
 ;; as an immutable list. Keep that environment as the source of truth for cfg
 ;; evaluation and custom test dispatches, while indexing the canonical dispatch
@@ -3797,6 +3884,7 @@
         [(Err detail) (Err (parse-kind-message (MalformedForm) detail))])]))
 
 (defenum ResultAstCFunctionMode
+  (:must-use)
   (Ok ast.AstCFunctionMode)
   (Err String))
 
@@ -8183,6 +8271,7 @@
 
 ;; One parsed `[name : type start end]` foreach domain binding.
 (defenum ResultForeachDim
+  (:must-use)
   (Ok i64 ast.AstType i64 i64)
   (Err String))
 
@@ -8679,24 +8768,33 @@
                 node
                 (ast-source-span-from-source-span span))))]
         [(List (slice head & _) span)
-          (let
-            [rest (reader.spanned-sexpr-drop s 1)]
-            [parsed : ResultAstExpr
-              (match head
-                [(Sym op _)
-                  (if (=
-                    (ci.intern-syntax-id-value op)
-                    (cbi.compiler-builtin-ctfe "cfg"))
-                    (parse-ast-cfg-expr dispatch pools rest)
-                    (parse-ast-list-expr dispatch pools head rest))]
-                [_ (parse-ast-list-expr dispatch pools head rest)])]
-            (match parsed
-              [(Ok id)
-                (Ok
-                  (ast.ast-node-pool-context-expr-push
-                    pools
-                    (Spanned id (ast-source-span-from-source-span span))))]
-              [(Err message) (Err message)]))]
+          (if (>= compiler-parse-expr-depth (compiler-parse-expr-depth-limit))
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: expression nesting exceeds the limit of 4096 levels"))
+            (let
+              [rest (reader.spanned-sexpr-drop s 1)]
+              [depth : i64 compiler-parse-expr-depth]
+              (set! compiler-parse-expr-depth (+ depth 1))
+              (let
+                [parsed : ResultAstExpr
+                  (match head
+                    [(Sym op _)
+                      (if (=
+                        (ci.intern-syntax-id-value op)
+                        (cbi.compiler-builtin-ctfe "cfg"))
+                        (parse-ast-cfg-expr dispatch pools rest)
+                        (parse-ast-list-expr dispatch pools head rest))]
+                    [_ (parse-ast-list-expr dispatch pools head rest)])]
+                (set! compiler-parse-expr-depth depth)
+                (match parsed
+                  [(Ok id)
+                    (Ok
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (Spanned id (ast-source-span-from-source-span span))))]
+                  [(Err message) (Err message)]))))]
         [_
           (Err
             (parse-kind-message (MalformedForm) "parse: malformed expression"))])]
@@ -9653,6 +9751,7 @@
   (seen-symbol bool))
 
 (defenum ResultParseExternMetadata
+  (:must-use)
   (Ok ParseExternMetadata)
   (Err String))
 

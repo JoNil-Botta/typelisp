@@ -3461,7 +3461,7 @@
         (lint_result.lint-result-compose
           (&
             (lint.lint-findings-add
-              (lint.LintFinding
+              (lint.lint-finding-new
                 ""
                 "cached finding"
                 rule

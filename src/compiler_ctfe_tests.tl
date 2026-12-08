@@ -837,6 +837,174 @@
       (set! ok false))
     ok))
 
+;; `size-of`/`align-of` of a structural type literal (#10952).
+(define (compiler-ctfe-type-layout-is?
+  [ty : ast.AstType]
+  [env : (& env ctfe.CtfeEnv)]
+  [size : i64]
+  [align : i64]) : bool
+  (let
+    [literal : i64 (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& ty))))]
+    (and
+      (compiler-ctfe-eval-i64-ok?
+        (compiler-ctfe-call1 (ctfe.ctfe-builtin "size-of") literal)
+        env
+        size)
+      (compiler-ctfe-eval-i64-ok?
+        (compiler-ctfe-call1 (ctfe.ctfe-builtin "align-of") literal)
+        env
+        align))))
+
+(define (compiler-ctfe-type-layout-error-is?
+  [ty : ast.AstType]
+  [env : (& env ctfe.CtfeEnv)]
+  [want : String]) : bool
+  (compiler-ctfe-eval-error-ok?
+    (compiler-ctfe-call1
+      (ctfe.ctfe-builtin "size-of")
+      (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& ty)))))
+    env
+    want))
+
+(define (compiler-ctfe-tuple2 [a : ast.AstType] [b : ast.AstType]) : ast.AstType
+  (ast.ast-ty-tuple
+    (ast.ast-type-cons
+      (& a)
+      (& (ast.ast-type-cons (& b) (& (ast.ast-type-list-new)))))))
+
+;; `depth` levels of `(Tuple t t)` over i64. Each level reaches the previous
+;; tuple id twice, so the type is a DAG of `depth` distinct tuples (#9582).
+(define (compiler-ctfe-tuple-dag [depth : i64]) : ast.AstType
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [id : i64 (ast.ty-node-push (& (I64)))]
+    [level : i64 0]
+    (while (< level depth)
+      (set!
+        id
+        (ast.ty-node-push
+          (&
+            (ast.ast-ty-tuple
+              (ast.ast-type-list-cons-id
+                id
+                (& (ast.ast-type-list-cons-id id (& (ast.ast-type-list-new)))))))))
+      (+= level 1))
+    (ast.ast-node-pool-context-type-get pools id)))
+
+;; `depth` levels of `(Tuple u8 t)` over i64.
+(define (compiler-ctfe-tuple-chain [depth : i64]) : ast.AstType
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [id : i64 (ast.ty-node-push (& (I64)))]
+    [u8-id : i64 (ast.ty-node-push (& (U8)))]
+    [level : i64 0]
+    (while (< level depth)
+      (set!
+        id
+        (ast.ty-node-push
+          (&
+            (ast.ast-ty-tuple
+              (ast.ast-type-list-cons-id
+                u8-id
+                (& (ast.ast-type-list-cons-id id (& (ast.ast-type-list-new)))))))))
+      (+= level 1))
+    (ast.ast-node-pool-context-type-get pools id)))
+
+(define (compiler-ctfe-pool-layout-is?
+  [ty : ast.AstType]
+  [layouts : (& layouts ctfe.CtfeLayoutInfoList)]
+  [size : i64]
+  [align : i64]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    (and
+      (= (ctfe.ctfe-type-size-with-pools pools layouts (& ty)) size)
+      (= (ctfe.ctfe-type-align-with-pools pools layouts (& ty)) align))))
+
+;; A bare tuple lays out like the backend's tuples: elements at their aligned
+;; offsets, the total rounded up to the widest alignment. Unknown and oversized
+;; elements reject instead of reporting one word (#10952).
+(define (compiler-ctfe-tuple-layout-ok?) : bool
+  (let
+    [layouts : ctfe.CtfeLayoutInfoList
+      (ctfe.ctfe-layout-info-list-push-id
+        (ctfe.ctfe-layout-info-list-with-capacity 1)
+        (Info "Packet" true 16 8 (ctfe.ctfe-layout-field-list-empty))
+        cbi.compiler-builtin-id-fix-Packet)]
+    ;; Each nested tuple is laid out once per query: a deep chain and a DAG
+    ;; that is exponential as a tree finish at once. Query the layout walk
+    ;; directly; evaluating a type literal also resolves its whole tree.
+    [walks-once : bool
+      (and
+        (compiler-ctfe-pool-layout-is?
+          (compiler-ctfe-tuple-chain 40)
+          (& layouts)
+          328
+          8)
+        (compiler-ctfe-pool-layout-is?
+          (compiler-ctfe-tuple-dag 40)
+          (& layouts)
+          8796093022208
+          8))]
+    [env : ctfe.CtfeEnv (ctfe-env-with-layouts layouts)]
+    [byte-pair : ast.AstType (compiler-ctfe-tuple2 (U8) (U16))]
+    [huge : ast.AstType (ast.ast-ty-array (& (U8)) 5000000000000000000)]
+    (and
+      (compiler-ctfe-type-layout-is?
+        (ast.ast-ty-tuple (ast.ast-type-list-new))
+        env
+        0
+        1)
+      (compiler-ctfe-type-layout-is? (compiler-ctfe-tuple2 (U8) (U8)) env 2 1)
+      (compiler-ctfe-type-layout-is? (compiler-ctfe-tuple2 (U8) (I64)) env 16 8)
+      (compiler-ctfe-type-layout-is? (compiler-ctfe-tuple2 (I32) (U8)) env 8 4)
+      (compiler-ctfe-type-layout-is?
+        (ast.ast-ty-tuple
+          (ast.ast-type-cons
+            (& (I64))
+            (&
+              (ast.ast-type-cons
+                (& (I64))
+                (& (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new))))))))
+        env
+        24
+        8)
+      (compiler-ctfe-type-layout-is?
+        (compiler-ctfe-tuple2 (ast.clone-ast-type (& byte-pair)) (U8))
+        env
+        6
+        2)
+      (compiler-ctfe-type-layout-is?
+        (compiler-ctfe-tuple2
+          (ast.ast-ty-region
+            (ctfe.ctfe-materialize-generated-name-id "scratch")
+            (& byte-pair))
+          (U8))
+        env
+        6
+        2)
+      (compiler-ctfe-type-layout-is?
+        (compiler-ctfe-tuple2 (U8) (ast.ast-ty-array (& (U16)) 3))
+        env
+        8
+        2)
+      (compiler-ctfe-type-layout-is?
+        (compiler-ctfe-tuple2 (U8) (Var cbi.compiler-builtin-id-fix-Packet))
+        env
+        24
+        8)
+      walks-once
+      (compiler-ctfe-type-layout-error-is?
+        (compiler-ctfe-tuple2 (U8) (Str))
+        env
+        "size-of expects a known type argument")
+      (compiler-ctfe-type-layout-error-is?
+        (compiler-ctfe-tuple2
+          (ast.clone-ast-type (& huge))
+          (ast.clone-ast-type (& huge)))
+        env
+        "fixed array byte size exceeds the supported layout range"))))
+
 (define (compiler-ctfe-reflection-env) : ctfe.CtfeEnv
   (let
     [point-fields : ctfe.CtfeReflectFieldList
@@ -949,6 +1117,22 @@
             (&
               (ast.ast-ty-region
                 (ctfe.ctfe-materialize-generated-name-id "scratch")
+                (&
+                  (ast.ast-ty-tuple
+                    (ast.ast-type-cons
+                      (& (I64))
+                      (&
+                        (ast.ast-type-cons
+                          (& (Bool))
+                          (& (ast.ast-type-list-new))))))))))))]
+    ;; An `(:invalidate r)` parameter is typed `(Invalidate r (Tuple ...))`.
+    [invalidate-tuple-ty : i64
+      (ast.ast-node-push
+        (TypeLiteral
+          (ast.ty-node-push
+            (&
+              (ast.ast-ty-invalidate
+                (ctfe.ctfe-materialize-generated-name-id "owner")
                 (&
                   (ast.ast-ty-tuple
                     (ast.ast-type-cons
@@ -1193,6 +1377,23 @@
       (compiler-ctfe-call2
         (ctfe.ctfe-builtin "tuple-element-type")
         region-tuple-ty
+        (ast.ast-node-push (Literal (ast.ast-lit-int 1))))
+      env
+      (Bool))
+      unit
+      (set! ok false))
+    (if (compiler-ctfe-eval-i64-ok?
+      (compiler-ctfe-call1
+        (ctfe.ctfe-builtin "tuple-element-count")
+        invalidate-tuple-ty)
+      env
+      2)
+      unit
+      (set! ok false))
+    (if (compiler-ctfe-eval-type-ok?
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "tuple-element-type")
+        invalidate-tuple-ty
         (ast.ast-node-push (Literal (ast.ast-lit-int 1))))
       env
       (Bool))
@@ -5004,6 +5205,7 @@
     (unless (compiler-ctfe-slice-type-head-ok?) (return 1))
     (unless (compiler-ctfe-f64-ok?) (return 1))
     (unless (compiler-ctfe-layout-query-ok?) (return 1))
+    (unless (compiler-ctfe-tuple-layout-ok?) (return 1))
     (unless (compiler-ctfe-reflection-query-ok?) (return 1))
     (unless (compiler-ctfe-type-expr-foreign-pool-ok?) (return 1))
     (unless (compiler-ctfe-type-expr-roundtrip-ok?) (return 1))

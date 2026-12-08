@@ -144,10 +144,7 @@
                   (load.compiler-pkg-deps-empty))]
               (unless
                 (and
-                  (=
-                    (doc_test.doc-test-run-report-count
-                      (owned_view.compiler-owned-shared-view report))
-                    2)
+                  (= (doc_test.doc-test-run-report-count-ref (& report)) 2)
                   (doc_test.doc-test-run-report-ok? report))
                 (io.panic "retired paths must still find both doctests")))]))])
   (match (check.compiler-check-file-with-roots

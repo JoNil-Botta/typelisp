@@ -1,0 +1,190 @@
+shared	linux
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-five	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-four	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-one	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-part	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-three	unknown
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-int
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-five	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-four	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-one	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-part	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-int
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-three	function:stdlib.comptime/expr-type
+decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	153	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-five	macro	stdlib/str_cat_runtime.tl	114	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-four	macro	stdlib/str_cat_runtime.tl	90	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-one	macro	stdlib/str_cat_runtime.tl	49	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-pack	macro	stdlib/str_cat_runtime.tl	20	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-part	macro	stdlib/str_cat_runtime.tl	59	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-scoped	macro	stdlib/str_cat_runtime.tl	190	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-three	macro	stdlib/str_cat_runtime.tl	70	1	ordinary	-	-	-
+operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
+scc	macro:stdlib.str_cat_runtime/str-cat	macro:stdlib.str_cat_runtime/str-cat
+scc	macro:stdlib.str_cat_runtime/str-cat-five	macro:stdlib.str_cat_runtime/str-cat-five
+scc	macro:stdlib.str_cat_runtime/str-cat-four	macro:stdlib.str_cat_runtime/str-cat-four
+scc	macro:stdlib.str_cat_runtime/str-cat-one	macro:stdlib.str_cat_runtime/str-cat-one
+scc	macro:stdlib.str_cat_runtime/str-cat-pack	macro:stdlib.str_cat_runtime/str-cat-pack
+scc	macro:stdlib.str_cat_runtime/str-cat-part	macro:stdlib.str_cat_runtime/str-cat-part
+scc	macro:stdlib.str_cat_runtime/str-cat-scoped	macro:stdlib.str_cat_runtime/str-cat-scoped
+scc	macro:stdlib.str_cat_runtime/str-cat-three	macro:stdlib.str_cat_runtime/str-cat-three
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@122:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@125:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@128:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@131:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@134:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@100:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@103:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@106:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@97:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-one	unknown@50:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-part	unknown@60:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@76:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@79:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@82:21
+shared	windows
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-five	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-four	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-one	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-part	unknown
+blocked-call-closure	macro:stdlib.str_cat_runtime/str-cat-three	unknown
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-int
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.str_cat_runtime/str-cat	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-five	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-four	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-one	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.str_cat_runtime/str-cat-pack	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-part	function:stdlib.comptime/expr-type
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-int
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.str_cat_runtime/str-cat-scoped	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.str_cat_runtime/str-cat-three	function:stdlib.comptime/expr-type
+decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	153	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-five	macro	stdlib/str_cat_runtime.tl	114	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-four	macro	stdlib/str_cat_runtime.tl	90	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-one	macro	stdlib/str_cat_runtime.tl	49	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-pack	macro	stdlib/str_cat_runtime.tl	20	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-part	macro	stdlib/str_cat_runtime.tl	59	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-scoped	macro	stdlib/str_cat_runtime.tl	190	1	ordinary	-	-	-
+decl	macro:stdlib.str_cat_runtime/str-cat-three	macro	stdlib/str_cat_runtime.tl	70	1	ordinary	-	-	-
+operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-five	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-four	surface:string-eq
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-one	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:-
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:>
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-pack	surface:while
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-part	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-scoped	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:begin
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:if
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat_runtime/str-cat-three	surface:string-eq
+scc	macro:stdlib.str_cat_runtime/str-cat	macro:stdlib.str_cat_runtime/str-cat
+scc	macro:stdlib.str_cat_runtime/str-cat-five	macro:stdlib.str_cat_runtime/str-cat-five
+scc	macro:stdlib.str_cat_runtime/str-cat-four	macro:stdlib.str_cat_runtime/str-cat-four
+scc	macro:stdlib.str_cat_runtime/str-cat-one	macro:stdlib.str_cat_runtime/str-cat-one
+scc	macro:stdlib.str_cat_runtime/str-cat-pack	macro:stdlib.str_cat_runtime/str-cat-pack
+scc	macro:stdlib.str_cat_runtime/str-cat-part	macro:stdlib.str_cat_runtime/str-cat-part
+scc	macro:stdlib.str_cat_runtime/str-cat-scoped	macro:stdlib.str_cat_runtime/str-cat-scoped
+scc	macro:stdlib.str_cat_runtime/str-cat-three	macro:stdlib.str_cat_runtime/str-cat-three
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@122:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@125:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@128:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@131:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-five	unknown@134:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@100:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@103:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@106:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-four	unknown@97:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-one	unknown@50:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-part	unknown@60:11
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@76:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@79:21
+unresolved-call	macro:stdlib.str_cat_runtime/str-cat-three	unknown@82:21

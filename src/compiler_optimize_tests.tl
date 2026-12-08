@@ -4421,8 +4421,7 @@
         (& (opt-inline-branch-caller-call symbols))
         (opt-test-span 151 29))]
     [phi : ir.CompilerIrInstr
-      (irt.instr
-        "%0 = phi [%1, inl.entry.0.then], [42, inl.entry.0.else] : i64")]
+      (irt.instr "%0 = phi [%1, i0.then], [42, i0.else] : i64")]
     (match (opt-test-inline-program-with-spans
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -18296,9 +18295,7 @@
 
 (define (opt-inline-cloned-switch-terminator-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (match (opt.opt-cfg-find-block
-    blocks
-    (ir.compiler-ir-label "inl.entry.0.entry"))
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "i0.entry"))
     [(No) false]
     [(Some block)
       (match block
@@ -18307,9 +18304,7 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
               [(BoundsCheck _ _ ok-label)
                 (and
-                  (=
-                    ok-label
-                    (ir.compiler-ir-label "inl.entry.0.switch_bounds_ok"))
+                  (= ok-label (ir.compiler-ir-label "i0.switch_bounds_ok"))
                   (match (ir.compiler-ir-instr-seq-borrow instrs 1)
                     [(Switch value tag-base cases default-label)
                       (let
@@ -18323,22 +18318,18 @@
                           (= (opt.opt-label-count case-labels) 2)
                           (opt.opt-label-contains
                             case-labels
-                            (ir.compiler-ir-label "inl.entry.0.zero"))
+                            (ir.compiler-ir-label "i0.zero"))
                           (opt.opt-label-contains
                             case-labels
-                            (ir.compiler-ir-label "inl.entry.0.one"))
-                          (=
-                            default-label
-                            (ir.compiler-ir-label "inl.entry.0.other"))))]
+                            (ir.compiler-ir-label "i0.one"))
+                          (= default-label (ir.compiler-ir-label "i0.other"))))]
                     [_ false]))]
               [_ false])
             false)])]))
 
 (define (opt-inline-cloned-switch-phi-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (match (opt.opt-cfg-find-block
-    blocks
-    (ir.compiler-ir-label "inl.entry.0.join"))
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "i0.join"))
     [(No) false]
     [(Some block)
       (match block
@@ -18350,13 +18341,13 @@
                   (= (ir.compiler-ir-phi-input-seq-count inputs) 3)
                   (opt.opt-bool-branch-phi-input-has-label?
                     inputs
-                    (ir.compiler-ir-label "inl.entry.0.zero"))
+                    (ir.compiler-ir-label "i0.zero"))
                   (opt.opt-bool-branch-phi-input-has-label?
                     inputs
-                    (ir.compiler-ir-label "inl.entry.0.one"))
+                    (ir.compiler-ir-label "i0.one"))
                   (opt.opt-bool-branch-phi-input-has-label?
                     inputs
-                    (ir.compiler-ir-label "inl.entry.0.other")))]
+                    (ir.compiler-ir-label "i0.other")))]
               [_ false])
             false)])]))
 
@@ -53451,8 +53442,8 @@ exit:
 (define (opt-merged-loop-test-function) : ir.CompilerIrFunction
   (let
     [name : i64 (opt-test-symbol "merged_loop_caller")]
-    [prefix : String "inl.absorbed.0"]
-    [cont : i64 (ir.compiler-ir-label "inl.absorbed.0.cont")]
+    [prefix : String "i0"]
+    [cont : i64 (ir.compiler-ir-label "i0.cont")]
     (match (let
       [blocks (opt-merged-loop-test-callee-blocks)]
       [site-ret (ast.AstType.I64)]
@@ -53488,7 +53479,7 @@ exit:
                  %4 = gt %3, 0 : bool
                  branch %4, call_site, caller_exit
                call_site:
-                 jump inl.absorbed.0.entry")]
+                 jump i0.entry")]
           [tail-blocks : ir.CompilerIrBlockList
             (ir.compiler-ir-blocks-with-tail
               (irt.blocks "caller_exit:
@@ -53622,8 +53613,7 @@ exit:
       [(not
           (opt-block-list-has-label?
             (ir.compiler-ir-block-list-view merged-blocks)
-            (ir.compiler-ir-label
-              "inl.absorbed.0.body__bce_fast__unroll2_guard")))
+            (ir.compiler-ir-label "i0.body__bce_fast__unroll2_guard")))
         14]
       [(not
           (=
@@ -93423,21 +93413,21 @@ return
       ""
       "entry:
   %2 = mov @capture_a : i64
-  jump inl.entry.0.entry
+  jump i0.entry
 
-inl.entry.0.entry:
-  branch %0, inl.entry.0.yes, inl.entry.0.no
+i0.entry:
+  branch %0, i0.yes, i0.no
 
-inl.entry.0.yes:
+i0.yes:
   store @capture_a, 9 : i64
   %4 = add %2, %0 : i64
-  jump inl.entry.0.cont
+  jump i0.cont
 
-inl.entry.0.no:
-  jump inl.entry.0.cont
+i0.no:
+  jump i0.cont
 
-inl.entry.0.cont:
-  %1 = phi [%4, inl.entry.0.yes], [%2, inl.entry.0.no] : i64
+i0.cont:
+  %1 = phi [%4, i0.yes], [%2, i0.no] : i64
   return %1
 "
       2)
@@ -99223,3 +99213,274 @@ inl.entry.0.cont:
     (test.assert-true
       (string.contains (& bd-ir) "bounds_check")
       "bounds_dom must not drop OOB bounds_check under narrow u8 < guard")))
+
+(define (opt-inline-blocks-compact-labels-ok?
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq b)
+          [(Block label instrs)
+            (let
+              [text : String (ir.compiler-ir-label-text label)]
+              (when
+                (or
+                  (string.contains (& text) "inl.")
+                  (string.contains (& text) "caller_arm.")
+                  (string.contains (& text) "mid1_arm.")
+                  (string.contains (& text) "mid2_arm."))
+                (return false)))
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(BoundsCheck _ _ ok-label)
+                  (let
+                    [text : String (ir.compiler-ir-label-text ok-label)]
+                    (when
+                      (or
+                        (string.contains (& text) "inl.")
+                        (string.contains (& text) "caller_arm.")
+                        (string.contains (& text) "mid1_arm.")
+                        (string.contains (& text) "mid2_arm."))
+                      (return false)))]
+                [_ unit]))]))])
+  true)
+
+(define (opt-inline-blocks-has-bounds-label?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [want : (& str)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(BoundsCheck _ _ ok-label)
+                  (when
+                    (string.eq (& (ir.compiler-ir-label-text ok-label)) want)
+                    (return true))]
+                [_ unit]))]))])
+  false)
+
+(define (opt-inline-run-pass-level2
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (let
+    [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+    (match (opt.opt-inline-program-functions-with-spans
+      (ast.ast-node-pool-reader-context-current)
+      (&mut input)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      globals
+      functions
+      (& (ir.compiler-ir-extern-seq-empty))
+      2
+      (ir.compiler-source-spans-empty))
+      [(Program result _) result])))
+
+(test
+  inline-nested-three-level-and-repeated-runs-labels-unique
+  ;; 1) 3-level nested absorption (`main` -> `mid1` -> `mid2` -> `leaf`) must
+  ;;    name sites compactly with `i<N>` without re-embedding enclosing caller
+  ;;    block labels, and remain verifier-clean across repeated inline runs.
+  (match (irt.program
+    "function @main(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = gt %0, 0 : bool
+       branch %2, caller_arm, caller_skip
+     caller_arm:
+       %3 = call mid1(%0, %1) : i64
+       return %3
+     caller_skip:
+       return 0
+     }
+     function @mid1(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = gt %0, 1 : bool
+       branch %2, mid1_arm, mid1_skip
+     mid1_arm:
+       %3 = call mid2(%0, %1) : i64
+       return %3
+     mid1_skip:
+       return 1
+     }
+     function @mid2(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = gt %0, 2 : bool
+       branch %2, mid2_arm, mid2_skip
+     mid2_arm:
+       %3 = call leaf(%0, %1) : i64
+       return %3
+     mid2_skip:
+       return 2
+     }
+     function @leaf(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       bounds_check %0, %1 message \"leaf_ok\"
+       %2 = gt %0, 3 : bool
+       branch %2, leaf_then, leaf_else
+     leaf_then:
+       %3 = add %0, 10 : i64
+       return %3
+     leaf_else:
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [run1 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& run1) "main")
+          [(Some main1)
+            (let
+              [blocks1 : ir.CompilerIrBlockList (opt.opt-function-blocks main1)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks1)
+                  "mid1")
+                0
+                "mid1 must be absorbed into main")
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks1)
+                  "mid2")
+                0
+                "mid2 must be absorbed into main")
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks1)
+                  "leaf")
+                0
+                "leaf must be absorbed into main")
+              (test.assert-true
+                (opt-block-list-has-label?
+                  (ir.compiler-ir-block-list-view blocks1)
+                  (ir.compiler-ir-label "i0.i0.i0.leaf_then"))
+                "3-level nested label must use compact i<N> prefix")
+              (test.assert-true
+                (opt-inline-blocks-has-bounds-label?
+                  (& blocks1)
+                  "i0.i0.i0.leaf_ok")
+                "3-level nested BoundsCheck label must use compact i<N> prefix")
+              (test.assert-true
+                (opt-inline-blocks-compact-labels-ok? (& blocks1))
+                "nested inline labels must not re-embed enclosing block labels")
+              (test.assert-true
+                (opt.opt-inline-structure-ok? (& blocks1))
+                "3-level absorbed main must satisfy inline structural checks")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main1))))
+                "3-level absorbed main must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing after run 1")])
+        (let
+          [run2 : ir.CompilerIrFunctionSeq
+            (opt-inline-run-pass-level2 (& globals) run1)]
+          (match (opt-function-seq-find (& run2) "main")
+            [(Some main2)
+              (let
+                [blocks2 : ir.CompilerIrBlockList
+                  (opt.opt-function-blocks main2)]
+                (test.assert-true
+                  (opt.opt-inline-structure-ok? (& blocks2))
+                  "repeated inline run must keep structural checks clean")
+                (test.assert-true
+                  (opt.opt-verify-ok? (& (opt.opt-verify-function (& main2))))
+                  "repeated inline run must keep --verify-ir clean"))]
+            [(No) (test.assert-true false "main missing after run 2")])))])
+  ;; 2) Caller already carrying `i0.*` blocks and `i0.chk_ok` from an earlier
+  ;;    inline run, with a call site inside `i0.entry`: a new inline run must
+  ;;    seed above `i0` to `i1` without colliding or re-embedding `i0.entry`.
+  (match (irt.program
+    "function @main(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       jump i0.entry
+     i0.entry:
+       bounds_check %0, %1 message \"i0.chk_ok\"
+       %2 = call extra(%0, %1) : i64
+       jump i0.cont
+     i0.cont:
+       return %2
+     }
+     function @extra(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       bounds_check %0, %1 message \"chk_ok\"
+       %2 = gt %0, 0 : bool
+       branch %2, arm_then, arm_else
+     arm_then:
+       %3 = add %0, 1 : i64
+       return %3
+     arm_else:
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [run1 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& run1) "main")
+          [(Some main1)
+            (let
+              [blocks1 : ir.CompilerIrBlockList (opt.opt-function-blocks main1)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks1)
+                  "extra")
+                0
+                "extra must be inlined into pre-existing i0.entry block")
+              (test.assert-true
+                (opt-block-list-has-label?
+                  (ir.compiler-ir-block-list-view blocks1)
+                  (ir.compiler-ir-label "i1.entry"))
+                "repeated run must seed site counter past existing i0.* blocks")
+              (test.assert-true
+                (opt-block-list-has-label?
+                  (ir.compiler-ir-block-list-view blocks1)
+                  (ir.compiler-ir-label "i1.cont"))
+                "repeated run continuation must not collide with i0.cont")
+              (test.assert-true
+                (opt-inline-blocks-has-bounds-label? (& blocks1) "i1.chk_ok")
+                "repeated run BoundsCheck ok-label must not collide with i0.chk_ok")
+              (test.assert-true
+                (opt.opt-inline-structure-ok? (& blocks1))
+                "repeated-run caller must satisfy inline structural checks")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main1))))
+                "repeated-run caller must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing in repeated-run test")]))])
+  ;; 3) Caller carrying only a single-block `BoundsCheck` ok-label `i2.chk_ok`
+  ;;    (no `i2.*` block labels) must still seed past `i2` to `i3`.
+  (match (irt.program
+    "function @main(x=%0:i64, n=%1:i64) -> i64 vars 6 {
+     entry:
+       bounds_check %0, %1 message \"i2.chk_ok\"
+       %2 = call sb_chk(%0, %1) : i64
+       return %2
+     }
+     function @sb_chk(x=%0:i64, n=%1:i64) -> i64 vars 4 {
+     entry:
+       bounds_check %0, %1 message \"chk_ok\"
+       %2 = add %0, 5 : i64
+       return %2
+     }")
+    [(Program globals functions _ _)
+      (let
+        [run1 : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& run1) "main")
+          [(Some main1)
+            (let
+              [blocks1 : ir.CompilerIrBlockList (opt.opt-function-blocks main1)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks1)
+                  "sb_chk")
+                0
+                "single-block bounds callee must be inlined")
+              (test.assert-true
+                (opt-inline-blocks-has-bounds-label? (& blocks1) "i3.chk_ok")
+                "single-block BoundsCheck seed must advance past i2.chk_ok to i3.chk_ok")
+              (test.assert-true
+                (opt.opt-inline-structure-ok? (& blocks1))
+                "single-block BoundsCheck caller must satisfy inline structural checks")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main1))))
+                "single-block BoundsCheck caller must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing in bounds-seed test")]))]))

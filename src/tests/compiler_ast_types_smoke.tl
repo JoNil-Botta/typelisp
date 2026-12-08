@@ -13,6 +13,10 @@
 (cfg test (import stdlib.test as tl_test))
 (cfg test (import compiler_allocation_profile as allocation_profile))
 
+;; Another handle to the same pool cells.
+(define (compiler-ast-smoke-pools-handle [pools : (& ast.AstNodePoolContext)]) : ast.AstNodePoolContext
+  (ast.AstNodePoolContext pools.expr-pool pools.type-pool pools.owner-arena))
+
 (define (compiler-ast-test-fresh-local-id
   [ordinal : i64]
   [source-name-id : i64]) : i64
@@ -820,19 +824,19 @@
     ;; growth does not require publishing a replacement head into either cell.
     (unsafe
       (ast.ast-node-pool-context-install!
-        (ast.ast-node-pool-context-shared-view (& copied))))
+        (compiler-ast-smoke-pools-handle (& copied))))
     (let
       [ok : bool
         (and
           (= owner base)
           (=
             (ast.ast-node-pool-context-owner-arena
-              (ast.ast-node-pool-context-shared-view (& copied)))
+              (compiler-ast-smoke-pools-handle (& copied)))
             owner)
           (= (ast.ast-node-pool-owner-arena-handle) owner)
           (=
             (ast.ast-node-pool-context-base-arena
-              (ast.ast-node-pool-context-shared-view (& copied)))
+              (compiler-ast-smoke-pools-handle (& copied)))
             base)
           (= (ast.ast-node-pool-base-arena-handle) base))]
       (unsafe
@@ -1536,7 +1540,7 @@
                 (ast.ast-decl-cons
                   (&
                     (Import
-                      (ast.ast-decl-meta-runtime-shared-view)
+                      (ast.AstDeclMeta (box (Runtime 0)))
                       (Spec
                         (Module)
                         "pkg.module"
@@ -1561,7 +1565,7 @@
                         (ast.ast-decl-cons
                           (&
                             (Import
-                              (ast.ast-decl-meta-runtime-shared-view)
+                              (ast.AstDeclMeta (box (Runtime 0)))
                               (Spec
                                 (Macro macro-call No)
                                 ""
@@ -1572,7 +1576,7 @@
                             (ast.ast-decl-cons
                               (&
                                 (Import
-                                  (ast.ast-decl-meta-runtime-shared-view)
+                                  (ast.AstDeclMeta (box (Runtime 0)))
                                   (Spec
                                     (MacroDecls macro-call No)
                                     ""
@@ -1589,7 +1593,7 @@
                                     (ast.ast-decl-cons
                                       (&
                                         (DefStructLifetimes
-                                          (ast.ast-decl-meta-runtime-shared-view)
+                                          (ast.AstDeclMeta (box (Runtime 0)))
                                           0
                                           lifetimes
                                           (Default)

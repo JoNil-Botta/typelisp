@@ -11,7 +11,6 @@
 (import compiler_driver_core as driver)
 (import compiler_intern as ci)
 (import compiler_load as load)
-(import compiler_owned_view as owned_view)
 (import compiler_parse_core as parse)
 (import compiler_typecheck_core as tc)
 (import compiler_tlci_native_producer as producer)
@@ -158,6 +157,17 @@
         (set! (array-ref slots index) 7797)
         (+= index 1)))))
 
+(define (export-test-names-copy [names : (& (__tl_dyn-array String))]) : (__tl_dyn-array
+    String)
+  (let
+    [count : i64 (array-length names)]
+    [copy : (__tl_dyn-array String) (__tl_make-array String count)]
+    [index : i64 0]
+    (while (< index count)
+      (set! (array-ref copy index) (string.copy (& (array-ref names index))))
+      (+= index 1))
+    copy))
+
 (define (export-test-emit-ok?
   [metadata : String]
   [names : (__tl_dyn-array String)]
@@ -209,7 +219,7 @@
             (string.eq (array-ref names 1) "capture.macros/wrap")
             (export-test-emit-ok?
               (string.copy (& metadata))
-              (owned_view.compiler-owned-shared-view names)
+              (export-test-names-copy (& names))
               (string.copy (& source))
               false)
             (export-test-emit-ok? metadata names source true))

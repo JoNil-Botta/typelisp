@@ -3642,6 +3642,7 @@
   (ExpressionEnter i64)
   (Expression i64 ResultTcType bool)
   (SequenceResult i64 bool bool)
+  (DiscardedValue i64 ast.AstType)
   (Declaration i64 i64 String ast.AstDecl)
   (FunctionEnter i64 i64 ast.AstParamList ast.AstMaybeType)
   (FunctionLeave bool ast.AstMaybeType)
@@ -3677,7 +3678,8 @@
   (context i64)
   (callback (-> i64 TcContext TcTypeEnv TcSemanticEvent unit))
   (active-context TcContext)
-  (source-path String))
+  (source-path String)
+  (discard-only bool))
 
 (define (tc-semantic-observer-new
   [context : i64]
@@ -3694,7 +3696,8 @@
           context
           callback
           (TcContext 0 (TcJobState 0) 0 0 0 0 0)
-          "")))
+          ""
+          false)))
     (TcSemanticObserver
       (cast
         (unsafe
@@ -3711,6 +3714,43 @@
           (cast observer.address : u64)
           : (MutPtr TcSemanticObserverData))]
       (set! (deref cell).source-path path))))
+
+(define (tc-semantic-observer-set-discard-only!
+  [observer : TcSemanticObserver]
+  [discard-only : bool]) : unit
+  (unsafe
+    (let
+      [cell
+        (int->ptr
+          (cast observer.address : u64)
+          : (MutPtr TcSemanticObserverData))]
+      (set! (deref cell).discard-only discard-only))))
+
+(define (tc-semantic-observer-discard-only? [observer : TcSemanticObserver]) : bool
+  (and
+    (> observer.address 1)
+    (tc-state-cell-read
+      (+
+        observer.address
+        (comptime (offset-of (type TcSemanticObserverData) discard-only)))
+      bool)))
+
+(define (tc-semantic-observer-expression-active?
+  [observer : TcSemanticObserver]) : bool
+  (and
+    (!= observer.address 0)
+    (not (tc-semantic-observer-discard-only? observer))))
+
+(define (tc-semantic-maybe-must-use-type?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(or (ast.AstType.Struct _) (ast.AstType.StructArgs _ _)
+         (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
+      true]
+    [(ast.AstType.Region _ inner)
+      (tc-semantic-maybe-must-use-type? ctx (& (tc-context-type-get ctx inner)))]
+    [_ false]))
 
 (define (tc-semantic-observer-full-prefix? [observer : TcSemanticObserver]) : bool
   (and
@@ -3825,14 +3865,14 @@
             result))
         ,body))))
 
-;; Whether the checked walk publishes to an active semantic observer: only a
-;; Capture walk checks the body; a Query computes a type for a decision.
+;; Whether the checked walk publishes to an active full semantic observer: only
+;; a Capture walk checks the body; a Query computes a type for a decision.
 (define (tc-semantic-capture-observed?
   [ctx : TcContext]
   [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
   (and
-    (> tc-semantic-observed-jobs 0)
-    (!= (tc-context-semantic-observer ctx).address 0)
+    (> tc-semantic-expression-observed-jobs 0)
+    (tc-semantic-observer-expression-active? (tc-context-semantic-observer ctx))
     (match sink
       [(TcSelectedSink.Capture _ _ _) true]
       [(TcSelectedSink.Query) false])))
@@ -3846,7 +3886,7 @@
   [key : Expr]
   [global : Expr]) : Expr
   `(when
-    (> tc-semantic-observed-jobs 0)
+    (> tc-semantic-expression-observed-jobs 0)
     (tc-semantic-observe-reference-active! ,ctx ,env ,key ,global)))
 
 (define (tc-semantic-observe-reference-active!
@@ -3857,7 +3897,7 @@
   (let
     [observer : TcSemanticObserver (tc-context-semantic-observer ctx)]
     (when
-      (!= observer.address 0)
+      (tc-semantic-observer-expression-active? observer)
       (tc-semantic-observer-send! observer ctx env (Reference key global)))))
 
 (define (tc-semantic-observe-enter!
@@ -3878,6 +3918,8 @@
 
 (define tc-semantic-observed-jobs : i64
   0)
+(define tc-semantic-expression-observed-jobs : i64
+  0)
 
 ;; Job scopes bracket observation even when a discarded nested check clears
 ;; its context observer. Nested jobs cannot disable an outer requested job.
@@ -3888,8 +3930,17 @@
     [previous : TcSemanticObserver (tc-job-state-semantic-observer state)]
     (unless
       (= previous.address observer.address)
-      (when (= previous.address 0) (+= tc-semantic-observed-jobs 1))
-      (when (= observer.address 0) (-= tc-semantic-observed-jobs 1))
+      (let
+        [prev-expr? : bool (tc-semantic-observer-expression-active? previous)]
+        [next-expr? : bool (tc-semantic-observer-expression-active? observer)]
+        (when (= previous.address 0) (+= tc-semantic-observed-jobs 1))
+        (when (= observer.address 0) (-= tc-semantic-observed-jobs 1))
+        (when
+          (and (not prev-expr?) next-expr?)
+          (+= tc-semantic-expression-observed-jobs 1))
+        (when
+          (and prev-expr? (not next-expr?))
+          (-= tc-semantic-expression-observed-jobs 1)))
       (unsafe
         (ptr-write!
           (ptr-cast
@@ -5256,9 +5307,15 @@
     (> tc-semantic-observed-jobs 0)
     (!= (__tl-project-field (tc-context-semantic-observer ,ctx) address) 0)))
 
+(defmacro (tc-semantic-expression-observer-active? [ctx : Expr]) : Expr
+  `(and
+    (> tc-semantic-expression-observed-jobs 0)
+    (tc-semantic-observer-expression-active?
+      (tc-context-semantic-observer ,ctx))))
+
 (defmacro (tc-semantic-require-unit! [ctx : Expr] [env : Expr] [id : Expr]) : Expr
   `(when
-    (tc-semantic-observer-active? ,ctx)
+    (tc-semantic-expression-observer-active? ,ctx)
     (tc-semantic-observer-send!
       (tc-context-semantic-observer ,ctx)
       ,ctx
@@ -5332,7 +5389,7 @@
     intern
     bind)
   (let
-    [observed? (tc-semantic-observer-active? ctx)]
+    [observed? (tc-semantic-expression-observer-active? ctx)]
     (tc-infer-id-checked
       ctx
       env
@@ -5368,7 +5425,7 @@
     intern
     bind)
   (let
-    [observed? (tc-semantic-observer-active? ctx)]
+    [observed? (tc-semantic-expression-observer-active? ctx)]
     (tc-infer-id-checked
       ctx
       env
@@ -9825,7 +9882,7 @@
           (owned_view.compiler-owned-reference-shared-view (& walk.ctx))]
         [env : TcTypeEnv
           (owned_view.compiler-owned-reference-shared-view (& walk.env))]
-        [observed? : bool (tc-semantic-observer-active? ctx)]
+        [observed? : bool (tc-semantic-expression-observer-active? ctx)]
         [saved : TcTypeEnvScopedRuntimeSave
           (tc-type-env-scoped-runtime-save env)]
         [_enter : unit
@@ -31732,9 +31789,7 @@
   [env : TcTypeEnv]
   [initializer : i64]) : unit
   (when
-    (and
-      (> tc-semantic-observed-jobs 0)
-      (!= (tc-context-semantic-observer ctx).address 0))
+    (tc-semantic-expression-observer-active? ctx)
     (tc-semantic-observer-send!
       (tc-context-semantic-observer ctx)
       ctx
@@ -31744,7 +31799,7 @@
 
 (defmacro (tc-semantic-observe-binding! [stack : Expr]) : Expr
   `(when
-    (> tc-semantic-observed-jobs 0)
+    (> tc-semantic-expression-observed-jobs 0)
     (tc-semantic-observe-binding-active! ,stack)))
 
 (define (tc-semantic-observe-binding-active!
@@ -31774,17 +31829,19 @@
           (let
             [data : TcSemanticObserverData
               (tc-state-cell-read observer.address TcSemanticObserverData)]
-            (data.callback
-              data.context
-              data.active-context
-              (TcTypeEnv 0 -1 0)
-              (Binding
-                stack.lookup-epoch
-                index
-                slot.generation
-                slot.name-id
-                stack.scope-depth
-                slot.ty))))))))
+            (unless
+              data.discard-only
+              (data.callback
+                data.context
+                data.active-context
+                (TcTypeEnv 0 -1 0)
+                (Binding
+                  stack.lookup-epoch
+                  index
+                  slot.generation
+                  slot.name-id
+                  stack.scope-depth
+                  slot.ty)))))))))
 
 (defmacro (tc-semantic-observe-binding-transfer!
   [stack : Expr]
@@ -31792,7 +31849,7 @@
   [env : Expr]
   [imported : Expr]) : Expr
   `(when
-    (> tc-semantic-observed-jobs 0)
+    (> tc-semantic-expression-observed-jobs 0)
     (tc-semantic-observe-binding-transfer-active! ,stack ,index ,env ,imported)))
 
 (define (tc-semantic-observe-binding-transfer-active!
@@ -31813,23 +31870,25 @@
       (let
         [data : TcSemanticObserverData
           (tc-state-cell-read observer.address TcSemanticObserverData)]
-        (data.callback
-          data.context
-          data.active-context
-          env
-          (if imported
-            (BindingImported
-              stack.lookup-epoch
-              index
-              (array-ref stack.slots index).generation
-              env.store
-              env.head)
-            (BindingMaterialized
-              stack.lookup-epoch
-              index
-              (array-ref stack.slots index).generation
-              env.store
-              env.head)))))))
+        (unless
+          data.discard-only
+          (data.callback
+            data.context
+            data.active-context
+            env
+            (if imported
+              (BindingImported
+                stack.lookup-epoch
+                index
+                (array-ref stack.slots index).generation
+                env.store
+                env.head)
+              (BindingMaterialized
+                stack.lookup-epoch
+                index
+                (array-ref stack.slots index).generation
+                env.store
+                env.head))))))))
 
 (define (tc-type-env-scoped-stack-bind-id!
   [stack : (&mut stack TcTypeEnvScopedStack)]
@@ -35878,7 +35937,12 @@
                   "foreach"))]
             [body-env : TcTypeEnv
               (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
-            [body-ty (try (tc-expr-id ctx body-env body-box))]
+            [body-ty
+              (try
+                (tc-semantic-spmd
+                  ctx
+                  body-env
+                  (tc-expr-id ctx body-env body-box)))]
             [_unit-use : unit (tc-semantic-require-unit! ctx body-env body-box)]
             [_
               (try
@@ -35926,12 +35990,14 @@
               inner-start-box
               inner-end-box))
           (let
+            [body-env : TcTypeEnv
+              (tc-bind-id (tc-bind-id env outer (I64)) inner (I64))]
             [body-ty
               (try
-                (tc-expr-id
+                (tc-semantic-spmd
                   ctx
-                  (tc-bind-id (tc-bind-id env outer (I64)) inner (I64))
-                  body-box))]
+                  body-env
+                  (tc-expr-id ctx body-env body-box)))]
             [_unit-use : unit (tc-semantic-require-unit! ctx env body-box)]
             [_
               (try
@@ -36040,7 +36106,12 @@
                   (& resolved-prefix-ty)
                   init
                   value))]
-            [body-ty (try (tc-expr-id ctx body-env body-box))]
+            [body-ty
+              (try
+                (tc-semantic-spmd
+                  ctx
+                  body-env
+                  (tc-expr-id ctx body-env body-box)))]
             [_
               (try
                 (tc-expect
@@ -36400,13 +36471,16 @@
               next)
               [(TcSelectedForeachIndex.Done result) result]
               [(TcSelectedForeachIndex.Ok body-env init after)
-                (match (tc-infer-selected-id-ref
+                (match (tc-semantic-spmd
                   ctx
                   body-env
-                  value-box
-                  (ast.AstMaybeType.Some (tc-global-shared-view ty))
-                  source
-                  after)
+                  (tc-infer-selected-id-ref
+                    ctx
+                    body-env
+                    value-box
+                    (ast.AstMaybeType.Some (tc-global-shared-view ty))
+                    source
+                    after))
                   [(TcSelectedResult.Err message done)
                     (TcSelectedResult.Err message done)]
                   [(TcSelectedResult.Ok _ value done)
@@ -36468,16 +36542,19 @@
           next)
           [(TcSelectedForeachIndex.Done result) result]
           [(TcSelectedForeachIndex.Ok index-env index-init after)
-            (match (tc-infer-selected-id-ref
+            (match (tc-semantic-spmd
               ctx
               index-env
-              mid-box
-              (ast.AstMaybeType.Some
-                (if compact?
-                  ast.AstType.Bool
-                  (tc-global-shared-view resolved-slot)))
-              (& source)
-              after)
+              (tc-infer-selected-id-ref
+                ctx
+                index-env
+                mid-box
+                (ast.AstMaybeType.Some
+                  (if compact?
+                    ast.AstType.Bool
+                    (tc-global-shared-view resolved-slot)))
+                (& source)
+                after))
               [(TcSelectedResult.Err message done)
                 (TcSelectedResult.Err message done)]
               [(TcSelectedResult.Ok _ mid done)
@@ -36490,14 +36567,17 @@
                   done)
                   [(TcSelectedForeachIndex.Done result) result]
                   [(TcSelectedForeachIndex.Ok body-env slot-init later)
-                    (match (tc-infer-selected-sequence-child
+                    (match (tc-semantic-spmd
                       ctx
                       body-env
-                      body-box
-                      ast.AstMaybeType.No
-                      (& source)
-                      true
-                      later)
+                      (tc-infer-selected-sequence-child
+                        ctx
+                        body-env
+                        body-box
+                        ast.AstMaybeType.No
+                        (& source)
+                        true
+                        later))
                       [(TcSelectedResult.Err message last)
                         (TcSelectedResult.Err message last)]
                       [(TcSelectedResult.Ok _ body last)
@@ -36698,14 +36778,17 @@
                   after-end)
                   [(TcSelectedForeachIndex.Done result) result]
                   [(TcSelectedForeachIndex.Ok body-env init next)
-                    (match (tc-infer-selected-sequence-child
+                    (match (tc-semantic-spmd
                       ctx
                       body-env
-                      body-box
-                      ast.AstMaybeType.No
-                      (& source)
-                      true
-                      next)
+                      (tc-infer-selected-sequence-child
+                        ctx
+                        body-env
+                        body-box
+                        ast.AstMaybeType.No
+                        (& source)
+                        true
+                        next))
                       [(TcSelectedResult.Err message done)
                         (TcSelectedResult.Err message done)]
                       [(TcSelectedResult.Ok _ body done)
@@ -36767,14 +36850,17 @@
                 after-outer)
                 [(TcSelectedForeachIndex.Done result) result]
                 [(TcSelectedForeachIndex.Ok body-env inner-init after-inner)
-                  (match (tc-infer-selected-sequence-child
+                  (match (tc-semantic-spmd
                     ctx
                     body-env
-                    body-box
-                    ast.AstMaybeType.No
-                    (& source)
-                    true
-                    after-inner)
+                    (tc-infer-selected-sequence-child
+                      ctx
+                      body-env
+                      body-box
+                      ast.AstMaybeType.No
+                      (& source)
+                      true
+                      after-inner))
                     [(TcSelectedResult.Err message done)
                       (TcSelectedResult.Err message done)]
                     [(TcSelectedResult.Ok _ body done)
@@ -38724,7 +38810,7 @@
 
 (defmacro (tc-semantic-observe-persistent-reference! [env : Expr] [node : Expr]) : Expr
   `(when
-    (> tc-semantic-observed-jobs 0)
+    (> tc-semantic-expression-observed-jobs 0)
     (tc-semantic-observe-persistent-reference-active! ,env ,node)))
 
 (define (tc-semantic-observe-persistent-reference-active!
@@ -38747,11 +38833,13 @@
           (let
             [data : TcSemanticObserverData
               (tc-state-cell-read observer.address TcSemanticObserverData)]
-            (data.callback
-              data.context
-              data.active-context
-              env
-              (PersistentReference env.store node))))))))
+            (unless
+              data.discard-only
+              (data.callback
+                data.context
+                data.active-context
+                env
+                (PersistentReference env.store node)))))))))
 
 (define (tc-lookup-persistent-key-id-core
   [env : TcTypeEnv]
@@ -58566,12 +58654,35 @@
           (TcSelectedResult.Err message next)]
         [(TcSelectedResult.Ok ty child next)
           (when
-            (tc-semantic-observer-active? ctx)
-            (tc-semantic-observer-send!
-              (tc-context-semantic-observer ctx)
-              ctx
-              env
-              (SequenceResult id last? unit-each?)))
+            (> tc-semantic-observed-jobs 0)
+            (let
+              [observer : TcSemanticObserver (tc-context-semantic-observer ctx)]
+              (when
+                (!= observer.address 0)
+                (if (and
+                  (> tc-semantic-expression-observed-jobs 0)
+                  (not (tc-semantic-observer-discard-only? observer)))
+                  (tc-semantic-observer-send!
+                    observer
+                    ctx
+                    env
+                    (SequenceResult id last? unit-each?))
+                  (when
+                    (and
+                      (not last?)
+                      (not unit-each?)
+                      (not tc-poison-observed)
+                      (or
+                        represented?
+                        (match (& next)
+                          [(TcSelectedSink.Query) true]
+                          [_ false]))
+                      (tc-semantic-maybe-must-use-type? ctx (& ty)))
+                    (tc-semantic-observer-send!
+                      observer
+                      ctx
+                      env
+                      (DiscardedValue id (ast.clone-ast-type (& ty)))))))))
           (let
             [selected? : bool (tc-selected-represented? (& child))]
             [children : TcSelectedChildren
@@ -58960,9 +59071,7 @@
   (cond
     [(tc-type-env-scoped-identity-exhausted? env)
       (ResultTcType.Err (tc-selected-error typed.TypedError.Exhausted))]
-    [(or
-        (= tc-semantic-observed-jobs 0)
-        (= (tc-context-semantic-observer ctx).address 0))
+    [(not (tc-semantic-expression-observer-active? ctx))
       (tc-expr-id-recorded ctx env expr-id)]
     [else
       (let
@@ -58985,10 +59094,7 @@
   [expected : ast.AstType]
   [allow-mut-by-value-borrow : bool]) : ResultTcType
   (let
-    [observed? : bool
-      (and
-        (!= tc-semantic-observed-jobs 0)
-        (!= (tc-context-semantic-observer ctx).address 0))]
+    [observed? : bool (tc-semantic-expression-observer-active? ctx)]
     [_enter : unit
       (when observed? (tc-semantic-observe-enter! ctx env expr-id))]
     [expr : ast.AstExpr (tc-context-expr-get ctx expr-id)]
@@ -64204,9 +64310,7 @@
   (let
     [_semantic-site : unit
       (when
-        (and
-          (> tc-semantic-observed-jobs 0)
-          (!= (tc-context-semantic-observer ctx).address 0))
+        (tc-semantic-expression-observer-active? ctx)
         (tc-semantic-observer-send!
           (tc-context-semantic-observer ctx)
           ctx
@@ -69536,9 +69640,7 @@
                 [ty : ast.AstType (tc-global-shared-view binding-ty)]
                 [_semantic-site : unit
                   (when
-                    (and
-                      (> tc-semantic-observed-jobs 0)
-                      (!= (tc-context-semantic-observer ctx).address 0))
+                    (tc-semantic-expression-observer-active? ctx)
                     (tc-semantic-observer-send!
                       (tc-context-semantic-observer ctx)
                       ctx
@@ -74916,9 +75018,7 @@
     (let
       [_semantic-site : unit
         (when
-          (and
-            (> tc-semantic-observed-jobs 0)
-            (!= (tc-context-semantic-observer ctx).address 0))
+          (tc-semantic-expression-observer-active? ctx)
           (tc-semantic-observer-send!
             (tc-context-semantic-observer ctx)
             ctx
@@ -80304,9 +80404,7 @@
   (let
     [_semantic-variant : unit
       (when
-        (and
-          (> tc-semantic-observed-jobs 0)
-          (!= (tc-context-semantic-observer ctx).address 0))
+        (tc-semantic-expression-observer-active? ctx)
         (tc-semantic-observer-send!
           (tc-context-semantic-observer ctx)
           ctx
@@ -80426,9 +80524,7 @@
       (let
         [_semantic-member : unit
           (when
-            (and
-              (> tc-semantic-observed-jobs 0)
-              (!= (tc-context-semantic-observer ctx).address 0))
+            (tc-semantic-expression-observer-active? ctx)
             (tc-semantic-observer-send!
               (tc-context-semantic-observer ctx)
               ctx
@@ -84382,6 +84478,29 @@
 (define tc-bare-variant-index-names : (__tl_dyn-array bool)
   (tc-selected-no-bools))
 
+;; Retire the bare-variant index and its arena. Batch test entries call this
+;; before their owner is destroyed, so one entry's index is not kept live until
+;; the next entry's first lookup replaces it. The empty carriers live in a small
+;; replacement arena that the next rebuild retires in turn.
+(define (tc-bare-variant-index-release!) : unit
+  (let
+    [retired : i64 tc-bare-variant-index-arena]
+    [owner : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.tl_arena_make_small)))]
+    (set! tc-bare-variant-index-ready false)
+    (set!
+      tc-bare-variant-index-entries
+      (in-arena owner (csym.compiler-symbol-map-with-capacity 16)))
+    (set! tc-bare-variant-index-names (in-arena owner (tc-selected-no-bools)))
+    (set! tc-bare-variant-index-arena (arena.raw-handle owner))
+    (unless
+      (= retired 0)
+      (unsafe
+        ;; Only the replaced index referenced the retired arena.
+        ;; lint-allow: raw-arena-op
+        (arena.tl_arena_destroy retired)))))
+
 ;; A parsed, unqualified, non-hygienic source name such as `Ok`.
 (define (tc-bare-variant-name-id? [name-id : i64]) : bool
   (and
@@ -87494,7 +87613,8 @@
   [init : ast.AstExpr]
   [value : ast.AstExpr]) : ResultTcType
   (let
-    [value-ty : ast.AstType (try (tc-expr ctx value-env value))]
+    [value-ty : ast.AstType
+      (try (tc-semantic-spmd ctx value-env (tc-expr ctx value-env value)))]
     (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& value-ty)))
       (let
         [init-ty
@@ -87540,11 +87660,14 @@
     (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
       (let
         [_ (try (tc-spmd-value-pure-at expr-bases value false))]
-        (match (tc-expr-with-expected-or-actual
+        (match (tc-semantic-spmd
           ctx
           value-env
-          (tc-global-shared-view value)
-          (tc-global-shared-view init-ty))
+          (tc-expr-with-expected-or-actual
+            ctx
+            value-env
+            (tc-global-shared-view value)
+            (tc-global-shared-view init-ty)))
           [(Ok value-ty)
             (match (tc-expect
               (& value-ty)
@@ -87604,11 +87727,14 @@
         [_ (try (tc-spmd-value-pure-at expr-bases value false))]
         [value-ty
           (try
-            (tc-expr-with-expected-or-actual
+            (tc-semantic-spmd
               ctx
               value-env
-              value
-              (tc-global-shared-view resolved-prefix-ty)))]
+              (tc-expr-with-expected-or-actual
+                ctx
+                value-env
+                value
+                (tc-global-shared-view resolved-prefix-ty))))]
         [_
           (try
             (tc-expect
@@ -87710,13 +87836,17 @@
     [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
     [_
       (try
-        (tc-spmd-expect-expr-id
+        (tc-semantic-spmd
           ctx
           index-env
-          keep-box
-          (Bool)
-          "typecheck: spmd-compact predicate must have type bool"))]
-    [body-ty : ast.AstType (try (tc-expr-id ctx body-env body-box))]
+          (tc-spmd-expect-expr-id
+            ctx
+            index-env
+            keep-box
+            (Bool)
+            "typecheck: spmd-compact predicate must have type bool")))]
+    [body-ty : ast.AstType
+      (try (tc-semantic-spmd ctx body-env (tc-expr-id ctx body-env body-box)))]
     [_
       (try
         (tc-expect
@@ -89683,21 +89813,27 @@
     bind)
   (let
     [observed? : bool (tc-semantic-observer-active? ctx)]
+    [discard-only? : bool
+      (and
+        observed?
+        (tc-semantic-observer-discard-only? (tc-context-semantic-observer ctx)))]
     (when
       observed?
       (tc-semantic-observer-send!
         (tc-context-semantic-observer ctx)
         ctx
         env
-        (FunctionEnter
-          -1
-          (if (>= body-id 0)
-            body-id
-            (match (& body)
-              [(ast.AstExpr.Spanned inner _) inner]
-              [_ -1]))
-          (tc-global-shared-view params)
-          (tc-global-shared-view ret))))
+        (if discard-only?
+          (FunctionEnter -1 -1 (ast.ast-param-list-new) ast.AstMaybeType.No)
+          (FunctionEnter
+            -1
+            (if (>= body-id 0)
+              body-id
+              (match (& body)
+                [(ast.AstExpr.Spanned inner _) inner]
+                [_ -1]))
+            (tc-global-shared-view params)
+            (tc-global-shared-view ret)))))
     (let
       [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
       [result : (TcSelectedResult store lease intern bind)
@@ -89734,10 +89870,13 @@
               env
               (FunctionLeave
                 true
-                (match (tc-type-strip-region (ast.clone-ast-type (& ty)))
-                  [(ast.AstType.Func _ return-box)
-                    (ast.AstMaybeType.Some (tc-context-type-get ctx return-box))]
-                  [_ ast.AstMaybeType.No])))
+                (if discard-only?
+                  ast.AstMaybeType.No
+                  (match (tc-type-strip-region (ast.clone-ast-type (& ty)))
+                    [(ast.AstType.Func _ return-box)
+                      (ast.AstMaybeType.Some
+                        (tc-context-type-get ctx return-box))]
+                    [_ ast.AstMaybeType.No]))))
             (TcSelectedResult.Ok ty occurrence next)]
           [(TcSelectedResult.Err message next)
             (tc-semantic-observer-send!
@@ -99711,10 +99850,12 @@
   (tc-context-symbols (& hygiene.use-context)))
 
 (defenum ResultMacroCallDecl
+  (:must-use)
   (Ok MacroMaybeDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCallDeclModule
+  (:must-use)
   (Ok MacroMaybeDecl String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -99917,79 +100058,98 @@
           [(No) unit])))))
 
 (defenum ResultMacroExpr
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCompatCall
+  (:must-use)
   (Ok i64)
   (No)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroExprList
+  (:must-use)
   (Ok ast.AstExprList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroArms
+  (:must-use)
   (Ok ast.AstMatchArmList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroLetBindings
+  (:must-use)
   (Ok ast.AstLetBindingList TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroLetBindingsBuild
+  (:must-use)
   (Ok TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroResourceBindings
+  (:must-use)
   (Ok ast.AstResourceBindingList TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroResourceBindingsBuild
+  (:must-use)
   (Ok TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroEnv
+  (:must-use)
   (Ok ctfe_support.CtfeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCheck
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroModuleArg
+  (:must-use)
   (Ok String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroClause
+  (:must-use)
   (Ok ast.AstExprClause)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroClauseList
+  (:must-use)
   (Ok ast.AstExprClauseList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroBindingClause
+  (:must-use)
   (Ok ast.AstExprBindingClause)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroBindingClauseList
+  (:must-use)
   (Ok ast.AstExprBindingClauseList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDecl
+  (:must-use)
   (Ok ast.AstDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDeclExpansion
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDeclsWithPaths
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroExpand
+  (:must-use)
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -99998,6 +100158,7 @@
 ;; generated module inline. Carries the freshly built context + top-env so the
 ;; walk can continue over the spliced body's tail in the same pass.
 (defenum ResultMacroSpliceRebuild
+  (:must-use)
   (Ok TcContext TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100015,14 +100176,17 @@
   (Some ast.AstDeclList ast.AstDeclList))
 
 (defenum ResultMacroValue
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCapturedValue
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCapturedOperands
+  (:must-use)
   (Ok
     (__tl_dyn-array ctfe_support.CompilerCtfeValue)
     i64
@@ -100031,14 +100195,17 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroValueEnv
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue ctfe_support.CtfeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroTypeArg
+  (:must-use)
   (Ok ast.AstType)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroSexpr
+  (:must-use)
   (Ok reader.SpannedSexpr)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100059,6 +100226,7 @@
   (cis.InternStructuralSessionHandle owner.session-address))
 
 (defenum ResultMacroParsedDecls
+  (:must-use)
   (Ok ast.AstDeclList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100632,6 +100800,7 @@
       (ctfe_support.ctfe-env-empty))))
 
 (defenum CompilerCtfeSpliceExtensionResult
+  (:must-use)
   (Extended)
   (AlreadyCurrent)
   (NoMetadata)
@@ -104245,6 +104414,7 @@
     cur-env))
 
 (defenum ResultMacroModuleEnvWithSeen
+  (:must-use)
   (Ok TcTypeEnv tc_i64_i64_map.Map bool)
   (Err String))
 
@@ -105774,6 +105944,7 @@
 ;; pending Decls calls still need to expand when an ancestor owns the memo.
 ;; Once that ancestor finishes, independent repeats deduplicate as before.
 (defenum MacroDeclsSpliceAdmission
+  (:must-use)
   (SpliceAdmission bool bool)
   (SpliceAdmissionError (Box cdiag.CompilerDiagnostic)))
 
@@ -117273,6 +117444,7 @@
     unit))
 
 (defenum MacroNativeStdlibTlciResult
+  (:must-use)
   (No)
   (Shell)
   (Value ctfe_support.CompilerCtfeValue)
@@ -117902,6 +118074,7 @@
     unit))
 
 (defenum MacroDirectStdlibTlciResult
+  (:must-use)
   (No)
   (BoundFallback)
   (Value ctfe_support.CompilerCtfeValue)
@@ -118405,6 +118578,7 @@
     (& (ci.intern-str provenance-id))))
 
 (defenum MacroTliFallbackBody
+  (:must-use)
   ;; Not a hydrated macro: evaluate the declaration's own body.
   (Own)
   ;; A hydrated macro's body, re-read from its source, and its id.
@@ -128879,6 +129053,7 @@
 ;; generated module body importing a source file, or a generated module import
 ;; of a not-yet-loaded module) are loaded inline through the threaded loader
 (defenum ResultMacroSpliceApply
+  (:must-use)
   (Ok TcContext TcTypeEnv ast.AstDeclList bool)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -130212,6 +130387,7 @@
     ast.AstDecl))
 
 (defenum ResultMacroMaterializeImport
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList sym_i64_env.SymI64Env)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -136548,27 +136724,37 @@
       (tc-ownership-source-copy (& binding-source))]
     ;; An active semantic observer sees the function, then its parameters'
     ;; bindings.
-    [_semantic-function-enter : unit
-      (when
-        (and
-          (> tc-semantic-observed-jobs 0)
-          (!= (tc-context-semantic-observer ctx).address 0))
-        (tc-semantic-observer-send!
-          (tc-context-semantic-observer ctx)
-          ctx
-          global-env
-          (FunctionEnter
-            name
-            body-box
-            (tc-global-shared-view registered-params)
-            (Some (tc-global-shared-view resolved-ret))))
-        (tc-scoped-state-set-semantic-observer!
-          (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
-          (tc-context-semantic-observer ctx)))]
     [semantic-observer : TcSemanticObserver
       (if (= tc-semantic-observed-jobs 0)
         (TcSemanticObserver 0)
         (tc-context-semantic-observer ctx))]
+    [semantic-expr-observed? : bool
+      (and
+        (> tc-semantic-expression-observed-jobs 0)
+        (tc-semantic-observer-expression-active? semantic-observer))]
+    [_semantic-function-enter : unit
+      (when
+        (!= semantic-observer.address 0)
+        (tc-semantic-observer-send!
+          semantic-observer
+          ctx
+          global-env
+          (if semantic-expr-observed?
+            (FunctionEnter
+              name
+              body-box
+              (tc-global-shared-view registered-params)
+              (Some (tc-global-shared-view resolved-ret)))
+            (FunctionEnter
+              name
+              body-box
+              (ast.ast-param-list-new)
+              ast.AstMaybeType.No)))
+        (when
+          semantic-expr-observed?
+          (tc-scoped-state-set-semantic-observer!
+            (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
+            semantic-observer)))]
     [params-carrier : TcTypeEnvScopedCarrier
       (match (tc-type-env-scoped-carrier-bind-params
         ctx
@@ -136587,9 +136773,11 @@
               ctx
               global-env
               (FunctionLeave false ast.AstMaybeType.No))
-            (tc-scoped-state-set-semantic-observer!
-              (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
-              (TcSemanticObserver 0)))
+            (when
+              semantic-expr-observed?
+              (tc-scoped-state-set-semantic-observer!
+                (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
+                (TcSemanticObserver 0))))
           (typed.typed-store-retire! (&mut store))
           (return (ResultTcUnit.Err message))])]
     [carrier : TcTypeEnvScopedCarrier
@@ -136620,9 +136808,12 @@
                 ctx
                 env
                 (FunctionLeave false ast.AstMaybeType.No))
-              (tc-scoped-state-set-semantic-observer!
-                (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
-                (TcSemanticObserver 0)))
+              (when
+                semantic-expr-observed?
+                (tc-scoped-state-set-semantic-observer!
+                  (tc-job-state-type-env-scoped-state
+                    (tc-context-job-state ctx))
+                  (TcSemanticObserver 0))))
             (tc-type-env-scoped-runtime-restore! scoped-save)
             (typed.typed-store-retire! (&mut store))
             (return (ResultTcUnit.Err (tc-selected-error error)))]))]
@@ -136647,9 +136838,11 @@
     [_semantic-body-checked : unit
       (when
         (!= semantic-observer.address 0)
-        (tc-scoped-state-set-semantic-observer!
-          (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
-          (TcSemanticObserver 0))
+        (when
+          semantic-expr-observed?
+          (tc-scoped-state-set-semantic-observer!
+            (tc-job-state-type-env-scoped-state (tc-context-job-state ctx))
+            (TcSemanticObserver 0)))
         (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0)))]
     [_scoped-restored : unit (tc-type-env-scoped-runtime-restore! scoped-save)]
     [return-compatible? : bool false]
@@ -138429,8 +138622,11 @@
                   (tc-poison-observation-reset!)
                   (when
                     (!= (tc-context-semantic-observer decl-ctx).address 0)
-                    (tc-body-type-facts-start-recording!
-                      (tc-context-body-state decl-ctx))
+                    (when
+                      (tc-semantic-observer-expression-active?
+                        (tc-context-semantic-observer decl-ctx))
+                      (tc-body-type-facts-start-recording!
+                        (tc-context-body-state decl-ctx)))
                     (tc-semantic-observer-send!
                       (tc-context-semantic-observer decl-ctx)
                       decl-ctx

@@ -13,6 +13,9 @@
 (import linker_pe_codeview_types as cvt)
 (import linker_pdb_msf as msf)
 (import linker_pe_rsds as rsds)
+(import linker_explain as explain)
+(import linker_explain_render as explain_render)
+(import stdlib.str_cat_runtime as cat)
 (import stdlib.process)
 (import stdlib.fs)
 (import stdlib.io)
@@ -304,21 +307,52 @@
     (NeedsHost failure.message)
     (Failed failure)))
 
+;; The rendered ledger of a resolution, ending with why it stopped if it did.
+(define (explanation [g : (& graph.Graph)] [status : (& graph.Status)]) : String
+  (cat.str-cat
+    (explain_render.render g explain_render.default-max-rows)
+    (match status
+      [(Ok) ""]
+      [(Err why)
+        (cat.str-cat "resolution stopped: " (string.copy (& why)) "\n")])))
+
+;; An explanation rendered while a debug link resolves.
+(defstruct Rendered
+  (text String))
+
+;; A link's result and, when it was asked for, its explanation.
+(defstruct Explained
+  (result ResultLink)
+  (explanation String))
+
 (define (link
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [natives : i64]) : ResultLink
+  [natives : i64]
+  [explain? : bool]) : Explained
   (let
     [s (imp.new)]
     [g (graph.new)]
     [inspect (resolve.inspection false)]
-    (match (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))
+    [_ (explain.set-enabled! (&mut g.explain) explain?)]
+    [resolved
+      (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))]
+    [text : String
+      (if explain?
+        (explanation (& g) (& resolved))
+        "")]
+    (match resolved
       [(Err message)
-        (return (link-failure (& s) natives (graph.failed (& g) message)))]
+        (return
+          (Explained
+            (link-failure (& s) natives (graph.failed (& g) message))
+            text))]
       [(Ok) unit])
-    (match (image! g (& s) inspect.enabled)
-      [(Ok image) (Linked image)]
-      [(Err message) (link-failure (& s) natives (unclassified message))])))
+    (Explained
+      (match (image! g (& s) inspect.enabled)
+        [(Ok image) (Linked image)]
+        [(Err message) (link-failure (& s) natives (unclassified message))])
+      text)))
 
 (defenum DebugDirectory
   (NoDirectory)
@@ -395,14 +429,21 @@
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [s : (&mut imp.State)]
-  [pdb-name : (& str)]) : ResultDebugImage
+  [pdb-name : (& str)]
+  [explain? : bool]
+  [rendered : (&mut Rendered)]) : ResultDebugImage
   (let
     [inspect (resolve.inspection true)]
     [g (graph.new)]
+    [_ (explain.set-enabled! (&mut g.explain) explain?)]
+    [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
+    (when
+      explain?
+      (set! (deref rendered).text (explanation (& g) (& resolved))))
     ;; Public --debug never gains a host fallback from a graph limit, so a
     ;; resolution failure stays a hard internal failure here unless a user's
     ;; native library is on the link (`debug-failure`).
-    (match (resolve-graph! object libraries s (&mut inspect) (&mut g))
+    (match resolved
       [(Err message) (return (Err (unclassified message)))]
       [(Ok) unit])
     (let
@@ -425,6 +466,10 @@
   (NeedsHost String)
   (Failed graph.Failure))
 
+(defstruct ExplainedDebug
+  (result ResultDebugLink)
+  (explanation String))
+
 ;; A host linker can still link past a PDB format limit, as it can resolve an
 ;; unsupported import or take any input of a user's native library.
 (define (debug-failure
@@ -446,12 +491,22 @@
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [natives : i64]
-  [pdb-name : (& str)]) : ResultDebugLink
+  [pdb-name : (& str)]
+  [explain? : bool]) : ExplainedDebug
   (let
     [s (imp.new)]
-    (match (resolve-debug-image object libraries (&mut s) pdb-name)
-      [(Ok pair) (Linked pair)]
-      [(Err failure) (debug-failure (& s) natives failure)])))
+    [rendered (Rendered "")]
+    [result
+      (match (resolve-debug-image
+        object
+        libraries
+        (&mut s)
+        pdb-name
+        explain?
+        (&mut rendered))
+        [(Ok pair) (ResultDebugLink.Linked pair)]
+        [(Err failure) (debug-failure (& s) natives failure)])]
+    (ExplainedDebug result rendered.text)))
 
 (test
   pdb-capacity-needs-host

@@ -619,7 +619,7 @@ the exact global-symbol allowlist emitted by the full runtime-helper assembly.
 - **Core runtime:** the backend-owned allocator/arena substrate:
   `tl_alloc`, `tl_region_mark`, `tl_region_reset`, `tl_arena_make`,
   `tl_arena_make_atomic`, `tl_arena_current`, `tl_arena_set`, `tl_arena_destroy`,
-  `tl_arena_poison_enable`, `tl_thread_init`, and `tl_thread_entry_ptr`. These
+  `tl_arena_poison_enable`, `tl_thread_init`, `tl_linux_clone`, and `tl_thread_entry_ptr`. These
   helpers are irreducible backend runtime because they bootstrap ordinary
   TypeLisp allocation, own the single `tl_current_arena` slot, touch
   target-specific TLS (`%fs:tl_current_arena@tpoff` on Linux and `%gs:0x28` on

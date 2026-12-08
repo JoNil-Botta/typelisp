@@ -630,6 +630,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.thread/thread-linux-backtrace-stack-set` (unsafe-public-api, blocked). Applicability: G4. Issue: JoNil-Botta/typelisp#7470.
 
+- `extern:stdlib.thread/thread-linux-clone` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
+
 - `extern:stdlib.thread/thread-linux-runtime-init` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
 - `extern:stdlib.thread/thread-windows-active-processor-count` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7470.
@@ -3479,6 +3481,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.thread/join-result-value-or` (safe-wrapper, submitted). Applicability: G1.
 
 - `function:stdlib.thread/join-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
+
+- `function:stdlib.thread/linux-child-entry` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
 - `function:stdlib.thread/linux-child-main` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 

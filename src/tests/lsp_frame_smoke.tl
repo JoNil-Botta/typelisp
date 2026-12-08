@@ -16,7 +16,6 @@
 (import compiler_semantic_index as semantic_index)
 (import compiler_semantic_index_tests as sem_tests)
 (import compiler_typecheck_core as tc_core)
-(import compiler_owned_view as owned_view)
 (import format_rules)
 (import lint_core)
 (import lint_core_tests)
@@ -148,8 +147,8 @@
     [uri : String (lsp.lsp-resolved-path-to-file-uri normalized)]
     [docs : lsp_document_vec.Vec
       (lsp.lsp-documents-set-versioned
-        (owned_view.compiler-owned-shared-view state.documents)
-        (owned_view.compiler-owned-shared-view uri)
+        (lsp.lsp-documents-copy (& state.documents))
+        (string.copy (& uri))
         normalized
         text
         version
@@ -167,8 +166,8 @@
     [uri : String (lsp.lsp-resolved-path-to-file-uri path)]
     [docs : lsp_document_vec.Vec
       (lsp.lsp-documents-remove
-        (owned_view.compiler-owned-shared-view state.documents)
-        (owned_view.compiler-owned-shared-view uri))]
+        (lsp.lsp-documents-copy (& state.documents))
+        (string.copy (& uri)))]
     (match (lsp.lsp-server-state-refresh-document-result
       state
       (Continue docs)
@@ -373,7 +372,7 @@
       (str_cat.str-cat
         (lsp-transcript-frame initialize)
         (lsp-transcript-frame shutdown)
-        (lsp-transcript-frame (owned_view.compiler-owned-shared-view exit)))]
+        (lsp-transcript-frame (string.copy (& exit))))]
     [ordered : lsp.LspTranscriptResult (lsp-transcript-run input)]
     [out : String ordered.stdout]
     [first-id : String "\"id\":41"]
@@ -447,32 +446,15 @@
     [input : String
       (str_cat.str-cat
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            valid-source))
+          (lsp-transcript-did-open (string.copy (& uri)) valid-source))
         (lsp-transcript-frame
-          (lsp-transcript-signature-help
-            (owned_view.compiler-owned-shared-view uri)
-            101
-            2
-            9))
+          (lsp-transcript-signature-help (string.copy (& uri)) 101 2 9))
         (lsp-transcript-frame
-          (lsp-transcript-signature-help
-            (owned_view.compiler-owned-shared-view uri)
-            102
-            2
-            9))
+          (lsp-transcript-signature-help (string.copy (& uri)) 102 2 9))
         (lsp-transcript-frame
-          (lsp-transcript-did-change
-            (owned_view.compiler-owned-shared-view uri)
-            partial-source
-            2))
+          (lsp-transcript-did-change (string.copy (& uri)) partial-source 2))
         (lsp-transcript-frame
-          (lsp-transcript-signature-help
-            (owned_view.compiler-owned-shared-view uri)
-            103
-            2
-            9))
+          (lsp-transcript-signature-help (string.copy (& uri)) 103 2 9))
         (lsp-transcript-frame (lsp-transcript-signature-help uri 104 99 0))
         (lsp-transcript-frame exit))]
     [result : lsp.LspTranscriptResult (lsp-transcript-run input)]
@@ -502,15 +484,20 @@
     [input : String
       (str_cat.str-cat
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            text))
+          (lsp-transcript-did-open (string.copy (& uri)) text))
         (lsp-transcript-frame (lsp-transcript-check uri id))
         (lsp-transcript-frame exit))]
     (lsp-transcript-run input)))
 
 (define (lsp-memory-state) : lsp.LspFrameMemoryState
-  (owned_view.compiler-owned-shared-view lsp.lsp-frame-memory-state))
+  (lsp.LspFrameMemoryState
+    lsp.lsp-frame-memory-state.active
+    lsp.lsp-frame-memory-state.owner
+    (string.copy (& lsp.lsp-frame-memory-state.input))
+    lsp.lsp-frame-memory-state.input-offset
+    lsp.lsp-frame-memory-state.eof
+    (string.copy (& lsp.lsp-frame-memory-state.stdout))
+    (string.copy (& lsp.lsp-frame-memory-state.stderr))))
 
 ;; Install, consume and write; reset and destroy the owner; reinstall into a
 ;; fresh owner. Nothing of the first transport may survive the reset.
@@ -530,15 +517,9 @@
       (and
         first.active
         (= (arena.raw-handle first.owner) (arena.raw-handle first-owner))
-        (string.eq
-          (byte_buf.to-string
-            (io.stdin-read-buffer (owned_view.compiler-owned-shared-view line)))
-          "old")
-        (string.eq
-          (byte_buf.to-string
-            (io.stdin-read-buffer (owned_view.compiler-owned-shared-view tail)))
-          "last")
+        (string.eq (byte_buf.to-string (io.stdin-read-buffer line)) "old")
         (io.stdin-read-eof? tail)
+        (string.eq (byte_buf.to-string (io.stdin-read-buffer tail)) "last")
         first.eof
         (= first.input-offset 8)
         (string.eq first.stdout "old output")
@@ -569,12 +550,10 @@
         (not fresh.eof)
         (string.eq fresh.stdout "")
         (string.eq fresh.stderr "")
-        (string.eq
-          (byte_buf.to-string
-            (io.stdin-read-buffer
-              (owned_view.compiler-owned-shared-view second-line)))
-          "new")
         (not (io.stdin-read-eof? second-line))
+        (string.eq
+          (byte_buf.to-string (io.stdin-read-buffer second-line))
+          "new")
         (= second.input-offset 4))]
     [_reset-second : unit (lsp.lsp-frame-memory-reset!)]
     [_destroy-second : unit (arena.destroy-safe! second-owner)]
@@ -587,15 +566,9 @@
     [valid-source : String "(define (same) : i64 1)"]
     [invalid-source : String "(define (same) : i64 true)"]
     [first : lsp.LspTranscriptResult
-      (lsp-transcript-check-session
-        (owned_view.compiler-owned-shared-view uri)
-        valid-source
-        71)]
+      (lsp-transcript-check-session (string.copy (& uri)) valid-source 71)]
     [second : lsp.LspTranscriptResult
-      (lsp-transcript-check-session
-        (owned_view.compiler-owned-shared-view uri)
-        invalid-source
-        72)]
+      (lsp-transcript-check-session (string.copy (& uri)) invalid-source 72)]
     [exit : String "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"]
     [missing-input : String
       (str_cat.str-cat
@@ -612,8 +585,7 @@
       (lsp-transcript-result-contains? second failure)
       (= missing.status 0)
       (lsp-transcript-result-contains? missing unreadable)
-      (not
-        (owned_view.compiler-owned-shared-view lsp.lsp-frame-memory-state).active)
+      (not lsp.lsp-frame-memory-state.active)
       (= lsp.lsp-document-cache-arena 0)
       ;; Every transcript retires its standalone compiler arena. Its cold
       ;; spanned parse sidecars must be truncated before that arena is gone.
@@ -679,9 +651,7 @@
       [input : String
         (str_cat.str-cat
           (lsp-transcript-frame
-            (lsp-transcript-did-open
-              (owned_view.compiler-owned-shared-view root-uri)
-              source))
+            (lsp-transcript-did-open (string.copy (& root-uri)) source))
           (lsp-transcript-frame
             (lsp-transcript-did-change root-uri valid-source 2))
           (lsp-transcript-frame exit))]
@@ -710,8 +680,7 @@
       (= result.status 0)
       (string.eq result.stdout "")
       (string.eq result.stderr "")
-      (not
-        (owned_view.compiler-owned-shared-view lsp.lsp-frame-memory-state).active))))
+      (not lsp.lsp-frame-memory-state.active))))
 
 (define (lsp-inlay-smoke-ok?) : bool
   (let
@@ -746,7 +715,7 @@
           [hints : json.JsonSeq (lsp.lsp-inlay-build inlay-state src 0 0)]
           [rendered : String
             (json.stringify
-              (lsp.lsp-json-array (owned_view.compiler-owned-shared-view hints)))]
+              (lsp.lsp-json-array (json.clone-json-seq (& hints))))]
           [type-label : String "\": i64\""]
           [total-pos : String "\"character\":33"]
           [next-pos : String "\"character\":59"]
@@ -771,7 +740,7 @@
     [open : String
       (lsp.lsp-str7
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\""
-        (owned_view.compiler-owned-shared-view uri)
+        (string.copy (& uri))
         "\",\"languageId\":\"typelisp\",\"version\":1,\"text\":"
         (json.stringify (JsonString source))
         "}}}"
@@ -803,15 +772,13 @@
   (let
     [messy : String "(define   (f)  :  i64   (+ 1   2))"]
     (match (format_rules.format-rules-render-source-width-result
-      (owned_view.compiler-owned-shared-view messy)
+      (string.copy (& messy))
       80)
       [(ResultFormatString.Ok formatted)
         (let
           [rendered : String
             (json.stringify
-              (lsp.lsp-formatting-edit
-                messy
-                (owned_view.compiler-owned-shared-view formatted)))]
+              (lsp.lsp-formatting-edit messy (string.copy (& formatted))))]
           [sig : String "(define (f) : i64"]
           [newtext-key : String "\"newText\""]
           [range-key : String "\"range\""]
@@ -825,10 +792,8 @@
   (let
     [messy : String "(define   (f)  :  i64   (+ 1   2))"]
     [invalid : String "(define (f) : i64"]
-    [formatted : String
-      (lsp.lsp-format-edit-text (owned_view.compiler-owned-shared-view messy))]
-    [fallback : String
-      (lsp.lsp-format-edit-text (owned_view.compiler-owned-shared-view invalid))]
+    [formatted : String (lsp.lsp-format-edit-text (string.copy (& messy)))]
+    [fallback : String (lsp.lsp-format-edit-text (string.copy (& invalid)))]
     [sig : String "(define (f) : i64"]
     (and
       (string.contains (& formatted) (& sig))
@@ -863,7 +828,7 @@
         (tc_core.tc-inlay-hints-enable-for-state! inlay-state)
         (match (check_core.compiler-check-source-with-roots-and-cfg-and-job-state
           "test.tl"
-          (owned_view.compiler-owned-shared-view src)
+          (string.copy (& src))
           (lsp_svec.new)
           (check_core.compiler-check-language-cfgs)
           job-state)
@@ -918,11 +883,10 @@
     [docs1 : lsp_document_vec.Vec
       (lsp.lsp-documents-set
         docs0
-        (owned_view.compiler-owned-shared-view uri)
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& uri))
+        (string.copy (& path))
         ""
-        (lsp_tests.lsp-diagnostic-uris-single
-          (owned_view.compiler-owned-shared-view uri)))]
+        (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri))))]
     [empty-decls-len : i64
       (lsp_decl_vec.len (lsp.lsp-document-decls! (&mut docs1) 0))]
     [cached-empty-valid : bool (array-ref docs1.slots 0).decls-valid]
@@ -931,8 +895,8 @@
     [docs2 : lsp_document_vec.Vec
       (lsp.lsp-documents-set
         docs1
-        (owned_view.compiler-owned-shared-view uri)
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& uri))
+        (string.copy (& path))
         ""
         (lsp_tests.lsp-diagnostic-uris-single "diag"))]
     [same-text-valid : bool (array-ref docs2.slots 0).decls-valid]
@@ -970,9 +934,7 @@
     [params : json.Json
       (lsp.lsp-json-object1
         "textDocument"
-        (lsp.lsp-json-object1
-          "uri"
-          (JsonString (owned_view.compiler-owned-shared-view uri))))]
+        (lsp.lsp-json-object1 "uri" (JsonString (string.copy (& uri)))))]
     [docs : lsp_document_vec.Vec (lsp_document_vec.new)]
     (match (fs.try-mkdir-if-missing (& dir))
       [(OkIoUnit) unit]
@@ -982,11 +944,10 @@
       docs
       (lsp.lsp-documents-set
         docs
-        (owned_view.compiler-owned-shared-view uri)
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& uri))
+        (string.copy (& path))
         stale-text
-        (lsp_tests.lsp-diagnostic-uris-single
-          (owned_view.compiler-owned-shared-view uri))))
+        (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri)))))
     (let
       [lookup-ok : bool
         (match (lsp.lsp-get-document-ref (& params) (&mut docs))
@@ -1011,9 +972,9 @@
       [versioned-docs : lsp_document_vec.Vec
         (lsp.lsp-documents-set-versioned
           (lsp_document_vec.new)
-          (owned_view.compiler-owned-shared-view uri)
+          (string.copy (& uri))
           path
-          (owned_view.compiler-owned-shared-view overlay-text)
+          (string.copy (& overlay-text))
           7
           (lsp_tests.lsp-diagnostic-uris-single uri))]
       [versioned-lookup-ok : bool
@@ -1052,18 +1013,17 @@
     [docs : lsp_document_vec.Vec
       (lsp.lsp-documents-set
         (lsp_document_vec.new)
-        (owned_view.compiler-owned-shared-view uri)
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& uri))
+        (string.copy (& path))
         initial
-        (lsp_tests.lsp-diagnostic-uris-single
-          (owned_view.compiler-owned-shared-view uri)))]
+        (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri))))]
     (match (fs.try-mkdir-if-missing (& dir))
       [(OkIoUnit) unit]
       [(ErrIoUnit _) unit])
     (match (lsp.lsp-tl-save-doc!
       (&mut docs)
-      (owned_view.compiler-owned-shared-view uri)
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& uri))
+      (string.copy (& path))
       (lsp_tests.lsp-diagnostic-uris-single uri)
       (& updated))
       [(Ok _)
@@ -1156,8 +1116,8 @@
       "[{\"range\":{\"start\":{\"line\":11,\"character\":11},\"end\":{\"line\":11,\"character\":15}},\"kind\":1},{\"range\":{\"start\":{\"line\":12,\"character\":22},\"end\":{\"line\":12,\"character\":26}},\"kind\":2}]"]
     [capability : String "\"documentHighlightProvider\":true"]
     (match (sem_tests.compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (lsp_svec.new))
       [(Partial _ partial)
         (semantic_index.compiler-semantic-source-index-release! (&mut partial))
@@ -1169,9 +1129,9 @@
             (lsp.lsp-documents-set-semantic-index
               (lsp.lsp-documents-set-versioned
                 (lsp_document_vec.new)
-                (owned_view.compiler-owned-shared-view uri)
+                (string.copy (& uri))
                 path
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& source))
                 1
                 (lsp.lsp-diagnostic-uris-empty))
               uri
@@ -1253,18 +1213,15 @@
 (define (lsp-semantic-token-json-i64
   [items : (& items json.JsonSeq)]
   [index : i64]) : i64
-  (let
-    [items : json.JsonSeq
-      (owned_view.compiler-owned-reference-shared-view items)]
-    (match (json.list-get-index items index)
-      [(JsonMissing) -1]
-      [(JsonFound value)
-        (match value
-          [(JsonNumber text)
-            (match (json.number->i64 (& text))
-              [(OkJsonNumberI64 number) number]
-              [(ErrJsonNumberI64 _) -1])]
-          [_ -1])])))
+  (match (json.list-get-index-owned items index)
+    [(JsonMissing) -1]
+    [(JsonFound value)
+      (match value
+        [(JsonNumber text)
+          (match (json.number->i64 (& text))
+            [(OkJsonNumberI64 number) number]
+            [(ErrJsonNumberI64 _) -1])]
+        [_ -1])]))
 
 ;; Decode the relative stream and validate the protocol invariants against the
 ;; negotiated source positions, instead of accepting a substring-shaped array.
@@ -1277,11 +1234,8 @@
         (match data
           [(JsonArray boxed-items)
             (let
-              [items : json.JsonSeq
-                (owned_view.compiler-owned-reference-shared-view
-                  (& (__tl-box-place boxed-items)))]
-              [length : i64
-                (json.list-count (owned_view.compiler-owned-shared-view items))]
+              [items : json.JsonSeq (deref boxed-items)]
+              [length : i64 (json.list-count-ref (& items))]
               [index : i64 0]
               [line : i64 0]
               [start : i64 0]
@@ -1322,13 +1276,13 @@
                     (set! ok false)
                     unit)
                   (match (lsp.lsp-offset-at-position-checked
-                    (owned_view.compiler-owned-shared-view source)
+                    (string.copy (& source))
                     line
                     start)
                     [(Missing) (set! ok false)]
                     [(Found _) unit])
                   (match (lsp.lsp-offset-at-position-checked
-                    (owned_view.compiler-owned-shared-view source)
+                    (string.copy (& source))
                     line
                     (+ start token-length))
                     [(Missing) (set! ok false)]
@@ -1354,7 +1308,7 @@
         (lsp_document_vec.new)
         uri
         path
-        (owned_view.compiler-owned-shared-view source)
+        (string.copy (& source))
         1
         (lsp.lsp-diagnostic-uris-empty))]
     [doc-view : (& docs (Slice lvf.LspDocument))
@@ -1362,16 +1316,12 @@
     [doc : (& docs lvf.LspDocument) (& (array-ref doc-view 0))]
     [_utf16 : unit (lsp.lsp-position-encoding-use-utf16!)]
     [utf16-result : json.Json (lsp.lsp-semantic-tokens-for-document doc)]
-    [utf16-rendered : String
-      (json.stringify (owned_view.compiler-owned-shared-view utf16-result))]
+    [utf16-rendered : String (json.stringify-ref (& utf16-result))]
     [utf16-decoded : LspSemanticTokenDecode
-      (lsp-semantic-token-decode
-        utf16-result
-        (owned_view.compiler-owned-shared-view source))]
+      (lsp-semantic-token-decode utf16-result (string.copy (& source)))]
     [_utf8 : unit (lsp.lsp-position-encoding-use-utf8!)]
     [utf8-result : json.Json (lsp.lsp-semantic-tokens-for-document doc)]
-    [utf8-rendered : String
-      (json.stringify (owned_view.compiler-owned-shared-view utf8-result))]
+    [utf8-rendered : String (json.stringify-ref (& utf8-result))]
     [utf8-decoded : LspSemanticTokenDecode
       (lsp-semantic-token-decode utf8-result source)]
     (lsp.lsp-position-encoding-use-utf16!)
@@ -1401,8 +1351,8 @@
       "\"tokenModifiers\":[\"declaration\",\"definition\",\"readonly\",\"defaultLibrary\"]"]
     [provider : String "\"semanticTokensProvider\""]
     (match (sem_tests.compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (lsp_svec.new))
       [(Err _) false]
       [(Partial _ partial)
@@ -1414,9 +1364,9 @@
             (lsp.lsp-documents-set-semantic-index
               (lsp.lsp-documents-set-versioned
                 (lsp_document_vec.new)
-                (owned_view.compiler-owned-shared-view uri)
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& uri))
+                (string.copy (& path))
+                (string.copy (& source))
                 1
                 (lsp.lsp-diagnostic-uris-empty))
               uri
@@ -1428,7 +1378,7 @@
             (lsp.lsp-semantic-tokens-for-document (& (array-ref docs.slots 0)))]
           [decoded : LspSemanticTokenDecode
             (lsp-semantic-token-decode
-              (owned_view.compiler-owned-shared-view semantic-result)
+              (json.clone-json (& semantic-result))
               source)]
           [changed-source : String "(define changed : i64 7) ; stale Pair"]
           [changed-docs : lsp_document_vec.Vec
@@ -1436,7 +1386,7 @@
               docs
               uri
               path
-              (owned_view.compiler-owned-shared-view changed-source)
+              (string.copy (& changed-source))
               2
               (lsp.lsp-diagnostic-uris-empty))]
           [stale-result : json.Json
@@ -1569,9 +1519,9 @@
     [first-sibling : String
       "{\"startLine\":0,\"startCharacter\":1,\"endLine\":1,\"endCharacter\":0}"]
     (and
-      (= (json.list-count (owned_view.compiler-owned-shared-view nested)) depth)
+      (= (json.list-count-ref (& nested)) depth)
       (string.eq (lsp-fold-first-json nested) outermost)
-      (= (json.list-count (owned_view.compiler-owned-shared-view wide)) depth)
+      (= (json.list-count-ref (& wide)) depth)
       (string.eq (lsp-fold-first-json wide) first-sibling))))
 
 (define (lsp-call-context-deep-source [depth : i64]) : String
@@ -1602,7 +1552,7 @@
     (and
       (lsp_tests.lsp-call-context-is?
         (lsp.lsp-call-context-at-offset
-          (owned_view.compiler-owned-shared-view deep)
+          (string.copy (& deep))
           (string.string-length deep))
         deep-form
         (+ deep-form 1)
@@ -1610,14 +1560,14 @@
         0)
       (lsp_tests.lsp-call-context-is?
         (lsp.lsp-call-context-at-offset
-          (owned_view.compiler-owned-shared-view wide)
+          (string.copy (& wide))
           (string.string-length wide))
         wide-form
         (+ wide-form 1)
         (+ wide-form 7)
         1)
       (lsp_tests.lsp-completion-context-at-end-is?
-        (owned_view.compiler-owned-shared-view deep)
+        (string.copy (& deep))
         0
         (string.string-length deep)
         (string.string-length deep)
@@ -1628,7 +1578,7 @@
         deep-form
         0)
       (lsp_tests.lsp-completion-context-at-end-is?
-        (owned_view.compiler-owned-shared-view wide)
+        (string.copy (& wide))
         0
         (string.string-length wide)
         (string.string-length wide)
@@ -1652,10 +1602,7 @@
     (set!
       utf16-before-space
       (lsp_tests.lsp-call-context-is?
-        (lsp_tests.lsp-call-context-at-position
-          (owned_view.compiler-owned-shared-view source)
-          0
-          9)
+        (lsp_tests.lsp-call-context-at-position (string.copy (& source)) 0 9)
         3
         4
         8
@@ -1663,10 +1610,7 @@
     (set!
       utf16-after-space
       (lsp_tests.lsp-call-context-is?
-        (lsp_tests.lsp-call-context-at-position
-          (owned_view.compiler-owned-shared-view source)
-          0
-          10)
+        (lsp_tests.lsp-call-context-at-position (string.copy (& source)) 0 10)
         3
         4
         8
@@ -1675,10 +1619,7 @@
     (set!
       utf8-before-space
       (lsp_tests.lsp-call-context-is?
-        (lsp_tests.lsp-call-context-at-position
-          (owned_view.compiler-owned-shared-view source)
-          0
-          12)
+        (lsp_tests.lsp-call-context-at-position (string.copy (& source)) 0 12)
         3
         4
         8
@@ -1730,9 +1671,7 @@
       (str_cat.str-cat
         (lsp-transcript-frame initialize)
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            source))
+          (lsp-transcript-did-open (string.copy (& uri)) source))
         (lsp-transcript-frame (lsp-transcript-semantic-tokens uri 83))
         (lsp-transcript-frame (lsp-transcript-semantic-tokens missing-uri 85))
         (lsp-transcript-frame missing-params)
@@ -1763,9 +1702,7 @@
     [input : String
       (str_cat.str-cat
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            source))
+          (lsp-transcript-did-open (string.copy (& uri)) source))
         (lsp-transcript-frame (lsp-transcript-folding-range uri 81))
         (lsp-transcript-frame (lsp-transcript-folding-range missing-uri 82))
         (lsp-transcript-frame exit))]
@@ -1791,12 +1728,12 @@
       (lsp-transcript-run
         (str_cat.str-cat
           (lsp-transcript-frame missing)
-          (lsp-transcript-frame (owned_view.compiler-owned-shared-view exit))))]
+          (lsp-transcript-frame (string.copy (& exit)))))]
     [utf8-result : lsp.LspTranscriptResult
       (lsp-transcript-run
         (str_cat.str-cat
           (lsp-transcript-frame offered)
-          (lsp-transcript-frame (owned_view.compiler-owned-shared-view exit))))]
+          (lsp-transcript-frame (string.copy (& exit)))))]
     [fallback-result : lsp.LspTranscriptResult
       (lsp-transcript-run
         (str_cat.str-cat
@@ -1867,10 +1804,7 @@
     (set!
       utf16-rendered
       (json.stringify
-        (lsp.lsp-range-from-compiler-span
-          ""
-          (owned_view.compiler-owned-shared-view source)
-          span)))
+        (lsp.lsp-range-from-compiler-span "" (string.copy (& source)) span)))
     (lsp.lsp-position-encoding-use-utf8!)
     (set!
       utf8-rendered
@@ -1905,28 +1839,13 @@
     [edits : cdiag.CompilerDiagnosticTextEditSeq
       (lsp-code-action-edit-seq
         (cdiag.compiler-diagnostic-text-edit-new
-          (cdiag.CompilerDiagnosticSpan
-            (owned_view.compiler-owned-shared-view path-a)
-            1
-            3
-            1
-            6)
+          (cdiag.CompilerDiagnosticSpan (string.copy (& path-a)) 1 3 1 6)
           "bar")
         (cdiag.compiler-diagnostic-text-edit-new
-          (cdiag.CompilerDiagnosticSpan
-            (owned_view.compiler-owned-shared-view path-a)
-            2
-            1
-            2
-            2)
+          (cdiag.CompilerDiagnosticSpan (string.copy (& path-a)) 2 1 2 2)
           "y")
         (cdiag.compiler-diagnostic-text-edit-new
-          (cdiag.CompilerDiagnosticSpan
-            (owned_view.compiler-owned-shared-view path-b)
-            1
-            1
-            1
-            2)
+          (cdiag.CompilerDiagnosticSpan (string.copy (& path-b)) 1 1 1 2)
           "z"))]
     [missing-edits : cdiag.CompilerDiagnosticTextEditSeq
       (cdiag.compiler-diagnostic-text-edit-single
@@ -1938,8 +1857,8 @@
       docs
       (lsp.lsp-documents-set-versioned
         docs
-        (owned_view.compiler-owned-shared-view uri-a)
-        (owned_view.compiler-owned-shared-view path-a)
+        (string.copy (& uri-a))
+        (string.copy (& path-a))
         "λfoo\nx"
         7
         (lsp.lsp-diagnostic-uris-empty)))
@@ -1947,7 +1866,7 @@
       docs
       (lsp.lsp-documents-set-versioned
         docs
-        (owned_view.compiler-owned-shared-view uri-b)
+        (string.copy (& uri-b))
         path-b
         "q"
         9
@@ -1957,7 +1876,7 @@
         (json.stringify
           (lsp.lsp-code-action-workspace-edit
             docs
-            (owned_view.compiler-owned-shared-view path-a)
+            (string.copy (& path-a))
             edits))]
       [utf-range : String
         "\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":4}"]
@@ -1968,19 +1887,19 @@
       [unversioned : lsp_document_vec.Vec
         (lsp.lsp-documents-set
           (lsp_document_vec.new)
-          (owned_view.compiler-owned-shared-view uri-a)
-          (owned_view.compiler-owned-shared-view path-a)
+          (string.copy (& uri-a))
+          (string.copy (& path-a))
           "λfoo\nx"
           (lsp.lsp-diagnostic-uris-empty))]
       (and
         (lsp.lsp-code-action-all-edits-open?
           docs
-          (owned_view.compiler-owned-shared-view path-a)
+          (string.copy (& path-a))
           edits)
         (not
           (lsp.lsp-code-action-all-edits-open?
             docs
-            (owned_view.compiler-owned-shared-view path-a)
+            (string.copy (& path-a))
             missing-edits))
         (not
           (let
@@ -1988,7 +1907,7 @@
               (cdiag.compiler-diagnostic-text-edit-single
                 (cdiag.compiler-diagnostic-text-edit-new
                   (cdiag.CompilerDiagnosticSpan
-                    (owned_view.compiler-owned-shared-view path-a)
+                    (string.copy (& path-a))
                     1
                     3
                     1
@@ -2076,15 +1995,15 @@
     [directive : String "\"newText\":\"  ;; lint-allow: single-begin\\n\""]
     [insertion : String
       "\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":0}"]
-    (set! (array-ref slots 0) (owned_view.compiler-owned-shared-view finding))
-    (set! (array-ref slots 1) (owned_view.compiler-owned-shared-view finding))
+    (set! (array-ref slots 0) (lint_core.clone-lint-finding (& finding)))
+    (set! (array-ref slots 1) (lint_core.clone-lint-finding (& finding)))
     (let
       [result : lint_result.LintResult
         (lsp-lint-smoke-result (lint_core.LintFindings slots 2))]
       (and
         (match (lsp.lsp-code-action-find-diagnostic-from
-          (owned_view.compiler-owned-shared-view diagnostics)
-          (owned_view.compiler-owned-shared-view request-range)
+          (json.clone-json-seq (& diagnostics))
+          (json.clone-json (& request-range))
           3
           "lint"
           0
@@ -2092,7 +2011,7 @@
           [(Found _) true]
           [(Missing) false])
         (match (lsp.lsp-code-action-find-diagnostic-from
-          (owned_view.compiler-owned-shared-view diagnostics)
+          (json.clone-json-seq (& diagnostics))
           cursor-range
           3
           "lint"
@@ -2101,7 +2020,7 @@
           [(Found _) true]
           [(Missing) false])
         (match (lsp.lsp-code-action-find-diagnostic-from
-          (owned_view.compiler-owned-shared-view diagnostics)
+          (json.clone-json-seq (& diagnostics))
           adjacent-range
           3
           "lint"
@@ -2110,7 +2029,7 @@
           [(Found _) false]
           [(Missing) true])
         (match (lsp.lsp-code-action-find-diagnostic-from
-          (owned_view.compiler-owned-shared-view diagnostics)
+          (json.clone-json-seq (& diagnostics))
           request-range
           4
           "lint"
@@ -2249,13 +2168,13 @@
     [range-prefix : String
       (lsp.lsp-str5
         "\"},\"range\":{\"start\":{\"line\":"
-        (owned_view.compiler-owned-shared-view line-text)
+        (string.copy (& line-text))
         ",\"character\":3},\"end\":{\"line\":"
-        (owned_view.compiler-owned-shared-view line-text)
+        (string.copy (& line-text))
         ",\"character\":4}},\"context\":{\"diagnostics\":[{\"range\":{\"start\":{\"line\":")]
     [range-suffix : String
       (lsp.lsp-str5
-        (owned_view.compiler-owned-shared-view line-text)
+        (string.copy (& line-text))
         ",\"character\":3},\"end\":{\"line\":"
         line-text
         ",\"character\":4}},\"severity\":1,\"source\":\"typelisp\",\"code\":\"E0201\",\"message\":\"opaque\",\"data\":{\"version\":"
@@ -2286,25 +2205,11 @@
     [input : String
       (str_cat.str-cat
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            source))
+          (lsp-transcript-did-open (string.copy (& uri)) source))
         (lsp-transcript-frame
-          (lsp-transcript-code-action
-            (owned_view.compiler-owned-shared-view uri)
-            91
-            1
-            4
-            0
-            "quickfix"))
+          (lsp-transcript-code-action (string.copy (& uri)) 91 1 4 0 "quickfix"))
         (lsp-transcript-frame
-          (lsp-transcript-code-action
-            (owned_view.compiler-owned-shared-view uri)
-            92
-            0
-            4
-            0
-            "quickfix"))
+          (lsp-transcript-code-action (string.copy (& uri)) 92 0 4 0 "quickfix"))
         (lsp-transcript-frame
           (lsp-transcript-code-action uri 93 1 4 0 "refactor"))
         (lsp-transcript-frame exit))]
@@ -2337,9 +2242,7 @@
     [input : String
       (str_cat.str-cat
         (lsp-transcript-frame
-          (lsp-transcript-did-open
-            (owned_view.compiler-owned-shared-view uri)
-            source))
+          (lsp-transcript-did-open (string.copy (& uri)) source))
         (lsp-transcript-frame
           (lsp-transcript-code-action uri 94 1 7 1 "quickfix"))
         (lsp-transcript-frame exit))]
@@ -2419,18 +2322,10 @@
           (begin
             (io.print-error "workspace index smoke: cannot create cycle link\n")
             (set! ok false)))
-        (lsp_svec.push-ref!
-          (&mut roots)
-          (owned_view.compiler-owned-shared-view root-a-uri))
-        (lsp_svec.push-ref!
-          (&mut roots)
-          (owned_view.compiler-owned-shared-view root-a-uri))
-        (lsp_svec.push-ref!
-          (&mut roots)
-          (owned_view.compiler-owned-shared-view root-a-src-uri))
-        (lsp_svec.push-ref!
-          (&mut roots)
-          (owned_view.compiler-owned-shared-view root-b-uri))
+        (lsp_svec.push-ref! (&mut roots) (string.copy (& root-a-uri)))
+        (lsp_svec.push-ref! (&mut roots) (string.copy (& root-a-uri)))
+        (lsp_svec.push-ref! (&mut roots) (string.copy (& root-a-src-uri)))
+        (lsp_svec.push-ref! (&mut roots) (string.copy (& root-b-uri)))
         (lsp_svec.push-ref! (&mut roots) "https://example.invalid/workspace"))]
     [single-state : lvf.LspServerState
       (lsp-smoke-state-with-overlay
@@ -2446,7 +2341,7 @@
             [path : String
               (lsp.lsp-str4
                 "target/lsp_workspace_index/single-"
-                (owned_view.compiler-owned-shared-view suffix)
+                (string.copy (& suffix))
                 ""
                 ".tl")]
             [text : String
@@ -2488,14 +2383,14 @@
         (& state)
         "disk-value"
         "src.disk"
-        (owned_view.compiler-owned-shared-view root-a-uri)
+        (string.copy (& root-a-uri))
         false
         false)
       (lsp-smoke-state-row-matches?
         (& state)
         "explicit-value"
         "explicit.mod"
-        (owned_view.compiler-owned-shared-view root-a-uri)
+        (string.copy (& root-a-uri))
         true
         false)
       (= (lsp-smoke-state-name-count (& state) "b-value") 1)
@@ -2516,7 +2411,7 @@
       state
       (lsp-smoke-state-with-overlay
         state
-        (owned_view.compiler-owned-shared-view disk-path)
+        (string.copy (& disk-path))
         "(define overlay-value : i64 8)"
         2))
     (if (and
@@ -2525,7 +2420,7 @@
         (& state)
         "overlay-value"
         "src.disk"
-        (owned_view.compiler-owned-shared-view root-a-uri)
+        (string.copy (& root-a-uri))
         false
         true)
       (string.eq (lsp-smoke-state-name-at (& state) 0) "overlay-value"))
@@ -2534,12 +2429,7 @@
         (io.print-error "workspace index smoke: open overlay\n")
         (set! ok false)))
     (lsp-smoke-write-text disk-path "(define watcher-value : i64 9)")
-    (set!
-      state
-      (lsp-smoke-state-watch
-        state
-        (owned_view.compiler-owned-shared-view disk-path)
-        2))
+    (set! state (lsp-smoke-state-watch state (string.copy (& disk-path)) 2))
     (if (and
       (= (lsp-smoke-state-name-count (& state) "watcher-value") 0)
       (= (lsp-smoke-state-name-count (& state) "overlay-value") 1)
@@ -2549,12 +2439,7 @@
         (io.print-error "workspace index smoke: watcher below overlay\n")
         (set! ok false)))
     (lsp-smoke-remove-file disk-path)
-    (set!
-      state
-      (lsp-smoke-state-watch
-        state
-        (owned_view.compiler-owned-shared-view disk-path)
-        3))
+    (set! state (lsp-smoke-state-watch state (string.copy (& disk-path)) 3))
     (if (= (lsp-smoke-state-name-count (& state) "overlay-value") 1)
       unit
       (begin
@@ -2569,24 +2454,14 @@
         (io.print-error "workspace index smoke: close missing overlay\n")
         (set! ok false)))
     (lsp-smoke-write-text create-path "(define created-value : i64 10)")
-    (set!
-      state
-      (lsp-smoke-state-watch
-        state
-        (owned_view.compiler-owned-shared-view create-path)
-        1))
+    (set! state (lsp-smoke-state-watch state (string.copy (& create-path)) 1))
     (if (= (lsp-smoke-state-name-count (& state) "created-value") 1)
       unit
       (begin
         (io.print-error "workspace index smoke: create event\n")
         (set! ok false)))
     (lsp-smoke-write-text create-path "(define changed-value : i64 11)")
-    (set!
-      state
-      (lsp-smoke-state-watch
-        state
-        (owned_view.compiler-owned-shared-view create-path)
-        2))
+    (set! state (lsp-smoke-state-watch state (string.copy (& create-path)) 2))
     (if (and
       (= (lsp-smoke-state-name-count (& state) "created-value") 0)
       (= (lsp-smoke-state-name-count (& state) "changed-value") 1)
@@ -2599,14 +2474,10 @@
       state
       (lsp-smoke-state-with-overlay
         state
-        (owned_view.compiler-owned-shared-view create-path)
+        (string.copy (& create-path))
         "(define create-overlay-value : i64 12)"
         3))
-    (set!
-      state
-      (lsp-smoke-state-close
-        state
-        (owned_view.compiler-owned-shared-view create-path)))
+    (set! state (lsp-smoke-state-close state (string.copy (& create-path))))
     (if (and
       (= (lsp-smoke-state-name-count (& state) "create-overlay-value") 0)
       (= (lsp-smoke-state-name-count (& state) "changed-value") 1))
@@ -2622,38 +2493,23 @@
         (io.print-error "workspace index smoke: delete event\n")
         (set! ok false)))
     (lsp-smoke-write-text refresh-path "(define refresh-value-0 : i64 13)")
-    (set!
-      state
-      (lsp-smoke-state-watch
-        state
-        (owned_view.compiler-owned-shared-view refresh-path)
-        1))
+    (set! state (lsp-smoke-state-watch state (string.copy (& refresh-path)) 1))
     (for [iteration (iterator.range 1 21)]
       (let
         [owner : i64 state.owner-arena]
         [name : String
           (lsp.lsp-str3 "refresh-value-" (string.int->string iteration) "")]
         [source : String
-          (lsp.lsp-str3
-            "(define "
-            (owned_view.compiler-owned-shared-view name)
-            " : i64 13")]
+          (lsp.lsp-str3 "(define " (string.copy (& name)) " : i64 13")]
         (lsp-smoke-write-text refresh-path source)
         (set!
           state
-          (lsp-smoke-state-watch
-            state
-            (owned_view.compiler-owned-shared-view refresh-path)
-            2))
+          (lsp-smoke-state-watch state (string.copy (& refresh-path)) 2))
         (if (and
           (!= owner state.owner-arena)
           (= (lsp-smoke-state-source-count (& state)) 3)
           (= (lsp_tests.lsp-server-state-declaration-count (& state)) 3)
-          (=
-            (lsp-smoke-state-name-count
-              (& state)
-              (owned_view.compiler-owned-shared-view name))
-            1)
+          (= (lsp-smoke-state-name-count (& state) (string.copy (& name))) 1)
           (string.eq (lsp-smoke-state-name-at (& state) 2) name))
           unit
           (begin
@@ -2681,9 +2537,7 @@
     (let
       [added : lsp_svec.Vec (lsp_svec.new)]
       [removed : lsp_svec.Vec (lsp_svec.new)]
-      (lsp_svec.push-ref!
-        (&mut removed)
-        (owned_view.compiler-owned-shared-view root-b-uri))
+      (lsp_svec.push-ref! (&mut removed) (string.copy (& root-b-uri)))
       (set! state (lsp-smoke-state-workspace-event state added removed)))
     (if (and
       (= (lsp-smoke-state-root-count (& state)) 1)
@@ -2697,9 +2551,7 @@
     (let
       [added : lsp_svec.Vec (lsp_svec.new)]
       [removed : lsp_svec.Vec (lsp_svec.new)]
-      (lsp_svec.push-ref!
-        (&mut added)
-        (owned_view.compiler-owned-shared-view root-b-uri))
+      (lsp_svec.push-ref! (&mut added) (string.copy (& root-b-uri)))
       (set! state (lsp-smoke-state-workspace-event state added removed)))
     (if (and
       (= (lsp-smoke-state-root-count (& state)) 2)
@@ -2713,9 +2565,7 @@
     (let
       [fallback-roots : lsp_svec.Vec (lsp_svec.new)]
       [fallback-state : lvf.LspServerState
-        (lsp-smoke-initialize-state
-          fallback-roots
-          (owned_view.compiler-owned-shared-view root-b-uri))]
+        (lsp-smoke-initialize-state fallback-roots (string.copy (& root-b-uri)))]
       (if (and
         (= (lsp-smoke-state-root-count (& fallback-state)) 1)
         (= (lsp-smoke-state-source-count (& fallback-state)) 2)

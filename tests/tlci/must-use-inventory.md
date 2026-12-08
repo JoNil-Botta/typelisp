@@ -164,3 +164,21 @@ from `ssh_known_hosts_parse`, `local_ipc`, `ssh_wire_core`, `git_object_core`,
 `git_pkt_line_core` and `git_protocol_core` through source imports, the
 `local_ipc` results through the embedded stdlib (the SSH modules are not
 embedded), and a discarded and a handled `LinuxIoOutcome` for the Linux target.
+
+## Lexer and reader (#7363, partial)
+
+Mark 8 declarations. Each carries an `Err` string or a `token.SourceError`,
+so a discard loses a lex or read failure.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `lex` | 6 | `ResultTokens`, `ResultSpannedTokens`, `ResultLexIntoSpanned`, `ResultLexChar`, `ResultMaybeLexCharLiteral`, `ResultStringLiteral` | Preserve lex errors. `ResultMaybeLexCharLiteral` combines absence (`No`) with an error. |
+| `read` | 2 | `ResultSexpr`, `ResultSpannedSexpr` | Preserve read errors. |
+
+Exclusions:
+
+- `LexerInternOwner` is an intern capability and `LexPosition` a cursor.
+- `SexprView`, `SpannedSexpr` and `SpannedSexprView` are syntax values.
+
+`tests/tlci/lex-read-must-use.cases` checks discarded and handled lexer and
+reader results through source imports.

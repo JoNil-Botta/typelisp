@@ -129,10 +129,8 @@ so an out-of-scope qualified call reaches `tc-canonical-diagnostic` without
 a specific code. The public check and cold-generated-import transcripts cover
 ordinary code, macro templates and cold/warm imports. A producer migration
 should update these expectations and the worked example together.
-The safety corpus rejects E0200 on both host and Windows-target checks.
-It permits one E0100 only when the case's manifest expectation names its
-entire diagnostic header. No fixture needs that allowance: every parser
-raise site states its family (#6953).
+The safety corpus rejects E0200 and E0100 on both host and Windows-target
+checks: every parser raise site states its family (#6953).
 Source excerpts and secondary labels cannot authorize a generic header.
 This ratchet covers observed rejections. An unexercised raise site that
 forwards an untagged message still needs producer-side classification.
@@ -288,7 +286,7 @@ file.
 | Unknown metadata or keyword | `unknown <form> metadata`, `unknown extern ABI`, `unknown defdispatch ISA`, `unknown struct repr`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords, unknown macro `:kind` names and constraint forms | E0105 | parser | detailed |
 | Duplicate metadata | `duplicate <form> <key> metadata`, duplicate `:spmd-callable` fields and specializations, duplicate macro `:kind` names, `foreach domain bindings must use distinct names` | E0106 | parser | detailed |
 | Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, `:consume`, `packed repr is reserved`, source-level generics or traits | E0107 | parser | detailed |
-| Constraints, REPL input and internal shapes | `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters`, `expected REPL input`, `trailing tokens after REPL input`, `malformed internal resolved type ...` | E0103 | parser | detailed |
+| Constraints, type position, REPL input and internal shapes | `unknown type constructor ...` and the deferred public SPMD source types (`varying`, `Vector`, `Mask`), reported through the type-argument parser's malformed-form tag; `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters`, `expected REPL input`, `trailing tokens after REPL input`, `malformed internal resolved type ...` | E0103 | parser | detailed |
 
 A parser error handed to other code through legacy text adapters
 (`parse-ast-source`, `parse-ast-expr`, `parse-ast-decl-maybe`) has no tag.

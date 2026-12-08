@@ -12,7 +12,7 @@
         " (-> i32 f64 u64)) 0)")))
     [(Ok (Program decls-box))
       (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
+        [decls : ast.AstDeclList (deref decls-box)]
         (and
           (= (ast.ast-decl-list-len (& decls)) 1)
           (match (ast.ast-decl-list-ref decls 0)
@@ -22,8 +22,7 @@
                 (match (ast.ast-node-pool-reader-type-get signature)
                   [(Func args result)
                     (let
-                      [params : ast.AstTypeList
-                        (ast.ast-type-list-box-shared-view args)]
+                      [params : ast.AstTypeList (deref args)]
                       (and
                         (= params.len 2)
                         (ast.ast-type-eq?

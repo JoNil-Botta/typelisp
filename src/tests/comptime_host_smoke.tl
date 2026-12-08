@@ -1633,8 +1633,7 @@
       (__tl_make-array ctfe.CompilerCtfeValue 1)]
     [macro-name : String "nested-macro"]
     (ctfe.ctfe-visible-macro-names-reset!)
-    (ctfe.ctfe-visible-macro-name-add!
-      (ci.intern (ast.ast-place-shared-view macro-name)))
+    (ctfe.ctfe-visible-macro-name-add! (ci.intern (string.copy (& macro-name))))
     (ctfe.ctfe-result-macro-provenance-reset!)
     (host-smoke-open! pools operands 0 8)
     (host-smoke-close

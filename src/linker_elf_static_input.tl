@@ -42,6 +42,8 @@
   8)
 (define unwind : i64
   9)
+(define unwind-index : i64
+  10)
 (define first-map : i64
   -7)
 (define past-map : i64
@@ -126,13 +128,17 @@
               (= s.entry-size (cast 0 : u64)))
             (dwarf.storage name)]
           [else -1])]
+      ;; Clang types its frame table SHT_X86_64_UNWIND, GNU as SHT_PROGBITS.
       [(string.eq name ".eh_frame")
         (if (and
           (= flags 2)
-          (= s.section-type 1)
+          (or (= s.section-type 1) (= s.section-type 1879048193))
           (<= s.alignment (cast 8 : u64)))
           unwind
           -1)]
+      ;; Dropping the note never claims a property, and nothing in a static
+      ;; TypeLisp image consumes these notes.
+      [(string.eq name ".note.gnu.property") 0]
       [(= (bit-and flags 2) 0) 0]
       [(and (= flags 6) (= s.section-type 1)) code]
       [(and

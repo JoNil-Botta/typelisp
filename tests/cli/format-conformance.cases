@@ -176,10 +176,87 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-debug-deque-cleanup-element
+source tests/diagnostics/format/debug-deque-cleanup-element.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/debug-deque-cleanup-element.tl" "{{root}}/tests/diagnostics/format/debug-deque-cleanup-element.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-float
+source tests/format_conformance/runtime/debug-float.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-float.tl" "{{root}}/tests/format_conformance/runtime/debug-float.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-lower-hex
+source tests/format_conformance/runtime/debug-lower-hex.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-lower-hex.tl" "{{root}}/tests/format_conformance/runtime/debug-lower-hex.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-options
+source tests/format_conformance/runtime/debug-options.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-options.tl" "{{root}}/tests/format_conformance/runtime/debug-options.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-debug-owner-builders
 source tests/format_conformance/runtime/debug-owner-builders.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-owner-builders.tl" "{{root}}/tests/format_conformance/runtime/debug-owner-builders.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-pretty-primitive
+source tests/format_conformance/runtime/debug-pretty-primitive.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-pretty-primitive.tl" "{{root}}/tests/format_conformance/runtime/debug-pretty-primitive.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-primitive
+source tests/format_conformance/runtime/debug-primitive.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-primitive.tl" "{{root}}/tests/format_conformance/runtime/debug-primitive.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-str-escapes
+source tests/format_conformance/runtime/debug-str-escapes.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-str-escapes.tl" "{{root}}/tests/format_conformance/runtime/debug-str-escapes.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-debug-upper-hex
+source tests/format_conformance/runtime/debug-upper-hex.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-upper-hex.tl" "{{root}}/tests/format_conformance/runtime/debug-upper-hex.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-display-bool-char
+source tests/format_conformance/runtime/display-bool-char.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/display-bool-char.tl" "{{root}}/tests/format_conformance/runtime/display-bool-char.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-display-float
+source tests/format_conformance/runtime/display-float.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/display-float.tl" "{{root}}/tests/format_conformance/runtime/display-float.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-display-integer-extremes
+source tests/format_conformance/runtime/display-integer-extremes.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/display-integer-extremes.tl" "{{root}}/tests/format_conformance/runtime/display-integer-extremes.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 
@@ -197,6 +274,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-float-special
+source tests/format_conformance/runtime/float-special.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/float-special.tl" "{{root}}/tests/format_conformance/runtime/float-special.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-option-duplicated
 source tests/diagnostics/format/option-duplicated.tl
 each source embedded
@@ -211,6 +295,27 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-owner-hook-ambiguous
+source tests/diagnostics/format/owner-hook-ambiguous.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/owner-hook-ambiguous.tl" "{{root}}/tests/diagnostics/format/owner-hook-ambiguous.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-owner-hook-missing
+source tests/diagnostics/format/owner-hook-missing.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/owner-hook-missing.tl" "{{root}}/tests/diagnostics/format/owner-hook-missing.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-owner-hook-wrong-signature
+source tests/diagnostics/format/owner-hook-wrong-signature.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/owner-hook-wrong-signature.tl" "{{root}}/tests/diagnostics/format/owner-hook-wrong-signature.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-package-owner
 source tests/format_conformance/runtime/package-owner.tl
 each source-check installed-release
@@ -222,6 +327,13 @@ case format-conformance-precision-bytes
 source tests/format_conformance/runtime/precision-bytes.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/precision-bytes.tl" "{{root}}/tests/format_conformance/runtime/precision-bytes.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-precision-debug-float
+source tests/format_conformance/runtime/precision-debug-float.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/precision-debug-float.tl" "{{root}}/tests/format_conformance/runtime/precision-debug-float.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 
@@ -253,6 +365,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-precision-integer-ignored
+source tests/format_conformance/runtime/precision-integer-ignored.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/precision-integer-ignored.tl" "{{root}}/tests/format_conformance/runtime/precision-integer-ignored.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-precision-literal
 source tests/format_conformance/runtime/precision-literal.tl
 each source embedded
@@ -271,6 +390,13 @@ case format-conformance-precision-named
 source tests/format_conformance/runtime/precision-named.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/precision-named.tl" "{{root}}/tests/format_conformance/runtime/precision-named.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-precision-negative-literal
+source tests/diagnostics/format/precision-negative-literal.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/precision-negative-literal.tl" "{{root}}/tests/diagnostics/format/precision-negative-literal.expected" compile-fail none "{{each}}"
 exit 0
 stderr empty
 
@@ -299,6 +425,13 @@ case format-conformance-precision-star-named
 source tests/format_conformance/runtime/precision-star-named.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/precision-star-named.tl" "{{root}}/tests/format_conformance/runtime/precision-star-named.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-precision-star-too-few
+source tests/diagnostics/format/precision-star-too-few.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/precision-star-too-few.tl" "{{root}}/tests/diagnostics/format/precision-star-too-few.expected" compile-fail none "{{each}}"
 exit 0
 stderr empty
 
@@ -525,6 +658,20 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-selector-exp-type
+source tests/diagnostics/format/selector-exp-type.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/selector-exp-type.tl" "{{root}}/tests/diagnostics/format/selector-exp-type.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-selector-exp-values
+source tests/format_conformance/runtime/selector-exp-values.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/selector-exp-values.tl" "{{root}}/tests/format_conformance/runtime/selector-exp-values.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-selector-lower-exp
 source tests/format_conformance/runtime/selector-lower-exp.tl
 each source embedded
@@ -550,6 +697,20 @@ case format-conformance-selector-pointer
 source tests/format_conformance/runtime/selector-pointer.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/selector-pointer.tl" "{{root}}/tests/format_conformance/runtime/selector-pointer.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-selector-radix-type
+source tests/diagnostics/format/selector-radix-type.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/selector-radix-type.tl" "{{root}}/tests/diagnostics/format/selector-radix-type.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-selector-radix-widths
+source tests/format_conformance/runtime/selector-radix-widths.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/selector-radix-widths.tl" "{{root}}/tests/format_conformance/runtime/selector-radix-widths.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty
 
@@ -585,6 +746,27 @@ case format-conformance-sign-plus
 source tests/format_conformance/runtime/sign-plus.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/sign-plus.tl" "{{root}}/tests/format_conformance/runtime/sign-plus.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-sign-plus-nonnumeric
+source tests/diagnostics/format/sign-plus-nonnumeric.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/sign-plus-nonnumeric.tl" "{{root}}/tests/diagnostics/format/sign-plus-nonnumeric.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-sign-zero-float
+source tests/format_conformance/runtime/sign-zero-float.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/sign-zero-float.tl" "{{root}}/tests/format_conformance/runtime/sign-zero-float.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-template-nonliteral
+source tests/diagnostics/format/template-nonliteral.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/template-nonliteral.tl" "{{root}}/tests/diagnostics/format/template-nonliteral.expected" compile-fail none "{{each}}"
 exit 0
 stderr empty
 
@@ -672,9 +854,30 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-writeln-missing-writer
+source tests/diagnostics/format/writeln-missing-writer.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/diagnostics/format/writeln-missing-writer.tl" "{{root}}/tests/diagnostics/format/writeln-missing-writer.expected" compile-fail none "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-zero-padding
 source tests/format_conformance/runtime/zero-padding.tl
 each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/zero-padding.tl" "{{root}}/tests/format_conformance/runtime/zero-padding.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-zero-padding-overrides-align
+source tests/format_conformance/runtime/zero-padding-overrides-align.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/zero-padding-overrides-align.tl" "{{root}}/tests/format_conformance/runtime/zero-padding-overrides-align.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-zero-padding-prefix
+source tests/format_conformance/runtime/zero-padding-prefix.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/zero-padding-prefix.tl" "{{root}}/tests/format_conformance/runtime/zero-padding-prefix.expected" runtime-success String "{{each}}"
 exit 0
 stderr empty

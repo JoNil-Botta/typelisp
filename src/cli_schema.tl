@@ -31,7 +31,8 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, explain, lint, run, test, new, init, clean, and cache
+                                   doc, explain, lint, run, test, new, init, clean,
+                                   cache, expand, and inspect
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -301,16 +302,20 @@ Output:
     "Show the checked expansion of a macro invocation"
     ""
     "Usage:
-    typelisp expand <file.tl> --at <line>:<column> [--max-bytes <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
     invocation that covers a position, with every enclosing invocation from
-    the outermost inward. The expansion is the production expansion the check
-    used; inspecting it never builds or runs code.
+    the outermost inward. Without --at, list every invocation of the file.
+    The expansion is the production expansion the check used; inspecting it
+    never builds or runs code.
 "
-    "    --at <line>:<column>\t           1-based position inside the invocation
+    "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode
+    --at <line>:<column>\t           1-based position inside the invocation
     --max-bytes <n>\t                Truncate the rendered expansion (default 65536)
+    --max-depth <n>\t                Elide forms and skip invocations nested deeper (default 256)
+    --generated-declarations\t       List the declarations invocations generated
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -401,7 +406,8 @@ Summary:
 Summary:
     Inspect a TypeLisp module interface or comptime image.
 "
-    "    --sysroot <dir>\t                Select a prebuilt stdlib sysroot
+    "    --message-format <human|json>\t  Write a versioned tlci-image record to stdout in json mode
+    --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
     --target <target>\t              Select the target sysroot
 "

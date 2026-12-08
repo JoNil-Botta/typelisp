@@ -196,6 +196,12 @@
 
 (include-str-lzss payload-debug "../stdlib/debug.tl")
 
+(include-str-lzss payload-debug-unordered "../stdlib/debug_unordered.tl")
+
+(include-str-lzss
+  payload-debug-unordered-hook
+  "../stdlib/debug_unordered_hook.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -283,6 +289,10 @@
       (compiler-embedded-stdlib-payload-copy payload-fs-rooted-windows)]
     [(string.eq suffix "debug.tl")
       (compiler-embedded-stdlib-payload-copy payload-debug)]
+    [(string.eq suffix "debug_unordered.tl")
+      (compiler-embedded-stdlib-payload-copy payload-debug-unordered)]
+    [(string.eq suffix "debug_unordered_hook.tl")
+      (compiler-embedded-stdlib-payload-copy payload-debug-unordered-hook)]
     [(string.eq suffix "format.tl")
       (compiler-embedded-stdlib-payload-copy payload-format)]
     [(string.eq suffix "format_writer_core.tl")
@@ -398,7 +408,7 @@
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  90)
+  92)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -492,4 +502,6 @@
     [87 "process_harness.tl"]
     [88 "process_harness_record.tl"]
     [89 "debug.tl"]
+    [90 "debug_unordered.tl"]
+    [91 "debug_unordered_hook.tl"]
     [_ ""]))

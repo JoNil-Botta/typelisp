@@ -1,11 +1,12 @@
-;; `--dynamic-plan MODE MAP OBJECT DSO...`: the dynamic binding plan and the
-;; loader metadata of one object linked against DSOs, projected onto what GNU
+;; `--dynamic-plan MODE MAP OBJECT... DSO...`: the dynamic binding plan and the
+;; loader metadata of objects linked against DSOs, projected onto what GNU
 ;; readelf shows of GNU ld's output for the same link (dynamic-plan.sh). The
-;; DSO reader supplies the provider table until #8293's selection lands.
+;; provider table comes from #8293's DSO selection through the plan's adapter.
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_loader as loader)
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_dso_reader as dso)
+(import linker_elf_dso_select as select)
 (import linker_elf_object_reader as elf)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
@@ -25,59 +26,80 @@
 (define (read-bytes [path : (& str)]) : (__tl_dyn-array u8)
   (byte_buf.to-array (io.read-file (string.copy path))))
 
-(define (provider-kind [kind : (& elf.ElfSymbolType)]) : i64
-  (match kind
-    [(elf.FunctionSymbol) bind.provider-function]
-    [(elf.GnuIfunc) bind.provider-function]
-    [(elf.ObjectSymbol) bind.provider-object]
-    [(elf.TlsSymbol) bind.provider-tls]
-    [_ bind.provider-other]))
+(defenum BodyResult
+  (Ok select.InputBody)
+  (Err String))
 
-;; Every global dynsym row of one DSO: definitions it provides and the names
-;; it references.
-(define (add-providers!
+(define (dso-request) : dso.DsoReadRequest
+  (dso.DsoReadRequest
+    (elf.ElfIdentity (cast 41 : u64) (cast 7 : u64))
+    (dso.default-limits)))
+
+(define (dso-body [path : (& str)] [data : (& b (__tl_dyn-array u8))]) : BodyResult
+  (match (dso.read-dso data (& (dso-request)))
+    [(ReadDso object)
+      (match (select.dso-view (& object))
+        [(ViewReady view) (Ok (select.DsoInput view))]
+        [(ViewFailed _)
+          (Err (cat.str-cat "unreadable DSO: " (string.copy path)))])]
+    [(ReadFailed _) (Err (cat.str-cat "unreadable DSO: " (string.copy path)))]))
+
+(define (object-body [path : (& str)] [data : (& b (__tl_dyn-array u8))]) : BodyResult
+  (match (elf.read-object
+    data
+    (&
+      (elf.ElfReadRequest
+        (elf.ElfIdentity (cast 1 : u64) (cast 0 : u64))
+        (elf.default-limits))))
+    [(ReadObject object)
+      (Ok (select.ObjectInput (select.object-view (& object))))]
+    [(ReadFailed _)
+      (Err (cat.str-cat "unreadable object: " (string.copy path)))]))
+
+;; #8293's selection over the link's inputs in order, then the binding
+;; plan's provider rows through the adapter, one retained DSO at a time.
+(define (select-providers!
   [out : (&mut provider_vec.Vec)]
-  [data : (& b (__tl_dyn-array u8))]
-  [index : i64]) : graph.Status
+  [paths : (& p (__tl_dyn-array String))]) : graph.Status
   (let
-    [request : dso.DsoReadRequest
-      (dso.DsoReadRequest
-        (elf.ElfIdentity (cast 41 : u64) (cast 7 : u64))
-        (dso.default-limits))]
-    (match (dso.read-dso data (& request))
-      [(ReadDso object)
-        (for [i (iterator.range 1 (array-length object.symbols))]
-          (let
-            [s : (& object elf.ElfSymbol) (& (array-ref object.symbols i))]
-            [global : bool
-              (match s.binding
-                [(or (elf.Global) (elf.Weak)) true]
-                [_ false])]
-            [visible : bool
-              (match s.visibility
-                [(or (elf.DefaultVisibility) (elf.Protected)) true]
-                [_ false])]
-            (when
-              (and global visible)
-              (provider_vec.push-ref!
-                out
-                (bind.Provider
-                  (input.span-name data (& s.name))
-                  index
-                  (match s.section
-                    [(elf.Undefined) false]
-                    [_ true])
-                  (provider-kind (& s.symbol-type))
-                  (cast s.size : i64)
-                  (match s.binding
-                    [(elf.Weak) true]
-                    [_ false])
-                  (match s.visibility
-                    [(elf.Protected) true]
-                    [_ false]))))))
-        (Ok)]
-      [(ReadFailed error)
-        (Err (cat.str-cat "unreadable DSO: " (string.copy (& error.field))))])))
+    [request : select.SelectRequest (select.new-request)]
+    ;; GNU ld defines these for every dynamic output.
+    (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")
+    (select.define-output! (&mut request) "_DYNAMIC")
+    (for [i (iterator.range 0 (array-length paths))]
+      (let
+        [path : (& p str) (& (array-ref paths i))]
+        [data : (__tl_dyn-array u8) (read-bytes path)]
+        [body : select.InputBody
+          (match (if (shared-object? path)
+            (dso-body path (& data))
+            (object-body path (& data)))
+            [(Ok value) value]
+            [(Err why) (return (Err why))])]
+        [file : i64 (select.add-file! (&mut request) (string.copy path) body)]
+        (select.add-event! (&mut request) (select.UseFile file))))
+    (let
+      [selection : select.DsoSelection (select.select (& request))]
+      (when
+        (> selection.diagnostics.len 0)
+        (return
+          (Err
+            (select.diagnostic-message
+              (& (array-ref selection.diagnostics.slots 0))))))
+      (for [row (iterator.range 0 selection.needed.len)]
+        (let
+          [file : i64 (array-ref selection.needed.slots row).file]
+          [data : (__tl_dyn-array u8) (read-bytes (& (array-ref paths file)))]
+          (match (dso.read-dso (& data) (& (dso-request)))
+            [(ReadDso object)
+              (bind.add-selected-providers! out (& selection) row (& object))]
+            [(ReadFailed _) (return (Err "unreadable DSO"))])))
+      (Ok))))
+
+(define (shared-object? [path : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length path)]
+    (and (> n 3) (string.is-string-prefix-at path ".so" (- n 3)))))
 
 (define (path-ref
   [root : (& str)]
@@ -326,15 +348,20 @@
         (match (bind.exports-from-version-map (& parsed))
           [(Ok value) (set! exports value)]
           [(Err why) (return (Err why))])))
-    ;; Objects, in link order, then the DSOs (`*.so`).
-    (for [i (iterator.range 4 (io.arg-count))]
-      (let
-        [path : String (io.arg i)]
-        [n : i64 (string.string-length (& path))]
-        [data : (__tl_dyn-array u8) (read-bytes (& path))]
-        (if (and (> n 3) (string.is-string-prefix-at (& path) ".so" (- n 3)))
-          (try (add-providers! (&mut providers) (& data) (- i 4)))
-          (try (input.add-object! (&mut g) (&mut groups) (& data) true)))))
+    ;; Objects then DSOs (`*.so`), in link order.
+    (let
+      [paths : (__tl_dyn-array String)
+        (__tl_make-array String (- (io.arg-count) 4))]
+      (for [i (iterator.range 4 (io.arg-count))]
+        (let
+          [path : String (io.arg i)]
+          (unless
+            (shared-object? (& path))
+            (let
+              [data : (__tl_dyn-array u8) (read-bytes (& path))]
+              (try (input.add-object! (&mut g) (&mut groups) (& data) true))))
+          (set! (array-ref paths (- i 4)) path)))
+      (try (select-providers! (&mut providers) (& paths))))
     (graph.resolve-winners! (&mut g))
     (let
       [policy : bind.Policy

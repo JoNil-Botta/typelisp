@@ -7,6 +7,11 @@
 (import linker_elf_static_input as input)
 (import linker_version_map as version_map)
 (import linker_gc_core as gc)
+(import linker_elf_dso_select as select)
+(import linker_elf_dso_reader as dso)
+(import linker_elf_object_reader as elf)
+(import stdlib.vector)
+(import (vector.vector bind.Provider core) as provider_vec)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
@@ -856,3 +861,94 @@
         (merged-case first second false)
         "non-default visibility needs a definition"
         "hidden reference to a DSO symbol"))))
+
+(include-bin gcc-sysv "../tests/fixtures/elf-dso/gcc-sysv.in")
+
+;; #8293's selection binds an object's references to the fixture DSO; the
+;; adapter turns them into definition rows with the DSO's st_type, size and
+;; visibility, and the DSO's own undefined globals into reference rows.
+(test
+  dynamic-binding-provider-adapter
+  (let
+    [request : select.SelectRequest (select.new-request)]
+    [object : select.ObjectView (select.new-object)]
+    [data : (__tl_dyn-array u8) (__tl_make-array u8 (array-length gcc-sysv))]
+    [read : dso.DsoReadRequest
+      (dso.DsoReadRequest
+        (elf.ElfIdentity (cast 41 : u64) (cast 7 : u64))
+        (dso.default-limits))]
+    (for [i (iterator.range 0 (array-length data))]
+      (set! (array-ref data i) (array-ref gcc-sysv i)))
+    (select.add-symbol!
+      (&mut object)
+      (select.ObjectSymbol "protected_api" false false false))
+    (select.add-symbol!
+      (&mut object)
+      (select.ObjectSymbol "tls_slot" false false false))
+    (match (dso.read-dso (& data) (& read))
+      [(ReadDso dynamic)
+        (match (select.dso-view (& dynamic))
+          [(ViewReady view)
+            (let
+              [o : i64
+                (select.add-file!
+                  (&mut request)
+                  "main.o"
+                  (select.ObjectInput object))]
+              [d : i64
+                (select.add-file!
+                  (&mut request)
+                  "libapi.so"
+                  (select.DsoInput view))]
+              ;; The fixture's own DT_NEEDED is a profile-declared file.
+              (select.declare!
+                (&mut request)
+                "sys"
+                "libc.so.6"
+                "/sys/libc.so.6"
+                d)
+              (select.add-event! (&mut request) (select.SearchRoot "sys"))
+              (select.add-event! (&mut request) (select.UseFile o))
+              (select.add-event! (&mut request) (select.UseFile d))
+              (let
+                [selection : select.DsoSelection (select.select (& request))]
+                [rows : provider_vec.Vec (provider_vec.new)]
+                (test.assert-i64-eq
+                  selection.diagnostics.len
+                  0
+                  "selection usable")
+                (test.assert-i64-eq selection.needed.len 1 "one needed DSO")
+                (bind.add-selected-providers!
+                  (&mut rows)
+                  (& selection)
+                  0
+                  (& dynamic))
+                (let
+                  [api : (& rows bind.Provider) (& (array-ref rows.slots 0))]
+                  [tls : (& rows bind.Provider) (& (array-ref rows.slots 1))]
+                  [puts : bool false]
+                  (test.assert-string-eq
+                    (& api.name)
+                    "protected_api"
+                    "first binding")
+                  (test.assert-true api.defined "definition row")
+                  (test.assert-true api.protected "protected")
+                  (test.assert-i64-eq
+                    api.kind
+                    bind.provider-function
+                    "function")
+                  (test.assert-i64-eq api.size 6 "size")
+                  (test.assert-string-eq
+                    (& tls.name)
+                    "tls_slot"
+                    "second binding")
+                  (test.assert-i64-eq tls.kind bind.provider-tls "TLS")
+                  (for [i (iterator.range 2 rows.len)]
+                    (let
+                      [row : (& rows bind.Provider)
+                        (& (array-ref rows.slots i))]
+                      (test.assert-false row.defined "reference rows follow")
+                      (when (string.eq (& row.name) "puts") (set! puts true))))
+                  (test.assert-true puts "the DSO's reference to puts"))))]
+          [(ViewFailed _) (test.assert-true false "fixture view")])]
+      [(ReadFailed _) (test.assert-true false "fixture DSO")])))

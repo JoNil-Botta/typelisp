@@ -13,6 +13,9 @@
 (import linker_elf_object_reader as elf)
 (import linker_gc_core as gc)
 (import linker_version_map as version_map)
+(import linker_elf_dso_reader as dso)
+(import linker_elf_dso_select as select)
+(import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.iterator)
@@ -168,6 +171,78 @@
     [4 "copy"]
     [5 "relative"]
     [_ "symbolic"]))
+
+;; A provider's st_type as a provider kind; GNU IFUNCs bind like functions.
+(define (symbol-provider-kind [kind : (& elf.ElfSymbolType)]) : i64
+  (match kind
+    [(or (elf.FunctionSymbol) (elf.GnuIfunc)) provider-function]
+    [(elf.ObjectSymbol) provider-object]
+    [(elf.TlsSymbol) provider-tls]
+    [_ provider-other]))
+
+(import (vector.vector Provider core) as provider_vec)
+
+;; Adapter from #8293's selection: the provider rows of `needed` row `row`,
+;; whose shared object the caller read as `object`. Every reference the
+;; selection bound to that row becomes a definition; every default or
+;; protected undefined global of its .dynsym a reference into the output.
+(define (add-selected-providers!
+  [out : (&mut provider_vec.Vec)]
+  [selection : (& sel select.DsoSelection)]
+  [row : i64]
+  [object : (& o (dso.DsoObject input))]) : unit
+  (for [i (iterator.range 0 selection.bindings.len)]
+    (let
+      [binding : (& sel select.Binding)
+        (& (array-ref selection.bindings.slots i))]
+      (match binding.target
+        [(select.BoundDso needed symbol _version)
+          (when
+            (and
+              (= needed row)
+              (> symbol 0)
+              (< symbol (array-length object.symbols)))
+            (let
+              [s : (& o elf.ElfSymbol) (& (array-ref object.symbols symbol))]
+              (provider_vec.push-ref!
+                out
+                (Provider
+                  (string.copy (& binding.name))
+                  row
+                  true
+                  (symbol-provider-kind (& s.symbol-type))
+                  (cast s.size : i64)
+                  (match s.binding
+                    [(elf.Weak) true]
+                    [_ false])
+                  (match s.visibility
+                    [(elf.Protected) true]
+                    [_ false])))))]
+        [_ unit])))
+  (for [i (iterator.range 1 (array-length object.symbols))]
+    (let
+      [s : (& o elf.ElfSymbol) (& (array-ref object.symbols i))]
+      (when
+        (and
+          (match s.section
+            [(elf.Undefined) true]
+            [_ false])
+          (match s.binding
+            [(or (elf.Global) (elf.Weak)) true]
+            [_ false])
+          (match s.visibility
+            [(or (elf.DefaultVisibility) (elf.Protected)) true]
+            [_ false]))
+        (provider_vec.push-ref!
+          out
+          (Provider
+            (input.span-name object.bytes (& s.name))
+            row
+            false
+            (symbol-provider-kind (& s.symbol-type))
+            0
+            false
+            false))))))
 
 ;; The exact-name global scope of a parsed VERSION map as export records.
 (defenum ExportsResult

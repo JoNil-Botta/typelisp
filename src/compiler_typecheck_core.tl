@@ -131525,7 +131525,10 @@
             (& output-scope)
             (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))))
         ;; The expansion commits the settled declaration out of the pass
-        ;; scratch, as it does every value declaration the walk expands.
+        ;; scratch, as it does every value declaration the walk expands, and
+        ;; is sampled as its own fired declaration like a walk iteration.
+        (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
+        (cfg compile-profile (compiler-tc-walk-decl-sample-note! 2))
         (match (macro-expand-value-decl
           ctx
           env
@@ -131540,6 +131543,7 @@
               (array-ref decls.slots (+ decls.offset index))
               (ast.ast-decl-list-get (& expanded) 0 (ast.ast-decl-fallback)))]
           [(Err diag) (return (Err diag))])))
+    (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
     (Ok decls paths)))
 
 ;; The single demand-driven expansion walk. Every macro placeholder is expanded

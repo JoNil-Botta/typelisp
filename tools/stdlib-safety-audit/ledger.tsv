@@ -459,6 +459,15 @@ coverage	function:stdlib.crypto_random/interruption-limit	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-library-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-symbol-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-request-limit	unreviewed
+coverage	function:stdlib.debug_unordered/compare-bytes	unreviewed
+coverage	function:stdlib.debug_unordered/emit-entry!	unreviewed
+coverage	function:stdlib.debug_unordered/entry-context	unreviewed
+coverage	function:stdlib.debug_unordered/finish-map!	unreviewed
+coverage	function:stdlib.debug_unordered/finish-set!	unreviewed
+coverage	function:stdlib.debug_unordered/record-less?	unreviewed
+coverage	function:stdlib.debug_unordered/record-order	unreviewed
+coverage	function:stdlib.debug_unordered/scan-failed	unreviewed
+coverage	function:stdlib.debug_unordered/take-status!	unreviewed
 coverage	function:stdlib.env/ascii-fold	unreviewed
 coverage	function:stdlib.env/c-string-bytes	unreviewed
 coverage	function:stdlib.env/contains-char?	unreviewed
@@ -603,6 +612,7 @@ coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
+coverage	function:stdlib.hashmap.generated.i64.i64/debug-Map	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
 coverage	function:stdlib.io/bn-add	unreviewed
 coverage	function:stdlib.io/bn-cmp	unreviewed
@@ -1428,6 +1438,9 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/debug-hook	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/fragment!	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/fragment-at!	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
 coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
 coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed

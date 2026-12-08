@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
 Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
-`run`, `test`, `new`, `init`, `clean`, or `cache` with the command's usual arguments. Add the option
+`run`, `test`, `new`, `init`, `clean`, `cache`, `expand`, or `inspect` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -196,6 +196,53 @@ require a schema version increment.
   `timeout`, `spawn_error`, `not_run`), `total`, summed `duration_ms`, and the
   nullable `--shuffle` replay `seed` as a decimal string. A final summary
   with a null `suite` covers the whole command.
+- **`macro-expansion`** is the answer of `expand --at`. It carries
+  `position_encoding`, the `query` (`path`, `line`, `column`), the selected
+  invocation's `macro`, nullable `defined_in` (the path of the defining
+  source) and `call_site` span, and `frames` from the outermost enclosing
+  invocation to the selected one, each with a one-based `depth`, `macro`,
+  `defined_in` and `call_site`. `expansion` is the checked expansion rendered
+  as source text. `segments` cut that text into consecutive byte ranges
+  (`start`, exclusive `end`, as UTF-8 byte offsets into `expansion`), each
+  with `origin` `call-site` (argument syntax, with its `source` span in the
+  inspected file) or `generated` (macro output, `source` null).
+  `generated_names` lists the names in the rendered text that the macro
+  introduced, each with a `kind`: `template`, `hygienic-local` or
+  `macro-module-global`. `truncated` is true when the rendering stopped at
+  `max_bytes`; `depth_truncated` is true when forms nested deeper than
+  `max_depth` are shown as `...`. Diagnostics of a source that does not
+  fully check follow the record, and the command then exits nonzero. A
+  position without an invocation reports a `command-error`. Paths in this
+  record are `/`-separated and relative to the invocation directory, or else
+  to the import root that holds them, or else to the invocation directory
+  through `..` steps, so the record is the same for any checkout location
+  and host. Only a path on another drive keeps its spelling.
+- **`macro-invocations`** is the answer of `expand` without `--at`: the same
+  `query` with null `line` and `column`, and `invocations`, every invocation
+  of the file outer before inner, each with `depth`, `macro`, `defined_in` and
+  `call_site`. `truncated` is true when invocations nested deeper than
+  `max_depth` or beyond `limit` entries were left out.
+- **`macro-declarations`** is the answer of `expand --generated-declarations`:
+  `declarations`, each with its `kind` (`define`, `function`, `macro`, `test`
+  or `declarations` for a declaration-generating import), nullable `name`,
+  and the generating invocation's `macro`, `defined_in` and `call_site`. With
+  `--at`, only the declarations of invocations covering the position are
+  listed. `note` states that `defstruct` and `defenum` output carries no
+  expansion provenance yet and is not listed.
+- **`tlci-image`** is the answer of `inspect` for a comptime image. It carries
+  the image `path` (relative as for `macro-expansion`, or
+  `embedded:stdlib.tlci`), `format_version`, `host_platform` and
+  `host_platform_id`, `image_classification`, `callback_abi_version`,
+  `producer_compiler_identity`, `source_set_binding` (`state`,
+  nullable `schema_version`, nullable `digest`, and `error` when malformed),
+  `surface_sections` (`name`, `state`, and `schema_version` and `bytes` when
+  present or `error` when malformed), `surface_trust_policy`, `content_hash`,
+  `file_size`, `metadata_version`, `package_name`, `package_version`,
+  `spmd_callables` (null before metadata v2), `sections` in file order
+  (`name`, `offset`, `bytes`, and `records` for a table), and the nullable
+  `embedded_loader_macro_count`. Hashes and digests are decimal strings.
+  `.tli` interfaces and `inspect sysroot` have a readable report only and
+  refuse JSON mode with a `command-error`.
 - **`command-status`** carries `command` and the exit code. It occurs exactly
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status

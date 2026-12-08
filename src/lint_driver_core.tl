@@ -1420,7 +1420,7 @@
 
 (define (selfhost-lint-must-use-to-finding
   [finding : SelfhostLintMustUseFinding]) : lint_core.LintFinding
-  (lint_core.LintFinding
+  (lint_core.lint-finding-new
     ""
     finding.message
     finding.rule-id

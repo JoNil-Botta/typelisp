@@ -200,16 +200,21 @@
     (debug-error origin section at message)
     message))
 
+;; Whether `name`'s first `base-len` bytes are exactly `want`. Compared in
+;; place: a `substring-view` header would outlive the link in the process-wide
+;; view arena, once per section of every linked object.
+(define (section-base? [name : (& n str)] [base-len : i64] [want : (& w str)]) : bool
+  (and
+    (= base-len (string.string-length want))
+    (string.is-string-prefix-at name want 0)))
+
 (define (section-class [name : (& n str)] [flags : i64]) : i64
   (let
     [end (string.index-of-byte name 0 (cast 36 : u8))]
-    [base : (& n str)
-      (string.substring-view
-        name
-        0
-        (if (< end 0)
-          (string.string-length name)
-          end))]
+    [base-len : i64
+      (if (< end 0)
+        (string.string-length name)
+        end)]
     [protection (bit-and flags 0xe00000e0)]
     [metadata (bit-and flags (bit-not (cast 0x00f00000 : i64)))]
     ;; A release link may extract a debug-built archive member. CodeView
@@ -229,25 +234,32 @@
       (return advisory))
     (when (!= (bit-and flags (bit-not (cast 0xe1f010e0 : i64))) 0) (return -1))
     (cond
-      [(and (code-flags? flags) (string.eq base ".text")) code]
+      [(and (code-flags? flags) (section-base? name base-len ".text")) code]
       [(and
           (= protection 0x40000040)
-          (or (string.eq base ".rdata") (string.eq base ".rodata")))
+          (or
+            (section-base? name base-len ".rdata")
+            (section-base? name base-len ".rodata")))
         rodata]
       [(and
           (= protection 0xc0000040)
-          (or (string.eq base ".data") (string.eq base ".rodata")))
+          (or
+            (section-base? name base-len ".data")
+            (section-base? name base-len ".rodata")))
         data]
-      [(and (= protection 0xc0000080) (string.eq base ".bss")) bss]
-      [(and (= protection 0x40000040) (string.eq base ".pdata")) pdata]
-      [(and (= protection 0x40000040) (string.eq base ".xdata")) xdata]
-      [(and (= protection 0x40000040) (string.eq base ".rsrc")) resource]
+      [(and (= protection 0xc0000080) (section-base? name base-len ".bss")) bss]
+      [(and (= protection 0x40000040) (section-base? name base-len ".pdata"))
+        pdata]
+      [(and (= protection 0x40000040) (section-base? name base-len ".xdata"))
+        xdata]
+      [(and (= protection 0x40000040) (section-base? name base-len ".rsrc"))
+        resource]
       [(and
           (or
             (= protection 0xc0000080)
             (= protection 0xc0000040)
             (= protection 0x40000040))
-          (string.eq base ".tls"))
+          (section-base? name base-len ".tls"))
         tls]
       [(and
           (or (= protection 0xc0000040) (= protection 0x40000040))

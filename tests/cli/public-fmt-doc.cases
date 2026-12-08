@@ -656,3 +656,95 @@ run doc --load "{{dir}}/plain_doc.tl" "{{dir}}/plain_doc.md"
 stderr empty
 in file {{dir}}/plain_doc.md
 not-contains generated-module-import
+
+# #8320: one section and navigation entry per module path and one item per
+# canonical identity. Contributions from several source docs, the loaded graph,
+# repeated imports, differing forms and the vector/sort extension merge into the
+# one generated module; distinct generated targets stay separate.
+case doc-generated-module-consolidation
+file vec_doc.tl
+;# Vector only, with an exact repeated import.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import (vector.vector i64) as ivec)
+;# (import (vector.vector i64) as ivec)
+;# (define (main) : i64 0)
+;# ```
+(define (main) : i64 0)
+end-file
+file vec_sort_doc.tl
+;# Vector and sort contribute to one generated module.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import stdlib.sort)
+;# (import (vector.vector i64) as ivec)
+;# (import (sort.vec i64) as isort)
+;# (define (main) : i64 0)
+;# ```
+(define (main) : i64 0)
+end-file
+file gen_a.tl
+;# Vector example in one imported source.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import (vector.vector i64) as ivec)
+;# ```
+(module gen_a)
+(import stdlib.vector)
+(import (vector.vector i64) as v)
+(define (a-len [xs : (& xs v.Vec)]) : i64 (v.len xs))
+end-file
+file gen_b.tl
+;# Same target from a second imported source, with another alias and sort.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import stdlib.sort)
+;# (import (vector.vector i64) as ivec)
+;# (import (stdlib.vector.vector i64) as ints)
+;# (import (sort.vec i64) as isort)
+;# ```
+(module gen_b)
+(define (b-zero) : i64 0)
+end-file
+file gen_main.tl
+(import gen_a)
+(import gen_b)
+(define (main) : i64 0)
+end-file
+step doc-generated-vector-only-one-section
+run doc --load "{{dir}}/vec_doc.tl" "{{dir}}/vec_doc.md"
+stderr empty
+in file {{dir}}/vec_doc.md
+count-fixed = 1 ## stdlib.vector.generated.i64
+count-fixed = 1 - [stdlib.vector.generated.i64](#tl-stdlib_2evector_2egenerated_2ei64)
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20ivec_29"></a>
+test "$(grep -o '<a id="[^"]*"' "{{dir}}/vec_doc.md" | sort | uniq -d | wc -l)" -eq 0
+step doc-generated-vector-and-sort-one-section
+run doc --load "{{dir}}/vec_sort_doc.tl" "{{dir}}/vec_sort_doc.md"
+stderr empty
+in file {{dir}}/vec_sort_doc.md
+count-fixed = 1 ## stdlib.vector.generated.i64
+count-fixed = 1 - [stdlib.vector.generated.i64](#tl-stdlib_2evector_2egenerated_2ei64)
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.define-function.sort_21"></a>
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.defmacro.push_21"></a>
+order <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20ivec_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28sort_2evec_20i64_29_20as_20isort_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.defstruct.Vec"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.define-function.sort_21"></a>
+test "$(grep -o '<a id="[^"]*"' "{{dir}}/vec_sort_doc.md" | sort | uniq -d | wc -l)" -eq 0
+step doc-generated-module-graph-merge
+run doc --load "{{dir}}/gen_main.tl" "{{dir}}/gen_main.md"
+stderr empty
+in file {{dir}}/gen_main.md
+count-fixed = 1 ## stdlib.vector.generated.i64
+count-fixed = 1 - [stdlib.vector.generated.i64](#tl-stdlib_2evector_2egenerated_2ei64)
+count-fixed = 1 ## stdlib.vector.generated.core.i64
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.defstruct.Vec"></a>
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.defmacro.push_21"></a>
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ei64.define-function.sort_21"></a>
+count-fixed = 1 <a id="tl-stdlib_2evector_2egenerated_2ecore_2ei64.defstruct.Vec"></a>
+count-fixed = 4 <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.
+order <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20v_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28vector_2evector_20i64_29_20as_20ivec_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28stdlib_2evector_2evector_20i64_29_20as_20ints_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.generated-module-import.import._28import_20_28sort_2evec_20i64_29_20as_20isort_29"></a> || <a id="tl-stdlib_2evector_2egenerated_2ei64.defstruct.Vec"></a>
+test "$(grep -o '<a id="[^"]*"' "{{dir}}/gen_main.md" | sort | uniq -d | wc -l)" -eq 0
+test -z "$(grep -o '](#[^)]*)' "{{dir}}/gen_main.md" | sed 's/^](#//; s/)$//' | sort -u | while read -r anchor; do grep -qF "<a id=\"$anchor\"" "{{dir}}/gen_main.md" || echo "$anchor"; done)"
+step doc-generated-module-graph-deterministic
+run doc --load "{{dir}}/gen_main.tl" "{{dir}}/gen_main_again.md"
+stderr empty
+same "{{dir}}/gen_main.md" "{{dir}}/gen_main_again.md"

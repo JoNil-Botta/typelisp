@@ -1,0 +1,72 @@
+shared	linux
+blocked-call-closure	macro:stdlib.vector/vector	unknown
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
+call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	112	1	ordinary	-	-	-
+extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
+operation	macro:stdlib.vector/vector	surface:+
+operation	macro:stdlib.vector/vector	surface:<
+operation	macro:stdlib.vector/vector	surface:begin
+operation	macro:stdlib.vector/vector	surface:if
+operation	macro:stdlib.vector/vector	surface:quasiquote
+operation	macro:stdlib.vector/vector	surface:string-eq
+operation	macro:stdlib.vector/vector	surface:while
+reaches-operation	macro:stdlib.vector/vector	surface:+
+reaches-operation	macro:stdlib.vector/vector	surface:<
+reaches-operation	macro:stdlib.vector/vector	surface:begin
+reaches-operation	macro:stdlib.vector/vector	surface:if
+reaches-operation	macro:stdlib.vector/vector	surface:quasiquote
+reaches-operation	macro:stdlib.vector/vector	surface:string-eq
+reaches-operation	macro:stdlib.vector/vector	surface:while
+scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
+scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
+unresolved-call	macro:stdlib.vector/vector	unknown@217:18
+unresolved-call	macro:stdlib.vector/vector	unknown@220:33
+unresolved-call	macro:stdlib.vector/vector	unknown@221:31
+unresolved-call	macro:stdlib.vector/vector	unknown@245:26
+unresolved-call	macro:stdlib.vector/vector	unknown@263:50
+unresolved-call	macro:stdlib.vector/vector	unknown@276:50
+unresolved-call	macro:stdlib.vector/vector	unknown@295:36
+unresolved-call	macro:stdlib.vector/vector	unknown@978:15
+unresolved-call	macro:stdlib.vector/vector	unknown@989:13
+shared	windows
+blocked-call-closure	macro:stdlib.vector/vector	unknown
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
+call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	112	1	ordinary	-	-	-
+extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
+operation	macro:stdlib.vector/vector	surface:+
+operation	macro:stdlib.vector/vector	surface:<
+operation	macro:stdlib.vector/vector	surface:begin
+operation	macro:stdlib.vector/vector	surface:if
+operation	macro:stdlib.vector/vector	surface:quasiquote
+operation	macro:stdlib.vector/vector	surface:string-eq
+operation	macro:stdlib.vector/vector	surface:while
+reaches-operation	macro:stdlib.vector/vector	surface:+
+reaches-operation	macro:stdlib.vector/vector	surface:<
+reaches-operation	macro:stdlib.vector/vector	surface:begin
+reaches-operation	macro:stdlib.vector/vector	surface:if
+reaches-operation	macro:stdlib.vector/vector	surface:quasiquote
+reaches-operation	macro:stdlib.vector/vector	surface:string-eq
+reaches-operation	macro:stdlib.vector/vector	surface:while
+scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
+scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
+unresolved-call	macro:stdlib.vector/vector	unknown@217:18
+unresolved-call	macro:stdlib.vector/vector	unknown@220:33
+unresolved-call	macro:stdlib.vector/vector	unknown@221:31
+unresolved-call	macro:stdlib.vector/vector	unknown@245:26
+unresolved-call	macro:stdlib.vector/vector	unknown@263:50
+unresolved-call	macro:stdlib.vector/vector	unknown@276:50
+unresolved-call	macro:stdlib.vector/vector	unknown@295:36
+unresolved-call	macro:stdlib.vector/vector	unknown@978:15
+unresolved-call	macro:stdlib.vector/vector	unknown@989:13

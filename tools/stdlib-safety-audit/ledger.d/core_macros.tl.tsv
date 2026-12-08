@@ -1,0 +1,304 @@
+shared	linux
+blocked-call-closure	macro:stdlib.core_macros/for	unknown
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/cond	function:stdlib.comptime/expr-clause-list-fold-if
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-begin-unit
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-init
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-list-nth
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-name
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-type
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-state
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-let-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-match
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-resource-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-set-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-while
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/pattern-binding-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-append
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-slice
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
+decl	macro:stdlib.core_macros/+=	macro	stdlib/core_macros.tl	192	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/-=	macro	stdlib/core_macros.tl	207	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-box-place	macro	stdlib/core_macros.tl	80	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-clone-out	macro	stdlib/core_macros.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field	macro	stdlib/core_macros.tl	37	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field-name	macro	stdlib/core_macros.tl	57	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field	macro	stdlib/core_macros.tl	47	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field-name	macro	stdlib/core_macros.tl	65	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/all?	macro	stdlib/core_macros.tl	257	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/and	macro	stdlib/core_macros.tl	100	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/any?	macro	stdlib/core_macros.tl	223	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/cond	macro	stdlib/core_macros.tl	179	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	311	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	111	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	132	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	121	1	ordinary	-	-	-
+operation	macro:stdlib.core_macros/+=	surface:quasiquote
+operation	macro:stdlib.core_macros/-=	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+operation	macro:stdlib.core_macros/all?	surface:=
+operation	macro:stdlib.core_macros/all?	surface:if
+operation	macro:stdlib.core_macros/all?	surface:quasiquote
+operation	macro:stdlib.core_macros/any?	surface:=
+operation	macro:stdlib.core_macros/any?	surface:if
+operation	macro:stdlib.core_macros/any?	surface:quasiquote
+operation	macro:stdlib.core_macros/cond	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:+
+operation	macro:stdlib.core_macros/for	surface:-
+operation	macro:stdlib.core_macros/for	surface:<
+operation	macro:stdlib.core_macros/for	surface:=
+operation	macro:stdlib.core_macros/for	surface:>=
+operation	macro:stdlib.core_macros/for	surface:begin
+operation	macro:stdlib.core_macros/for	surface:if
+operation	macro:stdlib.core_macros/for	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:string-eq
+operation	macro:stdlib.core_macros/for	surface:while
+operation	macro:stdlib.core_macros/unless	surface:=
+operation	macro:stdlib.core_macros/unless	surface:if
+operation	macro:stdlib.core_macros/unless	surface:quasiquote
+operation	macro:stdlib.core_macros/when	surface:=
+operation	macro:stdlib.core_macros/when	surface:if
+operation	macro:stdlib.core_macros/when	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/+=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/-=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:=
+reaches-operation	macro:stdlib.core_macros/all?	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/any?	surface:=
+reaches-operation	macro:stdlib.core_macros/any?	surface:if
+reaches-operation	macro:stdlib.core_macros/any?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/cond	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:+
+reaches-operation	macro:stdlib.core_macros/for	surface:-
+reaches-operation	macro:stdlib.core_macros/for	surface:<
+reaches-operation	macro:stdlib.core_macros/for	surface:=
+reaches-operation	macro:stdlib.core_macros/for	surface:>=
+reaches-operation	macro:stdlib.core_macros/for	surface:begin
+reaches-operation	macro:stdlib.core_macros/for	surface:if
+reaches-operation	macro:stdlib.core_macros/for	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:string-eq
+reaches-operation	macro:stdlib.core_macros/for	surface:while
+reaches-operation	macro:stdlib.core_macros/unless	surface:=
+reaches-operation	macro:stdlib.core_macros/unless	surface:if
+reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/when	surface:=
+reaches-operation	macro:stdlib.core_macros/when	surface:if
+reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
+scc	macro:stdlib.core_macros/+=	macro:stdlib.core_macros/+=
+scc	macro:stdlib.core_macros/-=	macro:stdlib.core_macros/-=
+scc	macro:stdlib.core_macros/__tl-box-place	macro:stdlib.core_macros/__tl-box-place
+scc	macro:stdlib.core_macros/__tl-clone-out	macro:stdlib.core_macros/__tl-clone-out
+scc	macro:stdlib.core_macros/__tl-project-field	macro:stdlib.core_macros/__tl-project-field
+scc	macro:stdlib.core_macros/__tl-project-field-name	macro:stdlib.core_macros/__tl-project-field-name
+scc	macro:stdlib.core_macros/__tl-project-set-field	macro:stdlib.core_macros/__tl-project-set-field
+scc	macro:stdlib.core_macros/__tl-project-set-field-name	macro:stdlib.core_macros/__tl-project-set-field-name
+scc	macro:stdlib.core_macros/all?	macro:stdlib.core_macros/all?
+scc	macro:stdlib.core_macros/and	macro:stdlib.core_macros/and
+scc	macro:stdlib.core_macros/any?	macro:stdlib.core_macros/any?
+scc	macro:stdlib.core_macros/cond	macro:stdlib.core_macros/cond
+scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
+scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
+scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
+scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
+unresolved-call	macro:stdlib.core_macros/for	unknown@1248:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@1253:34
+unresolved-call	macro:stdlib.core_macros/for	unknown@701:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@711:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@716:28
+unresolved-call	macro:stdlib.core_macros/for	unknown@737:38
+unresolved-call	macro:stdlib.core_macros/for	unknown@741:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@742:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@852:28
+shared	windows
+blocked-call-closure	macro:stdlib.core_macros/for	unknown
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/cond	function:stdlib.comptime/expr-clause-list-fold-if
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-begin-unit
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-init
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-list-nth
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-name
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-type
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-state
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-let-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-match
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-resource-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-set-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-while
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/pattern-binding-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-append
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-slice
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
+decl	macro:stdlib.core_macros/+=	macro	stdlib/core_macros.tl	192	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/-=	macro	stdlib/core_macros.tl	207	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-box-place	macro	stdlib/core_macros.tl	80	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-clone-out	macro	stdlib/core_macros.tl	93	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field	macro	stdlib/core_macros.tl	37	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field-name	macro	stdlib/core_macros.tl	57	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field	macro	stdlib/core_macros.tl	47	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field-name	macro	stdlib/core_macros.tl	65	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/all?	macro	stdlib/core_macros.tl	257	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/and	macro	stdlib/core_macros.tl	100	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/any?	macro	stdlib/core_macros.tl	223	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/cond	macro	stdlib/core_macros.tl	179	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	311	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	111	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	132	1	ordinary	-	-	-
+decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	121	1	ordinary	-	-	-
+operation	macro:stdlib.core_macros/+=	surface:quasiquote
+operation	macro:stdlib.core_macros/-=	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+operation	macro:stdlib.core_macros/all?	surface:=
+operation	macro:stdlib.core_macros/all?	surface:if
+operation	macro:stdlib.core_macros/all?	surface:quasiquote
+operation	macro:stdlib.core_macros/any?	surface:=
+operation	macro:stdlib.core_macros/any?	surface:if
+operation	macro:stdlib.core_macros/any?	surface:quasiquote
+operation	macro:stdlib.core_macros/cond	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:+
+operation	macro:stdlib.core_macros/for	surface:-
+operation	macro:stdlib.core_macros/for	surface:<
+operation	macro:stdlib.core_macros/for	surface:=
+operation	macro:stdlib.core_macros/for	surface:>=
+operation	macro:stdlib.core_macros/for	surface:begin
+operation	macro:stdlib.core_macros/for	surface:if
+operation	macro:stdlib.core_macros/for	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:string-eq
+operation	macro:stdlib.core_macros/for	surface:while
+operation	macro:stdlib.core_macros/unless	surface:=
+operation	macro:stdlib.core_macros/unless	surface:if
+operation	macro:stdlib.core_macros/unless	surface:quasiquote
+operation	macro:stdlib.core_macros/when	surface:=
+operation	macro:stdlib.core_macros/when	surface:if
+operation	macro:stdlib.core_macros/when	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/+=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/-=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:=
+reaches-operation	macro:stdlib.core_macros/all?	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/any?	surface:=
+reaches-operation	macro:stdlib.core_macros/any?	surface:if
+reaches-operation	macro:stdlib.core_macros/any?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/cond	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:+
+reaches-operation	macro:stdlib.core_macros/for	surface:-
+reaches-operation	macro:stdlib.core_macros/for	surface:<
+reaches-operation	macro:stdlib.core_macros/for	surface:=
+reaches-operation	macro:stdlib.core_macros/for	surface:>=
+reaches-operation	macro:stdlib.core_macros/for	surface:begin
+reaches-operation	macro:stdlib.core_macros/for	surface:if
+reaches-operation	macro:stdlib.core_macros/for	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:string-eq
+reaches-operation	macro:stdlib.core_macros/for	surface:while
+reaches-operation	macro:stdlib.core_macros/unless	surface:=
+reaches-operation	macro:stdlib.core_macros/unless	surface:if
+reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/when	surface:=
+reaches-operation	macro:stdlib.core_macros/when	surface:if
+reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
+scc	macro:stdlib.core_macros/+=	macro:stdlib.core_macros/+=
+scc	macro:stdlib.core_macros/-=	macro:stdlib.core_macros/-=
+scc	macro:stdlib.core_macros/__tl-box-place	macro:stdlib.core_macros/__tl-box-place
+scc	macro:stdlib.core_macros/__tl-clone-out	macro:stdlib.core_macros/__tl-clone-out
+scc	macro:stdlib.core_macros/__tl-project-field	macro:stdlib.core_macros/__tl-project-field
+scc	macro:stdlib.core_macros/__tl-project-field-name	macro:stdlib.core_macros/__tl-project-field-name
+scc	macro:stdlib.core_macros/__tl-project-set-field	macro:stdlib.core_macros/__tl-project-set-field
+scc	macro:stdlib.core_macros/__tl-project-set-field-name	macro:stdlib.core_macros/__tl-project-set-field-name
+scc	macro:stdlib.core_macros/all?	macro:stdlib.core_macros/all?
+scc	macro:stdlib.core_macros/and	macro:stdlib.core_macros/and
+scc	macro:stdlib.core_macros/any?	macro:stdlib.core_macros/any?
+scc	macro:stdlib.core_macros/cond	macro:stdlib.core_macros/cond
+scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
+scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
+scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
+scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
+unresolved-call	macro:stdlib.core_macros/for	unknown@1248:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@1253:34
+unresolved-call	macro:stdlib.core_macros/for	unknown@701:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@711:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@716:28
+unresolved-call	macro:stdlib.core_macros/for	unknown@737:38
+unresolved-call	macro:stdlib.core_macros/for	unknown@741:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@742:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@852:28

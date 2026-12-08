@@ -1,0 +1,10 @@
+shared	linux
+decl	macro:stdlib.str_cat/str-cat	macro	stdlib/str_cat.tl	29	1	ordinary	-	-	-
+operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
+scc	macro:stdlib.str_cat/str-cat	macro:stdlib.str_cat/str-cat
+shared	windows
+decl	macro:stdlib.str_cat/str-cat	macro	stdlib/str_cat.tl	29	1	ordinary	-	-	-
+operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
+reaches-operation	macro:stdlib.str_cat/str-cat	surface:quasiquote
+scc	macro:stdlib.str_cat/str-cat	macro:stdlib.str_cat/str-cat

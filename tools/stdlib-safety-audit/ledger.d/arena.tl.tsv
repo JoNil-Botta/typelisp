@@ -1,0 +1,258 @@
+shared	linux
+call	function:stdlib.arena/current	extern:stdlib.arena/tl_arena_current
+call	function:stdlib.arena/current	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/destroy	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/destroy-safe!	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/eq?	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/make	extern:stdlib.arena/tl_arena_make
+call	function:stdlib.arena/make	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/make-atomic	extern:stdlib.arena/tl_arena_make_atomic
+call	function:stdlib.arena/make-atomic	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/mark	extern:stdlib.arena/tl_region_mark
+call	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/phase	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/phase	function:stdlib.arena/current
+call	function:stdlib.arena/phase	function:stdlib.arena/mark
+call	function:stdlib.arena/phase	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/rewind	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/current
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/set!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/set!	function:stdlib.arena/raw-handle
+decl	extern:stdlib.arena/tl_arena_current	extern	stdlib/arena.tl	134	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_destroy	extern	stdlib/arena.tl	145	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_arena_make	extern	stdlib/arena.tl	125	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_atomic	extern	stdlib/arena.tl	131	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_small	extern	stdlib/arena.tl	128	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_set	extern	stdlib/arena.tl	141	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_region_mark	extern	stdlib/arena.tl	137	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_region_reset	extern	stdlib/arena.tl	149	3	unsafe	-	-	-
+decl	function:stdlib.arena/current	function	stdlib/arena.tl	170	1	ordinary	-	-	-
+decl	function:stdlib.arena/destroy	function	stdlib/arena.tl	244	3	unsafe	-	-	-
+decl	function:stdlib.arena/destroy-safe!	function	stdlib/arena.tl	279	1	ordinary	-	-	-
+decl	function:stdlib.arena/eq?	function	stdlib/arena.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.arena/from-raw-handle	function	stdlib/arena.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.arena/make	function	stdlib/arena.tl	157	1	ordinary	-	-	-
+decl	function:stdlib.arena/make-atomic	function	stdlib/arena.tl	164	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark	function	stdlib/arena.tl	177	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark-eq?	function	stdlib/arena.tl	226	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark-from-raw-handle	function	stdlib/arena.tl	193	3	unsafe	-	-	-
+decl	function:stdlib.arena/mark-raw-handle	function	stdlib/arena.tl	218	1	ordinary	-	-	-
+decl	function:stdlib.arena/phase	function	stdlib/arena.tl	202	1	ordinary	-	-	-
+decl	function:stdlib.arena/raw-handle	function	stdlib/arena.tl	214	1	ordinary	-	-	-
+decl	function:stdlib.arena/rewind	function	stdlib/arena.tl	253	3	unsafe	-	-	-
+decl	function:stdlib.arena/rewind-safe!	function	stdlib/arena.tl	262	1	ordinary	-	-	-
+decl	function:stdlib.arena/set!	function	stdlib/arena.tl	234	3	unsafe	-	-	-
+decl	struct:stdlib.arena/Arena	struct	stdlib/arena.tl	112	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaMark	struct	stdlib/arena.tl	116	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaPhase	struct	stdlib/arena.tl	120	1	ordinary	-	-	-
+extern-link	extern:stdlib.arena/tl_arena_current	tl_arena_current
+extern-link	extern:stdlib.arena/tl_arena_destroy	tl_arena_destroy
+extern-link	extern:stdlib.arena/tl_arena_make	tl_arena_make
+extern-link	extern:stdlib.arena/tl_arena_make_atomic	tl_arena_make_atomic
+extern-link	extern:stdlib.arena/tl_arena_make_small	tl_arena_make_small
+extern-link	extern:stdlib.arena/tl_arena_set	tl_arena_set
+extern-link	extern:stdlib.arena/tl_region_mark	tl_region_mark
+extern-link	extern:stdlib.arena/tl_region_reset	tl_region_reset
+operation	function:stdlib.arena/current	surface:unsafe
+operation	function:stdlib.arena/destroy	surface:unsafe
+operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+operation	function:stdlib.arena/eq?	surface:=
+operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+operation	function:stdlib.arena/make	surface:unsafe
+operation	function:stdlib.arena/make-atomic	surface:unsafe
+operation	function:stdlib.arena/mark-eq?	surface:=
+operation	function:stdlib.arena/phase	surface:begin
+operation	function:stdlib.arena/phase	surface:unsafe
+operation	function:stdlib.arena/rewind	surface:unsafe
+operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+operation	function:stdlib.arena/set!	surface:unsafe
+reaches-operation	function:stdlib.arena/current	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/eq?	surface:=
+reaches-operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+reaches-operation	function:stdlib.arena/make	surface:unsafe
+reaches-operation	function:stdlib.arena/make-atomic	surface:unsafe
+reaches-operation	function:stdlib.arena/mark-eq?	surface:=
+reaches-operation	function:stdlib.arena/phase	surface:begin
+reaches-operation	function:stdlib.arena/phase	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/set!	surface:unsafe
+scc	extern:stdlib.arena/tl_arena_current	extern:stdlib.arena/tl_arena_current
+scc	extern:stdlib.arena/tl_arena_destroy	extern:stdlib.arena/tl_arena_destroy
+scc	extern:stdlib.arena/tl_arena_make	extern:stdlib.arena/tl_arena_make
+scc	extern:stdlib.arena/tl_arena_make_atomic	extern:stdlib.arena/tl_arena_make_atomic
+scc	extern:stdlib.arena/tl_arena_make_small	extern:stdlib.arena/tl_arena_make_small
+scc	extern:stdlib.arena/tl_arena_set	extern:stdlib.arena/tl_arena_set
+scc	extern:stdlib.arena/tl_region_mark	extern:stdlib.arena/tl_region_mark
+scc	extern:stdlib.arena/tl_region_reset	extern:stdlib.arena/tl_region_reset
+scc	function:stdlib.arena/current	function:stdlib.arena/current
+scc	function:stdlib.arena/destroy	function:stdlib.arena/destroy
+scc	function:stdlib.arena/destroy-safe!	function:stdlib.arena/destroy-safe!
+scc	function:stdlib.arena/eq?	function:stdlib.arena/eq?
+scc	function:stdlib.arena/from-raw-handle	function:stdlib.arena/from-raw-handle
+scc	function:stdlib.arena/make	function:stdlib.arena/make
+scc	function:stdlib.arena/make-atomic	function:stdlib.arena/make-atomic
+scc	function:stdlib.arena/mark	function:stdlib.arena/mark
+scc	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-eq?
+scc	function:stdlib.arena/mark-from-raw-handle	function:stdlib.arena/mark-from-raw-handle
+scc	function:stdlib.arena/mark-raw-handle	function:stdlib.arena/mark-raw-handle
+scc	function:stdlib.arena/phase	function:stdlib.arena/phase
+scc	function:stdlib.arena/raw-handle	function:stdlib.arena/raw-handle
+scc	function:stdlib.arena/rewind	function:stdlib.arena/rewind
+scc	function:stdlib.arena/rewind-safe!	function:stdlib.arena/rewind-safe!
+scc	function:stdlib.arena/set!	function:stdlib.arena/set!
+scc	struct:stdlib.arena/Arena	struct:stdlib.arena/Arena
+scc	struct:stdlib.arena/ArenaMark	struct:stdlib.arena/ArenaMark
+scc	struct:stdlib.arena/ArenaPhase	struct:stdlib.arena/ArenaPhase
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_destroy	present
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_set	present
+unsafe-declaration-path	extern:stdlib.arena/tl_region_reset	present
+unsafe-declaration-path	function:stdlib.arena/current	present
+unsafe-declaration-path	function:stdlib.arena/destroy	present
+unsafe-declaration-path	function:stdlib.arena/destroy-safe!	present
+unsafe-declaration-path	function:stdlib.arena/from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/make	present
+unsafe-declaration-path	function:stdlib.arena/make-atomic	present
+unsafe-declaration-path	function:stdlib.arena/mark-from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/phase	present
+unsafe-declaration-path	function:stdlib.arena/rewind	present
+unsafe-declaration-path	function:stdlib.arena/rewind-safe!	present
+unsafe-declaration-path	function:stdlib.arena/set!	present
+shared	windows
+call	function:stdlib.arena/current	extern:stdlib.arena/tl_arena_current
+call	function:stdlib.arena/current	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/destroy	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/destroy-safe!	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/eq?	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/make	extern:stdlib.arena/tl_arena_make
+call	function:stdlib.arena/make	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/make-atomic	extern:stdlib.arena/tl_arena_make_atomic
+call	function:stdlib.arena/make-atomic	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/mark	extern:stdlib.arena/tl_region_mark
+call	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/phase	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/phase	function:stdlib.arena/current
+call	function:stdlib.arena/phase	function:stdlib.arena/mark
+call	function:stdlib.arena/phase	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/rewind	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/current
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/set!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/set!	function:stdlib.arena/raw-handle
+decl	extern:stdlib.arena/tl_arena_current	extern	stdlib/arena.tl	134	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_destroy	extern	stdlib/arena.tl	145	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_arena_make	extern	stdlib/arena.tl	125	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_atomic	extern	stdlib/arena.tl	131	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_small	extern	stdlib/arena.tl	128	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_set	extern	stdlib/arena.tl	141	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_region_mark	extern	stdlib/arena.tl	137	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_region_reset	extern	stdlib/arena.tl	149	3	unsafe	-	-	-
+decl	function:stdlib.arena/current	function	stdlib/arena.tl	170	1	ordinary	-	-	-
+decl	function:stdlib.arena/destroy	function	stdlib/arena.tl	244	3	unsafe	-	-	-
+decl	function:stdlib.arena/destroy-safe!	function	stdlib/arena.tl	279	1	ordinary	-	-	-
+decl	function:stdlib.arena/eq?	function	stdlib/arena.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.arena/from-raw-handle	function	stdlib/arena.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.arena/make	function	stdlib/arena.tl	157	1	ordinary	-	-	-
+decl	function:stdlib.arena/make-atomic	function	stdlib/arena.tl	164	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark	function	stdlib/arena.tl	177	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark-eq?	function	stdlib/arena.tl	226	1	ordinary	-	-	-
+decl	function:stdlib.arena/mark-from-raw-handle	function	stdlib/arena.tl	193	3	unsafe	-	-	-
+decl	function:stdlib.arena/mark-raw-handle	function	stdlib/arena.tl	218	1	ordinary	-	-	-
+decl	function:stdlib.arena/phase	function	stdlib/arena.tl	202	1	ordinary	-	-	-
+decl	function:stdlib.arena/raw-handle	function	stdlib/arena.tl	214	1	ordinary	-	-	-
+decl	function:stdlib.arena/rewind	function	stdlib/arena.tl	253	3	unsafe	-	-	-
+decl	function:stdlib.arena/rewind-safe!	function	stdlib/arena.tl	262	1	ordinary	-	-	-
+decl	function:stdlib.arena/set!	function	stdlib/arena.tl	234	3	unsafe	-	-	-
+decl	struct:stdlib.arena/Arena	struct	stdlib/arena.tl	112	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaMark	struct	stdlib/arena.tl	116	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaPhase	struct	stdlib/arena.tl	120	1	ordinary	-	-	-
+extern-link	extern:stdlib.arena/tl_arena_current	tl_arena_current
+extern-link	extern:stdlib.arena/tl_arena_destroy	tl_arena_destroy
+extern-link	extern:stdlib.arena/tl_arena_make	tl_arena_make
+extern-link	extern:stdlib.arena/tl_arena_make_atomic	tl_arena_make_atomic
+extern-link	extern:stdlib.arena/tl_arena_make_small	tl_arena_make_small
+extern-link	extern:stdlib.arena/tl_arena_set	tl_arena_set
+extern-link	extern:stdlib.arena/tl_region_mark	tl_region_mark
+extern-link	extern:stdlib.arena/tl_region_reset	tl_region_reset
+operation	function:stdlib.arena/current	surface:unsafe
+operation	function:stdlib.arena/destroy	surface:unsafe
+operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+operation	function:stdlib.arena/eq?	surface:=
+operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+operation	function:stdlib.arena/make	surface:unsafe
+operation	function:stdlib.arena/make-atomic	surface:unsafe
+operation	function:stdlib.arena/mark-eq?	surface:=
+operation	function:stdlib.arena/phase	surface:begin
+operation	function:stdlib.arena/phase	surface:unsafe
+operation	function:stdlib.arena/rewind	surface:unsafe
+operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+operation	function:stdlib.arena/set!	surface:unsafe
+reaches-operation	function:stdlib.arena/current	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/eq?	surface:=
+reaches-operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+reaches-operation	function:stdlib.arena/make	surface:unsafe
+reaches-operation	function:stdlib.arena/make-atomic	surface:unsafe
+reaches-operation	function:stdlib.arena/mark-eq?	surface:=
+reaches-operation	function:stdlib.arena/phase	surface:begin
+reaches-operation	function:stdlib.arena/phase	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/set!	surface:unsafe
+scc	extern:stdlib.arena/tl_arena_current	extern:stdlib.arena/tl_arena_current
+scc	extern:stdlib.arena/tl_arena_destroy	extern:stdlib.arena/tl_arena_destroy
+scc	extern:stdlib.arena/tl_arena_make	extern:stdlib.arena/tl_arena_make
+scc	extern:stdlib.arena/tl_arena_make_atomic	extern:stdlib.arena/tl_arena_make_atomic
+scc	extern:stdlib.arena/tl_arena_make_small	extern:stdlib.arena/tl_arena_make_small
+scc	extern:stdlib.arena/tl_arena_set	extern:stdlib.arena/tl_arena_set
+scc	extern:stdlib.arena/tl_region_mark	extern:stdlib.arena/tl_region_mark
+scc	extern:stdlib.arena/tl_region_reset	extern:stdlib.arena/tl_region_reset
+scc	function:stdlib.arena/current	function:stdlib.arena/current
+scc	function:stdlib.arena/destroy	function:stdlib.arena/destroy
+scc	function:stdlib.arena/destroy-safe!	function:stdlib.arena/destroy-safe!
+scc	function:stdlib.arena/eq?	function:stdlib.arena/eq?
+scc	function:stdlib.arena/from-raw-handle	function:stdlib.arena/from-raw-handle
+scc	function:stdlib.arena/make	function:stdlib.arena/make
+scc	function:stdlib.arena/make-atomic	function:stdlib.arena/make-atomic
+scc	function:stdlib.arena/mark	function:stdlib.arena/mark
+scc	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-eq?
+scc	function:stdlib.arena/mark-from-raw-handle	function:stdlib.arena/mark-from-raw-handle
+scc	function:stdlib.arena/mark-raw-handle	function:stdlib.arena/mark-raw-handle
+scc	function:stdlib.arena/phase	function:stdlib.arena/phase
+scc	function:stdlib.arena/raw-handle	function:stdlib.arena/raw-handle
+scc	function:stdlib.arena/rewind	function:stdlib.arena/rewind
+scc	function:stdlib.arena/rewind-safe!	function:stdlib.arena/rewind-safe!
+scc	function:stdlib.arena/set!	function:stdlib.arena/set!
+scc	struct:stdlib.arena/Arena	struct:stdlib.arena/Arena
+scc	struct:stdlib.arena/ArenaMark	struct:stdlib.arena/ArenaMark
+scc	struct:stdlib.arena/ArenaPhase	struct:stdlib.arena/ArenaPhase
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_destroy	present
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_set	present
+unsafe-declaration-path	extern:stdlib.arena/tl_region_reset	present
+unsafe-declaration-path	function:stdlib.arena/current	present
+unsafe-declaration-path	function:stdlib.arena/destroy	present
+unsafe-declaration-path	function:stdlib.arena/destroy-safe!	present
+unsafe-declaration-path	function:stdlib.arena/from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/make	present
+unsafe-declaration-path	function:stdlib.arena/make-atomic	present
+unsafe-declaration-path	function:stdlib.arena/mark-from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/phase	present
+unsafe-declaration-path	function:stdlib.arena/rewind	present
+unsafe-declaration-path	function:stdlib.arena/rewind-safe!	present
+unsafe-declaration-path	function:stdlib.arena/set!	present

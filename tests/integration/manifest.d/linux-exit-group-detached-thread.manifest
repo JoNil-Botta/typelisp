@@ -1,0 +1,2 @@
+# Regression for #10969: main exits the process with exit_group (231) immediately.
+linux_exit_group_detached_thread|linux|0,2|tests/integration/linux_exit_group_detached_thread.tl|42|-|-|stdlib/thread.tl stdlib/iterator.tl|-

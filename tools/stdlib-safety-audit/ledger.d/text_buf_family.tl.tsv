@@ -1,0 +1,72 @@
+shared	linux
+call	macro:stdlib.text_buf_family/text-buf-owned-store-write!	function:stdlib.comptime/expr-let-scope
+decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	20	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	32	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	111	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	70	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	41	1	ordinary	-	-	-
+extern-link	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	tl_memcpy
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:int->ptr
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-offset
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-read
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:unsafe
+operation	function:stdlib.text_buf_family/text-buf-family-string-stride	surface:comptime
+operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
+operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
+operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:int->ptr
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-offset
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-read
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:unsafe
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-string-stride	surface:comptime
+reaches-operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
+reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
+reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+scc	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+scc	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+scc	function:stdlib.text_buf_family/text-buf-family-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
+scc	macro:stdlib.text_buf_family/owned	macro:stdlib.text_buf_family/owned
+scc	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro:stdlib.text_buf_family/text-buf-owned-store-commit!
+scc	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro:stdlib.text_buf_family/text-buf-owned-store-write!
+unsafe-declaration-path	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	present
+shared	windows
+call	macro:stdlib.text_buf_family/text-buf-owned-store-write!	function:stdlib.comptime/expr-let-scope
+decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	20	1	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	32	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	111	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	70	1	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	41	1	ordinary	-	-	-
+extern-link	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	tl_memcpy
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:int->ptr
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-offset
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-read
+operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:unsafe
+operation	function:stdlib.text_buf_family/text-buf-family-string-stride	surface:comptime
+operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
+operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
+operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:=
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:if
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:int->ptr
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-offset
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:ptr-read
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	surface:unsafe
+reaches-operation	function:stdlib.text_buf_family/text-buf-family-string-stride	surface:comptime
+reaches-operation	macro:stdlib.text_buf_family/owned	surface:quasiquote
+reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	surface:quasiquote
+reaches-operation	macro:stdlib.text_buf_family/text-buf-owned-store-write!	surface:quasiquote
+scc	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+scc	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
+scc	function:stdlib.text_buf_family/text-buf-family-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
+scc	macro:stdlib.text_buf_family/owned	macro:stdlib.text_buf_family/owned
+scc	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro:stdlib.text_buf_family/text-buf-owned-store-commit!
+scc	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro:stdlib.text_buf_family/text-buf-owned-store-write!
+unsafe-declaration-path	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	present

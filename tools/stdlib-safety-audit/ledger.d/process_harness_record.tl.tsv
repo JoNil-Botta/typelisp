@@ -1,0 +1,248 @@
+shared	linux
+call	function:stdlib.process_harness_record/completed?	function:stdlib.process_harness_record/matching-record?
+call	function:stdlib.process_harness_record/consume!	function:stdlib.process_harness_record/matching-record?
+call	function:stdlib.process_harness_record/matching-record?	function:stdlib.process_harness_record/valid-selection?
+decl	function:stdlib.process_harness_record/completed?	function	stdlib/process_harness_record.tl	70	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/consume!	function	stdlib/process_harness_record.tl	96	3	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/legacy-case-offset	function	stdlib/process_harness_record.tl	142	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/map-section	function	stdlib/process_harness_record.tl	151	5	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/matching-record?	function	stdlib/process_harness_record.tl	58	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/select!	function	stdlib/process_harness_record.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/unmap	function	stdlib/process_harness_record.tl	159	5	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/valid-selection?	function	stdlib/process_harness_record.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/write-report!	function	stdlib/process_harness_record.tl	115	3	unsafe	-	-	-
+decl	struct:stdlib.process_harness_record/LegacyCase	struct	stdlib/process_harness_record.tl	51	1	ordinary	-	-	-
+decl	struct:stdlib.process_harness_record/Record	struct	stdlib/process_harness_record.tl	40	1	ordinary	-	-	-
+decl	struct:stdlib.process_harness_record/Selection	struct	stdlib/process_harness_record.tl	23	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/case-message-cap	value	stdlib/process_harness_record.tl	15	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/channel-bytes	value	stdlib/process_harness_record.tl	7	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/legacy-message-cap	value	stdlib/process_harness_record.tl	19	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/max-legacy-cases	value	stdlib/process_harness_record.tl	11	1	ordinary	-	-	-
+operation	function:stdlib.process_harness_record/completed?	surface:<=
+operation	function:stdlib.process_harness_record/completed?	surface:=
+operation	function:stdlib.process_harness_record/completed?	surface:>=
+operation	function:stdlib.process_harness_record/completed?	surface:if
+operation	function:stdlib.process_harness_record/consume!	surface:=
+operation	function:stdlib.process_harness_record/consume!	surface:begin
+operation	function:stdlib.process_harness_record/consume!	surface:if
+operation	function:stdlib.process_harness_record/consume!	surface:int->ptr
+operation	function:stdlib.process_harness_record/consume!	surface:ptr-read
+operation	function:stdlib.process_harness_record/consume!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/consume!	surface:unsafe
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:*
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:+
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:comptime
+operation	function:stdlib.process_harness_record/map-section	surface:syscall
+operation	function:stdlib.process_harness_record/map-section	surface:unsafe
+operation	function:stdlib.process_harness_record/matching-record?	surface:=
+operation	function:stdlib.process_harness_record/matching-record?	surface:if
+operation	function:stdlib.process_harness_record/select!	surface:int->ptr
+operation	function:stdlib.process_harness_record/select!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/select!	surface:unsafe
+operation	function:stdlib.process_harness_record/unmap	surface:=
+operation	function:stdlib.process_harness_record/unmap	surface:syscall
+operation	function:stdlib.process_harness_record/unmap	surface:unsafe
+operation	function:stdlib.process_harness_record/valid-selection?	surface:<=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:>
+operation	function:stdlib.process_harness_record/valid-selection?	surface:>=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:if
+operation	function:stdlib.process_harness_record/valid-selection?	surface:not
+operation	function:stdlib.process_harness_record/write-report!	surface:atomic-store!
+operation	function:stdlib.process_harness_record/write-report!	surface:begin
+operation	function:stdlib.process_harness_record/write-report!	surface:if
+operation	function:stdlib.process_harness_record/write-report!	surface:int->ptr
+operation	function:stdlib.process_harness_record/write-report!	surface:ptr-cast
+operation	function:stdlib.process_harness_record/write-report!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/write-report!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:>
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:if
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:not
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:<=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:>
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:>=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:begin
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:if
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:not
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:ptr-read
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:*
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:+
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:comptime
+reaches-operation	function:stdlib.process_harness_record/map-section	surface:syscall
+reaches-operation	function:stdlib.process_harness_record/map-section	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:>
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:if
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:not
+reaches-operation	function:stdlib.process_harness_record/select!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/select!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/select!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/unmap	surface:=
+reaches-operation	function:stdlib.process_harness_record/unmap	surface:syscall
+reaches-operation	function:stdlib.process_harness_record/unmap	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:>
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:if
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:not
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:atomic-store!
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:begin
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:if
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:ptr-cast
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:unsafe
+scc	function:stdlib.process_harness_record/completed?	function:stdlib.process_harness_record/completed?
+scc	function:stdlib.process_harness_record/consume!	function:stdlib.process_harness_record/consume!
+scc	function:stdlib.process_harness_record/legacy-case-offset	function:stdlib.process_harness_record/legacy-case-offset
+scc	function:stdlib.process_harness_record/map-section	function:stdlib.process_harness_record/map-section
+scc	function:stdlib.process_harness_record/matching-record?	function:stdlib.process_harness_record/matching-record?
+scc	function:stdlib.process_harness_record/select!	function:stdlib.process_harness_record/select!
+scc	function:stdlib.process_harness_record/unmap	function:stdlib.process_harness_record/unmap
+scc	function:stdlib.process_harness_record/valid-selection?	function:stdlib.process_harness_record/valid-selection?
+scc	function:stdlib.process_harness_record/write-report!	function:stdlib.process_harness_record/write-report!
+scc	struct:stdlib.process_harness_record/LegacyCase	struct:stdlib.process_harness_record/LegacyCase
+scc	struct:stdlib.process_harness_record/Record	struct:stdlib.process_harness_record/Record
+scc	struct:stdlib.process_harness_record/Selection	struct:stdlib.process_harness_record/Selection
+scc	value:stdlib.process_harness_record/case-message-cap	value:stdlib.process_harness_record/case-message-cap
+scc	value:stdlib.process_harness_record/channel-bytes	value:stdlib.process_harness_record/channel-bytes
+scc	value:stdlib.process_harness_record/legacy-message-cap	value:stdlib.process_harness_record/legacy-message-cap
+scc	value:stdlib.process_harness_record/max-legacy-cases	value:stdlib.process_harness_record/max-legacy-cases
+unsafe-declaration-path	function:stdlib.process_harness_record/consume!	present
+unsafe-declaration-path	function:stdlib.process_harness_record/map-section	present
+unsafe-declaration-path	function:stdlib.process_harness_record/select!	present
+unsafe-declaration-path	function:stdlib.process_harness_record/unmap	present
+unsafe-declaration-path	function:stdlib.process_harness_record/write-report!	present
+shared	windows
+call	function:stdlib.process_harness_record/completed?	function:stdlib.process_harness_record/matching-record?
+call	function:stdlib.process_harness_record/consume!	function:stdlib.process_harness_record/matching-record?
+call	function:stdlib.process_harness_record/matching-record?	function:stdlib.process_harness_record/valid-selection?
+call	function:stdlib.process_harness_record/unmap	extern:stdlib.process_harness_record/unmap-view
+decl	extern:stdlib.process_harness_record/unmap-view	extern	stdlib/process_harness_record.tl	167	5	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/completed?	function	stdlib/process_harness_record.tl	70	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/consume!	function	stdlib/process_harness_record.tl	96	3	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/legacy-case-offset	function	stdlib/process_harness_record.tl	142	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/matching-record?	function	stdlib/process_harness_record.tl	58	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/select!	function	stdlib/process_harness_record.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/unmap	function	stdlib/process_harness_record.tl	179	5	unsafe	-	-	-
+decl	function:stdlib.process_harness_record/valid-selection?	function	stdlib/process_harness_record.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.process_harness_record/write-report!	function	stdlib/process_harness_record.tl	115	3	unsafe	-	-	-
+decl	struct:stdlib.process_harness_record/LegacyCase	struct	stdlib/process_harness_record.tl	51	1	ordinary	-	-	-
+decl	struct:stdlib.process_harness_record/Record	struct	stdlib/process_harness_record.tl	40	1	ordinary	-	-	-
+decl	struct:stdlib.process_harness_record/Selection	struct	stdlib/process_harness_record.tl	23	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/bootstrap-address	value	stdlib/process_harness_record.tl	172	3	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/case-message-cap	value	stdlib/process_harness_record.tl	15	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/channel-bytes	value	stdlib/process_harness_record.tl	7	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/legacy-message-cap	value	stdlib/process_harness_record.tl	19	1	ordinary	-	-	-
+decl	value:stdlib.process_harness_record/max-legacy-cases	value	stdlib/process_harness_record.tl	11	1	ordinary	-	-	-
+extern-link	extern:stdlib.process_harness_record/unmap-view	UnmapViewOfFile
+operation	function:stdlib.process_harness_record/completed?	surface:<=
+operation	function:stdlib.process_harness_record/completed?	surface:=
+operation	function:stdlib.process_harness_record/completed?	surface:>=
+operation	function:stdlib.process_harness_record/completed?	surface:if
+operation	function:stdlib.process_harness_record/consume!	surface:=
+operation	function:stdlib.process_harness_record/consume!	surface:begin
+operation	function:stdlib.process_harness_record/consume!	surface:if
+operation	function:stdlib.process_harness_record/consume!	surface:int->ptr
+operation	function:stdlib.process_harness_record/consume!	surface:ptr-read
+operation	function:stdlib.process_harness_record/consume!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/consume!	surface:unsafe
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:*
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:+
+operation	function:stdlib.process_harness_record/legacy-case-offset	surface:comptime
+operation	function:stdlib.process_harness_record/matching-record?	surface:=
+operation	function:stdlib.process_harness_record/matching-record?	surface:if
+operation	function:stdlib.process_harness_record/select!	surface:int->ptr
+operation	function:stdlib.process_harness_record/select!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/select!	surface:unsafe
+operation	function:stdlib.process_harness_record/unmap	surface:!=
+operation	function:stdlib.process_harness_record/unmap	surface:unsafe
+operation	function:stdlib.process_harness_record/valid-selection?	surface:<=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:>
+operation	function:stdlib.process_harness_record/valid-selection?	surface:>=
+operation	function:stdlib.process_harness_record/valid-selection?	surface:if
+operation	function:stdlib.process_harness_record/valid-selection?	surface:not
+operation	function:stdlib.process_harness_record/write-report!	surface:atomic-store!
+operation	function:stdlib.process_harness_record/write-report!	surface:begin
+operation	function:stdlib.process_harness_record/write-report!	surface:if
+operation	function:stdlib.process_harness_record/write-report!	surface:int->ptr
+operation	function:stdlib.process_harness_record/write-report!	surface:ptr-cast
+operation	function:stdlib.process_harness_record/write-report!	surface:ptr-write!
+operation	function:stdlib.process_harness_record/write-report!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:>
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:if
+reaches-operation	function:stdlib.process_harness_record/completed?	surface:not
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:<=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:>
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:>=
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:begin
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:if
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:not
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:ptr-read
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/consume!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:*
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:+
+reaches-operation	function:stdlib.process_harness_record/legacy-case-offset	surface:comptime
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:>
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:if
+reaches-operation	function:stdlib.process_harness_record/matching-record?	surface:not
+reaches-operation	function:stdlib.process_harness_record/select!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/select!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/select!	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/unmap	surface:!=
+reaches-operation	function:stdlib.process_harness_record/unmap	surface:unsafe
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:<=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:>
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:>=
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:if
+reaches-operation	function:stdlib.process_harness_record/valid-selection?	surface:not
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:atomic-store!
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:begin
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:if
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:int->ptr
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:ptr-cast
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:ptr-write!
+reaches-operation	function:stdlib.process_harness_record/write-report!	surface:unsafe
+scc	extern:stdlib.process_harness_record/unmap-view	extern:stdlib.process_harness_record/unmap-view
+scc	function:stdlib.process_harness_record/completed?	function:stdlib.process_harness_record/completed?
+scc	function:stdlib.process_harness_record/consume!	function:stdlib.process_harness_record/consume!
+scc	function:stdlib.process_harness_record/legacy-case-offset	function:stdlib.process_harness_record/legacy-case-offset
+scc	function:stdlib.process_harness_record/matching-record?	function:stdlib.process_harness_record/matching-record?
+scc	function:stdlib.process_harness_record/select!	function:stdlib.process_harness_record/select!
+scc	function:stdlib.process_harness_record/unmap	function:stdlib.process_harness_record/unmap
+scc	function:stdlib.process_harness_record/valid-selection?	function:stdlib.process_harness_record/valid-selection?
+scc	function:stdlib.process_harness_record/write-report!	function:stdlib.process_harness_record/write-report!
+scc	struct:stdlib.process_harness_record/LegacyCase	struct:stdlib.process_harness_record/LegacyCase
+scc	struct:stdlib.process_harness_record/Record	struct:stdlib.process_harness_record/Record
+scc	struct:stdlib.process_harness_record/Selection	struct:stdlib.process_harness_record/Selection
+scc	value:stdlib.process_harness_record/bootstrap-address	value:stdlib.process_harness_record/bootstrap-address
+scc	value:stdlib.process_harness_record/case-message-cap	value:stdlib.process_harness_record/case-message-cap
+scc	value:stdlib.process_harness_record/channel-bytes	value:stdlib.process_harness_record/channel-bytes
+scc	value:stdlib.process_harness_record/legacy-message-cap	value:stdlib.process_harness_record/legacy-message-cap
+scc	value:stdlib.process_harness_record/max-legacy-cases	value:stdlib.process_harness_record/max-legacy-cases
+unsafe-declaration-path	extern:stdlib.process_harness_record/unmap-view	present
+unsafe-declaration-path	function:stdlib.process_harness_record/consume!	present
+unsafe-declaration-path	function:stdlib.process_harness_record/select!	present
+unsafe-declaration-path	function:stdlib.process_harness_record/unmap	present
+unsafe-declaration-path	function:stdlib.process_harness_record/write-report!	present

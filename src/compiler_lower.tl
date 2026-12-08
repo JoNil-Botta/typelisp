@@ -777,6 +777,9 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
+  [in-arena-scan-pool : u64 (unobserved (cast 0 : u64))]
+  [in-arena-scan-count : i64 (unobserved -1)]
+  [in-arena-scan-result : bool (unobserved false)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
@@ -9071,6 +9074,9 @@
       (set! bindings.len 0)
       (compiler-lower-state-set-debug-bindings! lower-state bindings)))
   (compiler-lower-state-set-spmd-source-present! lower-state true)
+  (compiler-lower-state-set-in-arena-scan-pool! lower-state (cast 0 : u64))
+  (compiler-lower-state-set-in-arena-scan-count! lower-state -1)
+  (compiler-lower-state-set-in-arena-scan-result! lower-state false)
   (compiler-lower-state-set-spmd-rejected-spans!
     lower-state
     (ir.compiler-source-spans-empty))
@@ -46069,16 +46075,14 @@
   [body : ast.AstExprList]) : ResultLowerExpr
   (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
 
-;; Whether the lowered module graph contains any `in-arena` form (#10928).
-;; Programs without `in-arena` cannot enter `with-arena` with a first-class
-;; arena active and keep the zero-allocation `tl_region_mark`/`tl_region_reset`
-;; fast path.
-(define (lower-program-has-in-arena? [ctx : tc_core.TcContext]) : bool
+;; Scan `[start..count)` of `ctx`'s expr pool for any `in-arena` node.
+(define (lower-expr-pool-range-has-in-arena?
+  [ctx : tc_core.TcContext]
+  [start : i64]
+  [count : i64]) : bool
   (let
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    [count : i64 (ast.ast-node-pool-context-expr-len pools)]
     [found : bool false]
-    (for [idx (iterator.range 0 count)]
+    (for [idx (iterator.range start count)]
       (when
         (match (tc_core.tc-context-expr-get ctx idx)
           [(ast.AstExpr.InArena _ _) true]
@@ -46087,13 +46091,60 @@
         (break)))
     found))
 
+;; Whether the lowered module graph contains any `in-arena` form (#10928),
+;; cached per `(expr-pool, count)` on `CompilerLowerState` so repeated
+;; `with-arena` expressions stay O(1) (at most one O(N) scan per compile).
+;; Programs without `in-arena` cannot enter `with-arena` with a first-class
+;; arena active and keep the zero-allocation `tl_region_mark`/`tl_region_reset`
+;; fast path.
+(define (lower-program-has-in-arena?
+  [ctx : tc_core.TcContext]
+  [state : LowerState]) : bool
+  (let
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [pool-addr : u64 pools.expr-pool]
+    [count : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (if (= owner.address 0)
+      (lower-expr-pool-range-has-in-arena? ctx 0 count)
+      (let
+        [cached-pool : u64 (compiler-lower-state-in-arena-scan-pool owner)]
+        [cached-count : i64 (compiler-lower-state-in-arena-scan-count owner)]
+        [cached-result : bool (compiler-lower-state-in-arena-scan-result owner)]
+        (cond
+          [(and
+              (= cached-pool pool-addr)
+              (>= cached-count 0)
+              (or
+                (= cached-count count)
+                (and cached-result (<= cached-count count))))
+            cached-result]
+          [(and
+              (= cached-pool pool-addr)
+              (>= cached-count 0)
+              (not cached-result)
+              (< cached-count count))
+            (let
+              [found : bool
+                (lower-expr-pool-range-has-in-arena? ctx cached-count count)]
+              (compiler-lower-state-set-in-arena-scan-count! owner count)
+              (compiler-lower-state-set-in-arena-scan-result! owner found)
+              found)]
+          [else
+            (let
+              [found : bool (lower-expr-pool-range-has-in-arena? ctx 0 count)]
+              (compiler-lower-state-set-in-arena-scan-pool! owner pool-addr)
+              (compiler-lower-state-set-in-arena-scan-count! owner count)
+              (compiler-lower-state-set-in-arena-scan-result! owner found)
+              found)])))))
+
 (define (lower-with-arena-mode
   [scope : LowerExprScope]
   [state : LowerState]
   [region : i64]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
-  (if (lower-program-has-in-arena? scope.ctx)
+  (if (lower-program-has-in-arena? scope.ctx state)
     (match (try
       (lower-runtime-call-values
         state

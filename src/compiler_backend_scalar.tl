@@ -15078,29 +15078,54 @@
             (compiler-backend-jump-label function taken))))]
     [(Var id)
       (let
-        [test-asm : String
-          (be_operand.compiler-backend-branch-test-var-asm
+        [remat-word : option_i64.Option
+          (match (be_operand.compiler-backend-emit-assignment-lookup
+            backend-state
             assignments
-            id
-            backend-state)]
-        (if (string.eq test-asm "")
-          (compiler-backend-emit-load-test-branch
-            assignments
-            function
-            cond
-            true-label
-            false-label
-            fallthrough
-            backend-state)
-          (Ok
-            (str_cat.str-cat
-              test-asm
-              (compiler-backend-emit-branch-jumps
-                function
-                true-label
-                false-label
-                fallthrough
-                backend-state)))))]
+            id)
+            [(Some location)
+              (match location
+                [(Remat inner)
+                  (be_operand.compiler-backend-value-as-i64 (& inner))]
+                [_ (None)])]
+            [(No) (None)])]
+        (match remat-word
+          [(Some value)
+            ;; A rematerialised word constant is a constant here too: fold the
+            ;; branch instead of materialising it into a scratch register.
+            (compiler-backend-emit-branch
+              assignments
+              function
+              (& (Bool (!= value 0)))
+              true-label
+              false-label
+              fallthrough
+              backend-state)]
+          [(None)
+            (let
+              [test-asm : String
+                (be_operand.compiler-backend-branch-test-var-asm
+                  assignments
+                  id
+                  backend-state)]
+              (if (string.eq test-asm "")
+                (compiler-backend-emit-load-test-branch
+                  assignments
+                  function
+                  cond
+                  true-label
+                  false-label
+                  fallthrough
+                  backend-state)
+                (Ok
+                  (str_cat.str-cat
+                    test-asm
+                    (compiler-backend-emit-branch-jumps
+                      function
+                      true-label
+                      false-label
+                      fallthrough
+                      backend-state)))))]))]
     [_
       (match (be_operand.compiler-backend-value-as-i64 cond)
         [(Some value)

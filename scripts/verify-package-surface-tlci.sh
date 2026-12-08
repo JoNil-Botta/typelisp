@@ -159,10 +159,17 @@ write_failure_source() {
 EOF
 }
 
+# The primary location of a rendered diagnostic: the first `-->` line's file
+# position, with any path ahead of it left out.
+primary_location() {
+    sed -n 's/^  --> //p' "$1" | head -n 1 | sed 's/^.*\(:[0-9][0-9]*:[0-9][0-9]*\)$/\1/'
+}
+
 run_failure_pair() {
     case_name=$1
     expected=$2
     expected_code=$3
+    expected_location=$4
     failure_source="$WORKDIR/failure-$case_name.tl"
     write_failure_source "$case_name" "$failure_source"
     cp "$failure_source" "$CONSUMER/src/main.tl"
@@ -231,6 +238,12 @@ run_failure_pair() {
         fail "$case_name source diagnostic omitted expansion attribution"
     grep -F "invoked here" "$WORKDIR/failure-$case_name-native.diag" >/dev/null ||
         fail "$case_name native diagnostic omitted invocation attribution"
+    # Both routes locate the failure at the failing call in the defining
+    # macro's body, not at 1:1 (#10871, #7946).
+    [ "$(primary_location "$WORKDIR/failure-$case_name-native.diag")" = "$expected_location" ] ||
+        fail "$case_name native diagnostic is not located at $expected_location"
+    [ "$(primary_location "$WORKDIR/failure-$case_name-source.diag")" = "$expected_location" ] ||
+        fail "$case_name source diagnostic is not located at $expected_location"
     grep -F "invoked here" "$WORKDIR/failure-$case_name-source.diag" >/dev/null ||
         fail "$case_name source diagnostic omitted invocation attribution"
     filter_attribution "$WORKDIR/failure-$case_name-native.diag" \
@@ -580,9 +593,9 @@ EOF
         fail "trusted and forced-source consumer stderr differ"
 
     echo "[package-surface-tlci] authored dependency diagnostic differential"
-    run_failure_pair authored "surface-right authored diagnostic" E0505
+    run_failure_pair authored "surface-right authored diagnostic" E0505 :19:8
     echo "[package-surface-tlci] dependency fuel diagnostic differential"
-    run_failure_pair fuel "compile-time evaluation limit exceeded" E0507
+    run_failure_pair fuel "compile-time evaluation limit exceeded" E0507 :27:11
 
     echo "[package-surface-tlci] interleaved source + TLI dependency hydration"
     cat > "$CONSUMER/src/main.tl" <<'EOF'

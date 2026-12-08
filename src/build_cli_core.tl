@@ -10390,6 +10390,13 @@
 (define (build-link-option!
   [inputs : (&mut build_run_core.SourceToolLinkInputs)]
   [args : (& cli_option.CliArgs)]) : bool
+  (when
+    (string.eq (& args.name) "--link-explain")
+    ;; A build that stops before its link must not leave an old explanation.
+    (set! inputs.explain-path (cli_option.cli-args-value args))
+    (match (fs.try-remove-file-if-exists (& inputs.explain-path))
+      [_ unit])
+    (return true))
   (let
     [kind : String
       (cond
@@ -10431,7 +10438,11 @@
   (:cold) : bool
   (let
     [specs : String
-      (str_cat.str-cat (build-package-cli-options) " " (build-link-cli-options))]
+      (str_cat.str-cat
+        (build-package-cli-options)
+        " "
+        (build-link-cli-options)
+        " --link-explain <file>")]
     [i : i64 idx]
     [found : bool false]
     (while (and (not found) (< i count))
@@ -10457,7 +10468,8 @@
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
           " "
-          (build-link-cli-options))
+          (build-link-cli-options)
+          " --link-explain <file>")
         idx
         count)]
     [source : String ""]

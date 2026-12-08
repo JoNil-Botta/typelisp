@@ -1,5 +1,7 @@
 (import compiler_assemble_windows_x64 as asm)
+(import compiler_object_coff as coff)
 (import compiler_object_layout as layout)
+(import stdlib.byte_buf_core as buf)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.io)
@@ -389,3 +391,47 @@ ret
       (layout.compiler-object-layout-u16-at (& obj) (+ relocs 38))
       10
       "second SECTION")))
+
+;; A failed render returns only its original message: there is no partial
+;; object string for a caller to publish or to retry as assembly.
+(define (coff-render-error [result : coff.ResultCompilerObjectCoff]) : String
+  (match result
+    [(Ok _) (io.panic "COFF render failure produced object bytes")]
+    [(Err message) message]))
+
+(define (empty-coff-assembly) : coff.CoffAssembly
+  (coff.CoffAssembly
+    (__tl_make-array String 0)
+    (__tl_make-array buf.ByteBufBuilder 0)
+    (buf.byte-buf-builder-new)
+    (buf.byte-buf-builder-new)
+    (buf.byte-buf-builder-new)))
+
+(test
+  windows-coff-serializer-projection-mismatch-is-fatal
+  (let
+    [rows (__tl_make-array coff.CoffSectionHeader 0)]
+    [assembled (empty-coff-assembly)]
+    ;; The empty object is exactly its 20-byte file header.
+    (match (coff.serialize (& rows) 20 20 0 (& assembled))
+      [(Ok bytes)
+        (test.assert-i64-eq
+          (string.string-length (& bytes))
+          20
+          "header-only COFF")]
+      [(Err message) (io.panic message)])
+    (test.assert-owned-string-eq
+      (coff-render-error (coff.serialize (& rows) 21 20 0 (& assembled)))
+      "COFF serialized size differs from projection"
+      "projection mismatch keeps its message")))
+
+(test
+  windows-assembler-output-size-limit-is-fatal
+  ;; Each section is below the per-section limit; together they exceed the
+  ;; object limit, which the assembler checks before the COFF serializer runs.
+  (test.assert-owned-string-eq
+    (coff-render-error
+      (asm.assemble-windows-x64
+        ".data\n.zero 600000000\n.section .rdata,\"dr\"\n.zero 600000000\n"))
+    "COFF object exceeds size limit"
+    "size limit keeps its message"))

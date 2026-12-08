@@ -10,6 +10,8 @@ binder_shadow_callback_param_higher_order_reject|check-fail|tests/safety/binder_
 binder_shadow_callback_lambda_reject|check-fail|tests/safety/binder_shadow_callback_lambda_reject.tl|-|does not live long enough
 binder_shadow_callback_struct_reject|check-fail|tests/safety/binder_shadow_callback_struct_reject.tl|-|does not live long enough
 binder_shadow_same_name_param_controls_ok|check-ok|tests/safety/binder_shadow_same_name_param_controls_ok.tl|-|-
+binder_shadow_macro_hygienic_pattern_ok|run-exit|tests/safety/binder_shadow_macro_hygienic_pattern_ok.tl|42|-
+binder_shadow_closure_lower_ok|run-exit|tests/safety/binder_shadow_closure_lower_ok.tl|42|-
 arena_brand_caller_slot_same_name_uaf_reject|check-fail|tests/safety/arena_brand_caller_slot_same_name_uaf_reject.tl|-|the enclosing lifetime `a` is shadowed by a binding of that name
 caller_lifetime_pointer_store_shadowed_annot_reject|check-fail|tests/safety/caller_lifetime_pointer_store_shadowed_annot_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
 replace_call_array_implicit_deref_ok|run-exit|tests/safety/replace_call_array_implicit_deref_ok.tl|42|-

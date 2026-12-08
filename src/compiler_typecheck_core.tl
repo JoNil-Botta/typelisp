@@ -26274,6 +26274,39 @@
       [(LookupFound mask) (Known body-id mask)]
       [(LookupMissing) (Unknown body-id)])))
 
+;; Negative keys `(- -1 body-id)` in `param-facts` record bodies whose
+;; typecheck saw a shadowed local binder (#8890), so lowering enables matching
+;; persistent binder-lifetime shadowing only for those bodies.
+(define (tc-body-shadowed-binder-note! [state : TcBodyState] [body-id : i64]) : unit
+  (let
+    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+    [ptr : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
+    [arena-id : i64
+      (unsafe
+        (deref view).param-write-arena)]
+    (when
+      (and (!= arena-id 0) (>= body-id 0))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle arena-id))
+        (let
+          [facts : tc_i64_i64_map.Map
+            (unsafe
+              (deref view).param-facts)]
+          (tc_i64_i64_map.insert-ref! (&mut facts) (- -1 body-id) 1)
+          (unsafe
+            (set! (deref ptr).param-facts facts)))))))
+
+(define (tc-body-shadowed-binder? [state : TcBodyState] [body-id : i64]) : bool
+  (if (< body-id 0)
+    false
+    (let
+      [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+      [facts : tc_i64_i64_map.Map
+        (unsafe
+          (deref view).param-facts)]
+      (!= (tc_i64_i64_map.get-value-or (& facts) (- -1 body-id) 0) 0))))
+
 (define (tc-body-early-exit-fact [state : TcBodyState] [body-id : i64]) : TcBodyEarlyExitFact
   (let
     [data : (Ptr TcBodyStateData) (tc-body-state-view state)]
@@ -31745,7 +31778,11 @@
       [prefix-len : i64 (string.string-length (tc-binder-lifetime-name-prefix))]
       [len : i64 (string.string-length text)]
       [pos : i64 prefix-len]
-      (while (and (< pos len) (!= (cast (string.string-ref text pos) : i64) 95))
+      (while (and
+        (< pos len)
+        (let
+          [ch : i64 (cast (string.string-ref text pos) : i64)]
+          (and (!= ch 95) (!= ch 35))))
         (set! pos (+ pos 1)))
       (if (> pos prefix-len)
         (string.>int (string.substring text prefix-len (- pos prefix-len)))
@@ -31755,17 +31792,58 @@
 ;; lexical scope (e.g. Query then Capture) produces the exact same ID.
 (define (tc-binder-lifetime-id-at-depth [name-id : i64] [depth : i64]) : i64
   (tc-generated-name-id
-    (str_cat.str-cat
-      (tc-binder-lifetime-name-prefix)
-      (string.int->string depth)
-      "_"
-      (tc-lifetime-name-render name-id))))
+    (if (>= name-id (ci.intern-structural-key-base))
+      (str_cat.str-cat
+        (tc-binder-lifetime-name-prefix)
+        (string.int->string depth)
+        "#"
+        (string.int->string name-id)
+        "_"
+        (tc-lifetime-name-render name-id))
+      (str_cat.str-cat
+        (tc-binder-lifetime-name-prefix)
+        (string.int->string depth)
+        "_"
+        (tc-lifetime-name-render name-id)))))
 
 ;; Nonnegative interned marker for fast O(1) dense scoped-stack check (#8890).
 (define tc-shadowed-binder-seen? : bool
   false)
 (define tc-persistent-shadowed-binder-seen? : bool
   false)
+(define tc-persistent-shadow-tracking-active? : bool
+  false)
+
+(define (tc-persistent-shadow-tracking-enabled?) : bool
+  tc-persistent-shadow-tracking-active?)
+
+(define (tc-persistent-shadow-tracking-enter! [active? : bool]) : i64
+  (let
+    [already-active? : bool tc-persistent-shadow-tracking-active?]
+    [saved : i64
+      (+
+        (if already-active?
+          1
+          0)
+        (+
+          (if tc-shadowed-binder-seen?
+            2
+            0)
+          (if tc-persistent-shadowed-binder-seen?
+            4
+            0)))]
+    (set! tc-persistent-shadow-tracking-active? active?)
+    (when
+      (and active? (not already-active?))
+      (set! tc-shadowed-binder-seen? false)
+      (set! tc-persistent-shadowed-binder-seen? false))
+    saved))
+
+(define (tc-persistent-shadow-tracking-restore! [saved : i64]) : unit
+  (set! tc-persistent-shadow-tracking-active? (!= (bit-and saved 1) 0))
+  (set! tc-shadowed-binder-seen? (!= (bit-and saved 2) 0))
+  (set! tc-persistent-shadowed-binder-seen? (!= (bit-and saved 4) 0)))
+
 (define tc-shadow-memo-epoch : i64
   -1)
 (define tc-shadow-memo-store : i64
@@ -31778,15 +31856,26 @@
 (define (tc-binder-lifetime-active-marker-id) : i64
   (tc-intern-cached-marker-id 5 "\n__typelisp_binder_lifetime_active"))
 
-;; Negative even ids form an allocation-free binder-lifetime alias namespace
-;; (#8890), disjoint from `tc-unsafe-decl-marker-id` (negative odd ids).
+;; Negative ids form an allocation-free binder-lifetime alias namespace (#8890):
+;; - Non-structural ids (< 2^62): negative even ids in (-2^62, -4], disjoint
+;;   from `tc-unsafe-decl-marker-id` (negative odd ids).
+;; - Structural ids (>= 2^62, bit 62 set): `[-2^63, -2^62 - 1]` via XOR with
+;;   `-2^62`, which sets bit 63 and clears bit 62 without overflowing.
 (define (tc-binder-lifetime-marker-id [name-id : i64]) : i64
-  (- 0 (+ (* name-id 2) 4)))
+  (let
+    [structural-base : i64 (ci.intern-structural-key-base)]
+    (if (>= name-id structural-base)
+      (bit-xor name-id (- 0 structural-base))
+      (- 0 (+ (* name-id 2) 4)))))
 
 (define (tc-binder-lifetime-marker-origin-id [key : i64]) : i64
-  (if (and (<= key -4) (= (bit-and (- 0 key) 1) 0))
-    (/ (- (- 0 key) 4) 2)
-    -1))
+  (let
+    [structural-min : i64 (- 0 (ci.intern-structural-key-base))]
+    (cond
+      [(< key structural-min) (bit-xor key structural-min)]
+      [(and (<= key -4) (> key structural-min) (= (bit-and (- 0 key) 1) 0))
+        (/ (- (- 0 key) 4) 2)]
+      [else -1])))
 
 (define (tc-fresh-binder-lifetime-id [env : TcTypeEnv] [name-id : i64]) : i64
   (let
@@ -32111,6 +32200,7 @@
   (if (and
     (or
       (tc-type-env-scoped-runtime-active? env)
+      tc-persistent-shadow-tracking-active?
       (and
         tc-persistent-shadowed-binder-seen?
         (tc-env-has-shadowed-binder-lifetime? env)))
@@ -139854,6 +139944,10 @@
                     [saved-shadow : bool tc-shadowed-binder-seen?]
                     [saved-persistent-shadow : bool
                       tc-persistent-shadowed-binder-seen?]
+                    [_reset-shadow : unit
+                      (begin
+                        (set! tc-shadowed-binder-seen? false)
+                        (set! tc-persistent-shadowed-binder-seen? false))]
                     [body-result : ResultTcUnit
                       (tc-check-fn-decl-body-in-store
                         ctx
@@ -139864,6 +139958,12 @@
                         body-box
                         store
                         (& lease))]
+                    [_note-shadow : unit
+                      (when
+                        tc-shadowed-binder-seen?
+                        (tc-body-shadowed-binder-note!
+                          (tc-context-body-state ctx)
+                          body-box))]
                     (set! tc-shadowed-binder-seen? saved-shadow)
                     (set!
                       tc-persistent-shadowed-binder-seen?

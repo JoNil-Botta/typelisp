@@ -71990,6 +71990,55 @@
   [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
+  [written : tc_core.TcBodyParamWriteFact]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
+  (let
+    [body-id : i64
+      (match (& written)
+        [(tc_core.TcBodyParamWriteFact.Known id _) id]
+        [(tc_core.TcBodyParamWriteFact.Unknown id) id])]
+    [shadow-active? : bool
+      (or
+        (tc_core.tc-persistent-shadow-tracking-enabled?)
+        (tc_core.tc-body-shadowed-binder?
+          (tc_core.tc-context-body-state ctx)
+          body-id))]
+    [saved-shadow : i64
+      (tc_core.tc-persistent-shadow-tracking-enter! shadow-active?)]
+    [result : ResultLowerFunction
+      (lower-function-core
+        ctx
+        top-env
+        type-cache
+        function-state
+        logical-name
+        lexical-parent
+        debug-kind
+        cold?
+        params
+        ret
+        body
+        written
+        spans
+        names
+        mode)]
+    (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
+    result))
+
+(define (lower-function-core
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [type-cache : LowerTypeCache]
+  [function-state : CompilerLowerFunctionState]
+  [logical-name : i64]
+  [lexical-parent : i64]
+  [debug-kind : ir.CompilerDebugScopeKind]
+  [cold? : bool]
+  [params : ast.AstParamList]
+  [ret : ast.AstType]
+  [body : ast.AstExpr]
   [_written : tc_core.TcBodyParamWriteFact]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]

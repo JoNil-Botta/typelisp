@@ -91,6 +91,7 @@
   (Package String bool cli_option.CliCompileOptions BuildPackageLockPolicy))
 
 (defenum ResultBuildConfig
+  (:must-use)
   (Ok BuildConfig)
   (Err String))
 
@@ -109,6 +110,7 @@
     cli_option.CompilerInvocationPaths))
 
 (defenum ResultBuildCliConfig
+  (:must-use)
   (Ok BuildCliConfig)
   (Err String))
 
@@ -125,14 +127,17 @@
   (OperationalFailure String))
 
 (defenum ResultBuildPackageString
+  (:must-use)
   (Ok String)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageLockEntry
+  (:must-use)
   (Ok package_lock_core.PackageLockEntry)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildManifest
+  (:must-use)
   (Ok load.CompilerPkgManifest)
   (Err BuildPackageFailure))
 
@@ -190,11 +195,13 @@
   (Retained String String String))
 
 (defstruct BuildPackageRollbackDisposition
+  (:must-use)
   (backups (__tl_dyn-array BuildPackageBackupRollback))
   (len i64)
   (errors String))
 
 (defenum ResultBuildPackageCommit
+  (:must-use)
   (Ok)
   (Err String BuildPackageRollbackDisposition))
 
@@ -208,10 +215,12 @@
   (tlci String))
 
 (defenum ResultBuildPackageStagePaths
+  (:must-use)
   (Ok BuildPackageStagePaths)
   (Err String))
 
 (defenum ResultBuildPackageFileDigest
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -232,14 +241,17 @@
   (order BuildPackageGraphNodeVec))
 
 (defenum ResultBuildPackageGraph
+  (:must-use)
   (Ok BuildPackageGraph)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphState
+  (:must-use)
   (Ok BuildPackageGraphState)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphNode
+  (:must-use)
   (Ok BuildPackageGraphNode)
   (Err BuildPackageFailure))
 
@@ -253,14 +265,17 @@
   (lock-entry package_lock_core.PackageLockEntry))
 
 (defenum ResultBuildGitDependency
+  (:must-use)
   (Ok BuildGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildResolvedGitDependency
+  (:must-use)
   (Ok BuildResolvedGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildString
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -275,6 +290,7 @@
   (snapshot package_lock_core.PackageEditSnapshot))
 
 (defenum ResultBuildPackageLockState
+  (:must-use)
   (Ok BuildPackageLockState)
   (Err BuildPackageFailure))
 
@@ -283,6 +299,7 @@
   (lock-entry BuildMaybeLockEntry))
 
 (defenum ResultBuildResolvedPkgDep
+  (:must-use)
   (Ok BuildResolvedPkgDep)
   (Err BuildPackageFailure))
 
@@ -292,6 +309,7 @@
   (has-remote bool))
 
 (defenum ResultBuildResolvedPkgDeps
+  (:must-use)
   (Ok BuildResolvedPkgDeps)
   (Err BuildPackageFailure))
 
@@ -306,6 +324,7 @@
   (dependency-context package_dep_core.PackageDepContext))
 
 (defenum ResultBuildPackageWorkerConfig
+  (:must-use)
   (Ok BuildPackageWorkerConfig)
   (Err String))
 
@@ -317,6 +336,7 @@
 
 (defenum ResultBuildPackageGraphWorker
   (:cleanup cleanup-result-build-package-graph-worker)
+  (:must-use)
   (Ok BuildPackageGraphWorker (:owned))
   (Err BuildPackageFailure))
 
@@ -341,10 +361,12 @@
 
 (defenum ResultBuildPackageSchedulePass
   (:cleanup cleanup-result-build-package-schedule-pass)
+  (:must-use)
   (Ok BuildPackageSchedulePass (:owned))
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageWait
+  (:must-use)
   (Ok build_string_i64_map.Map)
   (Err i64))
 
@@ -2021,6 +2043,7 @@
   (listing String))
 
 (defenum ResultBuildPackageCheckoutProof
+  (:must-use)
   (Ok BuildPackageCheckoutProof)
   (Err BuildPackageFailure))
 
@@ -2042,6 +2065,7 @@
       ResultBuildPackageCheckoutProof)))
 
 (defenum ResultBuildPackageCheckpoint
+  (:must-use)
   (Ok unit)
   (Err BuildPackageFailure))
 
@@ -2721,6 +2745,7 @@
   (commit String))
 
 (defenum ResultBuildCachedGitCheckout
+  (:must-use)
   (Ok BuildCachedGitCheckout)
   (Err BuildPackageFailure))
 
@@ -3958,6 +3983,7 @@
 ;; Libraries, search paths and archives merge once; raw arguments stay with
 ;; each package (source-tool-link-inputs-merge-with).
 (defenum ResultBuildPackageLinkInputs
+  (:must-use)
   (Ok build_run_core.SourceToolLinkInputs)
   (Err BuildPackageFailure))
 
@@ -4738,6 +4764,7 @@
     (tlci.tlci-empty-bytes)))
 
 (defenum ResultBuildPackageTlciText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -4764,6 +4791,7 @@
 ;; Only canonical text and owned catalog strings cross runtime lowering. Native
 ;; captures themselves contain AST pool indices and must remain inside capture.
 (defenum ResultBuildPackageTlciExports
+  (:must-use)
   (Ok String (__tl_dyn-array String) String bool)
   (Err String))
 
@@ -5659,6 +5687,7 @@
     debug))
 
 (defenum ResultBuildPackageLibFingerprint
+  (:must-use)
   (Ok String String)
   (Err String))
 
@@ -7566,6 +7595,7 @@
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
 (defenum ResultBuildPackageLibraryPlan
+  (:must-use)
   (Ok BuildPackageCommitPlan String bool)
   (Err String))
 
@@ -7646,6 +7676,7 @@
                   tlci-dirty)])])))))
 
 (defenum ResultBuildPackageLibraryPublication
+  (:must-use)
   (Ok String bool)
   (Err String))
 
@@ -10035,6 +10066,7 @@
   (path String))
 
 (defenum ResultBuildPackageGraphGuard
+  (:must-use)
   (Ok BuildPackageGraphGuard)
   (Err io.IoError))
 
@@ -10096,6 +10128,7 @@
         (build-package-graph-release-guards (deref rest) result))]))
 
 (defenum ResultBuildPackageGraphLocks
+  (:must-use)
   (Ok BuildPackageGraphLocks)
   (Err i64 io.IoError))
 

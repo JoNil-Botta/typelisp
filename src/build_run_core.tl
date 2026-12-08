@@ -45,26 +45,31 @@
 (import sym_i64_env)
 
 (defenum SourceToolCommandStatus
+  (:must-use)
   (Ok)
   (Err String))
 
 (clone_gen.gen-clone SourceToolCommandStatus)
 
 (defenum ResultSourceToolCommand
+  (:must-use)
   (Ok process.ProcessCommand)
   (Err String))
 
 (defenum ResultSourceToolString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (clone_gen.gen-clone ResultSourceToolString)
 
 (defenum ResultSourceToolTarget
+  (:must-use)
   (Ok be_state.CompilerBackendTarget)
   (Err String))
 
 (defenum ResultSourceToolBackendMode
+  (:must-use)
   (Ok be_state.CompilerBackendMode)
   (Err String))
 
@@ -95,6 +100,7 @@
 (clone_gen.gen-clone SourceToolLinkInputs)
 
 (defenum ResultSourceToolLinkInputs
+  (:must-use)
   (Ok SourceToolLinkInputs)
   (Err String))
 
@@ -2247,6 +2253,7 @@
     (Ok member)))
 
 (defenum ResultSourceToolArchiveMembers
+  (:must-use)
   (Ok cli_svec.Vec)
   (Err String))
 
@@ -2366,6 +2373,7 @@
 
 ;; How running a linked program ended.
 (defenum SourceToolRunOutcome
+  (:must-use)
   (LinkFailed String)
   (Ran process.ProcessOutput)
   (SpawnFailed process.ProcessError))
@@ -3183,6 +3191,7 @@
   args)
 
 (defenum ResultSourceToolBindings
+  (:must-use)
   (Ok native_tools.SourceToolBindings)
   (Err String))
 
@@ -3392,10 +3401,12 @@
       (package_source_core.package-source-render-tool-failure failure))))
 
 (defenum ResultSourceToolWorkerCommand
+  (:must-use)
   (Ok process.ProcessCommand)
   (Err SourceToolWorkerManifestFailure))
 
 (defenum ResultSourceToolWorkerPayload
+  (:must-use)
   (Ok SourceToolWorkerPayload)
   (Err SourceToolWorkerManifestFailure))
 
@@ -3563,6 +3574,7 @@
   (InvocationFailure String))
 
 (defenum ResultSourceToolDependencyWorker
+  (:must-use)
   (Ok)
   (Err SourceToolDependencyWorkerFailure))
 

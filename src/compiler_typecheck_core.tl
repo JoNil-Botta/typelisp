@@ -89483,7 +89483,7 @@
   (if (or
     spawn?
     (tc-type-copyable? ctx (ast.clone-ast-type got))
-    (tc-type-reaches-writable-storage? ctx got -1 false Nil))
+    (tc-type-reaches-writable-storage? ctx got -1 false true Nil))
     false
     (match (tc-active-region env)
       [(No) false]
@@ -96268,8 +96268,8 @@
             (= (deref state).program ctx.program-decls)))))))
 
 ;; Whether a value of a known type `ty` holds no allocation: it is Copy and
-;; reaches no function value or writable storage (closure environments live in
-;; the active arena, #10863/#11050).
+;; reaches no TypeLisp closure or writable storage (closure environments live in
+;; the active arena, #10863/#11050; a raw CFunc holds only a code address).
 (define (tc-arena-store-copy? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
   (match ty
     [(Some known) (tc-type-allocation-free? ctx known Nil)]
@@ -99374,7 +99374,8 @@
           (arena.tl_arena_set enclosing))))))
 
 ;; Whether a value of type `ty` cannot hold an allocation: a Copy type that
-;; reaches no writable storage, or a slice or array of one.
+;; reaches no closure or writable storage (a raw CFunc holds only a code
+;; address, never a closure environment), or a slice or array of one.
 (define (tc-type-allocation-free?
   [ctx : TcContext]
   [ty : ast.AstType]
@@ -99386,19 +99387,22 @@
     [_
       (and
         (tc-type-copyable-ref? ctx (& ty))
-        (not (tc-type-reaches-writable-storage? ctx (& ty) -1 false stack)))]))
+        (not
+          (tc-type-reaches-writable-storage? ctx (& ty) -1 false false stack)))]))
 
 ;; Whether an argument of type `ty` lets the callee write storage outliving
 ;; region `region` (-1: any storage): a mutable reference to storage not
-;; allocated in it, a pointer, or a function value, held directly or inside
-;; a struct, tuple, enum, array or box; through a shared reference (`shared`),
-;; only a pointer or function value it reaches. A referent that cannot hold
-;; an allocation receives none.
+;; allocated in it, a pointer, or a function value (including a raw CFunc when
+;; `include-cfunc?` is true), held directly or inside a struct, tuple, enum,
+;; array or box; through a shared reference (`shared`), only a pointer or
+;; function value it reaches. A referent that cannot hold an allocation
+;; receives none.
 (define (tc-type-reaches-writable-storage?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
   [region : i64]
   [shared : bool]
+  [include-cfunc? : bool]
   [stack : TcNameIdList]) : bool
   (match (tc-resolve-type-ref ctx ty)
     [(or (Region _ inner) (Invalidate _ inner) (Array inner _) (DynArray inner)
@@ -99408,6 +99412,7 @@
         (& (ast.ty-node-get inner))
         region
         shared
+        include-cfunc?
         stack)]
     [(Tuple elems)
       (tc-types-reach-writable-storage?
@@ -99415,30 +99420,59 @@
         (ast.ast-type-list-box-shared-view elems)
         region
         shared
+        include-cfunc?
         stack)]
     [(MutRef lifetime inner)
       (let
         [referent : ast.AstType (ast.ty-node-get inner)]
         (if shared
-          (tc-type-reaches-writable-storage? ctx (& referent) region true stack)
-          (not
-            (or
-              (and
-                (>= region 0)
-                (or
-                  (= lifetime region)
-                  (tc-type-contains-region (ast.ty-node-get inner) region)))
-              (tc-type-allocation-free? ctx referent stack)))))]
+          (tc-type-reaches-writable-storage?
+            ctx
+            (& referent)
+            region
+            true
+            include-cfunc?
+            stack)
+          (or
+            (and
+              include-cfunc?
+              (tc-type-reaches-writable-storage?
+                ctx
+                (& referent)
+                region
+                true
+                true
+                stack))
+            (not
+              (or
+                (and
+                  (>= region 0)
+                  (or
+                    (= lifetime region)
+                    (tc-type-contains-region (ast.ty-node-get inner) region)))
+                (tc-type-allocation-free? ctx referent stack))))))]
     [(Ref _ inner)
       (tc-type-reaches-writable-storage?
         ctx
         (& (ast.ty-node-get inner))
         region
         true
+        include-cfunc?
         stack)]
     [(or (Ptr inner) (MutPtr inner))
-      (not (tc-type-allocation-free? ctx (ast.ty-node-get inner) stack))]
-    [(or (Func _ _) (CFunc _ _)) true]
+      (or
+        (not (tc-type-allocation-free? ctx (ast.ty-node-get inner) stack))
+        (and
+          include-cfunc?
+          (tc-type-reaches-writable-storage?
+            ctx
+            (& (ast.ty-node-get inner))
+            region
+            true
+            true
+            stack)))]
+    [(Func _ _) true]
+    [(CFunc _ _) include-cfunc?]
     [(or (Struct name) (Enum name) (StructArgs name _) (EnumArgs name _))
       (let
         [name-id : i64 name]
@@ -99470,6 +99504,7 @@
                         (tc-field-type-list owner (& fields))
                         -1
                         shared
+                        include-cfunc?
                         next)]
                     [(or (DefEnum _ _ _ variants)
                          (DefEnumLifetimes _ _ _ _ variants))
@@ -99487,6 +99522,7 @@
                                   (tc-resolve-type-list owner payloads)
                                   -1
                                   shared
+                                  include-cfunc?
                                   next)
                                 (set! found true))]))
                         found)]
@@ -99499,6 +99535,7 @@
   [types : ast.AstTypeList]
   [region : i64]
   [shared : bool]
+  [include-cfunc? : bool]
   [stack : TcNameIdList]) : bool
   (let
     [found : bool false]
@@ -99511,6 +99548,7 @@
               (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))))
           region
           shared
+          include-cfunc?
           stack)
         (set! found true)
         (break)))
@@ -99745,6 +99783,7 @@
                     (& operand-ty)
                     region
                     false
+                    true
                     Nil)))
               (tc-arena-store-record!
                 ctx
@@ -99880,6 +99919,7 @@
                         (& ty)
                         region
                         false
+                        true
                         Nil)))
                   (tc-arena-store-record!
                     ctx
@@ -99927,6 +99967,7 @@
                               param-list
                               -1
                               false
+                              true
                               Nil)
                             exempt
                             primary)))]

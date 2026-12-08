@@ -10,6 +10,7 @@ c223_scratch_closure_store_enum_callee_reject|check-fail|tests/safety/c223_scrat
 c223_scratch_closure_store_tuple_callee_reject|check-fail|tests/safety/c223_scratch_closure_store_tuple_callee_reject.tl|-|cannot call `keep-tuple` here: it allocates in the active
 c223_scratch_closure_store_array_callee_reject|check-fail|tests/safety/c223_scratch_closure_store_array_callee_reject.tl|-|cannot call `keep-arr` here: it allocates in the active
 c223_scratch_closure_non_storing_callee_ok|run-exit|tests/safety/c223_scratch_closure_non_storing_callee_ok.tl|42|-
+c223_scratch_cfunc_store_global_callee_ok|run-exit|tests/safety/c223_scratch_cfunc_store_global_callee_ok.tl|42|-
 c223_escape_rewind_own_target_reject|check-fail|tests/safety/c223_escape_rewind_own_target_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
 c223_escape_nested_rewind_outer_target_reject|check-fail|tests/safety/c223_escape_nested_rewind_outer_target_reject.tl|-|arena.rewind-safe! cannot run inside the arena it rewinds
 c223_escape_phase_current_rewind_reject|check-fail|tests/safety/c223_escape_phase_current_rewind_reject.tl|-|arena.phase requires a direct arena owner

@@ -777,9 +777,7 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
-  [in-arena-scan-pool : u64 (unobserved (cast 0 : u64))]
-  [in-arena-scan-count : i64 (unobserved -1)]
-  [in-arena-scan-result : bool (unobserved false)]
+  [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
@@ -9074,9 +9072,7 @@
       (set! bindings.len 0)
       (compiler-lower-state-set-debug-bindings! lower-state bindings)))
   (compiler-lower-state-set-spmd-source-present! lower-state true)
-  (compiler-lower-state-set-in-arena-scan-pool! lower-state (cast 0 : u64))
-  (compiler-lower-state-set-in-arena-scan-count! lower-state -1)
-  (compiler-lower-state-set-in-arena-scan-result! lower-state false)
+  (compiler-lower-state-set-program-has-in-arena! lower-state -1)
   (compiler-lower-state-set-spmd-rejected-spans!
     lower-state
     (ir.compiler-source-spans-empty))
@@ -46075,68 +46071,136 @@
   [body : ast.AstExprList]) : ResultLowerExpr
   (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
 
-;; Scan `[start..count)` of `ctx`'s expr pool for any `in-arena` node.
-(define (lower-expr-pool-range-has-in-arena?
+;; Fast pre-check over `ctx`'s expr pool: `lower-with-arena-mode` can only need
+;; first-class arena isolation when the pool contains both a `with-arena`
+;; (`WithRegion`) and an `in-arena` (`InArena`) node.
+(define (lower-expr-pool-has-in-arena-and-with-region?
   [ctx : tc_core.TcContext]
-  [start : i64]
   [count : i64]) : bool
   (let
-    [found : bool false]
-    (for [idx (iterator.range start count)]
-      (when
-        (match (tc_core.tc-context-expr-get ctx idx)
-          [(ast.AstExpr.InArena _ _) true]
-          [_ false])
-        (set! found true)
-        (break)))
-    found))
+    [has-in-arena : bool false]
+    [has-with-region : bool false]
+    (for [idx (iterator.range 0 count)]
+      (match (tc_core.tc-context-expr-get ctx idx)
+        [(ast.AstExpr.InArena _ _) (set! has-in-arena true)]
+        [(ast.AstExpr.WithRegion _ _) (set! has-with-region true)]
+        [_ unit])
+      (when (and has-in-arena has-with-region) (break)))
+    (and has-in-arena has-with-region)))
 
-;; Whether the lowered module graph contains any `in-arena` form (#10928),
-;; cached per `(expr-pool, count)` on `CompilerLowerState` so repeated
-;; `with-arena` expressions stay O(1) (at most one O(N) scan per compile).
-;; Programs without `in-arena` cannot enter `with-arena` with a first-class
-;; arena active and keep the zero-allocation `tl_region_mark`/`tl_region_reset`
-;; fast path.
+(define (lower-decl-push-runtime-roots!
+  [decl : (& decl ast.AstDecl)]
+  [skip-runtime : bool]
+  [stack : (&mut stack ast.AstExprList)]) : bool
+  (match decl
+    [(ast.AstDecl.Unsafe inner)
+      (lower-decl-push-runtime-roots! inner skip-runtime stack)]
+    [(ast.AstDecl.Module next-module)
+      (= next-module cbi.compiler-builtin-id-fix-stdlib_dot_comptime)]
+    [(ast.AstDecl.ModuleBody next-module inner)
+      (unless
+        (= next-module cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+        (lower-decls-push-runtime-roots! inner stack))
+      skip-runtime]
+    [(ast.AstDecl.Def _ _ _ expr-box)
+      (unless skip-runtime (ast.ast-expr-list-push stack expr-box))
+      skip-runtime]
+    [(ast.AstDecl.DefFn _ _ _ _ body-box _)
+      (unless skip-runtime (ast.ast-expr-list-push stack body-box))
+      skip-runtime]
+    [_ skip-runtime]))
+
+(define (lower-decls-push-runtime-roots!
+  [decls : (& decls ast.AstDeclList)]
+  [stack : (&mut stack ast.AstExprList)]) : unit
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [skip-runtime : bool false]
+    (for [index (iterator.range 0 count)]
+      (set!
+        skip-runtime
+        (lower-decl-push-runtime-roots!
+          (ast.ast-decl-list-ref-borrowed decls index)
+          skip-runtime
+          stack)))))
+
+;; Whether any lowered runtime declaration in `decls` contains an `in-arena`
+;; expression (#10928). Unexpanded `defmacro` definitions and quoted/comptime
+;; syntax do not execute at runtime and must not disable the zero-allocation
+;; `tl_region_mark`/`tl_region_reset` fast path (keeping native TLCI and
+;; forced-source lowering identical).
+(define (lower-decls-has-in-arena?
+  [ctx : tc_core.TcContext]
+  [decls : (& decls ast.AstDeclList)]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [count : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (if (not (lower-expr-pool-has-in-arena-and-with-region? ctx count))
+      false
+      (let
+        [visited : (__tl_dyn-array i64)
+          (__tl_make-array i64 (/ (+ count 63) 64))]
+        [stack : ast.AstExprList (ast.ast-expr-list-with-capacity 64)]
+        [found : bool false]
+        (lower-decls-push-runtime-roots! decls (&mut stack))
+        (while (> stack.len 0)
+          (let
+            [next-len : i64 (- stack.len 1)]
+            [id : i64 (array-ref stack.slots next-len)]
+            (set! stack.len next-len)
+            (when
+              (and (>= id 0) (< id count))
+              (let
+                [word-index : i64 (/ id 64)]
+                [bit : i64 (shl 1 (% id 64))]
+                [word : i64 (array-ref visited word-index)]
+                (when
+                  (= (bit-and word bit) 0)
+                  (set! (array-ref visited word-index) (bit-or word bit))
+                  (let
+                    [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx id)]
+                    (match (& expr)
+                      [(ast.AstExpr.InArena _ _)
+                        (set! found true)
+                        (break)]
+                      [(or (ast.AstExpr.Comptime _) (ast.AstExpr.Quote _)
+                           (ast.AstExpr.Quasiquote _) (ast.AstExpr.Unquote _)
+                           (ast.AstExpr.UnquoteSplicing _))
+                        unit]
+                      [_
+                        (ast.ast-expr-ref-child-ids-into! (& expr) (&mut stack))])))))))
+        found))))
+
+;; Whether the lowered program contains any runtime `in-arena` form (#10928),
+;; populated once by `lower-decls` on `CompilerLowerState` so repeated
+;; `with-arena` expressions stay O(1). Programs without runtime `in-arena`
+;; cannot enter `with-arena` with a first-class arena active and keep the
+;; zero-allocation `tl_region_mark`/`tl_region_reset` fast path.
 (define (lower-program-has-in-arena?
   [ctx : tc_core.TcContext]
   [state : LowerState]) : bool
   (let
     [owner : CompilerLowerState (lower-state-owner state)]
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    [pool-addr : u64 pools.expr-pool]
-    [count : i64 (ast.ast-node-pool-context-expr-len pools)]
     (if (= owner.address 0)
-      (lower-expr-pool-range-has-in-arena? ctx 0 count)
       (let
-        [cached-pool : u64 (compiler-lower-state-in-arena-scan-pool owner)]
-        [cached-count : i64 (compiler-lower-state-in-arena-scan-count owner)]
-        [cached-result : bool (compiler-lower-state-in-arena-scan-result owner)]
-        (cond
-          [(and
-              (= cached-pool pool-addr)
-              (>= cached-count 0)
-              (or
-                (= cached-count count)
-                (and cached-result (<= cached-count count))))
-            cached-result]
-          [(and
-              (= cached-pool pool-addr)
-              (>= cached-count 0)
-              (not cached-result)
-              (< cached-count count))
-            (let
-              [found : bool
-                (lower-expr-pool-range-has-in-arena? ctx cached-count count)]
-              (compiler-lower-state-set-in-arena-scan-count! owner count)
-              (compiler-lower-state-set-in-arena-scan-result! owner found)
-              found)]
-          [else
-            (let
-              [found : bool (lower-expr-pool-range-has-in-arena? ctx 0 count)]
-              (compiler-lower-state-set-in-arena-scan-pool! owner pool-addr)
-              (compiler-lower-state-set-in-arena-scan-count! owner count)
-              (compiler-lower-state-set-in-arena-scan-result! owner found)
-              found)])))))
+        [program : ast.AstProgram (tc_core.tc-context-program ctx)]
+        (match (& program)
+          [(Program decls) (lower-decls-has-in-arena? ctx decls)]))
+      (let
+        [cached : i64 (compiler-lower-state-program-has-in-arena owner)]
+        (if (>= cached 0)
+          (!= cached 0)
+          (let
+            [program : ast.AstProgram (tc_core.tc-context-program ctx)]
+            [found : bool
+              (match (& program)
+                [(Program decls) (lower-decls-has-in-arena? ctx decls)])]
+            (compiler-lower-state-set-program-has-in-arena!
+              owner
+              (if found
+                1
+                0))
+            found))))))
 
 (define (lower-with-arena-mode
   [scope : LowerExprScope]
@@ -75533,6 +75597,11 @@
     lower-state
     (ast.ast-node-pool-context-has-spmd?
       (& (tc_core.tc-context-pools pass.ctx))))
+  (compiler-lower-state-set-program-has-in-arena!
+    lower-state
+    (if (lower-decls-has-in-arena? pass.ctx (& decls))
+      1
+      0))
   (compiler-lower-state-set-active-symbols!
     lower-state
     (csym.compiler-symbols-shared-view (tc_core.tc-context-symbols pass.ctx)))

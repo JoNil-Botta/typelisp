@@ -35,6 +35,7 @@
   (has-macro bool))
 
 (defstruct DocMacroImportExample
+  (owner String)
   (alias String)
   (form String))
 
@@ -92,6 +93,21 @@
 (define (doc-expand-source-name [ctx : DocExpandContext] [id : i64])
   (:cold) : String
   (ci.intern-source-name-session-handle-str ctx.source-names id))
+
+(define (doc-expand-module-marker-name
+  [ctx : DocExpandContext]
+  [module-id : i64])
+  (:cold) : String
+  (let
+    [source-id : i64
+      (cis.intern-structural-session-syntax-source-name-id-or
+        (cis.intern-structural-session-handle-from-source-names
+          ctx.source-names)
+        module-id
+        -1)]
+    (if (>= source-id 0)
+      (doc-expand-source-name ctx source-id)
+      "<structural-module>")))
 
 (define (doc-expand-structural-name
   [ctx : DocExpandContext]
@@ -391,8 +407,11 @@
     [(Ann inner _) (doc-ast-expr-source ctx inner)]
     [_ "..."]))
 
+;; A macro import is paired with its expanded module marker by the module that
+;; owns both, so an alias reused in another module keeps its own form.
 (define (doc-macro-import-example-find
   [examples : (& examples doc_macro_import_example_vec.Vec)]
+  [owner : (& owner str)]
   [alias : (& alias str)])
   (:cold) : String
   (let
@@ -404,7 +423,9 @@
         [example : (& examples DocMacroImportExample)
           (& (array-ref view index))]
         (when
-          (string.eq (& example.alias) alias)
+          (and
+            (string.eq (& example.owner) owner)
+            (string.eq (& example.alias) alias))
           (return (string.copy (& example.form)))))
       (-= index 1)))
   "")
@@ -427,6 +448,7 @@
 (define (doc-macro-import-examples-from-decl
   [ctx : DocExpandContext]
   [decl : (& ast.AstDecl)]
+  [owner : (& owner str)]
   [examples : (&mut examples doc_macro_import_example_vec.Vec)])
   (:cold) : unit
   (match decl
@@ -436,30 +458,44 @@
           (doc_macro_import_example_vec.push-ref!
             examples
             (DocMacroImportExample
+              (string.copy owner)
               (doc-import-alias-string ctx alias)
               (doc-macro-import-form ctx call-id alias)))]
         [_ unit])]
     [(Unsafe inner-box)
-      (doc-macro-import-examples-from-decl ctx inner-box examples)]
-    [(ModuleBody _ body-box)
-      (doc-macro-import-examples-from-decls-into ctx body-box examples)]
+      (doc-macro-import-examples-from-decl ctx inner-box owner examples)]
+    [(ModuleBody name body-box)
+      (doc-macro-import-examples-from-decls-into
+        ctx
+        body-box
+        (doc-expand-module-marker-name ctx name)
+        examples)]
     [_ unit]))
 
 (define (doc-macro-import-examples-from-decls-into
   [ctx : DocExpandContext]
   [decls : (& ast.AstDeclList)]
+  [owner : String]
   [examples : (&mut examples doc_macro_import_example_vec.Vec)])
   (:cold) : unit
-  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-    (doc-macro-import-examples-from-decl
-      ctx
-      (ast.ast-decl-list-ref-borrowed decls index)
-      examples)))
+  (let
+    [current : String owner]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next-module)
+          (set! current (doc-expand-module-marker-name ctx next-module))]
+        [_
+          (doc-macro-import-examples-from-decl
+            ctx
+            (ast.ast-decl-list-ref-borrowed decls index)
+            (& current)
+            examples)]))))
 
-(define (doc-generated-target-example-find
+(define (doc-generated-target-example-present?
   [examples : (& examples doc_generated_target_example_vec.Vec)]
-  [target : (& target str)])
-  (:cold) : String
+  [target : (& target str)]
+  [form : (& form str)])
+  (:cold) : bool
   (let
     [view : (& examples (Slice DocGeneratedTargetExample))
       (doc_generated_target_example_vec.view examples)]
@@ -469,10 +505,15 @@
         [example : (& examples DocGeneratedTargetExample)
           (& (array-ref view index))]
         (when
-          (string.eq (& example.target) target)
-          (return (string.copy (& example.form)))))))
-  "")
+          (and
+            (string.eq (& example.target) target)
+            (string.eq (& example.form) form))
+          (return true)))))
+  false)
 
+;; Every distinct (target, form) pair is kept in first-seen order: several
+;; concrete imports, such as a vector and a sort extension, can contribute to
+;; one generated module.
 (define (doc-generated-target-example-add!
   [examples : (&mut examples doc_generated_target_example_vec.Vec)]
   [target : String]
@@ -482,10 +523,7 @@
     (or
       (= (string.string-length target) 0)
       (= (string.string-length form) 0)
-      (>
-        (string.string-length
-          (doc-generated-target-example-find examples target))
-        0))
+      (doc-generated-target-example-present? examples (& target) (& form)))
     (doc_generated_target_example_vec.push-ref!
       examples
       (DocGeneratedTargetExample target form))))
@@ -493,6 +531,7 @@
 (define (doc-generated-target-examples-from-decl
   [ctx : DocExpandContext]
   [decl : (& ast.AstDecl)]
+  [owner : (& owner str)]
   [macro-examples : (& macro-examples doc_macro_import_example_vec.Vec)]
   [targets : (&mut targets doc_generated_target_example_vec.Vec)])
   (:cold) : unit
@@ -506,6 +545,7 @@
                 [form : String
                   (doc-macro-import-example-find
                     macro-examples
+                    owner
                     (& (doc-import-alias-string ctx alias)))]
                 (doc-generated-target-example-add!
                   targets
@@ -517,12 +557,14 @@
       (doc-generated-target-examples-from-decl
         ctx
         inner-box
+        owner
         macro-examples
         targets)]
-    [(ModuleBody _ body-box)
+    [(ModuleBody name body-box)
       (doc-generated-target-examples-from-decls-into
         ctx
         body-box
+        (doc-expand-module-marker-name ctx name)
         macro-examples
         targets)]
     [_ unit]))
@@ -530,15 +572,23 @@
 (define (doc-generated-target-examples-from-decls-into
   [ctx : DocExpandContext]
   [decls : (& ast.AstDeclList)]
+  [owner : String]
   [macro-examples : (& macro-examples doc_macro_import_example_vec.Vec)]
   [targets : (&mut targets doc_generated_target_example_vec.Vec)])
   (:cold) : unit
-  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-    (doc-generated-target-examples-from-decl
-      ctx
-      (ast.ast-decl-list-ref-borrowed decls index)
-      macro-examples
-      targets)))
+  (let
+    [current : String owner]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next-module)
+          (set! current (doc-expand-module-marker-name ctx next-module))]
+        [_
+          (doc-generated-target-examples-from-decl
+            ctx
+            (ast.ast-decl-list-ref-borrowed decls index)
+            (& current)
+            macro-examples
+            targets)]))))
 
 (define (doc-ast-maybe-type-source
   [ctx : DocExpandContext]
@@ -903,33 +953,40 @@
   [module-name : (& str)]
   [items : (& items doc_item_vec.Vec)]
   [has-generated : bool]
-  [targets : (& doc_generated_target_example_vec.Vec)]
+  [targets : (& targets doc_generated_target_example_vec.Vec)]
   [modules : (&mut doc_module_vec.Vec)])
   (:cold) : unit
   (when
     (and has-generated (> (string.string-length module-name) 0))
     (let
-      [form : String (doc-generated-target-example-find targets module-name)]
-      (when
-        (> (string.string-length form) 0)
+      [out : doc_item_vec.Vec
+        (doc_item_vec.with-capacity (+ (doc_item_vec.len items) 1))]
+      [target-view : (& targets (Slice DocGeneratedTargetExample))
+        (doc_generated_target_example_vec.view targets)]
+      (for [index
+        (iterator.range 0 (doc_generated_target_example_vec.len targets))]
         (let
-          [out : doc_item_vec.Vec
-            (doc_item_vec.with-capacity (+ (doc_item_vec.len items) 1))]
-          (doc_item_vec.push-ref!
-            (&mut out)
-            (Item
-              (GeneratedImport)
-              "import"
-              "Concrete generated-module import that produced this API."
-              form
-              0))
-          (for [item (doc_item_vec.view items)]
-            (doc_item_vec.push-ref! (&mut out) (doc_extract.doc-item-copy item)))
-          (doc_module_vec.push-ref!
-            modules
-            (doc_render.DocModule.Module
-              (string.copy module-name)
-              (Extraction "Generated module API." out))))))))
+          [example : (& targets DocGeneratedTargetExample)
+            (& (array-ref target-view index))]
+          (when
+            (string.eq (& example.target) module-name)
+            (doc_item_vec.push-ref!
+              (&mut out)
+              (Item
+                (GeneratedImport)
+                "import"
+                "Concrete generated-module import that produced this API."
+                (string.copy (& example.form))
+                0)))))
+      (when
+        (> (doc_item_vec.len (& out)) 0)
+        (for [item (doc_item_vec.view items)]
+          (doc_item_vec.push-ref! (&mut out) (doc_extract.doc-item-copy item)))
+        (doc_module_vec.push-ref!
+          modules
+          (doc_render.DocModule.Module
+            (string.copy module-name)
+            (Extraction "Generated module API." out)))))))
 
 (define (doc-generated-modules-from-expanded-decls
   [ctx : DocExpandContext]
@@ -950,18 +1007,7 @@
             has-generated
             targets
             (&mut modules))
-          (let
-            [source-id : i64
-              (cis.intern-structural-session-syntax-source-name-id-or
-                (cis.intern-structural-session-handle-from-source-names
-                  ctx.source-names)
-                next-module
-                -1)]
-            (set!
-              current-module
-              (if (>= source-id 0)
-                (doc-expand-source-name ctx source-id)
-                "<structural-module>")))
+          (set! current-module (doc-expand-module-marker-name ctx next-module))
           (set! items (doc_item_vec.new))
           (set! has-generated false)]
         [_
@@ -1000,6 +1046,7 @@
     (doc-macro-import-examples-from-decls-into
       ctx
       (& decls)
+      ""
       (&mut macro-examples))
     (match (compiler_typecheck_api.typecheck-compiler-doc-expand-program-with-paths-and-load-state-and-job-state-and-pools-and-intern-state
       load-state
@@ -1018,6 +1065,7 @@
               (doc-generated-target-examples-from-decls-into
                 ctx
                 expanded-decls
+                ""
                 (& macro-examples)
                 (&mut targets))
               (Ok

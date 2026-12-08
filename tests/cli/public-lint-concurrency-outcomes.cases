@@ -177,11 +177,14 @@ sh mkdir -p "{{dir}}/source"
 sh cat "{{root}}/stdlib/thread.tl" > "{{dir}}/source/thread.tl" && echo ';; source route' >> "{{dir}}/source/thread.tl"
 sh cat "{{root}}/stdlib/sync.tl" > "{{dir}}/source/sync.tl" && echo ';; source route' >> "{{dir}}/source/sync.tl"
 
+# The discards typecheck; check publishes lint's 19 must-use warnings (#7351).
 step typecheck-valid-discards
 exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg discard --target {{host-target}}
-stderr empty
+exit 0
+stderr count-fixed = 19 unused must-use value of type
 exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg discard --target {{host-target}} --stdlib-root source --stdlib-root "{{root}}/stdlib"
-stderr empty
+exit 0
+stderr count-fixed = 19 unused must-use value of type
 
 step lint-discarded-outcomes
 exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --cfg discard --target {{host-target}} --format flat --check > native.findings

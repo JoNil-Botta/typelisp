@@ -197,7 +197,7 @@ file r/src/main.tl
 (define (main) : i64 (remote.answer))
 end-file
 file -x r/typelisp.lock
-(typelisp-lock (version "v1") (dependencies (dependency (alias "remote") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "{{bad}}"))))
+(typelisp-lock (version "v2") (dependencies (dependency (alias "remote") (url "https://github.com/a/b.git") (pin (branch "main")) (context normal) (targets all) (commit "{{bad}}"))))
 end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
@@ -214,13 +214,17 @@ stderr contains package-lock: dependency `remote` commit must be a full lowercas
 test ! -f "{{dir}}/git.log"
 test ! -d "{{dir}}/r/target"
 
+# --update-lock regenerates every row from the manifest without reading the
+# existing lock, so the invalid row is not reported; resolution reaches Git.
+# The failed regeneration publishes nothing.
+sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
-stderr contains error[E0406]:
-stderr contains package-lock: dependency `remote` commit must be a full lowercase hexadecimal object ID
-test ! -f "{{dir}}/git.log"
-test ! -d "{{dir}}/r/target"
+stderr not-contains error[E0406]:
+stderr contains git clone failed with status 91
+test -f "{{dir}}/git.log"
+same "{{dir}}/before" "{{dir}}/r/typelisp.lock"
 
 case gp3
 sh mkdir -p "{{dir}}/bin"
@@ -631,6 +635,150 @@ exit 42
 stdout empty
 stderr empty
 
+# Lock v2, Fixes #7096. Every declared remote has a row with its activation.
+# The host build checks out only its active `zcore`; the other target's
+# `other` (annotated tag) and `mine` (test-only branch) rows come from
+# `git ls-remote` alone. --locked compares the whole declared contract before
+# any cache or Git work, so a missing inactive row fails with Git trapped.
+case glv
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "lock v2 fixture"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/core.git
+    insteadOf = https://github.com/a/tagged.git
+    insteadOf = https://github.com/a/branched.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file -x p/typelisp.pkg
+(package (name "lockv2") (version "1") (kind bin)
+  (dependencies
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (other (github "a/tagged" (tag "v1")) (targets {{other}}))
+    (mine (github "a/branched" (branch "side")) (context test) (targets {{other}}))))
+end-file
+file p/src/main.tl
+(import zcore.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+file lock-head
+(typelisp-lock
+  (version "v2")
+  (dependencies
+end-file
+file -x lock-mine
+    (dependency
+      (alias "mine")
+      (url "https://github.com/a/branched.git")
+      (pin (branch "side"))
+      (context test)
+      (targets {{other}})
+      (commit "{{rev}}"))
+end-file
+file -x lock-other
+    (dependency
+      (alias "other")
+      (url "https://github.com/a/tagged.git")
+      (pin (tag "v1"))
+      (context normal)
+      (targets {{other}})
+      (commit "{{rev}}"))
+end-file
+file -x lock-zcore
+    (dependency
+      (alias "zcore")
+      (url "https://github.com/a/core.git")
+      (pin (rev "{{rev}}"))
+      (context normal)
+      (targets all)
+      (commit "{{rev}}"))
+end-file
+file lock-tail
+  ))
+end-file
+sh cat "{{dir}}/lock-head" "{{dir}}/lock-mine" "{{dir}}/lock-other" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/expected"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
+test "{{entries}}" = 1
+sh mv "{{dir}}/d" "{{dir}}/offline"
+step glv-replay-offline
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+step glv-missing-inactive-row
+sh cat "{{dir}}/lock-head" "{{dir}}/lock-other" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/p/typelisp.lock" && cp "{{dir}}/p/typelisp.lock" "{{dir}}/before"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0407]:
+stderr contains requires typelisp.lock entry for remote dependency `mine`
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/before" "{{dir}}/p/typelisp.lock"
+step glv-stale-activation
+sh sed 's/(context test)/(context normal)/' "{{dir}}/expected" > "{{dir}}/p/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0407]:
+stderr contains entry for remote dependency `mine` is stale
+test ! -f "{{dir}}/git.log"
+step glv-v1-rejected
+sh sed 's/"v2"/"v1"/' "{{dir}}/expected" > "{{dir}}/p/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0406]:
+stderr contains unsupported version `v1`; run with --update-lock to regenerate typelisp.lock
+test ! -f "{{dir}}/git.log"
+step glv-update-migrates
+sh mv "{{dir}}/offline" "{{dir}}/d"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
+test "{{entries}}" = 1
+# ls-remote, like clone, ignores the local config of a repository enclosing
+# the working directory: its longer insteadOf would resolve `other` to `w`.
+step glv-enclosing-config
+sh for r in core tagged branched; do git clone -q --bare "{{dir}}/d" "{{dir}}/$r.git"; done
+file -x gitconfig-prefix
+[url "{{dir}}/"]
+    insteadOf = https://github.com/a/
+end-file
+sh CCV_gitprefix=$(cc_native_path "{{dir}}/gitconfig-prefix")
+sh git init -q "{{dir}}/w" && git -C "{{dir}}/w" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m decoy && git -C "{{dir}}/w" tag v1
+sh git -C "{{dir}}/p" init -q && git -C "{{dir}}/p" config url."{{dir}}/w".insteadOf https://github.com/a/tagged.git
+cwd p
+exec env GIT_CONFIG_GLOBAL="{{gitprefix}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+cwd -
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+# A host build's cache verifies: the other target's rows are inactive here.
+exec "{{compiler}}" cache verify --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/verify"
+stderr empty
+sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state]] == [["mine","inactive"],["other","inactive"],["zcore","verified"]]) and .[-1].exit_code == 0' "{{dir}}/verify" >/dev/null
+# Without `other` and `mine`, the other target activates only the cached
+# `zcore`: a host lock and cache serve its --locked build with Git trapped.
+step glv-other-target
+sh mv "{{dir}}/d" "{{dir}}/offline"
+sh sed -i '/(other /d; /(mine /d' "{{dir}}/p/typelisp.pkg" && printf '))\n' >> "{{dir}}/p/typelisp.pkg"
+sh cat "{{dir}}/lock-head" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/p/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --manifest-path "{{dir}}/p/typelisp.pkg" --target {{other}} --opt-level 0
+stderr empty
+test ! -f "{{dir}}/git.log"
+
 case gb
 each tag branch
 sh cp -pR "{{fixture}}/go-{{each}}" "{{dir}}/d"
@@ -887,10 +1035,10 @@ file r/src/main.tl
 (define (main) : i64 0)
 end-file
 file -x rows
-(typelisp-lock (version "v1") (dependencies
-  (dependency (alias "first") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-  (dependency (alias "second") (url "https://github.com/c/d.git") (pin {{pin}}) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
-  (dependency (alias "extra") (url "https://github.com/private/unused.git") (pin (branch "private-pin")) (commit "cccccccccccccccccccccccccccccccccccccccc"))
+(typelisp-lock (version "v2") (dependencies
+  (dependency (alias "first") (url "https://github.com/a/b.git") (pin (branch "main")) (context normal) (targets all) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+  (dependency (alias "second") (url "https://github.com/c/d.git") (pin {{pin}}) (context normal) (targets all) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+  (dependency (alias "extra") (url "https://github.com/private/unused.git") (pin (branch "private-pin")) (context normal) (targets all) (commit "cccccccccccccccccccccccccccccccccccccccc"))
 ))
 end-file
 sh case "{{each}}" in rev-mismatch) sed '/"extra"/d' "{{dir}}/rows" ;; stale) sed '/"extra"/d; /"second"/s/"main"/"private-pin"/' "{{dir}}/rows" ;; missing) sed '/"extra"/d; /"second"/d' "{{dir}}/rows" ;; surplus) cat "{{dir}}/rows" ;; esac > "{{dir}}/r/typelisp.lock"
@@ -924,7 +1072,7 @@ file r/src/main.tl
 (define (main) : i64 (remote.answer))
 end-file
 file -x r/typelisp.lock
-(typelisp-lock (version "v1") (dependencies (dependency (alias "remote") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "{{rev}}"))))
+(typelisp-lock (version "v2") (dependencies (dependency (alias "remote") (url "https://github.com/a/b.git") (pin (branch "main")) (context normal) (targets all) (commit "{{rev}}"))))
 end-file
 sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0

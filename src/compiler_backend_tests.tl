@@ -4471,13 +4471,15 @@
           (ci.intern "side_effect")
           (ir.compiler-ir-param-seq-empty)
           (Unit)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (compiler-backend-test-instr-seq-prepend
-                (Return No)
-                (ir.compiler-ir-instr-seq-empty))))
+                (ir.CompilerIrInstr.Xgetbv 0 (ir.CompilerIrValue.I64 0))
+                (compiler-backend-test-instr-seq-prepend
+                  (Return No)
+                  (ir.compiler-ir-instr-seq-empty)))))
           Ordinary
           false))
       (&
@@ -53975,3 +53977,260 @@ entry:
               "immutable incoming stack param with >16 uses emits cleanly on Linux and Win64 SEH"))]
         [(Err _)
           (test.assert-true false "expected dsp_hot_ir emission to succeed")]))))
+
+(test
+  backend-ipra-asm-scanner-soundness
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [leaf-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
+        false
+        state)]
+    [idiv-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    cqto\n    idivq %rcx\n    ret\n"
+        false
+        state)]
+    [imul2-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    imulq %rdi, %rsi\n    ret\n"
+        false
+        state)]
+    [imul1-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    imulq %rcx\n    ret\n"
+        false
+        state)]
+    [abort-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
+        false
+        state)]
+    [syscall-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    syscall\n    ret\n"
+        false
+        state)]
+    [unknown-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    foobarq %rdi, %rax\n    ret\n"
+        false
+        state)]
+    [vgather-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
+        false
+        state)]
+    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    jmp *(%r10)\n"
+        false
+        state)]
+    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    jmp *%r11\n"
+        true
+        state)]
+    [movsq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsq\n    ret\n"
+        false
+        state)]
+    [movsb-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsb\n    ret\n"
+        false
+        state)]
+    [movsbq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsbq (%rdi), %r8\n    ret\n"
+        false
+        state)]
+    [semi-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    nop; movq $1, %r8\n    ret\n"
+        false
+        state)]
+    [semi-label-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "foo: movq $1, %r8; bar:\n    ret\n"
+        false
+        state)]
+    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
+        false
+        state)]
+    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
+        false
+        state)]
+    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
+        false
+        state)]
+    (test.assert-true
+      (and (not leaf-acc.fail-closed?) (= leaf-acc.gp 1025) (= leaf-acc.xmm 4))
+      "leaf asm scanner extracts exact GP {rax,r10} and XMM {xmm2} masks")
+    (test.assert-true
+      (and (not idiv-acc.fail-closed?) (= idiv-acc.gp 5))
+      "idivq clobbers implicit {rax,rdx}")
+    (test.assert-true
+      (and (not imul2-acc.fail-closed?) (= imul2-acc.gp 64))
+      "2-op imulq writes only destination register")
+    (test.assert-true
+      (and (not imul1-acc.fail-closed?) (= imul1-acc.gp 5))
+      "1-op imulq writes implicit {rax,rdx}")
+    (test.assert-true
+      (and (not abort-acc.fail-closed?) (= abort-acc.gp 1) (= abort-acc.xmm 0))
+      "noreturn abort call does not fail closed")
+    (test.assert-true
+      (and
+        syscall-acc.fail-closed?
+        unknown-acc.fail-closed?
+        vgather-acc.fail-closed?)
+      "syscall, unrecognized mnemonics, and vgather fail closed")
+    (test.assert-true
+      (and (not switch-ok-acc.fail-closed?) tail-ind-acc.fail-closed?)
+      "jmp * fails closed iff function contains TailCallIndirect")
+    (test.assert-true
+      (and
+        (not movsq-acc.fail-closed?)
+        (= movsq-acc.gp 192)
+        (not movsb-acc.fail-closed?)
+        (= movsb-acc.gp 192)
+        (not movsbq-acc.fail-closed?)
+        (= movsbq-acc.gp 256))
+      "non-rep movsb/movsq clobber {rsi,rdi} while movsbq writes only dst")
+    (test.assert-true
+      (and semi-acc.fail-closed? semi-label-acc.fail-closed?)
+      "semicolon statement separator fails closed anywhere on a non-comment line")
+    (test.assert-true
+      (and
+        (not jcc-local-acc.fail-closed?)
+        (= jcc-local-acc.gp 0)
+        (= jcc-local-acc.xmm 0)
+        jcc-nonlocal-acc.fail-closed?
+        jcc-tail-merge-acc.fail-closed?)
+      "conditional jumps require intra-function local target; non-local and .L_tl_tail_ fail closed")))
+
+(test
+  backend-ipra-end-to-end-linux-and-win64
+  (let
+    [source : String
+      "(define (use_leaf [a : i64] [b : i64]) : i64
+  (let [k : i64 (+ b 7)]
+    (let [r : i64 (add1 a)]
+      (+ (+ r b) k))))
+(define (use_leaf_f64 [a : i64] [b : i64] [x : f64]) : f64
+  (let [y : f64 (+ x 1.0)]
+    (let [r : i64 (add1 a)]
+      (+ y (+ x (cast (+ r b) : f64))))))
+(define (add1 [x : i64]) : i64
+  (if (<= x 0)
+    1
+    (+ (bit-xor x 3) (add1 (- x 1)))))"]
+    [linux-res
+      (compiler-backend-emit-source-opt2-for-target-and-entry
+        (string.copy (& source))
+        (be_state.CompilerBackendTarget.Linux)
+        false)]
+    [win-res
+      (compiler-backend-emit-source-opt2-for-target-and-entry
+        (string.copy (& source))
+        (be_state.CompilerBackendTarget.Windows)
+        false)]
+    (match linux-res
+      [(Ok linux-asm)
+        (let
+          [fn-use : String
+            (compiler-backend-asm-function-body
+              (string.copy (& linux-asm))
+              "_tl_use_leaf")]
+          [fn-flt : String
+            (compiler-backend-asm-function-body
+              (string.copy (& linux-asm))
+              "_tl_use_leaf_f64")]
+          [pos-add1 : i64
+            (backend.compiler-backend-string-find-from
+              (string.copy (& linux-asm))
+              "_tl_add1:\n"
+              0)]
+          [pos-use : i64
+            (backend.compiler-backend-string-find-from
+              (string.copy (& linux-asm))
+              "_tl_use_leaf:\n"
+              0)]
+          (test.assert-true
+            (and (>= pos-add1 0) (>= pos-use 0) (< pos-add1 pos-use))
+            "bottom-up SCC emits callee _tl_add1 before caller _tl_use_leaf on Linux")
+          (test.assert-true
+            (and
+              (asm-has? fn-use "    call _tl_add1\n")
+              (asm-lacks? fn-use "    pushq %rbx\n")
+              (asm-lacks? fn-use "    pushq %r12\n")
+              (asm-lacks? fn-use "    pushq %r13\n"))
+            "Linux use_leaf keeps live params in untouched caller-saved regs with zero CSR saves")
+          (test.assert-true
+            (and
+              (asm-has? fn-flt "    call _tl_add1\n")
+              (asm-lacks? fn-flt "    movsd %xmm0, -")
+              (asm-lacks? fn-flt "    pushq %rbx\n"))
+            "Linux use_leaf_f64 keeps live f64 in %xmm0 across int-only add1 call with zero spills"))]
+      [(Err _) (test.assert-true false "IPRA emit failed")])
+    (match win-res
+      [(Ok win-asm)
+        (let
+          [fn-use : String
+            (compiler-backend-asm-function-body
+              (string.copy (& win-asm))
+              "_tl_use_leaf")]
+          [fn-flt : String
+            (compiler-backend-asm-function-body
+              (string.copy (& win-asm))
+              "_tl_use_leaf_f64")]
+          (test.assert-true
+            (and
+              (asm-has? fn-use "    call _tl_add1\n")
+              (asm-lacks? fn-use "    pushq %rbx\n")
+              (asm-lacks? fn-use "    pushq %r12\n")
+              (asm-lacks? fn-use "    pushq %r13\n"))
+            "Win64 use_leaf keeps live params in untouched caller-saved regs with zero CSR saves")
+          (test.assert-true
+            (and
+              (asm-has? fn-flt "    call _tl_add1\n")
+              (asm-lacks? fn-flt ".seh_savexmm")
+              (asm-lacks? fn-flt "    movsd %xmm0, -"))
+            "Win64 use_leaf_f64 keeps live f64 in volatile %xmm0 across int-only add1 without .seh_savexmm"))]
+      [(Err _) (test.assert-true false "IPRA emit failed")])))
+
+(test
+  backend-ipra-peephole-keeps-live-r11-across-call
+  (let
+    [live-in : String
+      "_tl_ipra_r11_live:\n.Lf0_entry:\n    call _tl_alloc\n    movq %rax, %r11\n    movq %r11, %rdi\n    call _tl_leaf\n    movq (%r11), %rax\n    ret\n"]
+    [live-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        live-in
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [dead-in : String
+      "_tl_ipra_r11_dead:\n.Lf0_entry:\n    call _tl_alloc\n    movq %rax, %r11\n    movq %r11, %rdi\n    call _tl_leaf\n    ret\n"]
+    [dead-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        dead-in
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has? live-out "    movq %rax, %r11\n")
+      "opt2 GP-move fusion preserves movq %rax, %r11 when %r11 is read after call _tl_leaf")
+    (test.assert-true
+      (and
+        (asm-has? dead-out "    movq %rax, %rdi\n")
+        (asm-lacks? dead-out "    movq %rax, %r11\n"))
+      "opt2 GP-move fusion still folds movq %rax, %r11 when %r11 is dead after call _tl_leaf")))

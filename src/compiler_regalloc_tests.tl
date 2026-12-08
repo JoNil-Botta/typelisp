@@ -155,6 +155,8 @@
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [weights : (__tl_dyn-array i64)
           (reg.compiler-reg-function-block-weights (& blocks))]
+        [empty-in-loop : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [empty-depths : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         [allow-invariant-loads : bool
           (reg.compiler-reg-remat-invariant-loads-ok? (& func))]
         (reg.compiler-reg-fill-i64-array (&mut counts) 0)
@@ -164,8 +166,10 @@
           (&mut counts)
           (&mut def-status)
           (&mut rebates)
+          (&mut empty-in-loop)
           (& blocks)
           (& weights)
+          (& empty-depths)
           0
           allow-invariant-loads)
         (reg.compiler-reg-remat-discount-single-def-spill-weights!
@@ -5960,10 +5964,12 @@
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
-          (reg.compiler-reg-function-spill-weights-combined
-            (& func)
-            coalesce-map
-            vars))])))
+          [combined : reg.CompilerRegSpillWeights
+            (reg.compiler-reg-function-spill-weights-combined
+              (& func)
+              coalesce-map
+              vars)]
+          combined.weights)])))
 
 (cfg
   test
@@ -9795,6 +9801,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -9802,7 +9809,8 @@
             cabi.compiler-reg-id-r12
             (reg.compiler-reg-id-seq-empty)))
         0
-        1))
+        1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (= (array-ref weights 0) 3)
@@ -9884,6 +9892,7 @@
         hints
         (& hints)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (&
@@ -9892,7 +9901,8 @@
             (reg.compiler-reg-id-seq-empty)))
         1
         1
-        (& excluded)))
+        (& excluded)
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (and
           (compiler-reg-location-spill-offset?
@@ -12024,6 +12034,7 @@
       [scan : reg.CompilerRegPlanScan
         (reg.compiler-reg-plan-scan-function
           (ast.ast-node-pool-reader-type-segment-bases)
+          Linux
           (& func)
           false)]
       [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
@@ -13133,7 +13144,7 @@
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [scan : reg.CompilerRegPlanScan
-      (reg.compiler-reg-plan-scan-function bases (& func) false)]
+      (reg.compiler-reg-plan-scan-function bases Linux (& func) false)]
     (and
       ;; Kind 0 stays conservative: every call is counted.
       (=
@@ -13596,6 +13607,7 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (&
@@ -13605,7 +13617,8 @@
           (if vector
             (reg.compiler-reg-vector-caller-register-count-for-abi target-abi)
             (reg.compiler-reg-xmm-caller-register-count-for-abi target-abi))
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match state
       [(State _ assignments) assignments])))
 
@@ -13684,11 +13697,13 @@
           copy-hints
           (& arg-prefs)
           (& call-points)
+          (& (reg.compiler-reg-call-clobbers-empty))
           div-points
           shift-points
           (& (reg.compiler-reg-id-seq-empty))
           1
-          -1))]
+          -1
+          (& (__tl_make-array bool 0))))]
     (match scalar-state
       [(State _ scalar-assignments)
         (match (let
@@ -13714,11 +13729,13 @@
             copy-hints
             (& arg-prefs)
             (& call-points)
+            (& (reg.compiler-reg-call-clobbers-empty))
             div-points
             shift-points
             (& (reg.compiler-reg-id-seq-empty))
             14
-            -1))
+            -1
+            (& (__tl_make-array bool 0))))
           [(State _ assignments)
             (let
               [items : reg.CompilerRegAssignmentTable assignments]
@@ -13770,11 +13787,13 @@
         copy-hints
         (& arg-prefs)
         (& call-points)
+        (& (reg.compiler-reg-call-clobbers-empty))
         div-points
         shift-points
         (& (reg.compiler-reg-id-seq-empty))
         14
-        -1))
+        -1
+        (& (__tl_make-array bool 0))))
       [(State _ out)
         (reg.compiler-reg-location-register?
           (& (reg.compiler-reg-assignment-table-lookup out 0))
@@ -21060,3 +21079,273 @@
                   "remat-addr-of alongside 2-slot color-groups where frame-slots >= vars stays >= frame-slots with unique id"))]
             [(None)
               (test.assert-true false "expected color-group remat coloring")]))])))
+
+;; ---------------------------------------------------------------------------
+;; Bottom-up IPRA per-call GP & XMM clobber masks (Linux SysV + Win64).
+;; ---------------------------------------------------------------------------
+(define (compiler-reg-ipra-gp-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_gp_caller(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = add %1, 7 : i64
+       %3 = call ipra_leaf_i64(%0) : i64
+       %4 = add %3, %2 : i64
+       %5 = add %4, %1 : i64
+       return %5
+     }"))
+
+(define (compiler-reg-ipra-xmm-caller-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_xmm_caller(x=%0:f64, n=%1:i64) -> f64 vars 5 {
+     entry:
+       %2 = add %0, %0 : f64
+       %3 = call ipra_leaf_i64(%1) : i64
+       %4 = add %2, %0 : f64
+       return %4
+     }"))
+
+(define (compiler-reg-ipra-gp-untouched-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [expected-b-reg : i64
+      (match target-abi
+        [(Linux) cabi.compiler-reg-id-rsi]
+        [(Windows) cabi.compiler-reg-id-rdx])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (and
+            ;; Param %1 stays ABI-pinned across the leaf call in %rsi (Linux) / %rdx (Win64).
+            (reg.compiler-reg-location-register?
+              (& (reg.compiler-reg-assignment-lookup assignments 1))
+              expected-b-reg)
+            ;; Local %2 spanning the leaf call stays in an untouched caller-saved GP reg.
+            (match (reg.compiler-reg-assignment-lookup assignments 2)
+              [(Some loc)
+                (match loc
+                  [(Register rid)
+                    (and
+                      (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                      (= (bit-and forbidden-mask (shl 1 rid)) 0))]
+                  [_ false])]
+              [(No) false]))]))))
+
+(define (compiler-reg-ipra-fail-closed-mismatch-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-gp-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    (reg.compiler-reg-ipra-begin! 8)
+    ;; Wrong param-count (2 != 1) must fail closed to full ABI clobber mask (CSR-only).
+    (reg.compiler-reg-ipra-record! callee-id 1 0 129 0 2)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (match (reg.compiler-reg-assignment-lookup assignments 2)
+            [(Some loc)
+              (match loc
+                [(Register rid)
+                  (not
+                    (cabi.compiler-abi-caller-saved-gp-register?
+                      target-abi
+                      (Internal)
+                      rid))]
+                [_ false])]
+            [(No) false])]))))
+
+(define (compiler-reg-ipra-xmm-caller-saved-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-xmm-caller-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    ;; Integer-only leaf: body-xmm=0, site-xmm=0.
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan-int : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      ;; Partial-XMM leaf: body-xmm={xmm0..xmm3}=15, site-xmm=0.
+      (reg.compiler-reg-ipra-record! callee-id 1 15 site-gp 0 1)
+      (let
+        [plan-part : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        ;; Win64 full caller-saved XMM clobber ({xmm0..xmm5}=63) must use CSR xmm6..15.
+        (reg.compiler-reg-ipra-record! callee-id 1 63 site-gp 0 1)
+        (let
+          [plan-full : reg.CompilerRegPlan
+            (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+          (reg.compiler-reg-ipra-clear!)
+          (and
+            ;; Int-only callee: %2 (non-param float spanning call) takes caller-saved XMM
+            ;; (no spill on Linux, no Win64 nonvolatile xmm6..15 needed).
+            (match plan-int
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (<
+                            (- rid cabi.compiler-reg-id-xmm-base)
+                            (cabi.compiler-abi-caller-saved-xmm-register-count
+                              target-abi
+                              (Internal))))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Partial-XMM callee ({xmm0..xmm3}): %2 takes XMM >= %xmm4 (never clobbered 0..3).
+            (match plan-part
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 4))]
+                      [_ false])]
+                  [(No) false])])
+            ;; Full caller-saved XMM clobber on Win64 uses nonvolatile xmm6..15;
+            ;; on Linux (0 CSR XMMs) %2 takes an XMM >= xmm6 (since only 0..5 clobbered).
+            (match plan-full
+              [(Plan a _ _ _ _)
+                (match (reg.compiler-reg-assignment-lookup a 2)
+                  [(Some loc)
+                    (match loc
+                      [(Register rid)
+                        (and
+                          (cabi.compiler-abi-xmm-register-id? rid)
+                          (>= (- rid cabi.compiler-reg-id-xmm-base) 6))]
+                      [_ false])]
+                  [(No) false])])))))))
+
+(define (compiler-reg-ipra-loop-csr-first-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @ipra_loop_csr_first(n=%0:i64, p=%1:i64) -> i64 vars 29 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = add %1, 2 : i64
+       %4 = add %1, 3 : i64
+       %5 = add %1, 4 : i64
+       %6 = add %1, 5 : i64
+       %7 = add %1, 6 : i64
+       %8 = add %1, 7 : i64
+       %9 = add %1, 8 : i64
+       %10 = add %1, 9 : i64
+       %11 = add %1, 10 : i64
+       jump loop
+     loop:
+       %12 = phi [0, entry], [%22, loop] : i64
+       %13 = phi [0, entry], [%21, loop] : i64
+       %14 = call ipra_leaf_i64(%12) : i64
+       %15 = add %14, %2 : i64
+       %16 = add %15, %3 : i64
+       %17 = add %16, %4 : i64
+       %18 = add %17, %5 : i64
+       %19 = add %18, %6 : i64
+       %20 = add %19, %7 : i64
+       %21 = add %20, %13 : i64
+       %22 = add %12, 1 : i64
+       %23 = lt %22, %0 : bool
+       branch %23, loop, exit
+     exit:
+       %24 = add %21, %8 : i64
+       %25 = add %24, %9 : i64
+       %26 = add %25, %10 : i64
+       %27 = add %26, %11 : i64
+       %28 = add %27, %1 : i64
+       return %28
+     }"))
+
+(define (compiler-reg-ipra-loop-csr-first-ok?
+  [target-abi : cabi.CompilerRegTargetAbi]) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-ipra-loop-csr-first-function)]
+    [callee-id : i64 (ir.compiler-ir-symbol "ipra_leaf_i64")]
+    [site-gp : i64
+      (match target-abi
+        [(Linux) 129]
+        [(Windows) 3])]
+    [forbidden-mask : i64 (bit-or 1 site-gp)]
+    (reg.compiler-reg-ipra-begin! 8)
+    (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
+    (let
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (reg.compiler-reg-ipra-clear!)
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (let
+            [csr-count : i64 0]
+            [caller-fallback-count : i64 0]
+            [valid-loop-regs? : bool true]
+            ;; Loop-resident call-spanning vars %2..%7 + %12/%13/%0 must fill
+            ;; CSRs first and then fall back to untouched caller-saved regs
+            ;; rather than spilling.
+            (for [v (iterator.range 2 8)]
+              (match (reg.compiler-reg-assignment-lookup assignments v)
+                [(Some loc)
+                  (match loc
+                    [(Register rid)
+                      (if (cabi.compiler-abi-caller-saved-gp-register?
+                        target-abi
+                        (Internal)
+                        rid)
+                        (begin
+                          (when
+                            (!= (bit-and forbidden-mask (shl 1 rid)) 0)
+                            (set! valid-loop-regs? false))
+                          (+= caller-fallback-count 1))
+                        (+= csr-count 1))]
+                    [_ (set! valid-loop-regs? false)])]
+                [(No) (set! valid-loop-regs? false)]))
+            (and valid-loop-regs? (> csr-count 0) (> caller-fallback-count 0)))]))))
+
+(test
+  regalloc-ipra-per-call-clobber-masks
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Linux)
+    "Linux GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-gp-untouched-caller-saved-ok? Windows)
+    "Win64 GP values spanning a leaf call stay in untouched caller-saved regs and ABI pins")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Linux)
+    "Linux IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-fail-closed-mismatch-ok? Windows)
+    "Win64 IPRA fails closed to CSR-only on param-count mismatch")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Linux)
+    "Linux XMM values spanning int-only or partial-XMM calls stay in untouched XMM regs")
+  (test.assert-true
+    (compiler-reg-ipra-xmm-caller-saved-ok? Windows)
+    "Win64 XMM values respect xmm0..xmm5 volatile vs xmm6..xmm15 nonvolatile split")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Linux)
+    "Linux high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs")
+  (test.assert-true
+    (compiler-reg-ipra-loop-csr-first-ok? Windows)
+    "Win64 high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs"))

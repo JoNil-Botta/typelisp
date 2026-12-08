@@ -1969,10 +1969,10 @@
         (string.copy (& message)))
       (compiler-parse-diagnostic-code-is?
         "(define (main) : i64 (init))"
-        (cdiag.compiler-diagnostic-code-parse))
+        (cdiag.compiler-diagnostic-code-parse-removed-syntax))
       (compiler-parse-diagnostic-code-is?
         "(define (main) : i64 (init : i64))"
-        (cdiag.compiler-diagnostic-code-parse)))))
+        (cdiag.compiler-diagnostic-code-parse-removed-syntax)))))
 
 (define (compiler-parse-init-call-name-ok?) : bool
   (compiler-parse-ok?
@@ -3424,7 +3424,7 @@
             (cdiag.compiler-diagnostic-list-get diagnostics 2)
             4
             25
-            (cdiag.compiler-diagnostic-code-parse))
+            (cdiag.compiler-diagnostic-code-parse-removed-syntax))
           (compiler-parse-recovery-diagnostic-is?
             (cdiag.compiler-diagnostic-list-get diagnostics 3)
             5
@@ -4309,7 +4309,7 @@
     (compiler-parse-repl-error-ok?
       "42 43"
       "parse: trailing tokens after REPL input"
-      (cdiag.compiler-diagnostic-code-parse))
+      (cdiag.compiler-diagnostic-code-parse-malformed-form))
     ;; a malformed expression item surfaces the expression diagnostic
     (compiler-parse-repl-error-ok?
       "(+ 1)"

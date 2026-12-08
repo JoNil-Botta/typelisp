@@ -685,7 +685,7 @@
     [resolved : policy.LintPolicyResolvedFinding
       (policy.lint-policy-resolve-finding
         resolution
-        (lint_core.LintFinding
+        (lint_core.lint-finding-new
           ""
           "nested let"
           "nested-let"

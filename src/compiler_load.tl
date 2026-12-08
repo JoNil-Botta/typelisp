@@ -13229,9 +13229,8 @@
       (compiler-load-parse-file-diagnostic-escaping path cfgs)]
     (match (& parsed)
       [(Ok _)
-        (if (compiler-load-program-admission-record-persistent key)
-          unit
-          unit)]
+        (compiler-load-program-admission-record-persistent key)
+        unit]
       [(Err _) unit])
     parsed))
 
@@ -13250,11 +13249,10 @@
         pools)]
     (match (& parsed)
       [(Ok _)
-        (if (compiler-load-session-state-program-admission-record-persistent
+        (compiler-load-session-state-program-admission-record-persistent
           (& load-state)
           key)
-          unit
-          unit)]
+        unit]
       [(Err _) unit])
     parsed))
 

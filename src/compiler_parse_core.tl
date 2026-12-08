@@ -3219,6 +3219,19 @@
 (define compiler-parse-quote-depth : i64
   0)
 
+;; Nesting depth of the list forms `parse-ast-expr-with-pools` is walking.
+;; Later passes recurse once or more per nesting level, so a form nested past
+;; `compiler-parse-expr-depth-limit` is rejected here with a diagnostic rather
+;; than overflowing the stack of a later recursion (#10913).
+(define compiler-parse-expr-depth : i64
+  0)
+
+;; The ownership checker already rejects bodies nested this deep, so the limit
+;; turns away no program that compiles; typecheck, the deepest consumer, would
+;; overflow the 1 GiB main stack only near 30000 levels.
+(define (compiler-parse-expr-depth-limit) : i64
+  4096)
+
 ;; Parser syntax is a closed set, but the scoped symbol environment stores it
 ;; as an immutable list. Keep that environment as the source of truth for cfg
 ;; evaluation and custom test dispatches, while indexing the canonical dispatch
@@ -8679,24 +8692,33 @@
                 node
                 (ast-source-span-from-source-span span))))]
         [(List (slice head & _) span)
-          (let
-            [rest (reader.spanned-sexpr-drop s 1)]
-            [parsed : ResultAstExpr
-              (match head
-                [(Sym op _)
-                  (if (=
-                    (ci.intern-syntax-id-value op)
-                    (cbi.compiler-builtin-ctfe "cfg"))
-                    (parse-ast-cfg-expr dispatch pools rest)
-                    (parse-ast-list-expr dispatch pools head rest))]
-                [_ (parse-ast-list-expr dispatch pools head rest)])]
-            (match parsed
-              [(Ok id)
-                (Ok
-                  (ast.ast-node-pool-context-expr-push
-                    pools
-                    (Spanned id (ast-source-span-from-source-span span))))]
-              [(Err message) (Err message)]))]
+          (if (>= compiler-parse-expr-depth (compiler-parse-expr-depth-limit))
+            (Err
+              (parse-kind-message
+                (MalformedForm)
+                "parse: expression nesting exceeds the limit of 4096 levels"))
+            (let
+              [rest (reader.spanned-sexpr-drop s 1)]
+              [depth : i64 compiler-parse-expr-depth]
+              (set! compiler-parse-expr-depth (+ depth 1))
+              (let
+                [parsed : ResultAstExpr
+                  (match head
+                    [(Sym op _)
+                      (if (=
+                        (ci.intern-syntax-id-value op)
+                        (cbi.compiler-builtin-ctfe "cfg"))
+                        (parse-ast-cfg-expr dispatch pools rest)
+                        (parse-ast-list-expr dispatch pools head rest))]
+                    [_ (parse-ast-list-expr dispatch pools head rest)])]
+                (set! compiler-parse-expr-depth depth)
+                (match parsed
+                  [(Ok id)
+                    (Ok
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (Spanned id (ast-source-span-from-source-span span))))]
+                  [(Err message) (Err message)]))))]
         [_
           (Err
             (parse-kind-message (MalformedForm) "parse: malformed expression"))])]

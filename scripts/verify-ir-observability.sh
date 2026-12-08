@@ -459,4 +459,40 @@ while IFS=$TAB read -r fixture primary; do
     fi
 done < "$WORKDIR/debug-types.tsv"
 
+# Layout facts (#9142): `--dump-ir` and `--emit-ir` optimize with the same
+# representation index as native compilation, so every user function's pass
+# trace, through the final pass, matches the native route's. The fixture's
+# guarded loop reads of nominal dynamic-array globals hoist only with the
+# globals' stable-word facts.
+LAYOUT_SOURCE="$ROOT/tests/golden/ir_dump_layout_facts.tl"
+for opt in 0 1 2; do
+    for target in linux-x86_64 windows-x86_64; do
+        layout="$WORKDIR/layout-facts-$target-$opt"
+        for route in native dump-ir emit-ir; do
+            case "$route" in
+                native) set -- -o "$layout.s" ;;
+                *) set -- "--$route" -o "$layout.$route" ;;
+            esac
+            "$COMPILER" compile "$LAYOUT_SOURCE" "$@" \
+                --target "$target" --trace-passes --verify-ir --opt-level "$opt" \
+                --stdlib-root "$ROOT/stdlib" \
+                >"$layout.$route.stdout" 2>"$layout.$route.stderr"
+            grep -F 'optimizer-pass|ir_dump_layout_facts.tl::' \
+                "$layout.$route.stderr" >"$layout.$route.trace" || true
+        done
+        if [ "$opt" -eq 2 ] &&
+            ! grep -F '::facts-scan|licm_unswitch|' "$layout.native.trace" >/dev/null; then
+            echo "layout-facts fixture lost its licm_unswitch trace ($target)" >&2
+            exit 1
+        fi
+        for route in dump-ir emit-ir; do
+            if ! cmp -s "$layout.native.trace" "$layout.$route.trace"; then
+                echo "--$route optimized with different layout facts than native ($target, opt $opt)" >&2
+                diff -u "$layout.native.trace" "$layout.$route.trace" >&2 || true
+                exit 1
+            fi
+        done
+    done
+done
+
 echo "[ir-observability] dump golden, pass trace, verifier, and scaled dump, and debug type graph passed"

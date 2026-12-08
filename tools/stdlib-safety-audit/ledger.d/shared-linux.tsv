@@ -27,6 +27,12 @@ blocked-call-closure	function:stdlib.crypto_random/fill-random-with!	unknown
 blocked-call-closure	function:stdlib.crypto_random/linux-random-step	unknown
 blocked-call-closure	function:stdlib.crypto_random/pointer-range-valid?	unknown
 blocked-call-closure	function:stdlib.crypto_random/wipe!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
+blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
+blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
 blocked-call-closure	function:stdlib.env/c-string-bytes	unknown
 blocked-call-closure	function:stdlib.env/contains-char?	unknown
 blocked-call-closure	function:stdlib.env/get	unknown
@@ -212,6 +218,7 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	u
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-write-all	unknown
 blocked-call-closure	function:stdlib.hash/string-key	unknown
+blocked-call-closure	function:stdlib.hashmap.generated.i64.i64/debug-Map	unknown
 blocked-call-closure	function:stdlib.io/append-file	unknown
 blocked-call-closure	function:stdlib.io/append-file-status	unknown
 blocked-call-closure	function:stdlib.io/arg	unknown
@@ -1045,6 +1052,25 @@ call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf
 call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-set!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-after!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-before!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/formatter-write-string!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.string/string-length
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/emit-entry!
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/record-order
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/scan-failed
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-finish
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-state
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/emit-entry!
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/record-order
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/scan-failed
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
+call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
+call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
+call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.env/copy-c-string	function:stdlib.env/c-string-length
 call	function:stdlib.env/get	function:stdlib.env/some-string
 call	function:stdlib.env/get	function:stdlib.env/var-exists?
@@ -2071,6 +2097,21 @@ call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap
 call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/find-index
 call	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	extern:stdlib.format/format-runtime-abort-string
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/entry-context
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/finish-map!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/take-status!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-descend
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-formatter-ready?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-has-depth?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-integer
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-options
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-borrow
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-write-string!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-writer
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-register
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-unregister
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/next-occupied
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/capacity
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/growth-limit-for
 call	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/capacity
@@ -5172,6 +5213,10 @@ call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/module-value?
+call	macro:stdlib.debug_unordered_hook/fragment!	function:stdlib.comptime/type-expr
+call	macro:stdlib.debug_unordered_hook/fragment-at!	function:stdlib.comptime/type-expr
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/comptime-error
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/expr-match
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm
@@ -5990,6 +6035,15 @@ decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_ran
 decl	function:stdlib.crypto_random/linux-random-step	function	stdlib/crypto_random.tl	162	5	ordinary	-	-	-
 decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	82	3	ordinary	-	-	-
 decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	67	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.env/array-u64-addr	function	stdlib/env.tl	463	5	unsafe	-	-	-
 decl	function:stdlib.env/array-u8-ptr	function	stdlib/env.tl	457	5	unsafe	-	-	-
 decl	function:stdlib.env/ascii-fold	function	stdlib/env.tl	264	3	ordinary	-	-	-
@@ -6527,6 +6581,7 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
+decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -6567,9 +6622,9 @@ decl	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	function	tool
 decl	function:stdlib.hashmap.generated.i64.i64/slot-index	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-index	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-value-borrowed	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	with-capacity	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	93	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	89	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	85	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	96	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	92	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	88	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file	function	stdlib/io.tl	2989	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2197	3	ordinary	-	-	-
 decl	function:stdlib.io/arg	function	stdlib/io.tl	2038	3	ordinary	-	-	-
@@ -8223,6 +8278,9 @@ decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	312	3	ordinary	-	-
 decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	112	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	133	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	122	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/debug-hook	macro	stdlib/debug_unordered_hook.tl	26	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment!	macro	stdlib/debug_unordered_hook.tl	179	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment-at!	macro	stdlib/debug_unordered_hook.tl	168	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-dispatch	macro	stdlib/eq.tl	218	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-payloads	macro	stdlib/eq.tl	172	3	ordinary	-	-	-
 decl	macro:stdlib.eq/eq	macro	stdlib/eq.tl	523	3	ordinary	-	-	-
@@ -8318,7 +8376,7 @@ decl	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	macro	tools/stdlib
 decl	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	insert-or-update!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove-borrowed!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	97	3	ordinary	-	-	-
+decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	100	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-const-ptr	macro	stdlib/io.tl	542	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-ptr	macro	stdlib/io.tl	537	3	ordinary	-	-	-
 decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1227	3	ordinary	-	-	-
@@ -9436,6 +9494,64 @@ operation	function:stdlib.crypto_random/wipe!	surface:<
 operation	function:stdlib.crypto_random/wipe!	surface:begin
 operation	function:stdlib.crypto_random/wipe!	surface:cast
 operation	function:stdlib.crypto_random/wipe!	surface:while
+operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+operation	function:stdlib.debug_unordered/compare-bytes	surface:while
+operation	function:stdlib.debug_unordered/emit-entry!	surface:>
+operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
+operation	function:stdlib.debug_unordered/emit-entry!	surface:if
+operation	function:stdlib.debug_unordered/entry-context	surface:+
+operation	function:stdlib.debug_unordered/finish-map!	surface:!=
+operation	function:stdlib.debug_unordered/finish-map!	surface:*
+operation	function:stdlib.debug_unordered/finish-map!	surface:+
+operation	function:stdlib.debug_unordered/finish-map!	surface:<
+operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
+operation	function:stdlib.debug_unordered/finish-map!	surface:begin
+operation	function:stdlib.debug_unordered/finish-map!	surface:if
+operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
+operation	function:stdlib.debug_unordered/finish-map!	surface:while
+operation	function:stdlib.debug_unordered/finish-set!	surface:!=
+operation	function:stdlib.debug_unordered/finish-set!	surface:+
+operation	function:stdlib.debug_unordered/finish-set!	surface:<
+operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
+operation	function:stdlib.debug_unordered/finish-set!	surface:begin
+operation	function:stdlib.debug_unordered/finish-set!	surface:if
+operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
+operation	function:stdlib.debug_unordered/finish-set!	surface:while
+operation	function:stdlib.debug_unordered/record-less?	surface:*
+operation	function:stdlib.debug_unordered/record-less?	surface:+
+operation	function:stdlib.debug_unordered/record-less?	surface:<
+operation	function:stdlib.debug_unordered/record-less?	surface:=
+operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
+operation	function:stdlib.debug_unordered/record-less?	surface:begin
+operation	function:stdlib.debug_unordered/record-less?	surface:if
+operation	function:stdlib.debug_unordered/record-less?	surface:while
+operation	function:stdlib.debug_unordered/record-order	surface:*
+operation	function:stdlib.debug_unordered/record-order	surface:+
+operation	function:stdlib.debug_unordered/record-order	surface:-
+operation	function:stdlib.debug_unordered/record-order	surface:<
+operation	function:stdlib.debug_unordered/record-order	surface:>
+operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
+operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
+operation	function:stdlib.debug_unordered/record-order	surface:array-ref
+operation	function:stdlib.debug_unordered/record-order	surface:begin
+operation	function:stdlib.debug_unordered/record-order	surface:if
+operation	function:stdlib.debug_unordered/record-order	surface:not
+operation	function:stdlib.debug_unordered/record-order	surface:while
+operation	function:stdlib.debug_unordered/scan-failed	surface:begin
+operation	function:stdlib.debug_unordered/take-status!	surface:!=
+operation	function:stdlib.debug_unordered/take-status!	surface:=
+operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
+operation	function:stdlib.debug_unordered/take-status!	surface:begin
+operation	function:stdlib.debug_unordered/take-status!	surface:if
 operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 operation	function:stdlib.env/array-u64-addr	surface:cast
 operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -11359,6 +11475,25 @@ operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	surface:>=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:<
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:>=
@@ -17055,6 +17190,14 @@ operation	macro:stdlib.core_macros/unless	surface:quasiquote
 operation	macro:stdlib.core_macros/when	surface:=
 operation	macro:stdlib.core_macros/when	surface:if
 operation	macro:stdlib.core_macros/when	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -18779,6 +18922,109 @@ reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-data
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-length
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:unsafe
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:while
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:while
+reaches-operation	function:stdlib.debug_unordered/entry-context	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:*
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:-
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:>
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:cast
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:if
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:not
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:while
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:*
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:-
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:>
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:cast
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:if
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:not
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:<
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:=
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:>
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:begin
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:cast
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:if
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:!=
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:*
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:+
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:-
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:<
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:=
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:>
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:begin
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:cast
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:if
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:not
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:while
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:=
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:if
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:=
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:if
 reaches-operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 reaches-operation	function:stdlib.env/array-u64-addr	surface:cast
 reaches-operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -25476,6 +25722,50 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:shr
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:while
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:%
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:-
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:/
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_box-take
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-cas!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-store!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:bit-and
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:not
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-addr-of
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-offset
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-read
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-write!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:replace!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:return
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shl
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:shr
@@ -47290,6 +47580,14 @@ reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
 reaches-operation	macro:stdlib.core_macros/when	surface:=
 reaches-operation	macro:stdlib.core_macros/when	surface:if
 reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -48612,6 +48910,15 @@ scc	function:stdlib.crypto_random/interruption-limit	function:stdlib.crypto_rand
 scc	function:stdlib.crypto_random/linux-random-step	function:stdlib.crypto_random/linux-random-step
 scc	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.crypto_random/pointer-range-valid?
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
+scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
+scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
+scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
+scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
+scc	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/finish-set!
+scc	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/record-less?
+scc	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-order
+scc	function:stdlib.debug_unordered/scan-failed	function:stdlib.debug_unordered/scan-failed
+scc	function:stdlib.debug_unordered/take-status!	function:stdlib.debug_unordered/take-status!
 scc	function:stdlib.env/array-u64-addr	function:stdlib.env/array-u64-addr
 scc	function:stdlib.env/array-u8-ptr	function:stdlib.env/array-u8-ptr
 scc	function:stdlib.env/ascii-fold	function:stdlib.env/ascii-fold
@@ -49149,6 +49456,7 @@ scc	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function:stdlib.hashmap
 scc	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/clone-map
 scc	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
 scc	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains?
+scc	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/debug-Map
 scc	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/deleted
 scc	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/entry-at
 scc	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?
@@ -50845,6 +51153,9 @@ scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
 scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
 scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
 scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
+scc	macro:stdlib.debug_unordered_hook/debug-hook	macro:stdlib.debug_unordered_hook/debug-hook
+scc	macro:stdlib.debug_unordered_hook/fragment!	macro:stdlib.debug_unordered_hook/fragment!
+scc	macro:stdlib.debug_unordered_hook/fragment-at!	macro:stdlib.debug_unordered_hook/fragment-at!
 scc	macro:stdlib.eq/enum-eq-dispatch	macro:stdlib.eq/enum-eq-dispatch
 scc	macro:stdlib.eq/enum-eq-payloads	macro:stdlib.eq/enum-eq-payloads
 scc	macro:stdlib.eq/eq	macro:stdlib.eq/eq
@@ -51580,6 +51891,8 @@ unresolved-call	function:stdlib.byte_buf/bytes-mut-length	function:stdlib.string
 unresolved-call	function:stdlib.byte_buf/from-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/str-as-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/contains-char?	function:stdlib.string/string-length
@@ -51884,20 +52197,20 @@ unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
 unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
 unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
 unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1182:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1183:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1169:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1170:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1163:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1164:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:28
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@875:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@879:18
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1194:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1195:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1181:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1182:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1175:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1176:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:28
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
 unresolved-call	macro:stdlib.json/decode-float	unknown@1375:11
 unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11
@@ -52413,6 +52726,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entr
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-write-all	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/debug-Map	present
 unsafe-declaration-path	function:stdlib.io/append-file	present
 unsafe-declaration-path	function:stdlib.io/append-file-status	present
 unsafe-declaration-path	function:stdlib.io/arg	present

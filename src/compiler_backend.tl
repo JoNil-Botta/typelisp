@@ -15865,6 +15865,29 @@
                 (be_state.compiler-backend-asm-append phase1 asm)
                 (Ok "")))))))))
 
+(define (compiler-backend-bool-type?
+  [type-segment-bases : i64]
+  [ty : (& compiler_ast_types.AstType)]) : bool
+  (match ty
+    [(Bool) true]
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [inner-ty : compiler_ast_types.AstType
+          (compiler_ast_types.ast-type-segment-bases-get
+            type-segment-bases
+            inner)]
+        (compiler-backend-bool-type? type-segment-bases (& inner-ty)))]
+    [_ false]))
+
+(define (compiler-backend-params-have-bool?
+  [type-segment-bases : i64]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]) : bool
+  (for [i (iterator.range 0 params.len)]
+    (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+      [(Param _ ty _)
+        (when (compiler-backend-bool-type? type-segment-bases ty) (return true))]))
+  false)
+
 (define (compiler-backend-emit-param-spills-from
   [entry : (&mut entry be_state.CompilerBackendAsmBuf)]
   [phase1 : (&mut phase1 be_state.CompilerBackendAsmBuf)]
@@ -15880,6 +15903,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
+  [narrow-bool? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -15937,6 +15961,7 @@
                   stack-idx
                   (be_calls.compiler-backend-stack-slots-for-size
                     private-memory-size))
+                narrow-bool?
                 program-index
                 vars
                 backend-state)]
@@ -16060,6 +16085,7 @@
                       float-idx
                       (+ position 2)
                       (+ stack-idx 2)
+                      narrow-bool?
                       program-index
                       vars
                       backend-state))
@@ -16129,6 +16155,7 @@
                       (if w1-stack
                         (+ stack1 1)
                         stack1)
+                      narrow-bool?
                       program-index
                       vars
                       backend-state))))]
@@ -16252,6 +16279,7 @@
                     next-float
                     (+ position 1)
                     (+ stack-idx 1)
+                    narrow-bool?
                     program-index
                     vars
                     backend-state))
@@ -16291,6 +16319,28 @@
                               [(Register home) home]
                               [_ compiler_abi.compiler-reg-id-invalid])]
                           [(No) compiler_abi.compiler-reg-id-invalid])]
+                      (when
+                        (and
+                          narrow-bool?
+                          (compiler-backend-bool-type?
+                            type-segment-bases
+                            (& ty)))
+                        (let
+                          [src-spelling : String
+                            (compiler_abi.compiler-abi-register-spelling
+                              src-reg)]
+                          (be_state.compiler-backend-asm-append
+                            entry
+                            (str_cat.str-cat
+                              "    movzbl "
+                              (be_scalar.compiler-backend-register-part
+                                (& src-spelling)
+                                1)
+                              ", "
+                              (be_scalar.compiler-backend-register-part
+                                (& src-spelling)
+                                4)
+                              "\n"))))
                       (if (not (= dst-reg compiler_abi.compiler-reg-id-invalid))
                         (be_calls.compiler-backend-arg-move-push!
                           phase2
@@ -16322,6 +16372,7 @@
                         next-float
                         (+ position 1)
                         stack-idx
+                        narrow-bool?
                         program-index
                         vars
                         backend-state)))))]))])))
@@ -16335,6 +16386,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
+  [narrow-bool? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -16369,6 +16421,7 @@
           float-idx
           position
           stack-idx
+          narrow-bool?
           program-index
           vars
           backend-state))]
@@ -24517,7 +24570,15 @@
             (if (and
               shrinkwrap-enabled
               scalar-pipeline?
-              scalar-registers-enabled)
+              scalar-registers-enabled
+              (not
+                (and
+                  (be_operand.compiler-backend-index-c-export?
+                    program-index
+                    name)
+                  (compiler-backend-params-have-bool?
+                    type-segment-bases
+                    (& params)))))
               (compiler_regalloc.compiler-reg-early-exit-shrinkwrap-function
                 entry-func)
               (begin
@@ -25274,13 +25335,20 @@
             (&mut fuse-free-counts)
             (& emit-blocks-list))]
         [identity-tail-forwarder? : bool
-          (be_calls.compiler-backend-identity-tail-forwarder?
-            type-segment-bases
-            target
-            name
-            emit-params
-            emit-blocks-list
-            program-index)]
+          (and
+            (not
+              (and
+                (be_operand.compiler-backend-index-c-export? program-index name)
+                (compiler-backend-params-have-bool?
+                  type-segment-bases
+                  (& emit-params))))
+            (be_calls.compiler-backend-identity-tail-forwarder?
+              type-segment-bases
+              target
+              name
+              emit-params
+              emit-blocks-list
+              program-index))]
         ;; #jump-forward: the shrink-wrap guard prefix rendered just below is a
         ;; textual needle that has to match the emitted body byte for byte. The
         ;; body's forwarding table cannot exist yet -- it reads the const-hoist
@@ -25682,6 +25750,9 @@
                       0
                       0
                       0
+                      (be_operand.compiler-backend-index-c-export?
+                        program-index
+                        name)
                       program-index
                       slot-vars
                       program-index.backend-state))))]
@@ -29639,6 +29710,7 @@
           0
           1
           0
+          false
           program-index
           vars
           program-index.backend-state))]

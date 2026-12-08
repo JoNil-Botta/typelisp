@@ -1179,8 +1179,7 @@
     (compiler-driver-reader-context-smoke-prepare-state! (& state))
     (let
       [intern-cells : (__tl_dyn-array ci.InternCompatState)
-        (driver.compiler-driver-state-intern-cells
-          (owned_view.compiler-owned-shared-view state))]
+        (driver.compiler-driver-state-intern-cells (& state))]
       [cfgs : sym_i64_env.SymI64Env
         (if enabled
           (compiler_cfg_core.compiler-cfg-enable-with-intern-state

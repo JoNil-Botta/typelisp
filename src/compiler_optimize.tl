@@ -4975,24 +4975,39 @@
   (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
   instrs)
 
+(define (opt-blocks-instr-count [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [total : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs) (+= total instrs.len)]))])
+    total))
+
 (define (opt-dce-block-list-array-in-place
   [items : (__tl_dyn-array i64)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (let
-        [index : i64 (- seq.len 1)]
-        (while (>= index 0)
-          (match (ir.compiler-ir-block-seq-ref seq index)
-            [(Block label instrs)
-              (let
-                [before : i64 instrs.len]
-                (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
-                (when
-                  (< instrs.len before)
-                  (set! (array-ref seq.slots index) (Block label instrs))))])
-          (-= index 1)))
-      (Array seq)]))
+  (let
+    [deleted? : bool false]
+    [swept : ir.CompilerIrBlockList
+      (match blocks
+        [(Array seq)
+          (let
+            [index : i64 (- seq.len 1)]
+            (while (>= index 0)
+              (match (ir.compiler-ir-block-seq-ref seq index)
+                [(Block label instrs)
+                  (let
+                    [before : i64 instrs.len]
+                    (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+                    (when
+                      (< instrs.len before)
+                      (set! deleted? true)
+                      (set! (array-ref seq.slots index) (Block label instrs))))])
+              (-= index 1)))
+          (Array seq)])]
+    (opt-level1-prune-remaining-dead-phis (&mut items) deleted? swept)))
 
 (define (opt-dce-block-list-array-escape
   [pools : ast.AstNodePoolContext]
@@ -5000,7 +5015,11 @@
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
     [counts (owned_view.compiler-owned-reference-shared-view items)]
-    (opt-dce-copy-blocks (Escape pools) (&mut counts) blocks)))
+    [before : i64 (opt-blocks-instr-count blocks)]
+    [escaped : ir.CompilerIrBlockList
+      (opt-dce-copy-blocks (Escape pools) (&mut counts) blocks)]
+    [deleted? : bool (< (opt-blocks-instr-count (& escaped)) before)]
+    (opt-level1-prune-remaining-dead-phis (&mut counts) deleted? escaped)))
 
 ;; Mark a variable live for dead-phi pruning, enqueueing its single Phi def.
 (define (opt-prune-dead-phis-mark-var!
@@ -5009,7 +5028,8 @@
   [phi-block : (& (__tl_dyn-array i64))]
   [live : (&mut (__tl_dyn-array bool))]
   [work : (&mut (__tl_dyn-array i64))]
-  [wtop : (&mut (__tl_dyn-array i64))]) : unit
+  [wtop : (&mut (__tl_dyn-array i64))]
+  [live-cands : (&mut (__tl_dyn-array i64))]) : unit
   (when
     (and (>= var 0) (< var frame) (not (array-ref live var)))
     (set! (array-ref live var) true)
@@ -5018,11 +5038,12 @@
       (let
         [top : i64 (array-ref wtop 0)]
         (set! (array-ref work top) var)
-        (set! (array-ref wtop 0) (+ top 1))))))
+        (set! (array-ref wtop 0) (+ top 1))
+        (set! (array-ref live-cands 0) (+ (array-ref live-cands 0) 1))))))
 
-;; O(V+E) live-phi mark-sweep pruner: seeds liveness from all non-Phi uses,
-;; propagates backward through Phi inputs, and drops both acyclic dead phi
-;; chains and dead phi cycles. Multi-defined vars (non-SSA) are kept intact.
+;; O(V+E) live-phi mark-sweep pruner: seeds liveness from all non-Phi uses and
+;; retained (OOB or multi-defined) Phis, propagates backward through single-def
+;; Phi inputs, and drops both acyclic dead phi chains and dead phi cycles.
 (define (opt-prune-dead-phis-blocks
   [frame : i64]
   [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
@@ -5032,28 +5053,26 @@
       [(Array seq)
         (let
           [bcount : i64 seq.len]
-          [phi-count : i64 0]
+          [has-phi? : bool false]
           (for [bi (iterator.range 0 bcount)]
             (match (ir.compiler-ir-block-seq-borrow seq bi)
               [(Block _ instrs)
                 (for [ii (iterator.range 0 instrs.len)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                    [(Phi _ _ _) (+= phi-count 1)]
-                    [_ unit]))]))
-          (if (<= phi-count 0)
+                    [(Phi _ _ _)
+                      (set! has-phi? true)
+                      (break)]
+                    [_ unit]))])
+            (when has-phi? (break)))
+          (if (not has-phi?)
             (Result (Array seq) false)
             (let
               [phi-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
               [phi-slot : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-              [live : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-              [work : (__tl_dyn-array i64) (__tl_make-array i64 phi-count)]
-              [wtop : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-              [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+              [cand-count : i64 0]
               (for [v (iterator.range 0 frame)]
                 (set! (array-ref phi-block v) -1)
-                (set! (array-ref phi-slot v) -1)
-                (set! (array-ref live v) false))
-              (set! (array-ref wtop 0) 0)
+                (set! (array-ref phi-slot v) -1))
               (for [bi (iterator.range 0 bcount)]
                 (match (ir.compiler-ir-block-seq-borrow seq bi)
                   [(Block _ instrs)
@@ -5064,161 +5083,259 @@
                           [(Phi dst _ _)
                             (when
                               (and (>= dst 0) (< dst frame))
-                              (if (= (array-ref phi-block dst) -1)
-                                (begin
-                                  (set! (array-ref phi-block dst) bi)
-                                  (set! (array-ref phi-slot dst) ii))
-                                (set! (array-ref phi-block dst) -2)))]
+                              (let
+                                [cur : i64 (array-ref phi-block dst)]
+                                (if (= cur -1)
+                                  (begin
+                                    (set! (array-ref phi-block dst) bi)
+                                    (set! (array-ref phi-slot dst) ii)
+                                    (+= cand-count 1))
+                                  (begin
+                                    (when (>= cur 0) (-= cand-count 1))
+                                    (set! (array-ref phi-block dst) -2)))))]
                           [_
                             (let
                               [dst : i64 (ir.compiler-ir-instr-dst instr)]
                               (when
-                                (and
-                                  (>= dst 0)
-                                  (< dst frame)
-                                  (>= (array-ref phi-block dst) 0))
+                                (and (>= dst 0) (< dst frame))
+                                (when
+                                  (>= (array-ref phi-block dst) 0)
+                                  (-= cand-count 1))
                                 (set! (array-ref phi-block dst) -2)))])))]))
-              (for [bi (iterator.range 0 bcount)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block _ instrs)
-                    (for [ii (iterator.range 0 instrs.len)]
-                      (let
-                        [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
-                        (match instr
-                          [(Phi _ _ _) unit]
-                          [(AddrOf _ src _)
-                            (opt-prune-dead-phis-mark-var!
-                              frame
-                              src
-                              (& phi-block)
-                              (&mut live)
-                              (&mut work)
-                              (&mut wtop))]
-                          [_
-                            (let
-                              [short : ir.CompilerIrShortVarUses
-                                (ir.compiler-ir-instr-short-var-uses instr)]
-                              (if short.fits?
-                                (begin
-                                  (opt-prune-dead-phis-mark-var!
-                                    frame
-                                    short.first
-                                    (& phi-block)
-                                    (&mut live)
-                                    (&mut work)
-                                    (&mut wtop))
-                                  (opt-prune-dead-phis-mark-var!
-                                    frame
-                                    short.second
-                                    (& phi-block)
-                                    (&mut live)
-                                    (&mut work)
-                                    (&mut wtop)))
-                                (begin
-                                  (set! ids.len 0)
-                                  (ir.compiler-ir-instr-use-var-ids-into!
-                                    instr
-                                    (&mut ids))
-                                  (for [uid (& ids)]
-                                    (opt-prune-dead-phis-mark-var!
-                                      frame
-                                      (deref uid)
-                                      (& phi-block)
-                                      (&mut live)
-                                      (&mut work)
-                                      (&mut wtop))))))])))]))
-              (while (> (array-ref wtop 0) 0)
+              (if (<= cand-count 0)
+                (Result (Array seq) false)
                 (let
-                  [next-top : i64 (- (array-ref wtop 0) 1)]
-                  [v : i64 (array-ref work next-top)]
-                  [bi : i64 (array-ref phi-block v)]
-                  [ii : i64 (array-ref phi-slot v)]
-                  (set! (array-ref wtop 0) next-top)
-                  (match (ir.compiler-ir-block-seq-borrow seq bi)
-                    [(Block _ instrs)
-                      (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                        [(Phi _ inputs _)
-                          (for [k (iterator.range 0 inputs.len)]
-                            (match (ir.compiler-ir-phi-input-seq-borrow
-                              inputs
-                              k).value
-                              [(Var u)
+                  [live : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+                  [work : (__tl_dyn-array i64) (__tl_make-array i64 cand-count)]
+                  [wtop : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+                  [live-cands : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+                  [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+                  (for [v (iterator.range 0 frame)]
+                    (set! (array-ref live v) false))
+                  (set! (array-ref wtop 0) 0)
+                  (set! (array-ref live-cands 0) 0)
+                  (for [bi (iterator.range 0 bcount)]
+                    (when (= (array-ref live-cands 0) cand-count) (break))
+                    (match (ir.compiler-ir-block-seq-borrow seq bi)
+                      [(Block _ instrs)
+                        (for [ii (iterator.range 0 instrs.len)]
+                          (when (= (array-ref live-cands 0) cand-count) (break))
+                          (let
+                            [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                            (match instr
+                              [(Phi dst inputs _)
+                                (let
+                                  [prunable? : bool
+                                    (and
+                                      (>= dst 0)
+                                      (< dst frame)
+                                      (>= (array-ref phi-block dst) 0))]
+                                  (unless
+                                    prunable?
+                                    (for [k (iterator.range 0 inputs.len)]
+                                      (match (ir.compiler-ir-phi-input-seq-borrow
+                                        inputs
+                                        k).value
+                                        [(Var u)
+                                          (opt-prune-dead-phis-mark-var!
+                                            frame
+                                            u
+                                            (& phi-block)
+                                            (&mut live)
+                                            (&mut work)
+                                            (&mut wtop)
+                                            (&mut live-cands))]
+                                        [_ unit]))))]
+                              [(AddrOf _ src _)
                                 (opt-prune-dead-phis-mark-var!
                                   frame
-                                  u
+                                  src
                                   (& phi-block)
                                   (&mut live)
                                   (&mut work)
-                                  (&mut wtop))]
-                              [_ unit]))]
-                        [_ unit])])))
-              (let
-                [any-dead? : bool false]
-                (for [v (iterator.range 0 frame)]
-                  (when
-                    (and
-                      (>= (array-ref phi-block v) 0)
-                      (not (array-ref live v)))
-                    (set! any-dead? true)
-                    (break)))
-                (if (not any-dead?)
-                  (Result (Array seq) false)
-                  (let
-                    [out : (__tl_dyn-array ir.CompilerIrBlock)
-                      (__tl_make-array ir.CompilerIrBlock bcount)]
-                    (for [bi (iterator.range 0 bcount)]
-                      (set!
-                        (array-ref out bi)
-                        (match (ir.compiler-ir-block-seq-ref seq bi)
-                          [(Block label instrs)
-                            (let
-                              [icount : i64 instrs.len]
-                              [has-dead-here? : bool false]
-                              (for [ii (iterator.range 0 icount)]
-                                (match (ir.compiler-ir-instr-seq-borrow
-                                  instrs
-                                  ii)
-                                  [(Phi dst _ _)
-                                    (when
-                                      (and
-                                        (>= dst 0)
-                                        (< dst frame)
-                                        (>= (array-ref phi-block dst) 0)
-                                        (not (array-ref live dst)))
-                                      (set! has-dead-here? true)
-                                      (break))]
-                                  [_ unit]))
-                              (if (not has-dead-here?)
-                                (Block label instrs)
+                                  (&mut wtop)
+                                  (&mut live-cands))]
+                              [_
                                 (let
-                                  [builder : ir.CompilerIrInstrBuilder
-                                    (ir.compiler-ir-instr-builder-with-capacity
-                                      icount)]
-                                  (for [ii (iterator.range 0 icount)]
-                                    (let
-                                      [drop? : bool
-                                        (match (ir.compiler-ir-instr-seq-borrow
-                                          instrs
-                                          ii)
-                                          [(Phi dst _ _)
-                                            (and
-                                              (>= dst 0)
-                                              (< dst frame)
-                                              (>= (array-ref phi-block dst) 0)
-                                              (not (array-ref live dst)))]
-                                          [_ false])]
-                                      (unless
-                                        drop?
-                                        (ir.compiler-ir-instr-builder-push!
-                                          (&mut builder)
-                                          (ir.compiler-ir-instr-seq-ref
+                                  [short : ir.CompilerIrShortVarUses
+                                    (ir.compiler-ir-instr-short-var-uses instr)]
+                                  (if short.fits?
+                                    (begin
+                                      (opt-prune-dead-phis-mark-var!
+                                        frame
+                                        short.first
+                                        (& phi-block)
+                                        (&mut live)
+                                        (&mut work)
+                                        (&mut wtop)
+                                        (&mut live-cands))
+                                      (opt-prune-dead-phis-mark-var!
+                                        frame
+                                        short.second
+                                        (& phi-block)
+                                        (&mut live)
+                                        (&mut work)
+                                        (&mut wtop)
+                                        (&mut live-cands)))
+                                    (begin
+                                      (set! ids.len 0)
+                                      (ir.compiler-ir-instr-use-var-ids-into!
+                                        instr
+                                        (&mut ids))
+                                      (for [uid (& ids)]
+                                        (opt-prune-dead-phis-mark-var!
+                                          frame
+                                          (deref uid)
+                                          (& phi-block)
+                                          (&mut live)
+                                          (&mut work)
+                                          (&mut wtop)
+                                          (&mut live-cands))))))])))]))
+                  (while (and
+                    (> (array-ref wtop 0) 0)
+                    (< (array-ref live-cands 0) cand-count))
+                    (let
+                      [next-top : i64 (- (array-ref wtop 0) 1)]
+                      [v : i64 (array-ref work next-top)]
+                      [bi : i64 (array-ref phi-block v)]
+                      [ii : i64 (array-ref phi-slot v)]
+                      (set! (array-ref wtop 0) next-top)
+                      (match (ir.compiler-ir-block-seq-borrow seq bi)
+                        [(Block _ instrs)
+                          (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                            [(Phi _ inputs _)
+                              (for [k (iterator.range 0 inputs.len)]
+                                (match (ir.compiler-ir-phi-input-seq-borrow
+                                  inputs
+                                  k).value
+                                  [(Var u)
+                                    (opt-prune-dead-phis-mark-var!
+                                      frame
+                                      u
+                                      (& phi-block)
+                                      (&mut live)
+                                      (&mut work)
+                                      (&mut wtop)
+                                      (&mut live-cands))]
+                                  [_ unit]))]
+                            [_ unit])])))
+                  (if (= (array-ref live-cands 0) cand-count)
+                    (Result (Array seq) false)
+                    (let
+                      [out : (__tl_dyn-array ir.CompilerIrBlock)
+                        (__tl_make-array ir.CompilerIrBlock bcount)]
+                      (for [bi (iterator.range 0 bcount)]
+                        (set!
+                          (array-ref out bi)
+                          (match (ir.compiler-ir-block-seq-ref seq bi)
+                            [(Block label instrs)
+                              (let
+                                [icount : i64 instrs.len]
+                                [has-dead-here? : bool false]
+                                (for [ii (iterator.range 0 icount)]
+                                  (match (ir.compiler-ir-instr-seq-borrow
+                                    instrs
+                                    ii)
+                                    [(Phi dst _ _)
+                                      (when
+                                        (and
+                                          (>= dst 0)
+                                          (< dst frame)
+                                          (>= (array-ref phi-block dst) 0)
+                                          (not (array-ref live dst)))
+                                        (set! has-dead-here? true)
+                                        (break))]
+                                    [_ unit]))
+                                (if (not has-dead-here?)
+                                  (Block label instrs)
+                                  (let
+                                    [builder : ir.CompilerIrInstrBuilder
+                                      (ir.compiler-ir-instr-builder-with-capacity
+                                        icount)]
+                                    (for [ii (iterator.range 0 icount)]
+                                      (let
+                                        [drop? : bool
+                                          (match (ir.compiler-ir-instr-seq-borrow
                                             instrs
-                                            ii)))))
-                                  (Block
-                                    label
-                                    (ir.compiler-ir-instr-builder-to-seq
-                                      builder)))))])))
-                    (Result (Array (ir.CompilerIrBlockSeq out bcount)) true)))))))])))
+                                            ii)
+                                            [(Phi dst _ _)
+                                              (and
+                                                (>= dst 0)
+                                                (< dst frame)
+                                                (>= (array-ref phi-block dst) 0)
+                                                (not (array-ref live dst)))]
+                                            [_ false])]
+                                        (unless
+                                          drop?
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut builder)
+                                            (ir.compiler-ir-instr-seq-ref
+                                              instrs
+                                              ii)))))
+                                    (Block
+                                      label
+                                      (ir.compiler-ir-instr-builder-to-seq
+                                        builder)))))])))
+                      (Result (Array (ir.CompilerIrBlockSeq out bcount)) true))))))))])))
+
+;; Run DCE before dead-phi pruning and iterate until no dead phis remain, so
+;; dead non-Phi instructions feeding phis (or phi cycles) are retired first.
+(define (opt-dce-and-prune-dead-phis-fixpoint
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [dce-fuel : i64]) : ir.CompilerIrBlockList
+  (let
+    [current : ir.CompilerIrBlockList
+      (opt-dce-block-list-array-fixpoint frame (& blocks) dce-fuel)]
+    [round : i64 0]
+    (while (< round 4)
+      (match (opt-prune-dead-phis-blocks frame current)
+        [(Result pruned pruned?)
+          (set! current pruned)
+          (if pruned?
+            (begin
+              (set!
+                current
+                (opt-dce-block-list-array-fixpoint frame (& current) dce-fuel))
+              (+= round 1))
+            (set! round 4))]))
+    current))
+
+;; Fast -O1 post-DCE guard: zero allocations when no dead phis remain after the
+;; reverse-order sweep.
+(define (opt-level1-prune-remaining-dead-phis
+  [counts : (&mut (__tl_dyn-array i64))]
+  [deleted? : bool]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [limit : i64 (array-length counts)]
+    [has-phi? : bool false]
+    [zero-phi? : bool false]
+    (match (& blocks)
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Phi dst _ _)
+                    (set! has-phi? true)
+                    (when
+                      (and
+                        (>= dst 0)
+                        (< dst limit)
+                        (= (array-ref counts dst) 0))
+                      (set! zero-phi? true)
+                      (break))]
+                  [_ unit]))])
+          (when zero-phi? (break)))])
+    (if (and
+      has-phi?
+      (or
+        zero-phi?
+        (and deleted? (opt-dce-blocks-array-have-dead! counts (& blocks)))))
+      (opt-dce-and-prune-dead-phis-fixpoint limit blocks 4)
+      blocks)))
 
 ;; --- aggregate allocation classification ------------------------------------
 ;;
@@ -14236,7 +14353,13 @@
       (let
         [_ (try (opt-verify-phi-predecessors-by-id (& index) blocks))]
         [doms : OptDomInfo
-          (opt-cfg-dominators-with index (opt-cfg-entry-label blocks))]
+          (if check-dominance?
+            (opt-cfg-dominators-with index (opt-cfg-entry-label blocks))
+            (OptDomInfo
+              index
+              (__tl_make-array i64 0)
+              (__tl_make-array i64 0)
+              (__tl_make-array i64 0)))]
         [proof : (OptSretStorageProof func globals)
           (OptSretStorageProof
             blocks
@@ -14638,6 +14761,18 @@
       type-segment-bases
       func
       (& empty-globals))))
+
+(define (opt-verify-final-function-allowing-dead-phis
+  [type-segment-bases : i64]
+  [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  (let
+    [empty-globals : return_storage.GlobalCells
+      (return_storage.global-cells-none)]
+    (opt-verify-final-function-with-globals-mode
+      type-segment-bases
+      func
+      (& empty-globals)
+      false)))
 
 (define (opt-verify-final-function [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (opt-verify-final-function-with-bases
@@ -62483,18 +62618,14 @@
                     type-segment-bases
                     (& converted))
                     [(Function n p r fr bl abi c?)
-                      (let
-                        [pruned : ir.CompilerIrBlockList
-                          (match (opt-prune-dead-phis-blocks fr bl)
-                            [(Result b _) b])]
-                        (Function
-                          n
-                          p
-                          r
-                          fr
-                          (opt-dce-block-list-array-fixpoint fr (& pruned) 8)
-                          abi
-                          c?))])]
+                      (Function
+                        n
+                        p
+                        r
+                        fr
+                        (opt-dce-and-prune-dead-phis-fixpoint fr bl 8)
+                        abi
+                        c?)])]
                 [ok? : bool
                   (match (& ssa-fn)
                     [(Function _ params _ vars blocks _ _)
@@ -71966,7 +72097,9 @@
             ;; dataflow used by the rewrite.
             (match (opt-verify-post
               "unroll_simd"
-              (opt-verify-final-function next))
+              (opt-verify-final-function-allowing-dead-phis
+                type-segment-bases
+                (& next)))
               [(Ok) (Result next next-context)]
               [(Err _) (Result func context)]))]
         [(No) (Result func context)])]))
@@ -72012,7 +72145,9 @@
                       "entry.unroll_simd"
                       (opt-verify-post
                         "entry.unroll_simd"
-                        (opt-verify-final-function func))))))
+                        (opt-verify-final-function-allowing-dead-phis
+                          type-segment-bases
+                          (& func)))))))
                 (opt-unroll-simd-function-with-context-result
                   type-segment-bases
                   context
@@ -108434,15 +108569,7 @@
             (opt-pass-blocks s)
             (compiler-opt-global-shared-view used))
           s))]
-    (match (opt-prune-dead-phis-blocks (opt-pass-frame s) (opt-pass-blocks s))
-      [(Result pruned pruned?)
-        (if pruned?
-          (let
-            [next-used : (__tl_dyn-array i64)
-              (opt-collect-blocks-uses-array (opt-pass-frame s) (& pruned))]
-            [next-s (opt-pass-with-blocks pruned s)]
-            (Result next-s.func next-used))
-          (Result s.func used))])))
+    (Result s.func used)))
 
 (define (optimize-function-level1-with-summaries
   [pools : ast.AstNodePoolContext]
@@ -115899,7 +116026,9 @@
             (if (<= count 0)
               false
               (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                [(Branch _ on-true on-false) (not (= on-true on-false))]
+                [(or (Branch _ on-true on-false)
+                     (TotalEnumBranch _ on-true on-false))
+                  (!= on-true on-false)]
                 [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
                 [_ false])))])]))
 

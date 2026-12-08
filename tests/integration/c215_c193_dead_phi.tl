@@ -78,9 +78,8 @@
             (make-res (+ (+ u0 u1) (+ u2 u3))))]
         [(check tag 18) (BigRes 1 18 19 20 21 22 23 24)]
         [else (make-res 99)])]
-    (let
-      [sp2 : Span (expr-span e)]
-      (BigRes (+ r.tag sp2.a) (+ r.v0 sp2.b) r.v1 r.v2 r.v3 r.v4 r.v5 r.v6))))
+    [sp2 : Span (expr-span e)]
+    (BigRes (+ r.tag sp2.a) (+ r.v0 sp2.b) r.v1 r.v2 r.v3 r.v4 r.v5 r.v6)))
 
 (define (main) : i64
   (let

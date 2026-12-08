@@ -98346,3 +98346,170 @@ inl.entry.0.cont:
       (opt.opt-verify-ok?
         (& (opt.opt-verify-final-function (& valid-fwd-trap-tsw))))
       "final verifier accepts valid jump-forwarded TotalEnumSwitch trap")))
+
+(test
+  c215-c193-review-regressions
+  ;; 1. Poisoned non-SSA phi (both when non-Phi def follows Phi and when it
+  ;;    precedes Phi) retains its upstream single-def Phi input %3.
+  (let
+    [non-ssa-after : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           jump e
+         e:
+           %5 = mov 99 : i64
+           return %5")]
+    [non-ssa-before : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %5 = mov 99 : i64
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           return %5")]
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-after)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov after phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def follows Phi")])
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-before)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov before phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def precedes Phi")]))
+  ;; 2. Mid-pipeline unroll_simd gates admit non-SSA SIMD loops that still
+  ;;    contain a zero-use dead phi before late DCE.
+  (let
+    [simd-with-dead-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @simd_dead_phi(n=%0:i64, left=%1:i64, right=%2:i64, out=%3:i64) -> unit vars 12 {
+         entry:
+           %11 = gt %0, 0 : i64
+           branch %11, a, b
+         a:
+           jump pre
+         b:
+           jump pre
+         pre:
+           %10 = phi [0, a], [1, b] : i64
+           %4 = mov 0 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = vector_load %1, %4 lanes 2 : i64
+           %8 = vector_load %2, %4 lanes 2 : i64
+           %9 = vector_add %7, %8 lanes 2 : i64
+           vector_store %3, %4, %9 lanes 2 : i64
+           %4 = mov %5 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         exit:
+           return
+         }")]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-final-function-allowing-dead-phis
+            bases
+            (& simd-with-dead-phi))))
+      "allowing-dead-phis verifier accepts non-SSA SIMD function with dead phi")
+    (match (opt.opt-unroll-function-with-context-result
+      bases
+      (opt.opt-cfg-context-build
+        (opt.opt-function-blocks (& simd-with-dead-phi)))
+      false
+      simd-with-dead-phi)
+      [(Result unrolled _)
+        (let
+          [out : ir.CompilerIrBlockList (opt.opt-function-blocks (& unrolled))]
+          (test.assert-true
+            (>=
+              (opt-unroll-test-first-vector-store-index
+                (& out)
+                (ir.compiler-ir-label "body__unroll_body"))
+              0)
+            "unroll_simd unrolls non-SSA SIMD loop despite mid-pipeline dead phi"))]))
+  ;; 3. DCE-before-prune ordering retires dead non-Phi instructions feeding
+  ;;    dead phi cycles (post-O2 tailrec) and cross-block dead phi chains (-O1).
+  (let
+    [dead-nonphi-cycle : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump hdr
+         hdr:
+           %1 = phi [0, entry], [%2, body] : i64
+           %3 = phi [0, entry], [%3, body] : i64
+           %4 = lt %1, 4 : i64
+           branch %4, body, exit
+         body:
+           %2 = add %1, 1 : i64
+           %5 = add %3, 1 : i64
+           jump hdr
+         exit:
+           return %1")]
+    [cleaned : ir.CompilerIrBlockList
+      (opt.opt-dce-and-prune-dead-phis-fixpoint 6 dead-nonphi-cycle 8)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& cleaned))
+      1
+      "DCE-before-prune retires dead non-Phi %5 and then dead phi cycle %3"))
+  (let
+    [o1-cross-block : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %4 = add %3, 1 : i64
+           branch %0, t, f
+         t:
+           jump m
+         f:
+           jump m
+         m:
+           %2 = phi [1, t], [2, f] : i64
+           jump tail
+         tail:
+           %3 = add %2, 1 : i64
+           return 7")]
+    [used : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& swept))
+      0
+      "-O1 post-DCE guard retires dead non-Phi chain and exposed dead phi")))

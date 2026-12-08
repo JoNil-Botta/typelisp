@@ -264,8 +264,7 @@
           identity-count)]
       (if (not (= alpha 0))
         false
-        (match (surface_identity.surface-identity-encode
-          (& (surface-tests-shared-view payload)))
+        (match (surface_identity.surface-identity-encode (& payload))
           [(Err _) false]
           [(Ok bytes)
             (let
@@ -1424,7 +1423,7 @@
         (array-ref view-param-slots 0)
         (ast.AstParam.Param
           view-param-id
-          (owned_view.compiler-owned-shared-view borrowed-slice)
+          (ast.clone-ast-type-boxed (& borrowed-slice))
           false))
       (set!
         (array-ref view-param-slots 1)
@@ -1620,37 +1619,31 @@
                                         (& hydrated-params))
                                       6)
                                     (surface-ast-invalidate-param-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       (& hydrated-params)
                                       5)
                                     (surface-ast-c-function-param-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       (& hydrated-params)
                                       1
                                       Nullable)
                                     (surface-ast-c-function-param-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       (& hydrated-params)
                                       2
                                       NonNull)
                                     (surface-ast-c-function-param-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       (& hydrated-params)
                                       3
                                       UnsafeNullable)
                                     (surface-ast-c-function-param-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       (& hydrated-params)
                                       4
                                       UnsafeNonNull)
                                     (surface-ast-borrowed-slice-type-ok?
-                                      (owned_view.compiler-owned-shared-view
-                                        hydration.pools)
+                                      hydration.pools
                                       hydrated-ret)
                                     (match (ast.ast-param-list-get
                                       (& hydrated-params)
@@ -1665,8 +1658,7 @@
                                             (ci.intern-str hydrated-param-name)
                                             "view")
                                           (surface-ast-borrowed-slice-type-ok?
-                                            (owned_view.compiler-owned-shared-view
-                                              hydration.pools)
+                                            hydration.pools
                                             hydrated-param-ty))]
                                       [_ false])
                                     (match (ast.ast-node-pool-context-expr-get
@@ -1720,9 +1712,7 @@
                                           [_ false])]
                                       [_ false]))]
                                 [_ false])
-                              (match (owned_view.compiler-owned-array-element-shared-view
-                                hydration.decls.slots
-                                1)
+                              (match (& (array-ref hydration.decls.slots 1))
                                 [(DefMacro
                                     _
                                     hydrated-macro-name
@@ -1793,9 +1783,7 @@
                                             "type-var"))]
                                       [_ false]))]
                                 [_ false])
-                              (match (owned_view.compiler-owned-array-element-shared-view
-                                hydration.decls.slots
-                                2)
+                              (match (& (array-ref hydration.decls.slots 2))
                                 [(Test
                                     hydrated-test-name
                                     _
@@ -1847,14 +1835,11 @@
                                       8))]
                                 [_ false])
                               (surface-ast-hydrated-tuple-set-ok?
-                                (owned_view.compiler-owned-shared-view
-                                  hydration.pools))
+                                hydration.pools)
                               (surface-ast-hydrated-spmd-compact-ok?
-                                (owned_view.compiler-owned-shared-view
-                                  hydration.pools))
+                                hydration.pools)
                               (surface-ast-hydrated-foreach-active-ok?
-                                (owned_view.compiler-owned-shared-view
-                                  hydration.pools))
+                                hydration.pools)
                               (surface-ast-hydrated-foreach2-ok?
                                 hydration.pools))]))]))])])))))
 

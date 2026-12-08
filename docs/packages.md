@@ -313,6 +313,9 @@ in cache path order. Staging and quarantine directories are excluded.
 
 - `missing` means the locked slot could not be found. `partial` means an entry
   exists but lacks metadata or its completion marker.
+- `inactive` means the locked slot is absent and the reference's targets
+  exclude this host in every context; it is never fetched here and does not
+  fail verify.
 - `corrupt` means the metadata, marker, cached manifest, or entry type failed
   a check. `metadata-complete` means the v2 metadata identifies the locked
   slot and contains a well-formed inventory digest, the v2 completion marker

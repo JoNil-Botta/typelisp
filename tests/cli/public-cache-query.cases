@@ -497,12 +497,13 @@ stderr empty
 stdout contains checkout inventory commit proof does not match the lock
 sh cp "{{dir}}/proof.before" "{{entry}}/.typelisp-cache-commit"
 
+# A row whose activation excludes this host is never fetched here.
 step verify-inactive-and-valid-reference
-sh sed -i '/(dependencies/a\    (dependency (alias "inactive") (url "https://github.com/x/y.git") (pin (branch "main")) (context normal) (targets all) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))' "{{dir}}/p/typelisp.lock"
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+sh sed -i '/(dependencies/a\    (dependency (alias "inactive") (url "https://github.com/x/y.git") (pin (branch "main")) (context normal) (targets '"{{other}}"') (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))' "{{dir}}/p/typelisp.lock"
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache verify --message-format json > "{{dir}}/mixed"
-exit 1
 stderr empty
-sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["inactive","missing","unverified"],["remote","verified","verified"]]) and .[-1].exit_code == 1' "{{dir}}/mixed" >/dev/null
+sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["inactive","inactive","unverified"],["remote","verified","verified"]]) and .[-1].exit_code == 0' "{{dir}}/mixed" >/dev/null
 test ! -e "{{dir}}/git.log"
 sh rm -rf -- "{{short}}"
 

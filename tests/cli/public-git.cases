@@ -216,12 +216,15 @@ test ! -d "{{dir}}/r/target"
 
 # --update-lock regenerates every row from the manifest without reading the
 # existing lock, so the invalid row is not reported; resolution reaches Git.
+# The failed regeneration publishes nothing.
+sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr not-contains error[E0406]:
 stderr contains git clone failed with status 91
 test -f "{{dir}}/git.log"
+same "{{dir}}/before" "{{dir}}/r/typelisp.lock"
 
 case gp3
 sh mkdir -p "{{dir}}/bin"
@@ -746,6 +749,26 @@ stderr empty
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
 sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
 test "{{entries}}" = 1
+# ls-remote, like clone, ignores the local config of a repository enclosing
+# the working directory: its longer insteadOf would resolve `other` to `w`.
+step glv-enclosing-config
+sh for r in core tagged branched; do git clone -q --bare "{{dir}}/d" "{{dir}}/$r.git"; done
+file -x gitconfig-prefix
+[url "{{dir}}/"]
+    insteadOf = https://github.com/a/
+end-file
+sh CCV_gitprefix=$(cc_native_path "{{dir}}/gitconfig-prefix")
+sh git init -q "{{dir}}/w" && git -C "{{dir}}/w" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m decoy && git -C "{{dir}}/w" tag v1
+sh git -C "{{dir}}/p" init -q && git -C "{{dir}}/p" config url."{{dir}}/w".insteadOf https://github.com/a/tagged.git
+cwd p
+exec env GIT_CONFIG_GLOBAL="{{gitprefix}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+cwd -
+same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+# A host build's cache verifies: the other target's rows are inactive here.
+exec "{{compiler}}" cache verify --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/verify"
+stderr empty
+sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state]] == [["mine","inactive"],["other","inactive"],["zcore","verified"]]) and .[-1].exit_code == 0' "{{dir}}/verify" >/dev/null
 # Without `other` and `mine`, the other target activates only the cached
 # `zcore`: a host lock and cache serve its --locked build with Git trapped.
 step glv-other-target

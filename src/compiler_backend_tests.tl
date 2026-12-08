@@ -8006,6 +8006,7 @@ high:
         0
         0
         0
+        false
         index
         2
         index.backend-state)]
@@ -25829,7 +25830,7 @@ entry:
         (=
           (backend.compiler-backend-string-count
             asm
-            "    movq $60, %rax\n    movq $134, %rdi\n    syscall\n")
+            "    movq $231, %rax\n    movq $134, %rdi\n    syscall\n")
           3))
       (=
         (backend.compiler-backend-string-count
@@ -34466,6 +34467,7 @@ entry:
           0
           6
           0
+          false
           index
           1
           index.backend-state)
@@ -34481,6 +34483,7 @@ entry:
           0
           6
           0
+          false
           index
           1
           index.backend-state)
@@ -34520,6 +34523,7 @@ entry:
         0
         6
         0
+        false
         index
         1
         index.backend-state)]
@@ -34675,6 +34679,7 @@ entry:
         0
         0
         0
+        false
         index
         7
         index.backend-state)]
@@ -34704,6 +34709,7 @@ entry:
         0
         0
         0
+        false
         index
         7
         index.backend-state)]
@@ -34756,6 +34762,7 @@ entry:
         0
         0
         0
+        false
         index
         1
         index.backend-state)]
@@ -34816,6 +34823,7 @@ entry:
         0
         6
         0
+        false
         index
         2
         index.backend-state)]
@@ -40699,6 +40707,7 @@ entry:
         0
         0
         0
+        false
         index
         7
         backend-state)
@@ -40744,6 +40753,7 @@ entry:
         0
         0
         0
+        false
         index
         10
         backend-state)
@@ -40785,6 +40795,7 @@ entry:
         0
         0
         0
+        false
         index
         10
         backend-state)
@@ -40829,6 +40840,7 @@ entry:
         0
         0
         0
+        false
         index
         8
         backend-state)]
@@ -50174,6 +50186,7 @@ entry:
           0
           0
           0
+          false
           index
           8
           index.backend-state)
@@ -50190,6 +50203,7 @@ entry:
           0
           0
           0
+          false
           index
           8
           index.backend-state)
@@ -51527,6 +51541,7 @@ entry:
         0
         0
         0
+        false
         index
         4
         state)]
@@ -54234,3 +54249,179 @@ entry:
         (asm-has? dead-out "    movq %rax, %rdi\n")
         (asm-lacks? dead-out "    movq %rax, %r11\n"))
       "opt2 GP-move fusion still folds movq %rax, %r11 when %r11 is dead after call _tl_leaf")))
+
+(test
+  backend-linux-exit-group-entry
+  (match (backend.compiler-backend-emit-source "(define (main) : i64 42)")
+    [(Err _) (test.assert-true false "Linux main emission failed")]
+    [(Ok asm)
+      (test.assert-true
+        (and
+          (asm-has?
+            asm
+            "    call main\n    movq %rax, %rdi\n    movq $231, %rax\n    syscall\n")
+          (asm-lacks?
+            asm
+            "    call main\n    movq %rax, %rdi\n    movq $60, %rax\n    syscall\n"))
+        "_tl_start exits via exit_group (231) after main returns")]))
+
+(test
+  backend-c-export-bool-and-struct-abi
+  ;; Raw IR defense-in-depth: a c-export function with a Bool param narrows its
+  ;; incoming register to the low byte on both Linux and Win64.
+  (let
+    [make-raw-bool
+      (lambda () : ir.CompilerIrProgram
+        (let
+          [provided : ir.CompilerIrExtern
+            (Extern
+              (compiler-backend-test-symbol "raw_bool")
+              (compiler-backend-test-symbol "raw_bool")
+              "raw_bool"
+              (ast.ast-ty-func (compiler-backend-type-list-of "b") (& (I64)))
+              (C)
+              (compiler-backend-test-symbol "raw_bool_c")
+              (ast.ast-extern-link-input-list-new)
+              true
+              (ir.CompilerIrReturnStorage.None)
+              false
+              (ir.CompilerIrGlobalStorage.Word)
+              false)]
+          (Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.compiler-ir-function-seq-prepend
+              (&
+                (irt.func
+                  "function @raw_bool(x=%0:bool) -> i64 vars 2 {
+          entry:
+            branch %0, t, f
+          t:
+            return 1
+          f:
+            return 0
+          }"))
+              (&
+                (ir.compiler-ir-function-seq-prepend
+                  (&
+                    (irt.func
+                      "function @main() -> i64 vars 1 {
+            entry:
+              return 0
+            }"))
+                  (& (ir.compiler-ir-function-seq-empty)))))
+            (ir.compiler-ir-extern-seq1 provided)
+            (ir.CompilerIrReturnStorageAuthority.None))))]
+    (match (backend.compiler-backend-emit-program-target-with-mode
+      (make-raw-bool)
+      (be_state.CompilerBackendTarget.Linux)
+      (Scalar)
+      (ir.compiler-source-spans-empty)
+      false)
+      [(Err _) (test.assert-true false "raw bool Linux emit failed")]
+      [(Ok asm)
+        (test.assert-true
+          (asm-has?
+            (compiler-backend-asm-function-body asm "raw_bool_c")
+            "    movzbl %dil, %edi\n")
+          "raw IR Linux c-export narrows incoming Bool register via movzbl")])
+    (match (backend.compiler-backend-emit-program-target-with-mode
+      (make-raw-bool)
+      (be_state.CompilerBackendTarget.Windows)
+      (Scalar)
+      (ir.compiler-source-spans-empty)
+      false)
+      [(Err _) (test.assert-true false "raw bool Win64 emit failed")]
+      [(Ok asm)
+        (test.assert-true
+          (asm-has?
+            (compiler-backend-asm-function-body asm "raw_bool_c$typelisp")
+            "    movzbl %cl, %ecx\n")
+          "raw IR Win64 c-export narrows incoming Bool register via movzbl")]))
+  ;; End-to-end Win64 C-ABI export shapes + COFF assembly + SEH unwind.
+  (let
+    [src : String
+      "(defstruct F2 (:repr c) (a f32) (b f32))
+(defstruct S3 (:repr c) (a u8) (b u8) (c u8))
+(defstruct S16 (:repr c) (a i64) (b i64))
+(defstruct D2 (:repr c) (a f64) (b f64))
+(define (w-bool [x : bool]) (:export-symbol \"w_bool\") : i64 (if x 1 0))
+(define (w-f2-snd [v : F2]) (:export-symbol \"w_f2_snd\") : f32 v.b)
+(define (w-f2-mk [x : f32]) (:export-symbol \"w_f2_mk\") : F2 (F2 x (+ x 1.0)))
+(define (w-s3-mk [x : u8]) (:export-symbol \"w_s3_mk\") : S3 (S3 x x x))
+(define (w-s16-snd [v : S16]) (:export-symbol \"w_s16_snd\") : i64 v.b)
+(define (w-d2-mk [x : f64]) (:export-symbol \"w_d2_mk\") : D2 (D2 x (+ x 1.0)))
+(define (w-many [a : i64] [b : f64] [c : bool] [d : F2] [e : bool] [f : f64] [g : S16]) (:export-symbol \"w_many\") : D2 (D2 (+ b f (cast (+ a g.a (if c 1 0) (if e 2 0)) : f64)) (cast (+ d.a d.b) : f64)))
+(define (main) : i64 0)"]
+    (match (compiler-backend-emit-source-opt2-for-target-and-entry
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Windows)
+      false)
+      [(Err _) (test.assert-true false "Win64 C-ABI export emit failed")]
+      [(Ok asm)
+        (let
+          [fn-bool
+            (compiler-backend-asm-function-body
+              (string.copy (& asm))
+              "w_bool$typelisp")]
+          [fn-f2-snd
+            (compiler-backend-asm-function-body
+              (string.copy (& asm))
+              "w_f2_snd$typelisp")]
+          [fn-s16-snd
+            (compiler-backend-asm-function-body
+              (string.copy (& asm))
+              "w_s16_snd$typelisp")]
+          [fn-d2-mk
+            (compiler-backend-asm-function-body
+              (string.copy (& asm))
+              "w_d2_mk$typelisp")]
+          [fn-many
+            (compiler-backend-asm-function-body (string.copy (& asm)) "w_many")]
+          (test.assert-true
+            (and
+              (or
+                (asm-has? fn-bool "testb %cl, %cl")
+                (asm-has? fn-bool "movzbl %cl,"))
+              (asm-lacks? fn-bool "cmpq $0, %rcx"))
+            "Win64 w_bool tests low byte only")
+          (test.assert-true
+            (and
+              (asm-has? fn-f2-snd "%rcx")
+              (asm-lacks? fn-f2-snd "movsd %xmm0,"))
+            "Win64 8B all-float F2 arrives in %rcx GPR")
+          (test.assert-true
+            (asm-has? fn-s16-snd "movq 8(%rcx), %rax")
+            "Win64 16B S16 arrives by pointer in %rcx")
+          (test.assert-true
+            (and
+              (asm-has? fn-d2-mk "%xmm1")
+              (asm-has? fn-d2-mk "movq %rcx, %rax"))
+            "Win64 16B D2 return uses hidden ptr %rcx returned in %rax and arg in %xmm1")
+          (test.assert-true
+            (and
+              (asm-has?
+                fn-many
+                "pushq %rsi"
+                ".seh_pushreg %rsi"
+                "pushq %rdi"
+                ".seh_pushreg %rdi"
+                "call w_many$typelisp")
+              (asm-has? asm ".seh_proc w_many\n"))
+            "Win64 >4-arg struct/bool export emits dedicated SEH bridge"))])
+    (match (source_tests.assemble-source-for-target src (Windows))
+      [(Err _)
+        (test.assert-true false "Win64 C-ABI export COFF assemble failed")]
+      [(Ok obj)
+        (test.assert-true
+          (and
+            (final_tests.coff-defined-symbol-once? (& obj) "w_bool")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_f2_snd")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_f2_mk")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_s3_mk")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_s16_snd")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_d2_mk")
+            (final_tests.coff-defined-symbol-once? (& obj) "w_many")
+            (string.contains
+              (& obj)
+              (final_tests.bytes-from-hex "010603000622027001600000")))
+          "all Win64 C-ABI export symbols and >4-arg SEH unwind codes assemble cleanly to COFF")])))

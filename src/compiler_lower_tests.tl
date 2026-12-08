@@ -20875,3 +20875,360 @@
         (test.assert-true
           false
           "scalar bitcast inline guards fixture should lower cleanly")])))
+
+(define (lower-test-find-provided-c-export-fn
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
+  [link-symbol : (& str)]) : i64
+  (for [ei (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs ei)
+      [(ir.CompilerIrExtern.Extern ename _ _ _ abi elink _ provided _ _ _ _)
+        (when
+          (and
+            provided
+            (ast.ast-extern-abi-c? abi)
+            (string.eq (& (ir.compiler-ir-symbol-text elink)) link-symbol))
+          (for [fi (iterator.range 0 functions.len)]
+            (match (ir.compiler-ir-function-seq-borrow functions fi)
+              [(ir.CompilerIrFunction.Function fname _ _ _ _ _ _)
+                (when (= fname ename) (return fi))])))]))
+  -1)
+
+(define (lower-test-ir-type-text [ty : (& ast.AstType)]) : String
+  (match ty
+    [(Struct name) (ir.compiler-ir-symbol-text name)]
+    [(StructArgs name _) (ir.compiler-ir-symbol-text name)]
+    [_ (tc_core.tc-type-render (ast.clone-ast-type ty))]))
+
+(define (lower-test-fn-param-type-text
+  [func : (& ir.CompilerIrFunction)]
+  [param-index : i64]) : String
+  (match func
+    [(ir.CompilerIrFunction.Function _ params _ _ _ _ _)
+      (if (or (< param-index 0) (>= param-index params.len))
+        ""
+        (match (ir.compiler-ir-param-seq-borrow params param-index)
+          [(ir.CompilerIrParam.Param _ ty _) (lower-test-ir-type-text ty)]))]))
+
+(define (lower-test-fn-ret-type-text [func : (& ir.CompilerIrFunction)]) : String
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ ret _ _ _ _)
+      (lower-test-ir-type-text ret)]))
+
+(define (lower-test-fn-param-count [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(ir.CompilerIrFunction.Function _ params _ _ _ _ _) params.len]))
+
+(test
+  compiler-lower-c-export-bool-and-struct-wrappers
+  (let
+    [src : String
+      "(defstruct S3 (:repr c) (a u8) (b u8) (c u8))
+(defstruct S7 (:repr c) (bytes (Array u8 7)))
+(defstruct Arr4 (:repr c) (bytes (Array u8 4)))
+(defstruct F1 (:repr c) (a f32))
+(defstruct F2 (:repr c) (a f32) (b f32))
+(defstruct F3 (:repr c) (a f32) (b f32) (c f32))
+(defstruct Mix (:repr c) (a i32) (b f32))
+(defstruct Vec3 (:repr c) (x i32) (y i32) (z i32))
+(defstruct Mix16d (:repr c) (a i32) (b i32) (c f32))
+(defstruct S16 (:repr c) (a i64) (b i64))
+(defstruct D2 (:repr c) (a f64) (b f64))
+(defstruct Big24 (:repr c) (a i64) (b i64) (c i64))
+(define (flag [x : bool]) (:export-symbol \"ce_bool\") : i64 (if x 1 0))
+(define (s3-id [v : S3]) (:export-symbol \"ce_s3\") : S3 v)
+(define (s7-id [v : S7]) (:export-symbol \"ce_s7\") : S7 v)
+(define (arr4-id [v : Arr4]) (:export-symbol \"ce_arr4\") : Arr4 v)
+(define (f1-id [v : F1]) (:export-symbol \"ce_f1\") : F1 v)
+(define (f2-id [v : F2]) (:export-symbol \"ce_f2\") : F2 v)
+(define (f3-id [v : F3]) (:export-symbol \"ce_f3\") : F3 v)
+(define (mix-id [v : Mix]) (:export-symbol \"ce_mix\") : Mix v)
+(define (vec3-id [v : Vec3]) (:export-symbol \"ce_vec3\") : Vec3 v)
+(define (mix16d-id [v : Mix16d]) (:export-symbol \"ce_mix16d\") : Mix16d v)
+(define (s16-id [v : S16]) (:export-symbol \"ce_s16\") : S16 v)
+(define (d2-id [v : D2]) (:export-symbol \"ce_d2\") : D2 v)
+(define (big24-id [v : Big24]) (:export-symbol \"ce_big24\") : Big24 v)
+(extern (ext_s3) : S3)
+(extern (ext_arr4) : Arr4)
+(define (main) : i64 (let [_a (ext_s3)] [_b (ext_arr4)] 0))"]
+    (match (lower.lower-compiler-source-with-mode
+      (string.copy (& src))
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-bool
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool")]
+              [idx-s3
+                (lower-test-find-provided-c-export-fn functions externs "ce_s3")]
+              [idx-s7
+                (lower-test-find-provided-c-export-fn functions externs "ce_s7")]
+              [idx-f3
+                (lower-test-find-provided-c-export-fn functions externs "ce_f3")]
+              [idx-mix
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_mix")]
+              [idx-vec3
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_vec3")]
+              [idx-mix16d
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_mix16d")]
+              [idx-big24
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_big24")]
+              (test.assert-true
+                (and
+                  (>= idx-bool 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-bool)
+                        0))
+                    "u64"))
+                "Linux C-export bool param lowers via u64 wrapper")
+              (test.assert-true
+                (and
+                  (>= idx-s3 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)))
+                    "u32"))
+                "Linux SysV 3B struct uses u32 GPR slot")
+              (test.assert-true
+                (and
+                  (>= idx-s7 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s7)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s7)))
+                    "u64"))
+                "Linux SysV 7B array struct uses u64 GPR slot")
+              (test.assert-true
+                (and
+                  (>= idx-mix 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-mix)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-mix)))
+                    "u64"))
+                "Linux SysV {i32,f32} uses INTEGER u64 slot")
+              (test.assert-true
+                (and
+                  (>= idx-vec3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-vec3)
+                        0))
+                    "__tl_internal_abi_group_m0__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-vec3)))
+                    "__tl_internal_abi_group_m0__"))
+                "Linux SysV 12B {i32x3} uses m0 INT+INT group")
+              (test.assert-true
+                (and
+                  (>= idx-f3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f3)
+                        0))
+                    "__tl_internal_abi_group_m3__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f3)))
+                    "__tl_internal_abi_group_m3__"))
+                "Linux SysV 12B {f32x3} uses m3 SSE+SSE group")
+              (test.assert-true
+                (and
+                  (>= idx-mix16d 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-mix16d)
+                        0))
+                    "__tl_internal_abi_group_m2__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-mix16d)))
+                    "__tl_internal_abi_group_m2__"))
+                "Linux SysV 12B {i32,i32,f32} uses m2 INT+SSE group")
+              (test.assert-true
+                (and
+                  (>= idx-big24 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big24))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)
+                        0))
+                    "u64")
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)
+                        1))
+                    "__tl_internal_abi_mem_s24__")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)))
+                    "u64"))
+                "Linux SysV >16B uses leading sret + Memory stack transport"))])]
+      [(Err _)
+        (test.assert-true false "Linux C-export wrapper lowering failed")])
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-f1
+                (lower-test-find-provided-c-export-fn functions externs "ce_f1")]
+              [idx-f2
+                (lower-test-find-provided-c-export-fn functions externs "ce_f2")]
+              [idx-arr4
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_arr4")]
+              [idx-s3
+                (lower-test-find-provided-c-export-fn functions externs "ce_s3")]
+              [idx-s7
+                (lower-test-find-provided-c-export-fn functions externs "ce_s7")]
+              [idx-s16
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s16")]
+              [idx-d2
+                (lower-test-find-provided-c-export-fn functions externs "ce_d2")]
+              (test.assert-true
+                (and
+                  (>= idx-f1 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f1)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f1)))
+                    "u32"))
+                "Win64 4B float struct uses u32 GPR/eax")
+              (test.assert-true
+                (and
+                  (>= idx-f2 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f2)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f2)))
+                    "u64"))
+                "Win64 8B float struct uses u64 GPR/rax")
+              (test.assert-true
+                (and
+                  (>= idx-arr4 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr4)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr4)))
+                    "u32"))
+                "Win64 4B array struct uses u32 GPR/eax")
+              (test.assert-true
+                (and
+                  (>= idx-s3 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s3))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)))
+                    "u64"))
+                "Win64 3B struct uses leading sret + ByRef ptr")
+              (test.assert-true
+                (and
+                  (>= idx-s7 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s7))
+                    2))
+                "Win64 7B struct uses leading sret + ByRef ptr")
+              (test.assert-true
+                (and
+                  (>= idx-s16 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s16))
+                    2)
+                  (>= idx-d2 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-d2))
+                    2))
+                "Win64 16B S16 and D2 structs use leading sret + ByRef ptr"))])]
+      [(Err _)
+        (test.assert-true false "Win64 C-export wrapper lowering failed")])))

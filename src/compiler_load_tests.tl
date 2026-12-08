@@ -23,6 +23,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
+(import tlci_pages as pages)
 (import compiler_owned_view as owned_view)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
@@ -6269,6 +6270,137 @@
         (= (load.compiler-load-dependency-catalog-owner-arena state) 0)
         (= (array-ref state.dependency-catalog.entries 0).len 0)))))
 
+;; A child session that shares `parent`'s dependency catalog.
+(define (compiler-load-test-catalog-child
+  [parent : (& load.CompilerLoadSessionState)]) : load.CompilerLoadSessionState
+  (load.compiler-load-session-state-new-for-package-child
+    parent
+    (& parent.invocation-paths)))
+
+(define (compiler-load-test-catalog-code-entry
+  [root : (& str)]
+  [artifact : (& str)]
+  [loaded : tlci_loader_support.TlciLoadedImage]) : load.CompilerLoadDependencyCatalogEntry
+  (load.CompilerLoadDependencyCatalogEntry
+    (load.CompilerLoadDependencyCatalogKey
+      (string.copy root)
+      "release"
+      "1.0.0"
+      (load.compiler-load-join-root-path
+        (string.copy root)
+        (string.copy artifact))
+      41
+      42
+      43
+      44
+      "compiler-r")
+    None
+    (tlci.tlci-spmd-callables-empty)
+    (make-array u8 32)
+    (load.CompilerLoadDependencyCatalogStatus.TrustedCode loaded)))
+
+(define (compiler-load-test-zero-loaded-image [owner : i64]) : tlci_loader_support.TlciLoadedImage
+  (tlci_loader_support.tlci-loader-loaded-image
+    owner
+    (pages.TlciPageRegion 0 0 false false false)
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0
+    0))
+
+;; Replacing a mapping whose release fails keeps the replacement and defers
+;; the cleanup error: it never replaces a load diagnostic. Session release
+;; reports the first such error once; a later failure neither replaces nor
+;; repeats it.
+(define (compiler-load-dependency-catalog-replacement-release-ok?) : bool
+  (let
+    [parent : load.CompilerLoadSessionState
+      (load.compiler-load-session-state-new)]
+    [owner : i64
+      (load.compiler-load-dependency-catalog-owner-arena-ensure!
+        (compiler-load-test-catalog-child (& parent)))]
+    [slots : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner))
+      (let
+        [root : String
+          (load.compiler-load-canonical-path
+            (&
+              (load.compiler-load-join-root-path
+                (fs.current-dir)
+                "__dependency_catalog_release_test")))]
+        ;; A zero region is live, so its release fails in the page layer.
+        [live : tlci_loader_support.TlciLoadedImage
+          (compiler-load-test-zero-loaded-image owner)]
+        ;; A revoked frame token fails release in the loader.
+        [revoked : tlci_loader_support.TlciLoadedImage
+          (compiler-load-test-zero-loaded-image owner)]
+        (set!
+          revoked.lifetime
+          (tlci_loader_support.TlciImageLifetime.EmbeddedFrame 0 0))
+        (set!
+          (array-ref slots 0)
+          (load.compiler-load-dependency-catalog-record-owned!
+            (compiler-load-test-catalog-child (& parent))
+            (compiler-load-test-catalog-code-entry
+              (& root)
+              "target/first.tlci"
+              live)))
+        (set!
+          (array-ref slots 1)
+          (load.compiler-load-dependency-catalog-record-owned!
+            (compiler-load-test-catalog-child (& parent))
+            (compiler-load-test-catalog-code-entry
+              (& root)
+              "target/second.tlci"
+              revoked)))
+        (set!
+          (array-ref slots 2)
+          (load.compiler-load-dependency-catalog-record-owned!
+            (compiler-load-test-catalog-child (& parent))
+            (load.CompilerLoadDependencyCatalogEntry
+              (load.CompilerLoadDependencyCatalogKey
+                (string.copy (& root))
+                "release"
+                "1.0.0"
+                (load.compiler-load-join-root-path
+                  (string.copy (& root))
+                  "target/third.tlci")
+                41
+                42
+                43
+                44
+                "compiler-r")
+              None
+              (tlci.tlci-spmd-callables-empty)
+              (make-array u8 32)
+              (load.CompilerLoadDependencyCatalogStatus.Unavailable
+                (Missing "third missing")))))))
+    (let
+      [first
+        (load.compiler-load-session-state-dependency-catalog-release!
+          (compiler-load-test-catalog-child (& parent)))]
+      [second
+        (load.compiler-load-session-state-dependency-catalog-release!
+          (compiler-load-test-catalog-child (& parent)))]
+      (and
+        (= (array-ref slots 0) 0)
+        (= (array-ref slots 1) 0)
+        (= (array-ref slots 2) 0)
+        (match first
+          [(Ok) false]
+          [(Err message) (string.eq message "tlci pages: page release failed")])
+        (match second
+          [(Ok) true]
+          [(Err _) false])
+        (= (array-ref parent.dependency-catalog.entries 0).len 0)))))
+
 ;; A source's provider follows where it lies (#8733): a disk file under the
 ;; cwd's `stdlib/` is stdlib only once that directory is a stdlib root; then
 ;; synthetic and catalog names, and the physical path a prebuilt package `.tli`
@@ -6357,6 +6489,11 @@
   (unless
     (compiler-load-dependency-catalog-registry-ok?)
     (return (io.panic "compiler-load: dependency catalog registry mismatch")))
+  (unless
+    (compiler-load-dependency-catalog-replacement-release-ok?)
+    (return
+      (io.panic
+        "compiler-load: dependency catalog replacement release mismatch")))
   (unless
     (compiler-load-provider-ok?)
     (return (io.panic "compiler-load: source provider mismatch")))

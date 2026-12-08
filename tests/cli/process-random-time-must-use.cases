@@ -10,13 +10,15 @@ file process-must-use.tl
 (import stdlib.process_runtime as runtime)
 
 (define (discard-public [child : (&mut proc.ProcessChild)]) : unit
-  (proc.run (proc.command "" (proc.args-empty)))
-  (proc.capture-limits -1 0 proc.FailAndTerminate)
-  (proc.capture-sizes child)
-  (proc.string-step (proc.args-empty))
-  (proc.command-cwd (& (proc.command "" (proc.args-empty))))
-  (proc.ProcessOutput 0 "" "")
-  unit)
+  (let
+    [command : proc.ProcessCommand (proc.command "" (proc.args-empty))]
+    (proc.run (proc.command "" (proc.args-empty)))
+    (proc.capture-limits -1 0 proc.FailAndTerminate)
+    (proc.capture-sizes child)
+    (proc.string-step (proc.args-empty))
+    (proc.command-cwd (& command))
+    (proc.ProcessOutput 0 "" "")
+    unit))
 
 (define (discard-runtime) : unit
   (runtime.wait-error)
@@ -37,10 +39,10 @@ file process-must-use.tl
   (define (discard-linux) : unit
     (unsafe
       (runtime.linux-prepare
-        (proc.runtime-command (& (proc.command "" (proc.args-empty))))
+        (proc.runtime-command (proc.command "" (proc.args-empty)))
         0)
       (runtime.linux-prepare-inherit
-        (proc.runtime-command (& (proc.command "" (proc.args-empty)))))
+        (proc.runtime-command (proc.command "" (proc.args-empty))))
       (runtime.linux-read-exec-status -1)
       (runtime.ProcessLinuxExecStatus.ProcessLinuxExecChannelFailed -38)
       (runtime.linux-read-capture -1)

@@ -51,6 +51,7 @@
 (import compiler_symbols as csym)
 (import compiler_typecheck_api)
 (import compiler_typecheck_core as tc_core)
+(import compiler_regalloc as regalloc)
 (import stdlib.string)
 (import stdlib.time)
 (import stdlib.thread)
@@ -6867,6 +6868,13 @@
       ;; `compiler-driver-reset-file-state!` recreates `tc-entry-hidden-arena`;
       ;; release it immediately so isolated batch entries retain no hidden arena.
       (tc_core.tc-entry-hidden-names-release!)
+      ;; Retire this entry's parse-origin arena now; otherwise it stays live
+      ;; until the next entry's first parse resets the standalone storage.
+      (parser.compiler-parse-standalone-origin-reset!)
+      ;; Single-program caches would otherwise hold this entry's typecheck index
+      ;; and register-allocation call facts until the next program replaces them.
+      (tc_core.tc-bare-variant-index-release!)
+      (regalloc.compiler-reg-clear-c-memory-call-names!)
       (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
         (compiler_load.compiler-load-serial-test-session-state))
       (compiler_load.compiler-load-session-fresh-reset!)

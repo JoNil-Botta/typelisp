@@ -1,6 +1,6 @@
 ;; compiler_object_must_use_tests.tl - must-use declaration gates for the
 ;; object, unwind and machine-check modules (#7605) and for the compiler
-;; driver and its command frontends (#7457).
+;; driver, its command frontends and the loader (#7457).
 ;;
 ;; See tests/tlci/must-use-inventory.md for the decisions.
 (import stdlib.iterator)
@@ -241,3 +241,71 @@
 (test
   compiler-driver-must-use-inventory
   (compiler-driver-check-must-use-inventory!))
+
+(define (compiler-load-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        (MustUseDecision "compiler_load" "ResultCompilerLoad" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadWithPaths" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadFilePath" true)
+        (MustUseDecision "compiler_load" "ResultPkgResolve" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadResolvedImport"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadPackageEntry" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageSpmdInterface"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadInclude" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadModuleId" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadAliasCheck" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadSurfaceSummary"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadDependencyCatalogUnit"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageTliHydrate"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageDepImport"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadIncludeHistory"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgLink" true)
+        (MustUseDecision "compiler_load" "ResultPkgStrVec" true)
+        (MustUseDecision "compiler_load" "ResultResolvedCompilerOrigin" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgField" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgOverrides" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgTarget" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgStringList" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgManifest" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerPkgManifestDiagnostic"
+          true)
+        (MustUseDecision "compiler_load" "ResultPkgString" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgKind" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgDeps" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgSpannedLink" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgSettings" true)
+        ;; Exclusion: classifies a macro's result shape, not a failure.
+        (MustUseDecision
+          "compiler_load"
+          "CompilerLoadSurfaceMacroResultKind"
+          false))]
+    (must-use-inventory-check! (& expected))))
+
+(test
+  compiler-load-must-use-inventory
+  (compiler-load-check-must-use-inventory!))

@@ -588,6 +588,29 @@ fails when the marginal cost moves more than 10% or the growth more than 0.10
 from its checked value, **in either direction**, matching the instruction-count
 baselines: an improvement is accepted by committing the refreshed row.
 
+A regression always fails. An improvement is attributed **main-relative**, so
+only the change that moves a counter has to refresh its row:
+
+- Every push to main measures main itself: the `Self-compile reference (Linux)`
+  job of `.github/workflows/self-compile-reference.yml` runs
+  `check-compiler-scaling.sh --write-reference` on the compiler it already
+  bootstrapped and uploads the `compiler-scaling-reference` artifact
+  (`dimension phase S M L Ir(S) Ir(M) Ir(L)` under a `# commit <sha>` line).
+- A pull_request run looks for the nearest such reference on the first-parent
+  chain from the tested merge's base (up to 20 commits; a newer commit's
+  reference may still be pending) and prints `main reference: <sha>` or
+  `main reference: none (<reason>)`. For each improved number of a row, the
+  improvement is *inherited* when main's reference row, at the same sizes, is
+  itself beyond the band and the PR's value is within the same tolerance of
+  main's. An inherited row passes with a notice. Any other improvement fails
+  as `IMPROVEMENT (refresh the row)`, and so does every improvement when no
+  reference is found (local runs, API errors), exactly as before.
+- The ratchet holds on main: the workflow's `Compiler scaling ratchet` job runs
+  `--main-check` on main's own record and fails while any row is outside its
+  band, a stale improvement included, until a PR refreshes the row. It is a
+  separate job, so the self_compile and insn-exec references never depend on
+  it.
+
 ```sh
 scripts/check-compiler-scaling.sh target/bootstrap-fixpoint/stage3
 scripts/check-compiler-scaling.sh --update-budgets target/bootstrap-fixpoint/stage3

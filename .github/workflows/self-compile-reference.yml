@@ -5,11 +5,15 @@ name: Self-Compile Reference
 #
 # `measure` bootstraps once via `bootstrap-compiler`, then overlaps
 # `self-compile.sh measure` (the `linux-self-compile-measurement` gate command)
-# with `check-instruction-counts.sh reference --jobs 2` on the same compiler and
-# uploads both records. PR CI accepts a commit's reference only
+# with `check-instruction-counts.sh reference --jobs 2` and
+# `check-compiler-scaling.sh --write-reference` on the same compiler and
+# uploads the records. PR CI accepts a commit's reference only
 # from the latest successful attempt of this job in a push-to-main run of this
 # workflow, with a measurement identity equal to its own; otherwise it measures
-# the base in place.
+# the base in place (compiler scaling instead falls back to its strict check).
+#
+# `scaling-ratchet` fails while main's compiler scaling measurements are
+# outside perf/compiler-scaling-budgets.tsv.
 #
 # `ledger` compares the landed merge with its PR's own reported cost, classifies
 # it, and carries the cumulative account forward from the anchor (the merge that
@@ -32,6 +36,7 @@ on:
       - 'scripts/lib-self-compile.sh'
       - 'scripts/self-compile-self-test.sh'
       - 'scripts/check-instruction-counts.sh'
+      - 'scripts/check-compiler-scaling.sh'
       - 'scripts/measure-instruction-counts.sh'
       - 'scripts/lib-benchmark.sh'
       - 'scripts/lib-c-provenance.sh'
@@ -83,7 +88,7 @@ jobs:
         shell: bash
         run: scripts/ci-verify.sh --gates bootstrap-compiler
 
-      - name: Measure self_compile and insn-exec references
+      - name: Measure self_compile, insn-exec and compiler scaling references
         shell: bash
         run: |
           stage2=$(cat target/ci-verify-stage2.path)
@@ -96,24 +101,33 @@ jobs:
           mkdir -p "$log_dir"
           sc_log="$log_dir/self-compile.log"
           insn_log="$log_dir/insn-exec.log"
+          scaling_log="$log_dir/compiler-scaling.log"
 
           scripts/self-compile.sh measure --compiler "$stage2" </dev/null >"$sc_log" 2>&1 &
           sc_pid=$!
           scripts/check-instruction-counts.sh reference --compiler "$stage2" --jobs 2 </dev/null >"$insn_log" 2>&1 &
           insn_pid=$!
+          # Main's own scaling measurements: PR CI attributes improvements
+          # against them and the scaling-ratchet job checks them.
+          scripts/check-compiler-scaling.sh --write-reference target/compiler-scaling-reference/record.tsv "$stage2" </dev/null >"$scaling_log" 2>&1 &
+          scaling_pid=$!
 
           sc_rc=0
           wait "$sc_pid" || sc_rc=$?
           insn_rc=0
           wait "$insn_pid" || insn_rc=$?
+          scaling_rc=0
+          wait "$scaling_pid" || scaling_rc=$?
 
           printf '\n=== self_compile measurement (exit %d) ===\n' "$sc_rc"
           cat "$sc_log"
           printf '\n=== insn-exec reference measurement (exit %d) ===\n' "$insn_rc"
           cat "$insn_log"
+          printf '\n=== compiler scaling reference measurement (exit %d) ===\n' "$scaling_rc"
+          cat "$scaling_log"
 
-          if [ "$sc_rc" -ne 0 ] || [ "$insn_rc" -ne 0 ]; then
-            echo "parallel reference measurement failed: self_compile exit=$sc_rc, insn-exec exit=$insn_rc" >&2
+          if [ "$sc_rc" -ne 0 ] || [ "$insn_rc" -ne 0 ] || [ "$scaling_rc" -ne 0 ]; then
+            echo "parallel reference measurement failed: self_compile exit=$sc_rc, insn-exec exit=$insn_rc, compiler scaling exit=$scaling_rc" >&2
             exit 1
           fi
 
@@ -165,6 +179,40 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+
+      - name: Upload compiler scaling reference record
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-scaling-reference
+          path: target/compiler-scaling-reference/record.tsv
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # The ratchet of perf/compiler-scaling-budgets.tsv. PR CI fails only the PR
+  # that moves a scaling counter beyond its band (scripts/check-compiler-scaling.sh);
+  # an improvement already on main is this job's to report: it fails while
+  # main's own measurements, published by `measure`, are outside a checked
+  # band, until a PR refreshes the row. A separate job, so `measure` (whose
+  # success the self_compile and insn-exec consumers require) never depends on it.
+  scaling-ratchet:
+    name: Compiler scaling ratchet
+    needs: measure
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the compiler scaling reference record
+        uses: actions/download-artifact@v4
+        with:
+          name: compiler-scaling-reference
+          path: target/compiler-scaling-reference
+
+      - name: Check main's compiler scaling budgets
+        shell: bash
+        run: scripts/check-compiler-scaling.sh --main-check target/compiler-scaling-reference/record.tsv
 
   ledger:
     name: Self-compile ledger

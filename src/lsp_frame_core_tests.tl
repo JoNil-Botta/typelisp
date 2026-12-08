@@ -1703,10 +1703,8 @@
             (lsp.lsp-json-obj "kind" (JsonString "text"))
             (json.list-empty))
           (Found "/old.tl" "/new.tl"))]
-      [missing-count : i64
-        (json.list-count (lsp.lsp-global-shared-view missing-changes))]
-      [found-count : i64
-        (json.list-count (lsp.lsp-global-shared-view found-changes))]
+      [missing-count : i64 (json.list-count-ref (& missing-changes))]
+      [found-count : i64 (json.list-count-ref (& found-changes))]
       [missing-rendered : String
         (json.stringify (lsp.lsp-json-array missing-changes))]
       [found-rendered : String
@@ -3461,7 +3459,7 @@
         (lint_result.lint-result-compose
           (&
             (lint.lint-findings-add
-              (lint.LintFinding
+              (lint.lint-finding-new
                 ""
                 "cached finding"
                 rule

@@ -1,6 +1,6 @@
 path	required	advisory	reason
 stdlib/crypto_bcrypt_pbkdf.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	OpenBSD bcrypt_pbkdf module, its vector corpus, external consumer and importer safety cases.
-tests/inline/bcrypt_pbkdf.tl	stage2-inline-typelisp-tests	@corpus	bcrypt_pbkdf vectors, isolated bcrypt hash, policy, cancellation and wipe coverage.
+stdlib/tests/crypto_bcrypt_pbkdf_inline.tl	stage2-inline-typelisp-tests	@stdlib	bcrypt_pbkdf vectors, isolated bcrypt hash, policy, cancellation and wipe coverage.
 tests/integration/stdlib_bcrypt_pbkdf.tl	stage2-native-integration-corpus-opt-levels	@corpus	External stdlib-root bcrypt_pbkdf consumer with the OpenSSH aes256-ctr fixture.
 tests/integration/manifest.d/bcrypt-pbkdf.manifest	stage2-native-integration-corpus-opt-levels	@corpus	bcrypt_pbkdf integration at all three optimization levels.
 tests/safety/bcrypt_pbkdf_*_reject.tl	stage2-safety-corpus	@corpus	Importer safety cases for the opaque move-only derived key and unsafe internals.

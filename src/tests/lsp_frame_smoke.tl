@@ -923,12 +923,8 @@
         ""
         (lsp_tests.lsp-diagnostic-uris-single
           (owned_view.compiler-owned-shared-view uri)))]
-    [doc1 : lvf.LspDocument
-      (lsp.lsp-document-copy (& (array-ref docs1.slots 0)))]
-    [empty-decls : lsp_decl_vec.Vec
-      (lsp.lsp-document-decls
-        doc1
-        (owned_view.compiler-owned-shared-view docs1))]
+    [empty-decls-len : i64
+      (lsp_decl_vec.len (lsp.lsp-document-decls! (&mut docs1) 0))]
     [cached-empty-valid : bool (array-ref docs1.slots 0).decls-valid]
     [cached-empty-decls-len : i64
       (lsp_decl_vec.len (& (array-ref docs1.slots 0).decls))]
@@ -949,18 +945,16 @@
         (lsp_tests.lsp-diagnostic-uris-single "diag"))]
     [changed-doc : lvf.LspDocument
       (lsp.lsp-document-copy (& (array-ref docs3.slots 0)))]
-    [changed-decls : lsp_decl_vec.Vec
-      (lsp.lsp-document-decls
-        (owned_view.compiler-owned-shared-view changed-doc)
-        (owned_view.compiler-owned-shared-view docs3))]
+    [changed-decls-len : i64
+      (lsp_decl_vec.len (lsp.lsp-document-decls! (&mut docs3) 0))]
     [cached-changed-valid : bool (array-ref docs3.slots 0).decls-valid]
     (and
-      (= (lsp_decl_vec.len (& empty-decls)) 0)
+      (= empty-decls-len 0)
       cached-empty-valid
       (= cached-empty-decls-len 0)
       same-text-valid
       (not changed-doc.decls-valid)
-      (= (lsp_decl_vec.len (& changed-decls)) 1)
+      (= changed-decls-len 1)
       cached-changed-valid)))
 
 (define (lsp-document-disk-resync-ok?) : bool
@@ -995,9 +989,7 @@
           (owned_view.compiler-owned-shared-view uri))))
     (let
       [lookup-ok : bool
-        (match (lsp.lsp-get-document
-          (owned_view.compiler-owned-shared-view params)
-          (owned_view.compiler-owned-shared-view docs))
+        (match (lsp.lsp-get-document-ref (& params) (&mut docs))
           [(Found _ text _) (string.contains (& text) (& fresh-name))]
           [(Missing) false])]
       [cache-ok : bool
@@ -1005,7 +997,7 @@
           (string.contains (& (array-ref docs.slots 0).text) (& fresh-name))
           (not (array-ref docs.slots 0).decls-valid))]
       [decls-ok : bool
-        (match (lsp.lsp-get-document-decls params docs)
+        (match (lsp.lsp-get-document-decls params (&mut docs))
           [(Found _ text _ decls)
             (let
               [entry : lvf.LspDeclEntry
@@ -1025,13 +1017,11 @@
           7
           (lsp_tests.lsp-diagnostic-uris-single uri))]
       [versioned-lookup-ok : bool
-        (match (lsp.lsp-get-document
-          (owned_view.compiler-owned-shared-view params)
-          (owned_view.compiler-owned-shared-view versioned-docs))
+        (match (lsp.lsp-get-document-ref (& params) (&mut versioned-docs))
           [(Found _ text _) (string.contains (& text) (& overlay-name))]
           [(Missing) false])]
       [versioned-decls-ok : bool
-        (match (lsp.lsp-get-document-decls params versioned-docs)
+        (match (lsp.lsp-get-document-decls params (&mut versioned-docs))
           [(Found _ text _ decls)
             (let
               [entry : lvf.LspDeclEntry
@@ -1070,19 +1060,18 @@
     (match (fs.try-mkdir-if-missing (& dir))
       [(OkIoUnit) unit]
       [(ErrIoUnit _) unit])
-    (match (lsp.lsp-tl-save-doc
-      docs
+    (match (lsp.lsp-tl-save-doc!
+      (&mut docs)
       (owned_view.compiler-owned-shared-view uri)
       (owned_view.compiler-owned-shared-view path)
       (lsp_tests.lsp-diagnostic-uris-single uri)
-      (owned_view.compiler-owned-shared-view updated))
-      [(Ok next-docs)
+      (& updated))
+      [(Ok _)
         (let
           [disk-text : String (byte_buf.to-string (io.read-file path))]
-          [next-view : (& next-docs (Slice lvf.LspDocument))
-            (lsp_document_vec.view (& next-docs))]
-          [cached-doc : (& next-docs lvf.LspDocument)
-            (& (array-ref next-view 0))]
+          [next-view : (& docs (Slice lvf.LspDocument))
+            (lsp_document_vec.view (& docs))]
+          [cached-doc : (& docs lvf.LspDocument) (& (array-ref next-view 0))]
           (and
             (string.eq disk-text updated)
             (string.eq (& cached-doc.text) updated)
@@ -2032,7 +2021,7 @@
     [text : String "(define (main) : i64\n  (begin 42))"]
     [span : ast.AstSourceSpan (ast.AstSourceSpan 2 3 2 13)]
     [finding : lint_core.LintFinding
-      (lint_core.LintFinding
+      (lint_core.lint-finding-new
         ""
         (lint_core.lint-rule-single-begin-message)
         (lint_core.lint-rule-single-begin-id)

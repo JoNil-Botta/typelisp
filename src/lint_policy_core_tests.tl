@@ -155,7 +155,7 @@
       (lint_core_tests.lint-rule-default-level
         (lint_core.lint-rule-redundant-begin-id))]
     (lint-policy-test-expect
-      (= (lint_core.lint-rule-list-count rules) 34)
+      (= (lint_core.lint-rule-list-count rules) 35)
       "lint policy: registry count should remain deterministic")
     (for [index (iterator.range 0 (lint_core.lint-rule-list-count rules))]
       (let
@@ -237,6 +237,21 @@
           "registry"))
       "discarded marked values are a default correctness warning")
     (lint-policy-test-expect
+      (and
+        (string.eq
+          (lint_core.lint-rule-list-ref rules 34).rule-id
+          (lint_core.lint-rule-unknown-string-escape-id))
+        (lint_core.lint-rule-in-built-in-group?
+          (& (lint_core.lint-rule-list-ref rules 34))
+          "correctness")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "unknown-string-escape"
+          (Warn)
+          (Builtin)
+          "registry"))
+      "unknown string escapes are a default correctness warning")
+    (lint-policy-test-expect
       (= (lint_core.lint-level-rank deprecated-default) 0)
       "lint policy: opt-in compatibility lint should default to allow")
     (lint-policy-test-expect
@@ -247,13 +262,13 @@
       "lint policy: existing default lint should remain warn")
     (lint-policy-test-expect
       (and
-        (= resolution.stats.registry-rules 34)
+        (= resolution.stats.registry-rules 35)
         (= resolution.stats.group-definitions 0)
         (= resolution.stats.group-members 0)
         (= resolution.stats.assignments 0)
         (= resolution.stats.expanded-rule-updates 0)
         (= resolution.stats.trace-entries 0)
-        (= (lint-policy-decisions-count resolution.decisions) 34)
+        (= (lint-policy-decisions-count resolution.decisions) 35)
         (= (lint-policy-resolution-diagnostics-count resolution) 0)
         (= (lint-policy-resolution-trace-count resolution) 0))
       "lint policy: disabled policy work must be one fixed registry pass")))
@@ -685,7 +700,7 @@
     [resolved : policy.LintPolicyResolvedFinding
       (policy.lint-policy-resolve-finding
         resolution
-        (lint_core.LintFinding
+        (lint_core.lint-finding-new
           ""
           "nested let"
           "nested-let"

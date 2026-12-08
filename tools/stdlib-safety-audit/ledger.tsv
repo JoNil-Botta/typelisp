@@ -182,6 +182,7 @@ coverage	enum:stdlib.fs/FsWindowsNtCreateResult	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileIdentity	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileKind	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileLock	unreviewed
+coverage	enum:stdlib.fs/ResultFsFileTryLock	unreviewed
 coverage	enum:stdlib.fs/ResultFsMetadata	unreviewed
 coverage	enum:stdlib.fs/ResultIoStringVector	unreviewed
 coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
@@ -458,6 +459,15 @@ coverage	function:stdlib.crypto_random/interruption-limit	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-library-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-symbol-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-request-limit	unreviewed
+coverage	function:stdlib.debug_unordered/compare-bytes	unreviewed
+coverage	function:stdlib.debug_unordered/emit-entry!	unreviewed
+coverage	function:stdlib.debug_unordered/entry-context	unreviewed
+coverage	function:stdlib.debug_unordered/finish-map!	unreviewed
+coverage	function:stdlib.debug_unordered/finish-set!	unreviewed
+coverage	function:stdlib.debug_unordered/record-less?	unreviewed
+coverage	function:stdlib.debug_unordered/record-order	unreviewed
+coverage	function:stdlib.debug_unordered/scan-failed	unreviewed
+coverage	function:stdlib.debug_unordered/take-status!	unreviewed
 coverage	function:stdlib.env/ascii-fold	unreviewed
 coverage	function:stdlib.env/c-string-bytes	unreviewed
 coverage	function:stdlib.env/contains-char?	unreviewed
@@ -489,6 +499,10 @@ coverage	function:stdlib.format/formatter-writer	unreviewed
 coverage	function:stdlib.fs/file-kind-directory?	unreviewed
 coverage	function:stdlib.fs/file-kind-other?	unreviewed
 coverage	function:stdlib.fs/file-kind-regular?	unreviewed
+coverage	function:stdlib.fs/file-lock-acquire-shared	unreviewed
+coverage	function:stdlib.fs/file-lock-open-mode	unreviewed
+coverage	function:stdlib.fs/file-lock-try-acquire	unreviewed
+coverage	function:stdlib.fs/file-lock-try-acquire-mode	unreviewed
 coverage	function:stdlib.fs/fs-windows-error-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
@@ -525,6 +539,7 @@ coverage	function:stdlib.fs_rooted/never-cancelled	unreviewed
 coverage	function:stdlib.fs_rooted/ok?	unreviewed
 coverage	function:stdlib.fs_rooted/publish-directory!	unreviewed
 coverage	function:stdlib.fs_rooted/quarantine-entry	unreviewed
+coverage	function:stdlib.fs_rooted/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted/windows-mutation	unreviewed
@@ -588,6 +603,7 @@ coverage	function:stdlib.fs_rooted_windows/open-mutation-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-owned-mutation	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publish-owned-directory!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/relative-open-error	unreviewed
+coverage	function:stdlib.fs_rooted_windows/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-open-entry!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-tree-entry!	unreviewed
@@ -596,6 +612,7 @@ coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
+coverage	function:stdlib.hashmap.generated.i64.i64/debug-Map	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
 coverage	function:stdlib.io/bn-add	unreviewed
 coverage	function:stdlib.io/bn-cmp	unreviewed
@@ -1421,6 +1438,9 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/debug-hook	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/fragment!	unreviewed
+coverage	macro:stdlib.debug_unordered_hook/fragment-at!	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
 coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
 coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
@@ -1620,6 +1640,7 @@ coverage	value:stdlib.format_writer_core/format-writer-registry-lock	unreviewed
 coverage	value:stdlib.format_writer_core/format-writer-registry-max-generation	unreviewed
 coverage	value:stdlib.format_writer_core/format-writer-registry-next	unreviewed
 coverage	value:stdlib.format_writer_core/invalid-context-status	unreviewed
+coverage	value:stdlib.fs/file-lock-busy-status	unreviewed
 coverage	value:stdlib.fs/fs-current-dir-initial-capacity	unreviewed
 coverage	value:stdlib.fs/fs-current-dir-max-capacity	unreviewed
 coverage	value:stdlib.fs/fs-file-kind-directory-code	unreviewed

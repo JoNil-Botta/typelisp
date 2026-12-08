@@ -27,6 +27,12 @@ blocked-call-closure	function:stdlib.crypto_random/fill-random-with!	unknown
 blocked-call-closure	function:stdlib.crypto_random/linux-random-step	unknown
 blocked-call-closure	function:stdlib.crypto_random/pointer-range-valid?	unknown
 blocked-call-closure	function:stdlib.crypto_random/wipe!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
+blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
+blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
+blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
 blocked-call-closure	function:stdlib.env/c-string-bytes	unknown
 blocked-call-closure	function:stdlib.env/contains-char?	unknown
 blocked-call-closure	function:stdlib.env/get	unknown
@@ -110,7 +116,11 @@ blocked-call-closure	function:stdlib.fs/file-identity	unknown
 blocked-call-closure	function:stdlib.fs/file-kind-status	unknown
 blocked-call-closure	function:stdlib.fs/file-kind-status-no-follow	unknown
 blocked-call-closure	function:stdlib.fs/file-lock-acquire	unknown
+blocked-call-closure	function:stdlib.fs/file-lock-acquire-shared	unknown
+blocked-call-closure	function:stdlib.fs/file-lock-open-mode	unknown
 blocked-call-closure	function:stdlib.fs/file-lock-open-owned	unknown
+blocked-call-closure	function:stdlib.fs/file-lock-try-acquire	unknown
+blocked-call-closure	function:stdlib.fs/file-lock-try-acquire-mode	unknown
 blocked-call-closure	function:stdlib.fs/file-metadata-probe	unknown
 blocked-call-closure	function:stdlib.fs/file-metadata-probe-with-links	unknown
 blocked-call-closure	function:stdlib.fs/file-size	unknown
@@ -172,6 +182,7 @@ blocked-call-closure	function:stdlib.fs_rooted/linux-component-outcome	unknown
 blocked-call-closure	function:stdlib.fs_rooted/open-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted/publish-directory!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/quarantine-entry	unknown
+blocked-call-closure	function:stdlib.fs_rooted/remove-entry-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/remove-owned-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/reopen-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	unknown
@@ -212,6 +223,7 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	u
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-write-all	unknown
 blocked-call-closure	function:stdlib.hash/string-key	unknown
+blocked-call-closure	function:stdlib.hashmap.generated.i64.i64/debug-Map	unknown
 blocked-call-closure	function:stdlib.io/append-file	unknown
 blocked-call-closure	function:stdlib.io/append-file-status	unknown
 blocked-call-closure	function:stdlib.io/arg	unknown
@@ -1045,6 +1057,25 @@ call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf
 call	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.crypto_random/wipe!	function:stdlib.byte_buf/bytes-set!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-after!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-before!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/formatter-write-string!
+call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.string/string-length
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/emit-entry!
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/record-order
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/scan-failed
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-finish
+call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-state
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/emit-entry!
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/record-order
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/scan-failed
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
+call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
+call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
+call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
+call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
 call	function:stdlib.env/copy-c-string	function:stdlib.env/c-string-length
 call	function:stdlib.env/get	function:stdlib.env/some-string
 call	function:stdlib.env/get	function:stdlib.env/var-exists?
@@ -1433,16 +1464,25 @@ call	function:stdlib.fs/file-lock-acquire	function:stdlib.io/empty-path?
 call	function:stdlib.fs/file-lock-acquire	function:stdlib.io/error-from-status
 call	function:stdlib.fs/file-lock-acquire	function:stdlib.io/invalid-path-error
 call	function:stdlib.fs/file-lock-acquire	function:stdlib.string/copy
+call	function:stdlib.fs/file-lock-acquire-shared	function:stdlib.fs/file-lock-try-acquire-mode
+call	function:stdlib.fs/file-lock-acquire-shared	function:stdlib.io/invalid-path-error
 call	function:stdlib.fs/file-lock-close-status	function:stdlib.fs/linux-syscall-flock
 call	function:stdlib.fs/file-lock-close-status	function:stdlib.io/last-error-code
 call	function:stdlib.fs/file-lock-close-status	function:stdlib.io/linux-syscall-close
-call	function:stdlib.fs/file-lock-open-owned	function:stdlib.fs/linux-syscall-flock
-call	function:stdlib.fs/file-lock-open-owned	function:stdlib.io/c-string
-call	function:stdlib.fs/file-lock-open-owned	function:stdlib.io/last-error-code
-call	function:stdlib.fs/file-lock-open-owned	function:stdlib.io/linux-syscall-close
-call	function:stdlib.fs/file-lock-open-owned	function:stdlib.io/linux-syscall-open
+call	function:stdlib.fs/file-lock-open-mode	function:stdlib.fs/linux-syscall-flock
+call	function:stdlib.fs/file-lock-open-mode	function:stdlib.io/c-string
+call	function:stdlib.fs/file-lock-open-mode	function:stdlib.io/last-error-code
+call	function:stdlib.fs/file-lock-open-mode	function:stdlib.io/linux-syscall-close
+call	function:stdlib.fs/file-lock-open-mode	function:stdlib.io/linux-syscall-open
+call	function:stdlib.fs/file-lock-open-owned	function:stdlib.fs/file-lock-open-mode
 call	function:stdlib.fs/file-lock-release	function:stdlib.fs/file-lock-close-status
 call	function:stdlib.fs/file-lock-release	function:stdlib.io/error-from-label
+call	function:stdlib.fs/file-lock-try-acquire	function:stdlib.fs/file-lock-try-acquire-mode
+call	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.fs/file-lock-open-mode
+call	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.io/empty-path?
+call	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.io/error-from-status
+call	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.io/invalid-path-error
+call	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.string/copy
 call	function:stdlib.fs/file-metadata-probe	function:stdlib.fs/file-metadata-probe-with-links
 call	function:stdlib.fs/file-metadata-probe-with-links	function:stdlib.fs/linux-file-metadata-probe
 call	function:stdlib.fs/file-metadata-probe-with-links	function:stdlib.io/c-string
@@ -1722,6 +1762,10 @@ call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_linu
 call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/directory-status
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-owned-tree!
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/reopen-directory
 call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/linux-component-outcome
@@ -2071,6 +2115,21 @@ call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap
 call	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/find-index
 call	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	extern:stdlib.format/format-runtime-abort-string
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/entry-context
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/finish-map!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.debug_unordered/take-status!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-descend
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-formatter-ready?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-has-depth?
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-integer
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/debug-options
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-borrow
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-write-string!
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format/formatter-writer
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-register
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.format_writer_core/format-writer-unregister
+call	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/next-occupied
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/capacity
 call	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/growth-limit-for
 call	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/capacity
@@ -5172,6 +5231,10 @@ call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.debug_unordered_hook/debug-hook	function:stdlib.comptime/module-value?
+call	macro:stdlib.debug_unordered_hook/fragment!	function:stdlib.comptime/type-expr
+call	macro:stdlib.debug_unordered_hook/fragment-at!	function:stdlib.comptime/type-expr
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/comptime-error
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/expr-match
 call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm
@@ -5519,13 +5582,14 @@ decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2426	1	ordinary	-
 decl	enum:stdlib.format/DebugIntegerMode	enum	stdlib/format.tl	314	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatLayout	enum	stdlib/format.tl	616	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatResult	enum	stdlib/format.tl	334	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1332	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2234	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1368	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2270	1	ordinary	-	-	-
 decl	enum:stdlib.fs/FsWindowsNtCreateResult	enum	stdlib/fs.tl	496	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2009	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2254	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2249	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2259	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2045	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2290	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2285	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileTryLock	enum	stdlib/fs.tl	2877	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2295	1	ordinary	-	-	-
 decl	enum:stdlib.fs/ResultIoStringVector	enum	stdlib/fs.tl	53	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	enum	stdlib/fs_rooted_linux.tl	74	1	ordinary	-	-	-
@@ -5990,6 +6054,15 @@ decl	function:stdlib.crypto_random/interruption-limit	function	stdlib/crypto_ran
 decl	function:stdlib.crypto_random/linux-random-step	function	stdlib/crypto_random.tl	162	5	ordinary	-	-	-
 decl	function:stdlib.crypto_random/pointer-range-valid?	function	stdlib/crypto_random.tl	82	3	ordinary	-	-	-
 decl	function:stdlib.crypto_random/wipe!	function	stdlib/crypto_random.tl	67	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.env/array-u64-addr	function	stdlib/env.tl	463	5	unsafe	-	-	-
 decl	function:stdlib.env/array-u8-ptr	function	stdlib/env.tl	457	5	unsafe	-	-	-
 decl	function:stdlib.env/ascii-fold	function	stdlib/env.tl	264	3	ordinary	-	-	-
@@ -6212,90 +6285,94 @@ decl	function:stdlib.format_writer_core/format-writer-registry-unlock!	function	
 decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	0	0	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	318	5	unsafe	-	-	-
 decl	function:stdlib.fs/atomic-replace-status-owned	function	stdlib/fs.tl	1067	5	ordinary	-	-	-
-decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2597	3	ordinary	-	-	-
-decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1224	5	unsafe	-	-	-
-decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3074	3	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2219	3	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2195	5	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2131	3	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2215	3	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2156	5	ordinary	-	-	-
-decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2584	3	ordinary	-	-	-
-decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2610	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2076	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2052	7	unsafe	-	-	-
-decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2901	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2907	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2895	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2101	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2107	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2626	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2818	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1159	7	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1113	7	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2832	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2097	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2085	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2115	3	ordinary	-	-	-
-decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2111	3	ordinary	-	-	-
+decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2633	3	ordinary	-	-	-
+decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1260	5	unsafe	-	-	-
+decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3144	3	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2255	3	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2231	5	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2167	3	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2251	3	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2192	5	ordinary	-	-	-
+decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2620	3	ordinary	-	-	-
+decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2646	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2112	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2088	7	unsafe	-	-	-
+decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2971	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2977	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2965	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2137	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2143	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2662	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2854	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire-shared	function	stdlib/fs.tl	2871	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1195	7	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-mode	function	stdlib/fs.tl	1130	7	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1165	5	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2902	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire	function	stdlib/fs.tl	2884	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire-mode	function	stdlib/fs.tl	2888	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2133	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2121	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2151	3	ordinary	-	-	-
+decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2147	3	ordinary	-	-	-
 decl	function:stdlib.fs/fs-windows-nt-create-result-from-status	function	stdlib/fs.tl	596	3	ordinary	-	-	-
-decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2568	3	ordinary	-	-	-
-decl	function:stdlib.fs/linux-dirent-name	function	stdlib/fs.tl	1360	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-dirent-reclen	function	stdlib/fs.tl	1346	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-file-kind-from-mode	function	stdlib/fs.tl	1826	5	ordinary	-	-	-
-decl	function:stdlib.fs/linux-file-metadata-probe	function	stdlib/fs.tl	1838	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-open-dir-owned	function	stdlib/fs.tl	1368	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-read-dir	function	stdlib/fs.tl	1467	5	ordinary	-	-	-
-decl	function:stdlib.fs/linux-read-dir-append-page!	function	stdlib/fs.tl	1399	5	ordinary	-	-	-
-decl	function:stdlib.fs/linux-read-dir-fd	function	stdlib/fs.tl	1435	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-read-dir-status	function	stdlib/fs.tl	1381	5	ordinary	-	-	-
+decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2604	3	ordinary	-	-	-
+decl	function:stdlib.fs/linux-dirent-name	function	stdlib/fs.tl	1396	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-dirent-reclen	function	stdlib/fs.tl	1382	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-file-kind-from-mode	function	stdlib/fs.tl	1862	5	ordinary	-	-	-
+decl	function:stdlib.fs/linux-file-metadata-probe	function	stdlib/fs.tl	1874	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-open-dir-owned	function	stdlib/fs.tl	1404	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-read-dir	function	stdlib/fs.tl	1503	5	ordinary	-	-	-
+decl	function:stdlib.fs/linux-read-dir-append-page!	function	stdlib/fs.tl	1435	5	ordinary	-	-	-
+decl	function:stdlib.fs/linux-read-dir-fd	function	stdlib/fs.tl	1471	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-read-dir-status	function	stdlib/fs.tl	1417	5	ordinary	-	-	-
 decl	function:stdlib.fs/linux-syscall-flock	function	stdlib/fs.tl	136	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getcwd	function	stdlib/fs.tl	158	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getdents64	function	stdlib/fs.tl	202	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getpid	function	stdlib/fs.tl	145	5	ordinary	-	-	-
 decl	function:stdlib.fs/linux-syscall-mkdir	function	stdlib/fs.tl	92	7	unsafe	-	-	-
-decl	function:stdlib.fs/linux-syscall-newfstatat	function	stdlib/fs.tl	1771	7	unsafe	-	-	-
+decl	function:stdlib.fs/linux-syscall-newfstatat	function	stdlib/fs.tl	1807	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-openat	function	stdlib/fs.tl	186	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-rename	function	stdlib/fs.tl	125	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-rmdir	function	stdlib/fs.tl	114	7	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-unlink	function	stdlib/fs.tl	103	7	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1722	3	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2913	3	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1715	5	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1744	3	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1708	5	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1729	3	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2917	3	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1758	3	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2983	3	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1751	5	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1780	3	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1744	5	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1765	3	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2987	3	ordinary	-	-	-
 decl	function:stdlib.fs/mkdir-status	function	stdlib/fs.tl	970	3	ordinary	-	-	-
 decl	function:stdlib.fs/mkdir-status-owned	function	stdlib/fs.tl	955	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2314	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2304	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2293	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2507	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2530	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2410	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2349	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2475	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1876	5	ordinary	-	-	-
-decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2493	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2342	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2330	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2269	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2275	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2281	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2287	3	ordinary	-	-	-
-decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2372	3	ordinary	-	-	-
-decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1181	5	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1650	3	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1283	5	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1257	5	unsafe	-	-	-
+decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2350	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2340	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2329	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2543	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2566	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2446	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2385	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2511	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1912	5	ordinary	-	-	-
+decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2529	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2378	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2366	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2305	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2311	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2317	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2323	3	ordinary	-	-	-
+decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2408	3	ordinary	-	-	-
+decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1217	5	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1686	3	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1319	5	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1293	5	unsafe	-	-	-
 decl	function:stdlib.fs/read-dir-bytes-string	function	stdlib/fs.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1233	5	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1659	5	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	2953	3	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	2976	3	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1646	50	ordinary	-	-	-
-decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2865	3	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1269	5	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1695	5	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	3023	3	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	3046	3	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1682	50	ordinary	-	-	-
+decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2935	3	ordinary	-	-	-
 decl	function:stdlib.fs/remove-dir-status	function	stdlib/fs.tl	1012	3	ordinary	-	-	-
 decl	function:stdlib.fs/remove-dir-status-owned	function	stdlib/fs.tl	997	3	ordinary	-	-	-
 decl	function:stdlib.fs/remove-file-status	function	stdlib/fs.tl	991	3	ordinary	-	-	-
@@ -6308,26 +6385,26 @@ decl	function:stdlib.fs/string-vector-get	function	stdlib/fs.tl	68	3	ordinary	-	
 decl	function:stdlib.fs/string-vector-len	function	stdlib/fs.tl	60	3	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-new	function	stdlib/fs.tl	43	3	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-push!	function	stdlib/fs.tl	50	3	ordinary	-	-	-
-decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3060	3	ordinary	-	-	-
-decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3030	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2787	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3112	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3122	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3052	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2873	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2885	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	2937	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2923	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2638	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2654	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	2985	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	2998	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2846	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2740	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3016	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2670	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3002	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2759	3	ordinary	-	-	-
+decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3130	3	ordinary	-	-	-
+decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3100	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2823	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3182	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3192	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3122	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2943	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2955	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	3007	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2993	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2674	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2690	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	3055	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	3068	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2916	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2776	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3086	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2706	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3072	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2795	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-access-denied?	function	stdlib/fs.tl	658	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-already-exists?	function	stdlib/fs.tl	640	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-failed?	function	stdlib/fs.tl	665	3	ordinary	-	-	-
@@ -6336,16 +6413,16 @@ decl	function:stdlib.fs/windows-nt-create-not-found?	function	stdlib/fs.tl	652	3
 decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	626	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	646	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	592	3	ordinary	-	-	-
-decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2265	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	419	5	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	426	5	ordinary	-	-	-
+decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2301	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	438	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	445	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	224	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	278	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	244	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	310	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	162	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	174	5	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	443	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	462	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	92	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	201	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	102	5	ordinary	-	-	-
@@ -6354,6 +6431,7 @@ decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	86	3	ordinary	-	
 decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	188	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	349	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	384	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	425	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	405	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	292	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function	stdlib/fs_rooted_linux.tl	2115	5	unsafe	-	-	-
@@ -6527,6 +6605,7 @@ decl	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function	tools/stdlib-
 decl	function:stdlib.hashmap.generated.i64.i64/clone-map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	clone-map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains-borrowed?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/contains?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	contains?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
+decl	function:stdlib.hashmap.generated.i64.i64/debug-Map	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.debug_unordered_hook/debug-hook	debug-Map	generated:string_32_115_116_100_108_105_98_46_104_97_115_104_109_97_112_46_103_101_110_101_114_97_116_101_100_46_105_54_52_46_105_54_52:string_38_115_116_100_108_105_98_46_100_101_98_117_103_95_117_110_111_114_100_101_114_101_100_95_104_111_111_107_47_100_101_98_117_103_45_104_111_111_107:string_9_100_101_98_117_103_45_77_97_112:decls:stdlib.debug_unordered_hook:stdlib.debug_unordered_hook/debug-hook(type_i64;type_i64;string_3_109_97_112)
 decl	function:stdlib.hashmap.generated.i64.i64/deleted	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	deleted	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-at	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-at	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	entry-or-insert-inserted?	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -6567,9 +6646,9 @@ decl	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	function	tool
 decl	function:stdlib.hashmap.generated.i64.i64/slot-index	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-index	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	slot-value-borrowed	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	function:stdlib.hashmap.generated.i64.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	with-capacity	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	93	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	89	3	ordinary	-	-	-
-decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	85	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	96	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	92	3	ordinary	-	-	-
+decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	88	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file	function	stdlib/io.tl	2989	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2197	3	ordinary	-	-	-
 decl	function:stdlib.io/arg	function	stdlib/io.tl	2038	3	ordinary	-	-	-
@@ -8223,6 +8302,9 @@ decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	312	3	ordinary	-	-
 decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	112	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	133	3	ordinary	-	-	-
 decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	122	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/debug-hook	macro	stdlib/debug_unordered_hook.tl	26	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment!	macro	stdlib/debug_unordered_hook.tl	179	3	ordinary	-	-	-
+decl	macro:stdlib.debug_unordered_hook/fragment-at!	macro	stdlib/debug_unordered_hook.tl	168	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-dispatch	macro	stdlib/eq.tl	218	3	ordinary	-	-	-
 decl	macro:stdlib.eq/enum-eq-payloads	macro	stdlib/eq.tl	172	3	ordinary	-	-	-
 decl	macro:stdlib.eq/eq	macro	stdlib/eq.tl	523	3	ordinary	-	-	-
@@ -8298,8 +8380,8 @@ decl	macro:stdlib.format/named	macro	stdlib/format.tl	4138	3	ordinary	-	-	-
 decl	macro:stdlib.format/write!	macro	stdlib/format.tl	7598	3	ordinary	-	-	-
 decl	macro:stdlib.format/writeln!	macro	stdlib/format.tl	7610	3	ordinary	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	28	3	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2553	3	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2538	3	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2589	3	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2574	3	ordinary	-	-	-
 decl	macro:stdlib.hash/enum-hash-dispatch	macro	stdlib/hash.tl	450	3	ordinary	-	-	-
 decl	macro:stdlib.hash/enum-hash-payloads	macro	stdlib/hash.tl	379	3	ordinary	-	-	-
 decl	macro:stdlib.hash/gen	macro	stdlib/hash.tl	522	3	ordinary	-	-	-
@@ -8318,7 +8400,7 @@ decl	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	macro	tools/stdlib
 decl	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	insert-or-update!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	macro	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	remove-borrowed!	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	97	3	ordinary	-	-	-
+decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	100	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-const-ptr	macro	stdlib/io.tl	542	3	ordinary	-	-	-
 decl	macro:stdlib.io/array-ptr	macro	stdlib/io.tl	537	3	ordinary	-	-	-
 decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1227	3	ordinary	-	-	-
@@ -8466,10 +8548,10 @@ decl	struct:stdlib.format/DebugStruct	struct	stdlib/format.tl	2453	1	ordinary	-	
 decl	struct:stdlib.format/DebugTuple	struct	stdlib/format.tl	2448	1	ordinary	-	-	-
 decl	struct:stdlib.format/FormatOptions	struct	stdlib/format.tl	300	1	ordinary	-	-	-
 decl	struct:stdlib.format/Formatter	struct	stdlib/format.tl	344	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2004	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2245	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1674	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2240	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2040	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2281	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1710	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2276	1	ordinary	-	-	-
 decl	struct:stdlib.fs/FsStringVector	struct	stdlib/fs.tl	37	1	ordinary	-	-	-
 decl	struct:stdlib.fs/FsWindowsIoStatusBlock	struct	stdlib/fs.tl	490	1	ordinary	-	-	-
 decl	struct:stdlib.fs/FsWindowsObjectAttributes	struct	stdlib/fs.tl	481	1	ordinary	-	-	-
@@ -8653,34 +8735,35 @@ decl	value:stdlib.format_writer_core/format-writer-registry-max-generation	value
 decl	value:stdlib.format_writer_core/format-writer-registry-next	value	stdlib/format_writer_core.tl	77	3	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-states	value	stdlib/format_writer_core.tl	57	3	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/invalid-context-status	value	stdlib/format_writer_core.tl	15	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2123	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2127	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1667	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1671	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1663	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-empty-path	value	stdlib/fs.tl	1797	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1185	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-symlink-nofollow	value	stdlib/fs.tl	1821	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1218	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1214	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1189	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-buffer-size	value	stdlib/fs.tl	1785	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-device-offset	value	stdlib/fs.tl	1789	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-directory-mode	value	stdlib/fs.tl	1817	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-inode-offset	value	stdlib/fs.tl	1793	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-mode-kind-mask	value	stdlib/fs.tl	1809	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-mode-offset	value	stdlib/fs.tl	1801	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-regular-mode	value	stdlib/fs.tl	1813	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-size-offset	value	stdlib/fs.tl	1805	5	ordinary	-	-	-
-decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1193	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2223	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2119	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2231	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1682	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1686	3	ordinary	-	-	-
+decl	value:stdlib.fs/file-lock-busy-status	value	stdlib/fs.tl	1078	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2159	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2163	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1703	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1707	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1699	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-empty-path	value	stdlib/fs.tl	1833	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1221	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-symlink-nofollow	value	stdlib/fs.tl	1857	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1254	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1250	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1225	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-buffer-size	value	stdlib/fs.tl	1821	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-device-offset	value	stdlib/fs.tl	1825	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-directory-mode	value	stdlib/fs.tl	1853	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-inode-offset	value	stdlib/fs.tl	1829	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-mode-kind-mask	value	stdlib/fs.tl	1845	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-mode-offset	value	stdlib/fs.tl	1837	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-regular-mode	value	stdlib/fs.tl	1849	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-size-offset	value	stdlib/fs.tl	1841	5	ordinary	-	-	-
+decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1229	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2259	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2155	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2267	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1718	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1722	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-attribute-normal	value	stdlib/fs.tl	544	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1690	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1694	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1726	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1730	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-create	value	stdlib/fs.tl	524	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-directory-file	value	stdlib/fs.tl	532	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-list-directory	value	stdlib/fs.tl	572	3	ordinary	-	-	-
@@ -8691,18 +8774,18 @@ decl	value:stdlib.fs/fs-windows-file-read-data	value	stdlib/fs.tl	564	3	ordinary
 decl	value:stdlib.fs/fs-windows-file-share-delete	value	stdlib/fs.tl	556	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-share-read	value	stdlib/fs.tl	548	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-share-write	value	stdlib/fs.tl	552	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1698	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1702	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1734	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1738	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-synchronous-io-nonalert	value	stdlib/fs.tl	540	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-file-write-data	value	stdlib/fs.tl	568	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1205	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1201	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1197	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1210	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1241	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1237	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1233	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1246	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-obj-case-insensitive	value	stdlib/fs.tl	512	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-obj-dont-reparse	value	stdlib/fs.tl	516	3	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-synchronize	value	stdlib/fs.tl	560	3	ordinary	-	-	-
-decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2227	3	ordinary	-	-	-
+decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2263	3	ordinary	-	-	-
 decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-fdcwd	value	stdlib/fs_rooted_linux.tl	333	3	ordinary	-	-	-
 decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-removedir	value	stdlib/fs_rooted_linux.tl	349	3	ordinary	-	-	-
 decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-component-max-bytes	value	stdlib/fs_rooted_linux.tl	341	3	ordinary	-	-	-
@@ -9436,6 +9519,64 @@ operation	function:stdlib.crypto_random/wipe!	surface:<
 operation	function:stdlib.crypto_random/wipe!	surface:begin
 operation	function:stdlib.crypto_random/wipe!	surface:cast
 operation	function:stdlib.crypto_random/wipe!	surface:while
+operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+operation	function:stdlib.debug_unordered/compare-bytes	surface:while
+operation	function:stdlib.debug_unordered/emit-entry!	surface:>
+operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
+operation	function:stdlib.debug_unordered/emit-entry!	surface:if
+operation	function:stdlib.debug_unordered/entry-context	surface:+
+operation	function:stdlib.debug_unordered/finish-map!	surface:!=
+operation	function:stdlib.debug_unordered/finish-map!	surface:*
+operation	function:stdlib.debug_unordered/finish-map!	surface:+
+operation	function:stdlib.debug_unordered/finish-map!	surface:<
+operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
+operation	function:stdlib.debug_unordered/finish-map!	surface:begin
+operation	function:stdlib.debug_unordered/finish-map!	surface:if
+operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
+operation	function:stdlib.debug_unordered/finish-map!	surface:while
+operation	function:stdlib.debug_unordered/finish-set!	surface:!=
+operation	function:stdlib.debug_unordered/finish-set!	surface:+
+operation	function:stdlib.debug_unordered/finish-set!	surface:<
+operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
+operation	function:stdlib.debug_unordered/finish-set!	surface:begin
+operation	function:stdlib.debug_unordered/finish-set!	surface:if
+operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
+operation	function:stdlib.debug_unordered/finish-set!	surface:while
+operation	function:stdlib.debug_unordered/record-less?	surface:*
+operation	function:stdlib.debug_unordered/record-less?	surface:+
+operation	function:stdlib.debug_unordered/record-less?	surface:<
+operation	function:stdlib.debug_unordered/record-less?	surface:=
+operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
+operation	function:stdlib.debug_unordered/record-less?	surface:begin
+operation	function:stdlib.debug_unordered/record-less?	surface:if
+operation	function:stdlib.debug_unordered/record-less?	surface:while
+operation	function:stdlib.debug_unordered/record-order	surface:*
+operation	function:stdlib.debug_unordered/record-order	surface:+
+operation	function:stdlib.debug_unordered/record-order	surface:-
+operation	function:stdlib.debug_unordered/record-order	surface:<
+operation	function:stdlib.debug_unordered/record-order	surface:>
+operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
+operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
+operation	function:stdlib.debug_unordered/record-order	surface:array-ref
+operation	function:stdlib.debug_unordered/record-order	surface:begin
+operation	function:stdlib.debug_unordered/record-order	surface:if
+operation	function:stdlib.debug_unordered/record-order	surface:not
+operation	function:stdlib.debug_unordered/record-order	surface:while
+operation	function:stdlib.debug_unordered/scan-failed	surface:begin
+operation	function:stdlib.debug_unordered/take-status!	surface:!=
+operation	function:stdlib.debug_unordered/take-status!	surface:=
+operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
+operation	function:stdlib.debug_unordered/take-status!	surface:begin
+operation	function:stdlib.debug_unordered/take-status!	surface:if
 operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 operation	function:stdlib.env/array-u64-addr	surface:cast
 operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -10482,16 +10623,23 @@ operation	function:stdlib.fs/file-lock-close-status	surface:=
 operation	function:stdlib.fs/file-lock-close-status	surface:if
 operation	function:stdlib.fs/file-lock-close-status	surface:not
 operation	function:stdlib.fs/file-lock-close-status	surface:unsafe
-operation	function:stdlib.fs/file-lock-open-owned	surface:-
-operation	function:stdlib.fs/file-lock-open-owned	surface:<
-operation	function:stdlib.fs/file-lock-open-owned	surface:__tl_array-data
-operation	function:stdlib.fs/file-lock-open-owned	surface:begin
-operation	function:stdlib.fs/file-lock-open-owned	surface:if
-operation	function:stdlib.fs/file-lock-open-owned	surface:ptr-cast
+operation	function:stdlib.fs/file-lock-open-mode	surface:-
+operation	function:stdlib.fs/file-lock-open-mode	surface:<
+operation	function:stdlib.fs/file-lock-open-mode	surface:=
+operation	function:stdlib.fs/file-lock-open-mode	surface:__tl_array-data
+operation	function:stdlib.fs/file-lock-open-mode	surface:begin
+operation	function:stdlib.fs/file-lock-open-mode	surface:if
+operation	function:stdlib.fs/file-lock-open-mode	surface:ptr-cast
+operation	function:stdlib.fs/file-lock-open-mode	surface:unsafe
 operation	function:stdlib.fs/file-lock-open-owned	surface:unsafe
 operation	function:stdlib.fs/file-lock-release	surface:=
 operation	function:stdlib.fs/file-lock-release	surface:if
 operation	function:stdlib.fs/file-lock-release	surface:unsafe
+operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:-
+operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:<
+operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:=
+operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:if
+operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:unsafe
 operation	function:stdlib.fs/file-metadata-probe-with-links	surface:__tl_array-data
 operation	function:stdlib.fs/file-metadata-probe-with-links	surface:ptr-cast
 operation	function:stdlib.fs/file-metadata-probe-with-links	surface:unsafe
@@ -10786,6 +10934,7 @@ operation	function:stdlib.fs_rooted/open-root	surface:=
 operation	function:stdlib.fs_rooted/open-root	surface:>
 operation	function:stdlib.fs_rooted/open-root	surface:if
 operation	function:stdlib.fs_rooted/publish-directory!	surface:if
+operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
 operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 operation	function:stdlib.fs_rooted/reopen-directory	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:<
@@ -11359,6 +11508,25 @@ operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/clone-map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	surface:>=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
+operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:<
 operation	function:stdlib.hashmap.generated.i64.i64/entry-at	surface:>=
@@ -17043,6 +17211,14 @@ operation	macro:stdlib.core_macros/unless	surface:quasiquote
 operation	macro:stdlib.core_macros/when	surface:=
 operation	macro:stdlib.core_macros/when	surface:if
 operation	macro:stdlib.core_macros/when	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -18767,6 +18943,109 @@ reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-data
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:string-length
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:unsafe
 reaches-operation	function:stdlib.crypto_random/wipe!	surface:while
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:=
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:>
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:begin
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:cast
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:=
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
+reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:while
+reaches-operation	function:stdlib.debug_unordered/entry-context	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:*
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:-
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:=
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:>
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:cast
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:if
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:not
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:while
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:*
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:+
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:-
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:=
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:>
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_string_length
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:cast
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:if
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:not
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:<
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:=
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:>
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:begin
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:cast
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:if
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/record-less?	surface:while
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:!=
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:*
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:+
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:-
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:<
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:=
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:>
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_array-set!
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:__tl_make-array
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:array-ref
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:begin
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:cast
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:if
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:not
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-length
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-ref
+reaches-operation	function:stdlib.debug_unordered/record-order	surface:while
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:=
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
+reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:if
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:!=
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:=
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:begin
+reaches-operation	function:stdlib.debug_unordered/take-status!	surface:if
 reaches-operation	function:stdlib.env/array-u64-addr	surface:__tl_array-data
 reaches-operation	function:stdlib.env/array-u64-addr	surface:cast
 reaches-operation	function:stdlib.env/array-u64-addr	surface:ptr->int
@@ -21881,6 +22160,29 @@ reaches-operation	function:stdlib.fs/file-lock-acquire	surface:string-from-bytes
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:string-length
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:syscall
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:unsafe
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:+
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:-
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:<
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:=
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:>
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:>=
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_array-data
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_string_length
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:begin
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:cast
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:if
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:ptr->int
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:ptr-cast
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:ptr-offset
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:ptr-read
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:ptr-write!
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:string-data
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:string-from-bytes
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:string-length
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:syscall
+reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:unsafe
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:-
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:<
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:=
@@ -21893,9 +22195,30 @@ reaches-operation	function:stdlib.fs/file-lock-close-status	surface:ptr-read
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:ptr-write!
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:syscall
 reaches-operation	function:stdlib.fs/file-lock-close-status	surface:unsafe
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:+
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:-
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:<
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:=
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:>=
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:__tl_array-data
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:begin
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:cast
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:if
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:ptr->int
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:ptr-cast
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:ptr-offset
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:ptr-read
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:ptr-write!
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:string-data
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:string-length
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:syscall
+reaches-operation	function:stdlib.fs/file-lock-open-mode	surface:unsafe
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:+
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:-
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:<
+reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:=
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:__tl_array-set!
@@ -21929,6 +22252,52 @@ reaches-operation	function:stdlib.fs/file-lock-release	surface:string-data
 reaches-operation	function:stdlib.fs/file-lock-release	surface:string-from-bytes
 reaches-operation	function:stdlib.fs/file-lock-release	surface:syscall
 reaches-operation	function:stdlib.fs/file-lock-release	surface:unsafe
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:+
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:-
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:<
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:=
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:>
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:>=
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_array-data
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_string_length
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:begin
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:cast
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:if
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:ptr->int
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:ptr-cast
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:ptr-offset
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:ptr-read
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:ptr-write!
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:string-data
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:string-from-bytes
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:string-length
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:syscall
+reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:unsafe
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:+
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:-
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:<
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:=
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:>
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:>=
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_array-data
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_string_length
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:begin
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:cast
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:if
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:ptr->int
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:ptr-cast
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:ptr-offset
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:ptr-read
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:ptr-write!
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:string-data
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:string-from-bytes
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:string-length
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:syscall
+reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:unsafe
 reaches-operation	function:stdlib.fs/file-metadata-probe	surface:+
 reaches-operation	function:stdlib.fs/file-metadata-probe	surface:-
 reaches-operation	function:stdlib.fs/file-metadata-probe	surface:<
@@ -23858,6 +24227,47 @@ reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:string-leng
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:syscall
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:while
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:!=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:*
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:+
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:-
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:<
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:<=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-push!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:array-length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:array-ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:begin
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:not
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:return
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:shl
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:shr
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-data
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-from-bytes
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:syscall
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:while
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:!=
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:-
@@ -25464,6 +25874,50 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:shr
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/contains?	surface:while
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:!=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:%
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:*
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:+
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:-
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:/
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:<=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:>=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_array-set!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_box-take
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:__tl_string_ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:array-ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-cas!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:atomic-store!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:begin
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:bit-and
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:cast
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:if
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:not
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr->int
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-addr-of
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-cast
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-offset
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-read
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:ptr-write!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:replace!
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:return
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shl
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-from-bytes
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-length
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:string-ref
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:unsafe
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/debug-Map	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/deleted	surface:shr
@@ -47266,6 +47720,14 @@ reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
 reaches-operation	macro:stdlib.core_macros/when	surface:=
 reaches-operation	macro:stdlib.core_macros/when	surface:if
 reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:+
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:<
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:begin
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:if
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/debug-hook	surface:while
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment!	surface:quasiquote
+reaches-operation	macro:stdlib.debug_unordered_hook/fragment-at!	surface:quasiquote
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
 reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
@@ -48121,6 +48583,7 @@ scc	enum:stdlib.fs/FsWindowsNtCreateResult	enum:stdlib.fs/FsWindowsNtCreateResul
 scc	enum:stdlib.fs/ResultFsFileIdentity	enum:stdlib.fs/ResultFsFileIdentity
 scc	enum:stdlib.fs/ResultFsFileKind	enum:stdlib.fs/ResultFsFileKind
 scc	enum:stdlib.fs/ResultFsFileLock	enum:stdlib.fs/ResultFsFileLock
+scc	enum:stdlib.fs/ResultFsFileTryLock	enum:stdlib.fs/ResultFsFileTryLock
 scc	enum:stdlib.fs/ResultFsMetadata	enum:stdlib.fs/ResultFsMetadata
 scc	enum:stdlib.fs/ResultIoStringVector	enum:stdlib.fs/ResultIoStringVector
 scc	enum:stdlib.fs_rooted/Outcome	enum:stdlib.fs_rooted/Outcome
@@ -48588,6 +49051,15 @@ scc	function:stdlib.crypto_random/interruption-limit	function:stdlib.crypto_rand
 scc	function:stdlib.crypto_random/linux-random-step	function:stdlib.crypto_random/linux-random-step
 scc	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.crypto_random/pointer-range-valid?
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
+scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
+scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
+scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
+scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
+scc	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/finish-set!
+scc	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/record-less?
+scc	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-order
+scc	function:stdlib.debug_unordered/scan-failed	function:stdlib.debug_unordered/scan-failed
+scc	function:stdlib.debug_unordered/take-status!	function:stdlib.debug_unordered/take-status!
 scc	function:stdlib.env/array-u64-addr	function:stdlib.env/array-u64-addr
 scc	function:stdlib.env/array-u8-ptr	function:stdlib.env/array-u8-ptr
 scc	function:stdlib.env/ascii-fold	function:stdlib.env/ascii-fold
@@ -48829,9 +49301,13 @@ scc	function:stdlib.fs/file-kind-status	function:stdlib.fs/file-kind-status
 scc	function:stdlib.fs/file-kind-status-no-follow	function:stdlib.fs/file-kind-status-no-follow
 scc	function:stdlib.fs/file-kind-status-result	function:stdlib.fs/file-kind-status-result
 scc	function:stdlib.fs/file-lock-acquire	function:stdlib.fs/file-lock-acquire
+scc	function:stdlib.fs/file-lock-acquire-shared	function:stdlib.fs/file-lock-acquire-shared
 scc	function:stdlib.fs/file-lock-close-status	function:stdlib.fs/file-lock-close-status
+scc	function:stdlib.fs/file-lock-open-mode	function:stdlib.fs/file-lock-open-mode
 scc	function:stdlib.fs/file-lock-open-owned	function:stdlib.fs/file-lock-open-owned
 scc	function:stdlib.fs/file-lock-release	function:stdlib.fs/file-lock-release
+scc	function:stdlib.fs/file-lock-try-acquire	function:stdlib.fs/file-lock-try-acquire
+scc	function:stdlib.fs/file-lock-try-acquire-mode	function:stdlib.fs/file-lock-try-acquire-mode
 scc	function:stdlib.fs/file-metadata-probe	function:stdlib.fs/file-metadata-probe
 scc	function:stdlib.fs/file-metadata-probe-with-links	function:stdlib.fs/file-metadata-probe-with-links
 scc	function:stdlib.fs/file-size	function:stdlib.fs/file-size
@@ -48952,6 +49428,7 @@ scc	function:stdlib.fs_rooted/ok?	function:stdlib.fs_rooted/ok?
 scc	function:stdlib.fs_rooted/open-root	function:stdlib.fs_rooted/open-root
 scc	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/publish-directory!
 scc	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/quarantine-entry
+scc	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-entry-tree!
 scc	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/remove-owned-tree!
 scc	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/reopen-directory
 scc	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
@@ -49125,6 +49602,7 @@ scc	function:stdlib.hashmap.generated.i64.i64/clear-ref!	function:stdlib.hashmap
 scc	function:stdlib.hashmap.generated.i64.i64/clone-map	function:stdlib.hashmap.generated.i64.i64/clone-map
 scc	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
 scc	function:stdlib.hashmap.generated.i64.i64/contains?	function:stdlib.hashmap.generated.i64.i64/contains?
+scc	function:stdlib.hashmap.generated.i64.i64/debug-Map	function:stdlib.hashmap.generated.i64.i64/debug-Map
 scc	function:stdlib.hashmap.generated.i64.i64/deleted	function:stdlib.hashmap.generated.i64.i64/deleted
 scc	function:stdlib.hashmap.generated.i64.i64/entry-at	function:stdlib.hashmap.generated.i64.i64/entry-at
 scc	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-inserted?
@@ -50821,6 +51299,9 @@ scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
 scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
 scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
 scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
+scc	macro:stdlib.debug_unordered_hook/debug-hook	macro:stdlib.debug_unordered_hook/debug-hook
+scc	macro:stdlib.debug_unordered_hook/fragment!	macro:stdlib.debug_unordered_hook/fragment!
+scc	macro:stdlib.debug_unordered_hook/fragment-at!	macro:stdlib.debug_unordered_hook/fragment-at!
 scc	macro:stdlib.eq/enum-eq-dispatch	macro:stdlib.eq/enum-eq-dispatch
 scc	macro:stdlib.eq/enum-eq-payloads	macro:stdlib.eq/enum-eq-payloads
 scc	macro:stdlib.eq/eq	macro:stdlib.eq/eq
@@ -51251,6 +51732,7 @@ scc	value:stdlib.format_writer_core/format-writer-registry-max-generation	value:
 scc	value:stdlib.format_writer_core/format-writer-registry-next	value:stdlib.format_writer_core/format-writer-registry-next
 scc	value:stdlib.format_writer_core/format-writer-registry-states	value:stdlib.format_writer_core/format-writer-registry-states
 scc	value:stdlib.format_writer_core/invalid-context-status	value:stdlib.format_writer_core/invalid-context-status
+scc	value:stdlib.fs/file-lock-busy-status	value:stdlib.fs/file-lock-busy-status
 scc	value:stdlib.fs/fs-current-dir-initial-capacity	value:stdlib.fs/fs-current-dir-initial-capacity
 scc	value:stdlib.fs/fs-current-dir-max-capacity	value:stdlib.fs/fs-current-dir-max-capacity
 scc	value:stdlib.fs/fs-file-kind-directory-code	value:stdlib.fs/fs-file-kind-directory-code
@@ -51556,6 +52038,8 @@ unresolved-call	function:stdlib.byte_buf/bytes-mut-length	function:stdlib.string
 unresolved-call	function:stdlib.byte_buf/from-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.byte_buf/str-as-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
+unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.env/c-string-bytes	function:stdlib.string/string-ref
 unresolved-call	function:stdlib.env/contains-char?	function:stdlib.string/string-length
@@ -51860,20 +52344,20 @@ unresolved-call	macro:stdlib.hash/inline-hash	unknown@246:18
 unresolved-call	macro:stdlib.hash/inline-hash	unknown@263:16
 unresolved-call	macro:stdlib.hash/struct-hash-fields	unknown@277:24
 unresolved-call	macro:stdlib.hash/tuple-hash-elements	unknown@318:24
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1182:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1183:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1161:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1169:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1170:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1163:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1164:14
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1175:28
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:12
-unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1177:28
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@875:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@879:18
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1194:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/entry-or-insert!	unknown@1195:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert!	unknown@1173:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1181:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-if-absent!	unknown@1182:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1175:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/insert-or-update!	unknown@1176:14
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove!	unknown@1187:28
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:12
+unresolved-call	macro:stdlib.hashmap.generated.i64.i64/remove-borrowed!	unknown@1189:28
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
 unresolved-call	macro:stdlib.json/decode-float	unknown@1375:11
 unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11
@@ -52195,9 +52679,13 @@ unsafe-declaration-path	function:stdlib.fs/file-kind-status	present
 unsafe-declaration-path	function:stdlib.fs/file-kind-status-no-follow	present
 unsafe-declaration-path	function:stdlib.fs/file-kind-status-result	present
 unsafe-declaration-path	function:stdlib.fs/file-lock-acquire	present
+unsafe-declaration-path	function:stdlib.fs/file-lock-acquire-shared	present
 unsafe-declaration-path	function:stdlib.fs/file-lock-close-status	present
+unsafe-declaration-path	function:stdlib.fs/file-lock-open-mode	present
 unsafe-declaration-path	function:stdlib.fs/file-lock-open-owned	present
 unsafe-declaration-path	function:stdlib.fs/file-lock-release	present
+unsafe-declaration-path	function:stdlib.fs/file-lock-try-acquire	present
+unsafe-declaration-path	function:stdlib.fs/file-lock-try-acquire-mode	present
 unsafe-declaration-path	function:stdlib.fs/file-metadata-probe	present
 unsafe-declaration-path	function:stdlib.fs/file-metadata-probe-with-links	present
 unsafe-declaration-path	function:stdlib.fs/file-size	present
@@ -52283,6 +52771,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted/linux-component-outcome	presen
 unsafe-declaration-path	function:stdlib.fs_rooted/open-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted/publish-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/quarantine-entry	present
+unsafe-declaration-path	function:stdlib.fs_rooted/remove-entry-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-owned-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/reopen-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	present
@@ -52389,6 +52878,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entr
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-write-all	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/debug-Map	present
 unsafe-declaration-path	function:stdlib.io/append-file	present
 unsafe-declaration-path	function:stdlib.io/append-file-status	present
 unsafe-declaration-path	function:stdlib.io/arg	present

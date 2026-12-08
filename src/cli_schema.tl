@@ -31,7 +31,8 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, explain, lint, run, test, new, init, clean, and cache
+                                   doc, explain, lint, run, test, new, init, clean,
+                                   cache, expand, and inspect
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -107,24 +108,33 @@ Summary:
 (define (cli-cache-page) : CommandPage
   (CommandPage
     "cache"
-    "Inspect the package cache"
-    "location status verify"
+    "Inspect and prune the package cache"
+    "location status verify prune restore purge"
     "Usage:
     typelisp cache location [options]
     typelisp cache status [options]
     typelisp cache verify [options]
+    typelisp cache prune [--apply] [options]
+    typelisp cache restore <token> [options]
+    typelisp cache purge <token> [options]
 
 Commands:
     location  Show the effective package cache root
     status    Observe lock references, cache metadata, sizes and orphan entries
     verify    Verify the checkout of every locked cache reference
+    prune     List entries no lock row references; quarantine them with --apply
+    restore   Return a quarantined entry to its empty slot
+    purge     Delete one quarantined entry
 "
     "    --manifest-path <path>\t        Select a package manifest
+    --apply\t                       Quarantine the prune candidates (prune only)
     --message-format <human|json>\t Write schema-1 NDJSON with json
 "
     "
-All commands are read-only. Status observes metadata without verifying source integrity.
+Location, status, verify and prune without --apply are read-only.
+Status observes metadata without verifying source integrity.
 Verify exits nonzero if any locked checkout fails verification.
+Prune skips entries that a running build or worker is using.
 "))
 
 (define (cli-check-page) : CommandPage
@@ -300,16 +310,20 @@ Output:
     "Show the checked expansion of a macro invocation"
     ""
     "Usage:
-    typelisp expand <file.tl> --at <line>:<column> [--max-bytes <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
     invocation that covers a position, with every enclosing invocation from
-    the outermost inward. The expansion is the production expansion the check
-    used; inspecting it never builds or runs code.
+    the outermost inward. Without --at, list every invocation of the file.
+    The expansion is the production expansion the check used; inspecting it
+    never builds or runs code.
 "
-    "    --at <line>:<column>\t           1-based position inside the invocation
+    "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode
+    --at <line>:<column>\t           1-based position inside the invocation
     --max-bytes <n>\t                Truncate the rendered expansion (default 65536)
+    --max-depth <n>\t                Elide forms and skip invocations nested deeper (default 256)
+    --generated-declarations\t       List the declarations invocations generated
     --target <target>\t              linux-x86_64 or windows-x86_64
     --cfg <name>\t                   Enable a compile-time cfg predicate name
     --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -400,7 +414,8 @@ Summary:
 Summary:
     Inspect a TypeLisp module interface or comptime image.
 "
-    "    --sysroot <dir>\t                Select a prebuilt stdlib sysroot
+    "    --message-format <human|json>\t  Write a versioned tlci-image record to stdout in json mode
+    --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
     --target <target>\t              Select the target sysroot
 "

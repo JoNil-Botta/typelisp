@@ -11,7 +11,6 @@
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import stdlib.io)
-(import compiler_owned_view as owned_view)
 
 (define (compiler-live-set5 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64]) : live.CompilerLiveI64Set
   (let
@@ -86,11 +85,11 @@
       (compiler-live-set-remove (live.clone-compiler-live-i64-set (& a)) 31)]
     [unioned : live.CompilerLiveI64Set
       (live.compiler-live-set-union
-        (live.compiler-live-shared-view removed)
+        (live.clone-compiler-live-i64-set (& removed))
         (compiler-live-set2 31 65))]
     [minus : live.CompilerLiveI64Set
       (live.compiler-live-set-minus
-        (live.compiler-live-shared-view unioned)
+        (live.clone-compiler-live-i64-set (& unioned))
         (compiler-live-set2 0 65))]
     [trimmed : live.CompilerLiveI64Set
       (compiler-live-set-remove
@@ -140,7 +139,7 @@
       (and
         (= copy-count 5)
         (live.compiler-live-scratch-eq-set?
-          (live.compiler-live-shared-view words)
+          (compiler-live-test-words-copy (& words))
           copy-count
           (compiler-live-set3 1 64 130)))]
     [union-count : i64
@@ -152,7 +151,7 @@
       (and
         (= union-count 6)
         (live.compiler-live-scratch-eq-set?
-          (live.compiler-live-shared-view words)
+          (compiler-live-test-words-copy (& words))
           union-count
           (compiler-live-set5 1 64 65 130 191)))]
     [step-uses : live.CompilerLiveI64Set (live.compiler-live-set1 0)]
@@ -167,7 +166,7 @@
       (and
         (= step-count 6)
         (live.compiler-live-scratch-eq-set?
-          (live.compiler-live-shared-view words)
+          (compiler-live-test-words-copy (& words))
           step-count
           (compiler-live-set4 0 64 65 191))
         (live.compiler-live-set-eq?
@@ -179,7 +178,7 @@
       (and
         (= short-count 1)
         (live.compiler-live-scratch-eq-set?
-          (live.compiler-live-shared-view words)
+          (compiler-live-test-words-copy (& words))
           short-count
           (live.compiler-live-set1 7))
         (= (live.compiler-live-set-trim-length words 6) 1))]
@@ -518,11 +517,11 @@
             (live.compiler-live-set1 2))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-defs
-              (live.compiler-live-shared-view block))
+              (compiler-live-test-block-copy (& block)))
             (compiler-live-set2 0 1))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in
-              (live.compiler-live-shared-view block))
+              (compiler-live-test-block-copy (& block)))
             (live.compiler-live-set1 2))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-out block)
@@ -585,7 +584,7 @@
             (compiler-live-set2 1 2))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-defs
-              (live.compiler-live-shared-view block))
+              (compiler-live-test-block-copy (& block)))
             (live.compiler-live-set1 3))
           (live.compiler-live-set-eq?
             (live.compiler-live-block-live-in block)
@@ -901,7 +900,7 @@
     [phi-end : i64
       (if (= index 0)
         (live.compiler-live-leading-phi-count
-          (live.compiler-live-shared-view instrs))
+          (ir.clone-compiler-ir-instr-seq (& instrs)))
         0)]
     [out-uses : live.CompilerLiveI64Set uses]
     [out-defs : live.CompilerLiveI64Set defs]
@@ -920,7 +919,7 @@
             out-uses
             (live.compiler-live-set-minus
               instr-uses
-              (live.compiler-live-shared-view out-defs))))
+              (live.clone-compiler-live-i64-set (& out-defs)))))
         (set! out-defs (live.compiler-live-set-union out-defs instr-defs))
         (when
           (= (+ cursor 1) phi-end)
@@ -941,14 +940,33 @@
     (live.compiler-live-set-empty)))
 
 (define (compiler-live-block-uses [block : (& block live.CompilerLiveBlock)]) : live.CompilerLiveI64Set
-  (let
-    [block : live.CompilerLiveBlock
-      (owned_view.compiler-owned-reference-shared-view block)]
-    block.uses))
+  (live.clone-compiler-live-i64-set (& block.uses)))
 
 (define (compiler-live-block-successor-labels
   [block : (& block live.CompilerLiveBlock)]) : live.CompilerLiveLabelSet
+  (live.compiler-live-clone-label-set (& block.successors)))
+
+(define (compiler-live-test-block-copy [block : (& live.CompilerLiveBlock)]) : live.CompilerLiveBlock
+  (live.CompilerLiveBlock
+    block.label
+    (live.clone-compiler-live-i64-set (& block.uses))
+    (live.clone-compiler-live-i64-set (& block.defs))
+    (live.clone-compiler-live-i64-set (& block.live-in))
+    (live.clone-compiler-live-i64-set (& block.live-out))
+    (live.compiler-live-clone-label-set (& block.successors))
+    (ir.clone-compiler-ir-instr-seq (& block.ir-instrs))
+    block.word-count
+    block.edge-precise?
+    block.uses-start
+    block.defs-start
+    block.live-in-start
+    block.live-out-start))
+
+(define (compiler-live-test-words-copy [words : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
+    i64)
   (let
-    [block : live.CompilerLiveBlock
-      (owned_view.compiler-owned-reference-shared-view block)]
-    block.successors))
+    [count : i64 (array-length words)]
+    [copy : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (set! (array-ref copy index) (array-ref words index)))
+    copy))

@@ -5,7 +5,6 @@
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
 (import stdlib.byte_buf_core as buffer)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -170,7 +169,7 @@
     [dep-b : String "https://github.com/owner/repo.git#rev=def456"]
     [dep-c : String "https://github.com/owner/other.git#rev=abc123"]
     [key-a : cache.PackageCacheKey
-      (package-cache-expect-key (owned_view.compiler-owned-shared-view dep-a))]
+      (package-cache-expect-key (string.copy (& dep-a)))]
     [key-b : cache.PackageCacheKey (package-cache-expect-key dep-b)]
     [key-c : cache.PackageCacheKey (package-cache-expect-key dep-c)]
     [dot-key : cache.PackageCacheKey
@@ -185,7 +184,7 @@
     [stage-root : String (cache.package-cache-staging-root (& root))]
     (and
       (package-cache-parse-ok?
-        (owned_view.compiler-owned-shared-view dep-a)
+        (string.copy (& dep-a))
         "https://github.com/owner/repo.git"
         (Rev)
         "abc123")

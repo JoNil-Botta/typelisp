@@ -59,6 +59,7 @@
   (Cancel i64 (-> i64 bool)))
 
 (defenum SourceToolCancellableOutcome
+  (:must-use)
   (ToolFinished process.ResultProcessOutput)
   (ToolInterrupted))
 

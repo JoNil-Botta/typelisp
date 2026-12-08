@@ -8429,17 +8429,19 @@
                   (build_run_core.source-tool-temp-cleanup-status
                     (- (- 0 result) 1)
                     cleanup)
-                  ;; First error wins: the combined failure stands over cleanup.
-                  (let
-                    [_cleanup cleanup]
-                    (if (= result 4)
-                      1
-                      (begin
-                        (io.print-error
-                          (str_cat.str-cat
-                            "test: --combined fallback to single-file mode ("
-                            (tltest-combined-failure-label result)
-                            ")\n"))
+                  (if (= result 4)
+                    ;; First error wins: the combined failure stands over
+                    ;; cleanup.
+                    (let
+                      [_cleanup cleanup]
+                      1)
+                    (begin
+                      (io.print-error
+                        (str_cat.str-cat
+                          "test: --combined fallback to single-file mode ("
+                          (tltest-combined-failure-label result)
+                          ")\n"))
+                      (build_run_core.source-tool-temp-cleanup-status
                         (tltest-run-batch-run-paths
                           paths
                           target
@@ -8448,7 +8450,8 @@
                           backend-mode
                           backend-target
                           false
-                          invocation))))))))]))))
+                          invocation)
+                        cleanup)))))))]))))
 
 (define (tltest-run-batch-run
   [paths : cli_svec.Vec]

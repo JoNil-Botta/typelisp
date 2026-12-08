@@ -7102,16 +7102,20 @@
                       [interrupted : bool
                         (build-package-publication-cancelled? cancel-mask)]
                       (when interrupted (build-package-clean-stage (& stage)))
-                      ;; A deferred Linux signal is delivered here, after the
-                      ;; stage is gone. Windows reports its console event.
+                      ;; A deferred Linux signal is delivered here. Removing
+                      ;; the stage first is best-effort: a signal that arrives
+                      ;; after the pending check but before unblocking still
+                      ;; finds it. Windows reports its console event.
                       (let
                         [status : i64
                           (build-package-publication-cancel-leave cancel-mask)]
                         (when
-                          (= status 1)
+                          (!= status 0)
                           (unless
                             interrupted
-                            (build-package-clean-stage (& stage)))
+                            (build-package-clean-stage (& stage))))
+                        (when
+                          (= status 1)
                           (events.report-error
                             "build: failed to restore cancellation delivery"))
                         (when (!= status 0) (return status))

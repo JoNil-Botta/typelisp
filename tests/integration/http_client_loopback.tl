@@ -11,6 +11,7 @@
 (import stdlib.net)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_client as client)
+(import stdlib.net.http_connector as connector)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_types as http)
 (import stdlib.net.ip)
@@ -570,6 +571,13 @@
       (field "X-Api-Key" "loopback-secret" true))
     (field "Cookie" "session=loopback-secret" true)))
 
+;: The default client with TLS disabled, so `https` fails closed.
+(define (plain-client-config) : client.HttpClientConfig
+  (let
+    [cfg : client.HttpClientConfig (client.default-client-config)]
+    (set! cfg.tls (connector.HttpTlsOff))
+    cfg))
+
 (define (make-client [cfg : client.HttpClientConfig]) : client.HttpClient
   (match (client.client-new cfg)
     [(HttpClientReady value) value]
@@ -937,10 +945,11 @@
     (client.client-close http-client)))
 
 ;; Relative, 303, 302-POST, 307 replay/one-shot, cross-origin stripping,
-;; the redirect limit, https after a redirect and the 401 hand-back.
+;; the redirect limit, https after a redirect without TLS and the 401
+;; hand-back.
 (define (check-redirects [state : (&mut resolver.Resolver)] [base : (& str)]) : unit
   (let
-    [http-client (make-client (client.default-client-config))]
+    [http-client (make-client (plain-client-config))]
     [a (get (&mut http-client) state base "/rel" (no-fields) "relative")]
     (expect (= a.status 200) "relative status")
     (expect (same? (& a.body) "fixed") "relative body")
@@ -1009,7 +1018,7 @@
     (let
       [e (get (&mut http-client) state base "/same" (credential-fields) "same")]
       (expect (same? (& e.body) "present") "same-origin keeps credentials"))
-    ;; Redirect to https fails closed.
+    ;; Without TLS, a redirect to https fails closed.
     (let
       [err
         (fetch-error
@@ -1298,9 +1307,9 @@
           [_ (io.panic "cancel failure kind")]))
       (atomic.atomic-i64-store! (& control) 3 0)
       (client.client-close http-client)))
-  ;; https never opens a connection and reports only the origin.
+  ;; Without TLS, https never opens a connection and reports only the origin.
   (let
-    [http-client (make-client (client.default-client-config))]
+    [http-client (make-client (plain-client-config))]
     [acc0 (accepts)]
     [err
       (fetch-error

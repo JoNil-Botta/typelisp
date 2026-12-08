@@ -1,16 +1,28 @@
-;# Target-neutral HTTP TCP connector with distinct phase deadlines and
-;# transport identity keys ready for future TLS policies.
+;# Target-neutral HTTP connector with distinct phase deadlines and
+;# transport identity keys.
 ;#
 ;# Connect an HTTP origin or URL using `stdlib.net.resolver` under the DNS
 ;# deadline and `stdlib.net.connect.connect-addresses!` under the connect
-;# deadline. `https` origins fail closed with `UnsupportedTransport` under
-;# `HttpPlainTcp` with no plaintext fallback and no network I/O.
+;# deadline. `connect-origin-tls!` with `HttpTlsVerified` then completes a
+;# default-verifying TLS 1.3 handshake (`stdlib.net.tls_stream`) for `https`
+;# origins under the profile's TLS-handshake deadline. SNI and the reference
+;# identity always come from the canonical origin host. There is no switch
+;# that disables verification and no plaintext fallback: without TLS
+;# (`connect-origin!`, `connect-url!` or `HttpTlsOff`) `https` origins fail
+;# closed with `UnsupportedTransport` and no network I/O.
+;#
+;# A transport identity binds the canonical origin to how it is reached:
+;# `plain-tcp` for `http` origins, and for `https` the TLS trust source,
+;# validation time, reference identity and ALPN. Pools keyed by it never share
+;# a stream across origins or TLS configurations.
 ;#
 ;# Errors carry only bounded categories, phase, retry-safety, socket
 ;# disposition, and the canonical origin (`scheme://host:port`). Paths,
-;# queries, headers, and credentials never appear in `HttpTransportError`.
+;# queries, headers, credentials and peer-supplied text never appear in
+;# `HttpTransportError`.
 (import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha256)
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.connect)
@@ -22,41 +34,165 @@
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
+(import stdlib.net.tls_stream as tls)
 (import stdlib.net.url)
 (import stdlib.str_cat)
 (import stdlib.string)
+(import stdlib.x509_trust_system as trust_system)
 
-;: Transport security policy for opening HTTP connections.
-;: Extensible for TLS trust and SNI policy variants without changing callers.
+;: Where a TLS profile takes its trust anchors from.
+(defenum HttpTlsTrust
+  (HttpTlsSystemTrust)
+  (HttpTlsPemTrust byte_buf.ByteBuf))
+
+;: Verified TLS settings for `https` origins: a trust source, the
+;: certificate validation time, the TLS-handshake phase deadline and a stable
+;: secret-free identity key. Build one with `tls-profile-system` or
+;: `tls-profile-pem`. Every profile verifies the chain, validity and server
+;: identity.
+(defstruct HttpTlsProfile
+  (trust HttpTlsTrust (:opaque))
+  (trust-key String (:opaque))
+  (time tls.ValidationTime (:opaque))
+  (handshake-ms i64 (:opaque)))
+
+;: Default TLS-handshake phase deadline in milliseconds.
+(define default-tls-handshake-ms : i64
+  10000)
+
+;: A checked TLS profile or the reason its trust anchors were rejected.
+(defenum HttpTlsProfileResult
+  (:must-use)
+  (HttpTlsProfileOk HttpTlsProfile)
+  (HttpTlsProfileErr tls.TlsConfigError))
+
+;: Trust the platform store, loaded when a connection needs it.
+(define (tls-profile-system) : HttpTlsProfile
+  (HttpTlsProfile
+    (HttpTlsSystemTrust)
+    "system"
+    (tls.SystemTime)
+    default-tls-handshake-ms))
+
+;: Trust exactly the certificates of one PEM bundle. The bundle is checked
+;: now; its SHA-256 identifies the trust source in transport identities.
+(define (tls-profile-pem [pem : (& bytes)]) : HttpTlsProfileResult
+  (match (tls.config-from-pem "http-tls-profile" pem)
+    [(ConfigErr error) (HttpTlsProfileErr error)]
+    [(ConfigOk _)
+      (match (sha256.digest pem)
+        [(Sha256FinalizeErr _) (HttpTlsProfileErr (tls.NoTrustAnchors))]
+        [(Sha256FinalizeOk digest)
+          (HttpTlsProfileOk
+            (HttpTlsProfile
+              (HttpTlsPemTrust (byte_buf.from-bytes pem))
+              (str_cat.str-cat "pem-sha256:" (sha256.to-hex (& digest)))
+              (tls.SystemTime)
+              default-tls-handshake-ms))])]))
+
+;: Validate certificates at a fixed Unix time in milliseconds instead of the
+;: current time. The time is part of the transport identity.
+(define (tls-profile-with-validation-time
+  [profile : HttpTlsProfile]
+  [unix-ms : i64]) : HttpTlsProfile
+  (set! profile.time (tls.FixedTime unix-ms))
+  profile)
+
+;: Bound the TLS handshake to `ms` milliseconds after TCP connect, within
+;: any overall deadline. `ms` must be positive.
+(define (tls-profile-with-handshake-ms [profile : HttpTlsProfile] [ms : i64]) : HttpTlsProfile
+  (set! profile.handshake-ms ms)
+  profile)
+
+;: Build the connection configuration of `profile`: its anchors, ALPN
+;: `http/1.1` and its validation time. The system store is read here.
+(define (tls-profile-config [profile : (& HttpTlsProfile)]) : tls.TlsConfigResult
+  (let
+    [alpn : String "http/1.1"]
+    [loaded : tls.TlsConfigResult
+      (match (& profile.trust)
+        [(HttpTlsSystemTrust)
+          (tls.config-from-store (trust_system.system-anchors))]
+        [(HttpTlsPemTrust pem)
+          (tls.config-from-pem "http-tls-profile" (byte_buf.as-bytes pem))])]
+    (match loaded
+      [(ConfigErr error) (tls.ConfigErr error)]
+      [(ConfigOk config)
+        (match (tls.config-with-alpn config (byte_buf.str-as-bytes (& alpn)))
+          [(ConfigErr error) (tls.ConfigErr error)]
+          [(ConfigOk with-alpn)
+            (match profile.time
+              [(SystemTime) (tls.ConfigOk with-alpn)]
+              [(FixedTime ms)
+                (tls.ConfigOk (tls.config-with-validation-time with-alpn ms))])])])))
+
+;: TCP transport policy of a connector configuration.
 (defenum HttpTransportPolicy
   (HttpPlainTcp))
 
-;: Stable, secret-free policy partition key for pooling and identity checks.
-(define (transport-policy-key [policy : (& HttpTransportPolicy)]) : String
-  (match policy
-    [(HttpPlainTcp) "plain-tcp"]))
+;: TLS layer for `https` origins: none, so `https` fails closed, or verified
+;: TLS with one profile. `http` origins always use plain TCP.
+(defenum HttpTlsMode
+  (HttpTlsOff)
+  (HttpTlsVerified HttpTlsProfile))
 
-;: Wire framing transport implied by a transport policy.
-(define (transport-policy-wire [policy : (& HttpTransportPolicy)]) : body.HttpBodyTransport
-  (match policy
-    [(HttpPlainTcp) (body.HttpBodyPlainTransport)]))
+;: The TLS server name and reference identity of a canonical origin host.
+(define (origin-server-name [host : (& url.UrlHost)]) : String
+  (match host
+    [(UrlHostName name) (string.copy name)]
+    [(UrlHostIpv4 address) (ip.ipv4-to-string (& address))]
+    [(UrlHostIpv6 address) (ip.ipv6-to-string (& address))]))
 
-;: Partition key binding a canonical HTTP origin to a transport policy key.
-;: Future TLS policies extend the policy key with trust/SNI identity so pooled
-;: connections never cross origins or transport security profiles.
+;: Stable, secret-free policy key for one origin: `plain-tcp` for `http`;
+;: for `https`, the TLS version, trust source, validation time, reference
+;: identity and ALPN. An `https` origin without TLS has no usable policy and
+;: gets `unsupported`.
+(define (origin-policy-key
+  [origin : (& url.HttpOrigin)]
+  [mode : (& HttpTlsMode)]) : String
+  (match (& origin.scheme)
+    [(HttpSchemeHttp) "plain-tcp"]
+    [(HttpSchemeHttps)
+      (match mode
+        [(HttpTlsOff) "unsupported"]
+        [(HttpTlsVerified profile)
+          (str_cat.str-cat
+            "tls13-verified;trust="
+            (string.copy profile.trust-key)
+            ";time="
+            (match profile.time
+              [(SystemTime) "system"]
+              [(FixedTime ms)
+                (str_cat.str-cat "fixed:" (string.int->string ms))])
+            ";ref="
+            (match (& origin.host)
+              [(UrlHostName _) "dns:"]
+              [_ "ip:"])
+            (origin-server-name (& origin.host))
+            ";alpn=http/1.1")])]))
+
+;: Wire framing transport of an origin's scheme.
+(define (origin-wire [origin : (& url.HttpOrigin)]) : body.HttpBodyTransport
+  (match (& origin.scheme)
+    [(HttpSchemeHttp) (body.HttpBodyPlainTransport)]
+    [(HttpSchemeHttps) (body.HttpBodyTlsTransport)]))
+
+;: Partition key binding a canonical HTTP origin to the transport policy
+;: that reaches it, so pooled connections never cross origins or TLS
+;: configurations.
 (defstruct HttpTransportIdentity
   (origin-key String (:opaque))
   (policy-key String (:opaque))
   (transport body.HttpBodyTransport (:opaque)))
 
-;: Construct a canonical transport identity for an origin and policy.
+;: Construct a canonical transport identity for an origin and TLS mode.
 (define (transport-identity
   [origin : (& url.HttpOrigin)]
-  [policy : (& HttpTransportPolicy)]) : HttpTransportIdentity
+  [mode : (& HttpTlsMode)]) : HttpTransportIdentity
   (HttpTransportIdentity
     (url.http-origin-key origin)
-    (transport-policy-key policy)
-    (transport-policy-wire policy)))
+    (origin-policy-key origin mode)
+    (origin-wire origin)))
 
 ;: Return the canonical origin key (`scheme://host:port`).
 (define (transport-identity-origin-key [identity : (& HttpTransportIdentity)]) : String
@@ -272,6 +408,12 @@
     1024
     1024))
 
+;: Whether a TLS mode is usable: a profile's handshake deadline is positive.
+(define (tls-mode-valid? [mode : (& HttpTlsMode)]) : bool
+  (match mode
+    [(HttpTlsOff) true]
+    [(HttpTlsVerified profile) (> profile.handshake-ms 0)]))
+
 ;: Validate connector bounds before performing DNS or socket work.
 (define (connector-config-valid? [config : (& HttpConnectorConfig)]) : bool
   (and
@@ -287,6 +429,7 @@
   (HttpPhasePolicy)
   (HttpPhaseDns)
   (HttpPhaseConnect)
+  (HttpPhaseTlsHandshake)
   (HttpPhaseRequestWrite)
   (HttpPhaseResponseHeader)
   (HttpPhaseResponseBody)
@@ -312,6 +455,13 @@
   (TransportUnavailable)
   (IdleClosed)
   (IdleUnexpectedData)
+  (TlsTrustUnavailable)
+  (TlsUntrusted)
+  (TlsIdentityMismatch)
+  (TlsCertificateInvalid)
+  (TlsHandshakeFailed)
+  (TlsTruncated)
+  (TlsAlertReceived)
   (IoFailed))
 
 ;: Whether the failed operation is known not to have transmitted request bytes.
@@ -334,6 +484,16 @@
   (retry-safety HttpTransportRetrySafety)
   (disposition HttpTransportDisposition))
 
+;: The error kind of a transport terminal signal. A TLS stream that ended
+;: without close_notify is `TlsTruncated`; a fatal alert is `TlsAlertReceived`.
+(define (signal-kind [signal : body.HttpBodyTerminalSignal]) : HttpTransportErrorKind
+  (match signal
+    [(HttpBodyTimeout) (TimedOut)]
+    [(HttpBodyCancelled) (Canceled)]
+    [(HttpBodyTlsIncompleteClose) (TlsTruncated)]
+    [(HttpBodyTlsAlert) (TlsAlertReceived)]
+    [_ (IoFailed)]))
+
 ;: Translate an exchange failure into a secret-free transport error for a canonical origin.
 (define (transport-error-from-exchange
   [origin : (& url.HttpOrigin)]
@@ -347,18 +507,10 @@
         [(HttpExchangeResponseBody) (HttpPhaseResponseBody)])]
     [kind : HttpTransportErrorKind
       (match (& error.cause)
-        [(HttpExchangeTransport signal)
-          (match signal
-            [(HttpBodyTimeout) (TimedOut)]
-            [(HttpBodyCancelled) (Canceled)]
-            [_ (IoFailed)])]
+        [(HttpExchangeTransport signal) (signal-kind signal)]
         [(HttpExchangeBodyError body-error)
           (match (& body-error.kind)
-            [(HttpBodyIncomplete signal)
-              (match signal
-                [(HttpBodyTimeout) (TimedOut)]
-                [(HttpBodyCancelled) (Canceled)]
-                [_ (IoFailed)])]
+            [(HttpBodyIncomplete signal) (signal-kind signal)]
             [_ (IoFailed)])]
         [(HttpExchangeSourceError source-error)
           (match source-error
@@ -489,29 +641,29 @@
 (define (connected-stream-matches-origin?
   [stream : (& HttpConnectedStream)]
   [origin : (& url.HttpOrigin)]
-  [policy : (& HttpTransportPolicy)]) : bool
+  [mode : (& HttpTlsMode)]) : bool
   (let
-    [expected : HttpTransportIdentity (transport-identity origin policy)]
+    [expected : HttpTransportIdentity (transport-identity origin mode)]
     (transport-identity-eq? (& stream.identity) (& expected))))
 
 ;: Verify that a connected stream matches an approved #7183 redirect plan.
 (define (connected-stream-matches-redirect?
   [stream : (& HttpConnectedStream)]
   [plan : (& redirect.HttpRedirectExchange)]
-  [policy : (& HttpTransportPolicy)]) : bool
+  [mode : (& HttpTlsMode)]) : bool
   (and
     (redirect-plan-origin-valid? plan)
-    (connected-stream-matches-origin? stream (& plan.origin) policy)))
+    (connected-stream-matches-origin? stream (& plan.origin) mode)))
 
 ;: Verify that a connected stream matches a #7339 origin-auth target `(origin, target)`.
 (define (connected-stream-matches-auth-target?
   [stream : (& HttpConnectedStream)]
   [origin : (& url.HttpOrigin)]
   [target : (& bytes)]
-  [policy : (& HttpTransportPolicy)]) : bool
+  [mode : (& HttpTlsMode)]) : bool
   (and
     (origin-form-target-valid? target)
-    (connected-stream-matches-origin? stream origin policy)))
+    (connected-stream-matches-origin? stream origin mode)))
 
 ;: Format the canonical URL identity attestation (`origin-key + target`) matching
 ;: `url.http-url-identity-key` and `exchange.prepared-destination-matches?`.
@@ -778,18 +930,159 @@
           scratch
           (resolver.prepare-host-plan state (& parsed) family))))))
 
-;: Resolve and connect to a canonical HTTP origin under distinct DNS and connect
-;: deadlines. Rejects `https` fail-closed with `UnsupportedTransport` under `HttpPlainTcp`.
+;: How a connected TCP stream becomes an exchange transport: plain, or a
+;: verified TLS session built from an already loaded configuration.
+(defenum SecurityPlan
+  (SecurityPlain)
+  (SecurityTls tls.TlsConfig i64)
+  (SecurityRejected HttpTransportError))
+
+;: Check the scheme against `mode` and load any TLS trust anchors before
+;: network work. `https` without TLS is `UnsupportedTransport`; an
+;: unreadable trust source is `TlsTrustUnavailable`.
+(define (security-plan [origin : (& url.HttpOrigin)] [mode : (& HttpTlsMode)]) : SecurityPlan
+  (match (& origin.scheme)
+    [(HttpSchemeHttp) (SecurityPlain)]
+    [(HttpSchemeHttps)
+      (match mode
+        [(HttpTlsOff)
+          (SecurityRejected
+            (HttpTransportError
+              (HttpPhasePolicy)
+              (UnsupportedTransport)
+              (url.http-origin-key origin)
+              (HttpRetryNotSafe)
+              (HttpDispositionNotOpened)))]
+        [(HttpTlsVerified profile)
+          (match (tls-profile-config profile)
+            [(ConfigOk config) (SecurityTls config profile.handshake-ms)]
+            [(ConfigErr _)
+              (SecurityRejected
+                (HttpTransportError
+                  (HttpPhaseConfig)
+                  (TlsTrustUnavailable)
+                  (url.http-origin-key origin)
+                  (HttpRetryNotSafe)
+                  (HttpDispositionNotOpened)))])])]))
+
+;: Map a TLS handshake failure to a secret-free transport error kind.
+(define (tls-handshake-kind [error : (& tls.TlsError)]) : HttpTransportErrorKind
+  (match error
+    [(CertificateRejected rejection)
+      (match rejection
+        [(UntrustedChain) (TlsUntrusted)]
+        [(IdentityMismatch) (TlsIdentityMismatch)]
+        [_ (TlsCertificateInvalid)])]
+    [(InvalidServerName _) (InvalidConfig)]
+    [(TransportFailure (WorkExhausted)) (WorkExhausted)]
+    [(TimedOut) (TimedOut)]
+    [(Canceled) (Canceled)]
+    [(ClockUnavailable) (ClockUnavailable)]
+    [_ (TlsHandshakeFailed)]))
+
+;: A ready exchange adapter, or the error after its socket was closed.
+(defenum SecureResult
+  (:cleanup drop-secure-result)
+  (SecureReady exchange.HttpExchangeAdapter (:owned))
+  (SecureFailed HttpTransportError))
+
+;: Wrap a connected TCP stream as plain HTTP, or complete the verified TLS
+;: handshake under the TLS-handshake deadline. The canonical origin host is
+;: both the SNI and the reference identity. Request phase limits start when
+;: the transport is ready.
+(define (secure-stream
+  [security : SecurityPlan]
+  [origin : (& url.HttpOrigin)]
+  [stream : net.TcpStream]
+  [config : (& HttpConnectorConfig)]
+  [connected-ms : i64]
+  [overall-deadline : net.NetDeadline]
+  [cap : query.Capabilities]) : SecureResult
+  (match security
+    [(SecurityTls tls-config handshake-ms)
+      (let
+        [origin-key : String (url.http-origin-key origin)]
+        [limits : net.NetLimits
+          (net.NetLimits
+            (net.Deadline
+              (phase-deadline-at connected-ms handshake-ms overall-deadline))
+            cap.canceled
+            config.io-work)]
+        (match (tls.connect
+          (& tls-config)
+          (& (origin-server-name (& origin.host)))
+          stream
+          limits)
+          [(ConnectFailed error)
+            (let
+              [kind : HttpTransportErrorKind (tls-handshake-kind (& error))]
+              (SecureFailed
+                (HttpTransportError
+                  (HttpPhaseTlsHandshake)
+                  kind
+                  origin-key
+                  (match kind
+                    [(Canceled) (HttpRetryNotSafe)]
+                    [_ (HttpRetryBeforeRequestBytes)])
+                  (HttpDispositionClosed))))]
+          [(Connected secured)
+            (let
+              [ready-ms : i64 (cap.transport.now-ms cap.transport.context)]
+              (if (< ready-ms connected-ms)
+                (begin
+                  (tls.abort secured)
+                  (SecureFailed
+                    (HttpTransportError
+                      (HttpPhaseTlsHandshake)
+                      (ClockUnavailable)
+                      origin-key
+                      (HttpRetryBeforeRequestBytes)
+                      (HttpDispositionClosed))))
+                (SecureReady
+                  (exchange.exchange-tls-adapter
+                    secured
+                    (request-write-limits
+                      (& config.deadlines)
+                      ready-ms
+                      overall-deadline
+                      cap.canceled
+                      config.io-work)))))]))]
+    [_
+      (SecureReady
+        (exchange.exchange-tcp-adapter
+          stream
+          (request-write-limits
+            (& config.deadlines)
+            connected-ms
+            overall-deadline
+            cap.canceled
+            config.io-work)))]))
+
+;: Resolve and connect to a canonical HTTP origin under distinct DNS and
+;: connect deadlines without TLS: `https` fails closed with
+;: `UnsupportedTransport` and no network I/O.
 (define (connect-origin!
   [state : (&mut resolver.Resolver)]
   [origin : (& url.HttpOrigin)]
   [config : HttpConnectorConfig]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (connect-origin-tls! state origin config (& (HttpTlsOff)) cap))
+
+;: Resolve and connect to a canonical HTTP origin under distinct DNS and
+;: connect deadlines. Under `HttpTlsVerified`, an `https` origin then
+;: completes a verified TLS handshake under the profile's handshake deadline.
+(define (connect-origin-tls!
+  [state : (&mut resolver.Resolver)]
+  [origin : (& url.HttpOrigin)]
+  [config : HttpConnectorConfig]
+  [mode : (& HttpTlsMode)]
   [cap : query.Capabilities]) : HttpConnectResult
   (let
     [origin-key : String (url.http-origin-key origin)]
     (when
       (or
         (not (connector-config-valid? (& config)))
+        (not (tls-mode-valid? mode))
         (< origin.port 1)
         (> origin.port 65535))
       (return
@@ -800,19 +1093,30 @@
             origin-key
             (HttpRetryNotSafe)
             (HttpDispositionNotOpened)))))
-    (match (& origin.scheme)
-      [(HttpSchemeHttps)
-        (match (& config.policy)
-          [(HttpPlainTcp)
-            (return
-              (HttpConnectErr
-                (HttpTransportError
-                  (HttpPhasePolicy)
-                  (UnsupportedTransport)
-                  origin-key
-                  (HttpRetryNotSafe)
-                  (HttpDispositionNotOpened))))])]
-      [(HttpSchemeHttp) unit])
+    (match (security-plan origin mode)
+      [(SecurityRejected error) (HttpConnectErr error)]
+      [(SecurityPlain)
+        (connect-planned! state origin config mode (SecurityPlain) cap)]
+      [(SecurityTls tls-config handshake-ms)
+        (connect-planned!
+          state
+          origin
+          config
+          mode
+          (SecurityTls tls-config handshake-ms)
+          cap)])))
+
+;: Resolve, connect and, for `https`, verify the TLS peer. `security` was
+;: checked before any network work.
+(define (connect-planned!
+  [state : (&mut resolver.Resolver)]
+  [origin : (& url.HttpOrigin)]
+  [config : HttpConnectorConfig]
+  [mode : (& HttpTlsMode)]
+  [security : SecurityPlan]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (let
+    [origin-key : String (url.http-origin-key origin)]
     (when
       (cap.canceled)
       (return
@@ -974,20 +1278,20 @@
                             (HttpRetryBeforeRequestBytes)
                             origin-key)))
                       (let
-                        [initial-limits : net.NetLimits
-                          (request-write-limits
-                            (& config.deadlines)
+                        [adapter : exchange.HttpExchangeAdapter
+                          (match (secure-stream
+                            security
+                            origin
+                            stream
+                            (& config)
                             connected-ms
                             overall-deadline
-                            cap.canceled
-                            config.io-work)]
-                        [connection : exchange.HttpExchangeConnection
-                          (exchange.exchange-open
-                            (exchange.exchange-tcp-adapter
-                              stream
-                              initial-limits))]
+                            cap)
+                            [(SecureReady adapter) adapter]
+                            [(SecureFailed error)
+                              (return (HttpConnectErr error))])]
                         [identity : HttpTransportIdentity
-                          (transport-identity origin (& config.policy))]
+                          (transport-identity origin mode)]
                         [timestamps : HttpConnectTimestamps
                           (HttpConnectTimestamps
                             started-ms
@@ -996,7 +1300,7 @@
                             overall-deadline)]
                         (HttpConnectOk
                           (HttpConnectedStream
-                            connection
+                            (exchange.exchange-open adapter)
                             peer
                             (copy-origin origin)
                             identity

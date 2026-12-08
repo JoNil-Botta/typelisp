@@ -7,7 +7,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.process)
+(cfg (not windows) (import stdlib.process))
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.test)
@@ -484,6 +484,10 @@
     (test.assert-true
       (env.set! (& inherited-name) "leaked")
       "set an inherited variable")
+    ;; Load the native launch, wait, timeout and termination paths once so
+    ;; their process-lifetime handles exist before the baseline is taken.
+    (check-timeout (& exe))
+    (check-budget (& exe))
     (let
       [handles : i64 (handle-count)]
       (let

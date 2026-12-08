@@ -4875,7 +4875,21 @@
   [keep : OptDceKeep]
   [items : (&mut (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map-seq blocks opt-dce-copy-instr-seq keep items))
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 seq.len]
+        [out : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock count)]
+        [index : i64 (- count 1)]
+        (while (>= index 0)
+          (set!
+            (array-ref out index)
+            (match (ir.compiler-ir-block-seq-ref seq index)
+              [(Block label instrs)
+                (Block label (opt-dce-copy-instr-seq keep items instrs))]))
+          (-= index 1))
+        (Array (ir.CompilerIrBlockSeq out count)))]))
 
 (define (opt-dce-block-list-array
   [items : (& (__tl_dyn-array i64))]
@@ -4899,20 +4913,23 @@
     [items : (__tl_dyn-array i64) (opt-dce-copy-used mirror)]
     (match blocks
       [(Array seq)
-        (for [index (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-ref seq index)
-            [(Block _ instrs)
-              (when
-                (<
-                  (opt-dce-sweep!
-                    (&mut items)
-                    mirror
-                    (&mut instrs.slots)
-                    instrs.len
-                    (&mut opt-dce-no-out)
-                    (DryRun))
-                  instrs.len)
-                (return true))]))
+        (let
+          [index : i64 (- seq.len 1)]
+          (while (>= index 0)
+            (match (ir.compiler-ir-block-seq-ref seq index)
+              [(Block _ instrs)
+                (when
+                  (<
+                    (opt-dce-sweep!
+                      (&mut items)
+                      mirror
+                      (&mut instrs.slots)
+                      instrs.len
+                      (&mut opt-dce-no-out)
+                      (DryRun))
+                    instrs.len)
+                  (return true))])
+            (-= index 1)))
         false])))
 
 (define (opt-dce-block-list-array-pass
@@ -4925,8 +4942,8 @@
       (Result (opt-dce-copy-blocks (Copy) (&mut counts) (& blocks)) true)
       (Result blocks false))))
 
-;; A backward sweep cascades within a block. Recollect counts to retire dead
-;; definitions already visited before a user in a later block was removed.
+;; A backward sweep across blocks and instructions retires forward-ordered dead
+;; chains in a single pass. Recollect counts to catch back-edge/reordered defs.
 (define (opt-dce-block-list-array-fixpoint
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -4963,15 +4980,18 @@
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(Array seq)
-      (for [index (iterator.range 0 seq.len)]
-        (match (ir.compiler-ir-block-seq-ref seq index)
-          [(Block label instrs)
-            (let
-              [before : i64 instrs.len]
-              (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
-              (when
-                (< instrs.len before)
-                (set! (array-ref seq.slots index) (Block label instrs))))]))
+      (let
+        [index : i64 (- seq.len 1)]
+        (while (>= index 0)
+          (match (ir.compiler-ir-block-seq-ref seq index)
+            [(Block label instrs)
+              (let
+                [before : i64 instrs.len]
+                (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+                (when
+                  (< instrs.len before)
+                  (set! (array-ref seq.slots index) (Block label instrs))))])
+          (-= index 1)))
       (Array seq)]))
 
 (define (opt-dce-block-list-array-escape
@@ -4981,6 +5001,224 @@
   (let
     [counts (owned_view.compiler-owned-reference-shared-view items)]
     (opt-dce-copy-blocks (Escape pools) (&mut counts) blocks)))
+
+;; Mark a variable live for dead-phi pruning, enqueueing its single Phi def.
+(define (opt-prune-dead-phis-mark-var!
+  [frame : i64]
+  [var : i64]
+  [phi-block : (& (__tl_dyn-array i64))]
+  [live : (&mut (__tl_dyn-array bool))]
+  [work : (&mut (__tl_dyn-array i64))]
+  [wtop : (&mut (__tl_dyn-array i64))]) : unit
+  (when
+    (and (>= var 0) (< var frame) (not (array-ref live var)))
+    (set! (array-ref live var) true)
+    (when
+      (>= (array-ref phi-block var) 0)
+      (let
+        [top : i64 (array-ref wtop 0)]
+        (set! (array-ref work top) var)
+        (set! (array-ref wtop 0) (+ top 1))))))
+
+;; O(V+E) live-phi mark-sweep pruner: seeds liveness from all non-Phi uses,
+;; propagates backward through Phi inputs, and drops both acyclic dead phi
+;; chains and dead phi cycles. Multi-defined vars (non-SSA) are kept intact.
+(define (opt-prune-dead-phis-blocks
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
+  (if (<= frame 0)
+    (Result blocks false)
+    (match blocks
+      [(Array seq)
+        (let
+          [bcount : i64 seq.len]
+          [phi-count : i64 0]
+          (for [bi (iterator.range 0 bcount)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Phi _ _ _) (+= phi-count 1)]
+                    [_ unit]))]))
+          (if (<= phi-count 0)
+            (Result (Array seq) false)
+            (let
+              [phi-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+              [phi-slot : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+              [live : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+              [work : (__tl_dyn-array i64) (__tl_make-array i64 phi-count)]
+              [wtop : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+              [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+              (for [v (iterator.range 0 frame)]
+                (set! (array-ref phi-block v) -1)
+                (set! (array-ref phi-slot v) -1)
+                (set! (array-ref live v) false))
+              (set! (array-ref wtop 0) 0)
+              (for [bi (iterator.range 0 bcount)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ instrs)
+                    (for [ii (iterator.range 0 instrs.len)]
+                      (let
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                        (match instr
+                          [(Phi dst _ _)
+                            (when
+                              (and (>= dst 0) (< dst frame))
+                              (if (= (array-ref phi-block dst) -1)
+                                (begin
+                                  (set! (array-ref phi-block dst) bi)
+                                  (set! (array-ref phi-slot dst) ii))
+                                (set! (array-ref phi-block dst) -2)))]
+                          [_
+                            (let
+                              [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                              (when
+                                (and
+                                  (>= dst 0)
+                                  (< dst frame)
+                                  (>= (array-ref phi-block dst) 0))
+                                (set! (array-ref phi-block dst) -2)))])))]))
+              (for [bi (iterator.range 0 bcount)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ instrs)
+                    (for [ii (iterator.range 0 instrs.len)]
+                      (let
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                        (match instr
+                          [(Phi _ _ _) unit]
+                          [(AddrOf _ src _)
+                            (opt-prune-dead-phis-mark-var!
+                              frame
+                              src
+                              (& phi-block)
+                              (&mut live)
+                              (&mut work)
+                              (&mut wtop))]
+                          [_
+                            (let
+                              [short : ir.CompilerIrShortVarUses
+                                (ir.compiler-ir-instr-short-var-uses instr)]
+                              (if short.fits?
+                                (begin
+                                  (opt-prune-dead-phis-mark-var!
+                                    frame
+                                    short.first
+                                    (& phi-block)
+                                    (&mut live)
+                                    (&mut work)
+                                    (&mut wtop))
+                                  (opt-prune-dead-phis-mark-var!
+                                    frame
+                                    short.second
+                                    (& phi-block)
+                                    (&mut live)
+                                    (&mut work)
+                                    (&mut wtop)))
+                                (begin
+                                  (set! ids.len 0)
+                                  (ir.compiler-ir-instr-use-var-ids-into!
+                                    instr
+                                    (&mut ids))
+                                  (for [uid (& ids)]
+                                    (opt-prune-dead-phis-mark-var!
+                                      frame
+                                      (deref uid)
+                                      (& phi-block)
+                                      (&mut live)
+                                      (&mut work)
+                                      (&mut wtop))))))])))]))
+              (while (> (array-ref wtop 0) 0)
+                (let
+                  [next-top : i64 (- (array-ref wtop 0) 1)]
+                  [v : i64 (array-ref work next-top)]
+                  [bi : i64 (array-ref phi-block v)]
+                  [ii : i64 (array-ref phi-slot v)]
+                  (set! (array-ref wtop 0) next-top)
+                  (match (ir.compiler-ir-block-seq-borrow seq bi)
+                    [(Block _ instrs)
+                      (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                        [(Phi _ inputs _)
+                          (for [k (iterator.range 0 inputs.len)]
+                            (match (ir.compiler-ir-phi-input-seq-borrow
+                              inputs
+                              k).value
+                              [(Var u)
+                                (opt-prune-dead-phis-mark-var!
+                                  frame
+                                  u
+                                  (& phi-block)
+                                  (&mut live)
+                                  (&mut work)
+                                  (&mut wtop))]
+                              [_ unit]))]
+                        [_ unit])])))
+              (let
+                [any-dead? : bool false]
+                (for [v (iterator.range 0 frame)]
+                  (when
+                    (and
+                      (>= (array-ref phi-block v) 0)
+                      (not (array-ref live v)))
+                    (set! any-dead? true)
+                    (break)))
+                (if (not any-dead?)
+                  (Result (Array seq) false)
+                  (let
+                    [out : (__tl_dyn-array ir.CompilerIrBlock)
+                      (__tl_make-array ir.CompilerIrBlock bcount)]
+                    (for [bi (iterator.range 0 bcount)]
+                      (set!
+                        (array-ref out bi)
+                        (match (ir.compiler-ir-block-seq-ref seq bi)
+                          [(Block label instrs)
+                            (let
+                              [icount : i64 instrs.len]
+                              [has-dead-here? : bool false]
+                              (for [ii (iterator.range 0 icount)]
+                                (match (ir.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  ii)
+                                  [(Phi dst _ _)
+                                    (when
+                                      (and
+                                        (>= dst 0)
+                                        (< dst frame)
+                                        (>= (array-ref phi-block dst) 0)
+                                        (not (array-ref live dst)))
+                                      (set! has-dead-here? true)
+                                      (break))]
+                                  [_ unit]))
+                              (if (not has-dead-here?)
+                                (Block label instrs)
+                                (let
+                                  [builder : ir.CompilerIrInstrBuilder
+                                    (ir.compiler-ir-instr-builder-with-capacity
+                                      icount)]
+                                  (for [ii (iterator.range 0 icount)]
+                                    (let
+                                      [drop? : bool
+                                        (match (ir.compiler-ir-instr-seq-borrow
+                                          instrs
+                                          ii)
+                                          [(Phi dst _ _)
+                                            (and
+                                              (>= dst 0)
+                                              (< dst frame)
+                                              (>= (array-ref phi-block dst) 0)
+                                              (not (array-ref live dst)))]
+                                          [_ false])]
+                                      (unless
+                                        drop?
+                                        (ir.compiler-ir-instr-builder-push!
+                                          (&mut builder)
+                                          (ir.compiler-ir-instr-seq-ref
+                                            instrs
+                                            ii)))))
+                                  (Block
+                                    label
+                                    (ir.compiler-ir-instr-builder-to-seq
+                                      builder)))))])))
+                    (Result (Array (ir.CompilerIrBlockSeq out bcount)) true)))))))])))
 
 ;; --- aggregate allocation classification ------------------------------------
 ;;
@@ -11204,10 +11442,21 @@
                       (if (< f 0)
                         (set! known false)
                         (set! end (opt-cfg-row-push! (&mut edges) start end f))))]
-                  [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                  [(Switch _ _ _ _)
                     (when
                       (and (< i last) (< post-terminator-block 0))
                       (set! post-terminator-block block-label))
+                    (set! general true)
+                    (set! i n)]
+                  [(TotalEnumSwitch _ _ _ _ trap-label)
+                    (when
+                      (and (< i last) (< post-terminator-block 0))
+                      (set! post-terminator-block block-label))
+                    (when
+                      (and
+                        (!= trap-label (ir.compiler-ir-label-none))
+                        (< (opt-cfg-label-table-get trap-label generation) 0))
+                      (set! known false))
                     (set! general true)
                     (set! i n)]
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
@@ -12772,91 +13021,118 @@
   (positions (__tl_dyn-array i64)))
 
 (defenum OptVarDefsIndex
-  (Duplicate)
+  (OutOfBounds)
+  (Duplicate OptVerifyDefs)
   (Index OptVerifyDefs))
 
+;; 0 = newly recorded, 1 = duplicate valid def, 2 = var out of frame bounds.
 (define (opt-var-defs-checked-add!
   [items : (&mut items OptVerifyDefs)]
   [var : i64]
   [block-id : i64]
-  [pos : i64]) : bool
-  (if (or
-    (< var 0)
-    (>= var (array-length items.blocks))
-    (!= (array-ref items.blocks var) 0))
-    false
-    (begin
+  [pos : i64]) : i64
+  (cond
+    [(or (< var 0) (>= var (array-length items.blocks))) 2]
+    [(!= (array-ref items.blocks var) 0) 1]
+    [else
       (set! (array-ref items.blocks var) (+ block-id 1))
       (set! (array-ref items.positions var) pos)
-      true)))
+      0]))
 
 (define (opt-var-defs-checked-params-from!
   [params : (& ir.CompilerIrParamSeq)]
-  [items : (&mut items OptVerifyDefs)]) : bool
-  (for [position (iterator.range 0 params.len)]
-    (match (ir.compiler-ir-param-seq-borrow params position)
-      [(Param _ _ var)
-        (unless (opt-var-defs-checked-add! items var 0 0) (return false))
-        unit]))
-  true)
+  [items : (&mut items OptVerifyDefs)]) : i64
+  (let
+    [status : i64 0]
+    (for [position (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params position)
+        [(Param _ _ var)
+          (let
+            [code : i64 (opt-var-defs-checked-add! items var 0 0)]
+            (when (= code 2) (return 2))
+            (when (= code 1) (set! status 1)))]))
+    status))
 
 (define (opt-var-defs-checked-instr-seq-from!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [block-id : i64]
   [index : i64]
   [pos : i64]
-  [items : (&mut items OptVerifyDefs)]) : bool
+  [items : (&mut items OptVerifyDefs)]) : i64
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [i : i64 index]
     [p : i64 pos]
+    [status : i64 0]
     (while (< i count)
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
         (match (opt-instr-def-var instr)
           [(Some var)
-            (unless
-              (opt-var-defs-checked-add!
-                items
-                var
-                block-id
-                (opt-instr-def-position instr p))
-              (return false))]
+            (let
+              [code : i64
+                (opt-var-defs-checked-add!
+                  items
+                  var
+                  block-id
+                  (opt-instr-def-position instr p))]
+              (when (= code 2) (return 2))
+              (when (= code 1) (set! status 1)))]
           [(None) unit])
         (+= i 1)
         (+= p 1)))
-    true))
+    status))
 
 (define (opt-var-defs-checked-blocks!
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [block-id : i64]
-  [items : (&mut items OptVerifyDefs)]) : bool
+  [items : (&mut items OptVerifyDefs)]) : i64
   (match blocks
-    [(slice) true]
+    [(slice) 0]
     [(slice block & rest)
       (match block
         [(Block _ instrs)
-          (and
-            (opt-var-defs-checked-instr-seq-from! (& instrs) block-id 0 1 items)
-            (opt-var-defs-checked-blocks! rest (+ block-id 1) items))])]))
+          (let
+            [head : i64
+              (opt-var-defs-checked-instr-seq-from!
+                (& instrs)
+                block-id
+                0
+                1
+                items)]
+            (if (= head 2)
+              2
+              (let
+                [tail : i64
+                  (opt-var-defs-checked-blocks! rest (+ block-id 1) items)]
+                (if (= tail 2)
+                  2
+                  (if (or (= head 1) (= tail 1))
+                    1
+                    0)))))])]))
 
 (define (opt-var-defs-index-checked
   [params : (& ir.CompilerIrParamSeq)]
   [vars : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptVarDefsIndex
   (if (< vars 0)
-    (Duplicate)
+    (OutOfBounds)
     (let
       [items : OptVerifyDefs
         (OptVerifyDefs (__tl_make-array i64 vars) (__tl_make-array i64 vars))]
-      (if (and
-        (opt-var-defs-checked-params-from! params (&mut items))
-        (opt-var-defs-checked-blocks!
-          (ir.compiler-ir-block-list-view blocks)
-          0
-          (&mut items)))
-        (Index items)
-        (Duplicate)))))
+      [pstatus : i64 (opt-var-defs-checked-params-from! params (&mut items))]
+      (if (= pstatus 2)
+        (OutOfBounds)
+        (let
+          [bstatus : i64
+            (opt-var-defs-checked-blocks!
+              (ir.compiler-ir-block-list-view blocks)
+              0
+              (&mut items))]
+          (cond
+            [(= bstatus 2) (OutOfBounds)]
+            [(or (= pstatus 1) (= bstatus 1)) (Duplicate items)]
+            [else (Index items)]))))))
 
 (define (opt-verify-def-lookup [defs : (& defs OptVerifyDefs)] [var : i64]) : OptMaybeVarDef
   (if (or
@@ -12892,50 +13168,65 @@
   [doms : (& OptDomInfo)]
   [var : i64]
   [use-block : i64]
-  [use-pos : i64]) : i64
+  [use-pos : i64]
+  [check-dominance? : bool]) : i64
   (when
     (or
       (< var 0)
       (>= var (array-length defs.blocks))
       (= (array-ref defs.blocks var) 0))
     (return 1))
-  (let
-    [def-block : i64 (- (array-ref defs.blocks var) 1)]
-    (cond
-      [(not (opt-dom-info-dominates-id? doms def-block use-block)) 2]
-      [(and (= def-block use-block) (>= (array-ref defs.positions var) use-pos))
-        1]
-      [else 0])))
+  (if (not check-dominance?)
+    0
+    (let
+      [def-block : i64 (- (array-ref defs.blocks var) 1)]
+      (cond
+        [(not (opt-dom-info-dominates-id? doms def-block use-block)) 2]
+        [(and
+            (= def-block use-block)
+            (>= (array-ref defs.positions var) use-pos))
+          1]
+        [else 0]))))
 
 (define (opt-verify-var-use-on-edge
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [var : i64]
-  [pred-label : i64]) : ResultCompilerOptimizeVerify
+  [pred-label : i64]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (match (opt-verify-def-lookup defs var)
     [(No) (Err "optimizer verify: use before definition")]
     [(Some def)
-      (match def
-        [(Def _ def-block _)
-          (if (opt-dom-info-dominates-id?
-            doms
-            def-block
-            (match (opt-cfg-index-id doms.index pred-label)
-              [(Some pred-id) pred-id]
-              [(None) (- 0 1)]))
-            (Ok)
-            (Err "optimizer verify: use is not dominated by definition"))])]))
+      (if (not check-dominance?)
+        (Ok)
+        (match def
+          [(Def _ def-block _)
+            (if (opt-dom-info-dominates-id?
+              doms
+              def-block
+              (match (opt-cfg-index-id doms.index pred-label)
+                [(Some pred-id) pred-id]
+                [(None) (- 0 1)]))
+              (Ok)
+              (Err "optimizer verify: use is not dominated by definition"))]))]))
 
 (define (opt-verify-value-use
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [value : (& ir.CompilerIrValue)]
   [use-block : i64]
-  [use-pos : i64]) : ResultCompilerOptimizeVerify
+  [use-pos : i64]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (match value
     [(Var var)
       (opt-verify-use-result
-        (opt-verify-var-use-code defs doms var use-block use-pos))]
+        (opt-verify-var-use-code
+          defs
+          doms
+          var
+          use-block
+          use-pos
+          check-dominance?))]
     [(RuntimeGlobal _)
       (Err
         "optimizer verify: runtime-global marker used as an instruction value")]
@@ -12947,7 +13238,8 @@
   [values : (& (__tl_dyn-array ir.CompilerIrValue))]
   [use-block : i64]
   [use-pos : i64]
-  [index : i64]) : ResultCompilerOptimizeVerify
+  [index : i64]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (if (>= index (array-length values))
     (Ok)
     (let
@@ -12958,14 +13250,16 @@
             doms
             (& (array-ref values index))
             use-block
-            use-pos))]
+            use-pos
+            check-dominance?))]
       (opt-verify-call-args-array-uses
         defs
         doms
         values
         use-block
         use-pos
-        (+ index 1)))))
+        (+ index 1)
+        check-dominance?))))
 
 ;; Resolve the definition against the actual body, not the CFG's cached block
 ;; values: passes may retain a topology context while replacing instructions.
@@ -13135,16 +13429,44 @@
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [args : (& ir.CompilerIrCallArgs)]
   [use-block : i64]
-  [use-pos : i64]) : ResultCompilerOptimizeVerify
+  [use-pos : i64]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (match args
     [(Nil) (Ok)]
-    [(One value) (opt-verify-value-use defs doms (& value) use-block use-pos)]
+    [(One value)
+      (opt-verify-value-use
+        defs
+        doms
+        (& value)
+        use-block
+        use-pos
+        check-dominance?)]
     [(Two pair)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms (& pair.first) use-block use-pos))
-        (opt-verify-value-use defs doms (& pair.second) use-block use-pos))]
+        (&
+          (opt-verify-value-use
+            defs
+            doms
+            (& pair.first)
+            use-block
+            use-pos
+            check-dominance?))
+        (opt-verify-value-use
+          defs
+          doms
+          (& pair.second)
+          use-block
+          use-pos
+          check-dominance?))]
     [(Array values)
-      (opt-verify-call-args-array-uses defs doms (& values) use-block use-pos 0)]
+      (opt-verify-call-args-array-uses
+        defs
+        doms
+        (& values)
+        use-block
+        use-pos
+        0
+        check-dominance?)]
     [(Sret values index)
       (if (or (< index 0) (>= index (array-length values)))
         (Err "optimizer verify: sret argument index out of bounds")
@@ -13159,7 +13481,8 @@
                     (& values)
                     use-block
                     use-pos
-                    0))]
+                    0
+                    check-dominance?))]
               (when
                 (= (array-length proof.memo) 0)
                 (set!
@@ -13170,11 +13493,13 @@
                 (set!
                   proof.memo
                   (__tl_make-array i64 (array-length defs.blocks))))
-              (if (opt-verify-sret-storage-pointer?
-                defs
-                proof
-                (& (Var var))
-                (array-length defs.blocks))
+              (if (or
+                (not check-dominance?)
+                (opt-verify-sret-storage-pointer?
+                  defs
+                  proof
+                  (& (Var var))
+                  (array-length defs.blocks)))
                 (Ok)
                 (Err
                   "optimizer verify: sret argument must address inline output storage")))]
@@ -13214,14 +13539,22 @@
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [ty : (& ast.AstType)]) : ResultCompilerOptimizeVerify
+  [ty : (& ast.AstType)]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 inputs.len)]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
       (match (& input.value)
         [(Var var)
           (let
-            [_ (try (opt-verify-var-use-on-edge defs doms var input.label))]
+            [_
+              (try
+                (opt-verify-var-use-on-edge
+                  defs
+                  doms
+                  var
+                  input.label
+                  check-dominance?))]
             unit)]
         [_
           (when
@@ -13243,11 +13576,19 @@
   [use-block : i64]
   [use-pos : i64]
   [code : i64]
-  [use : (& ir.CompilerIrUse)]) : i64
+  [use : (& ir.CompilerIrUse)]
+  [check-dominance? : bool]) : i64
   (if (!= code 0)
     code
     (match use.kind
-      [(VarUse) (opt-verify-var-use-code defs doms use.id use-block use-pos)]
+      [(VarUse)
+        (opt-verify-var-use-code
+          defs
+          doms
+          use.id
+          use-block
+          use-pos
+          check-dominance?)]
       [(RuntimeGlobalUse) 3]
       [_ 0])))
 
@@ -13258,7 +13599,8 @@
   [doms : (& OptDomInfo)]
   [use-block : i64]
   [use-pos : i64]
-  [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
+  [instr : (& ir.CompilerIrInstr)]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (let
     [code : i64 0]
     [short : ir.CompilerIrShortVarUses
@@ -13269,18 +13611,109 @@
           (>= short.first 0)
           (set!
             code
-            (opt-verify-var-use-code defs doms short.first use-block use-pos)))
+            (opt-verify-var-use-code
+              defs
+              doms
+              short.first
+              use-block
+              use-pos
+              check-dominance?)))
         (when
           (and (= code 0) (>= short.second 0))
           (set!
             code
-            (opt-verify-var-use-code defs doms short.second use-block use-pos))))
+            (opt-verify-var-use-code
+              defs
+              doms
+              short.second
+              use-block
+              use-pos
+              check-dominance?))))
       (begin
         (set! uses.len 0)
         (ir.compiler-ir-instr-uses-into! instr uses)
         (for [use (& uses)]
-          (set! code (opt-verify-use defs doms use-block use-pos code use)))))
+          (set!
+            code
+            (opt-verify-use
+              defs
+              doms
+              use-block
+              use-pos
+              code
+              use
+              check-dominance?)))))
     (opt-verify-use-result code)))
+
+(define (opt-verify-switch-cases
+  [base : i64]
+  [cases : (& ir.CompilerIrSwitchCaseSeq)]) : ResultCompilerOptimizeVerify
+  (when (<= cases.len 0) (return (Err "optimizer verify: switch has no cases")))
+  (for [i (iterator.range 0 cases.len)]
+    (match (ir.compiler-ir-switch-case-seq-borrow cases i)
+      [(Case tag _)
+        (unless
+          (= tag (+ base i))
+          (return
+            (Err "optimizer verify: switch cases are not contiguous from base")))]))
+  (Ok))
+
+(define (opt-verify-total-switch-trap-block?
+  [index : (& OptCfgIndex)]
+  [label : i64]
+  [trap-label : i64]
+  [fuel : i64]) : bool
+  (if (<= fuel 0)
+    false
+    (match (opt-cfg-index-find-block index label)
+      [(No) false]
+      [(Some block)
+        (match block
+          [(Block _ instrs)
+            (if (= label trap-label)
+              (and
+                (= (ir.compiler-ir-instr-seq-count instrs) 2)
+                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                  [(Call _ name _ _)
+                    (cbi.compiler-builtin-backend-tl-oob-abort-id? name)]
+                  [_ false])
+                (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+                  [(Jump target) (= target trap-label)]
+                  [_ false]))
+              (and
+                (= (ir.compiler-ir-instr-seq-count instrs) 1)
+                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                  [(Jump target)
+                    (and
+                      (!= target label)
+                      (opt-verify-total-switch-trap-block?
+                        index
+                        target
+                        trap-label
+                        (- fuel 1)))]
+                  [_ false])))])])))
+
+(define (opt-verify-total-switch
+  [index : (& OptCfgIndex)]
+  [base : i64]
+  [cases : (& ir.CompilerIrSwitchCaseSeq)]
+  [default-label : i64]
+  [trap-label : i64]) : ResultCompilerOptimizeVerify
+  (let
+    [_ (try (opt-verify-switch-cases base cases))]
+    (if (= trap-label (ir.compiler-ir-label-none))
+      (Ok)
+      (cond
+        [(!= base 0)
+          (Err "optimizer verify: materialized total switch requires base 0")]
+        [(not
+            (opt-verify-total-switch-trap-block?
+              index
+              default-label
+              trap-label
+              8))
+          (Err "optimizer verify: invalid total switch trap target")]
+        [else (Ok)]))))
 
 (define (opt-owned-handle-type?
   [type-segment-bases : i64]
@@ -13301,28 +13734,50 @@
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [block-id : i64]
   [pos : i64]
-  [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
+  [instr : (& ir.CompilerIrInstr)]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (match instr
     [(AddrOf _ src _)
       (opt-verify-use-result
-        (opt-verify-var-use-code defs doms src block-id pos))]
+        (opt-verify-var-use-code defs doms src block-id pos check-dominance?))]
     [(StoreOwned ptr value ty)
       (if (not (opt-owned-handle-type? type-segment-bases ty))
         (Err "optimizer verify: store_owned requires DynArray or String")
         (opt-verify-two
-          (& (opt-verify-value-use defs doms ptr block-id pos))
-          (opt-verify-value-use defs doms value block-id pos)))]
+          (& (opt-verify-value-use defs doms ptr block-id pos check-dominance?))
+          (opt-verify-value-use defs doms value block-id pos check-dominance?)))]
     [(or (Syscall _ args) (TailCall _ args _))
       (opt-verify-two
         (& (opt-verify-no-sret-call-args args))
-        (opt-verify-call-args-uses defs doms proof args block-id pos))]
+        (opt-verify-call-args-uses
+          defs
+          doms
+          proof
+          args
+          block-id
+          pos
+          check-dominance?))]
     [(Call _ _ args ty)
       (opt-verify-two
         (& (opt-verify-call-sret-result args ty))
-        (opt-verify-call-args-uses defs doms proof args block-id pos))]
+        (opt-verify-call-args-uses
+          defs
+          doms
+          proof
+          args
+          block-id
+          pos
+          check-dominance?))]
     [(CallIndirect payload)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms (& payload.callee) block-id pos))
+        (&
+          (opt-verify-value-use
+            defs
+            doms
+            (& payload.callee)
+            block-id
+            pos
+            check-dominance?))
         (opt-verify-two
           (& (opt-verify-call-sret-result (& payload.args) (& payload.ty)))
           (opt-verify-call-args-uses
@@ -13331,10 +13786,18 @@
             proof
             (& payload.args)
             block-id
-            pos)))]
+            pos
+            check-dominance?)))]
     [(CallIndirectC payload)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms (& payload.callee) block-id pos))
+        (&
+          (opt-verify-value-use
+            defs
+            doms
+            (& payload.callee)
+            block-id
+            pos
+            check-dominance?))
         (opt-verify-two
           (& (opt-verify-call-sret-result (& payload.args) (& payload.ty)))
           (opt-verify-call-args-uses
@@ -13343,10 +13806,18 @@
             proof
             (& payload.args)
             block-id
-            pos)))]
+            pos
+            check-dominance?)))]
     [(CallCAbiStoreResult payload-box)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms (& payload-box.base) block-id pos))
+        (&
+          (opt-verify-value-use
+            defs
+            doms
+            (& payload-box.base)
+            block-id
+            pos
+            check-dominance?))
         (opt-verify-two
           (& (opt-verify-no-sret-call-args (& payload-box.args)))
           (opt-verify-call-args-uses
@@ -13355,13 +13826,27 @@
             proof
             (& payload-box.args)
             block-id
-            pos)))]
+            pos
+            check-dominance?)))]
     [(CallIndirectCAbiStoreResult payload-box)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms (& payload-box.base) block-id pos))
+        (&
+          (opt-verify-value-use
+            defs
+            doms
+            (& payload-box.base)
+            block-id
+            pos
+            check-dominance?))
         (opt-verify-two
           (&
-            (opt-verify-value-use defs doms (& payload-box.callee) block-id pos))
+            (opt-verify-value-use
+              defs
+              doms
+              (& payload-box.callee)
+              block-id
+              pos
+              check-dominance?))
           (opt-verify-two
             (& (opt-verify-no-sret-call-args (& payload-box.args)))
             (opt-verify-call-args-uses
@@ -13370,7 +13855,8 @@
               proof
               (& payload-box.args)
               block-id
-              pos))))]
+              pos
+              check-dominance?))))]
     [(SpmdCall payload-box)
       (let
         [payload : ir.CompilerIrInstrSpmdCallPayload
@@ -13380,7 +13866,7 @@
           (ir.compiler-ir-spmd-call-descriptor-error payload)]
         (if (> (string.string-length descriptor-error) 0)
           (Err descriptor-error)
-          (opt-verify-uses uses defs doms block-id pos instr)))]
+          (opt-verify-uses uses defs doms block-id pos instr check-dominance?)))]
     [(Mov _ src ty)
       (if (and
         (match src
@@ -13388,7 +13874,7 @@
           [_ true])
         (opt-verify-fixed-group-type? type-segment-bases ty))
         (Err "optimizer verify: register-group mov requires var operand")
-        (opt-verify-uses uses defs doms block-id pos instr))]
+        (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
     [(Store _ value ty)
       (if (and
         (match value
@@ -13396,16 +13882,43 @@
           [_ true])
         (opt-verify-fixed-group-type? type-segment-bases ty))
         (Err "optimizer verify: register-group store requires var operand")
-        (opt-verify-uses uses defs doms block-id pos instr))]
+        (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
     [(Phi _ inputs ty)
-      (opt-verify-phi-input-uses type-segment-bases defs doms inputs ty)]
+      (opt-verify-phi-input-uses
+        type-segment-bases
+        defs
+        doms
+        inputs
+        ty
+        check-dominance?)]
     [(TailCallIndirect func args _)
       (opt-verify-two
-        (& (opt-verify-value-use defs doms func block-id pos))
+        (& (opt-verify-value-use defs doms func block-id pos check-dominance?))
         (opt-verify-two
           (& (opt-verify-no-sret-call-args args))
-          (opt-verify-call-args-uses defs doms proof args block-id pos)))]
-    [_ (opt-verify-uses uses defs doms block-id pos instr)]))
+          (opt-verify-call-args-uses
+            defs
+            doms
+            proof
+            args
+            block-id
+            pos
+            check-dominance?)))]
+    [(Switch _ base cases _)
+      (opt-verify-two
+        (& (opt-verify-switch-cases base cases))
+        (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
+    [(TotalEnumSwitch _ base cases default-label trap-label)
+      (opt-verify-two
+        (&
+          (opt-verify-total-switch
+            (& doms.index)
+            base
+            cases
+            default-label
+            trap-label))
+        (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
+    [_ (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]))
 
 ;; Every use in one block's instruction sequence. `contextual?` names the
 ;; caller that reports a rejection with the block and instruction it came from;
@@ -13417,7 +13930,8 @@
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [block-id : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [contextual? : bool]) : ResultCompilerOptimizeVerify
+  [contextual? : bool]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
@@ -13429,7 +13943,8 @@
         proof
         block-id
         (+ index 1)
-        (ir.compiler-ir-instr-seq-borrow instrs index))
+        (ir.compiler-ir-instr-seq-borrow instrs index)
+        check-dominance?)
         [(Ok) unit]
         [(Err message)
           (return
@@ -13613,7 +14128,8 @@
   [proof : (&mut proof (OptSretStorageProof body globals))]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [block-id : i64]
-  [contextual? : bool]) : ResultCompilerOptimizeVerify
+  [contextual? : bool]
+  [check-dominance? : bool]) : ResultCompilerOptimizeVerify
   (match blocks
     [(slice) (Ok)]
     [(slice block & rest)
@@ -13629,7 +14145,8 @@
                   proof
                   block-id
                   (& instrs)
-                  contextual?))]
+                  contextual?
+                  check-dominance?))]
             (opt-verify-block-uses
               type-segment-bases
               defs
@@ -13637,7 +14154,41 @@
               proof
               rest
               (+ block-id 1)
-              contextual?))])]))
+              contextual?
+              check-dominance?))])]))
+
+(define (opt-verify-no-dead-phis
+  [vars : i64]
+  [blocks : (& ir.CompilerIrBlockList)]) : ResultCompilerOptimizeVerify
+  (match blocks
+    [(Array seq)
+      (let
+        [has-phi? : bool false]
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Phi _ _ _)
+                    (set! has-phi? true)
+                    (break)]
+                  [_ unit]))])
+          (when has-phi? (break)))
+        (unless has-phi? (return (Ok)))
+        (let
+          [uses : (__tl_dyn-array i64)
+            (opt-collect-blocks-uses-array vars blocks)]
+          (for [bi (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Phi dst _ _)
+                      (unless
+                        (opt-used-array-contains (& uses) dst)
+                        (return (Err "optimizer verify: dead phi in final IR")))]
+                    [_ unit]))]))
+          (Ok)))]))
 
 (define (opt-verify-function-body-with-context
   [func : (& func ir.CompilerIrFunction)]
@@ -13645,7 +14196,8 @@
   (match func
     [(Function _ params _ vars blocks _ _)
       (match (opt-var-defs-index-checked (& params) vars blocks)
-        [(Duplicate) (Err "optimizer verify: duplicate var definition")]
+        [(OutOfBounds) (Err "optimizer verify: var out of frame bounds")]
+        [(Duplicate _) (Err "optimizer verify: duplicate var definition")]
         [(Index defs)
           (let
             [doms (& context.doms)]
@@ -13666,19 +14218,21 @@
               (&mut proof)
               (ir.compiler-ir-block-list-view blocks)
               0
-              false))])]))
+              false
+              true))])]))
 
-;; The caller derived the index (and with it the single-definition proof) for
-;; exactly this function; final IR that fails that proof is not checked here at
-;; all, so this entry point takes the facts rather than re-deriving them.
+;; The caller derived the index (and with it the single-definition vs multi-def
+;; proof) for exactly this function.
 (define (opt-verify-final-function-body-with-defs
   [type-segment-bases : i64]
   [defs : (& OptVerifyDefs)]
   [func : (& func ir.CompilerIrFunction)]
   [globals : (& globals return_storage.GlobalCells)]
-  [index : OptCfgIndex]) : ResultCompilerOptimizeVerify
+  [index : OptCfgIndex]
+  [check-dominance? : bool]
+  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
   (match func
-    [(Function _ _ _ _ blocks _ _)
+    [(Function _ _ _ vars blocks _ _)
       (let
         [_ (try (opt-verify-phi-predecessors-by-id (& index) blocks))]
         [doms : OptDomInfo
@@ -13689,14 +14243,20 @@
             globals
             (__tl_make-array bool 0)
             (__tl_make-array i64 0))]
-        (opt-verify-block-uses
-          type-segment-bases
-          defs
-          doms
-          (&mut proof)
-          (ir.compiler-ir-block-list-view blocks)
-          0
-          true))]))
+        [_
+          (try
+            (opt-verify-block-uses
+              type-segment-bases
+              defs
+              doms
+              (&mut proof)
+              (ir.compiler-ir-block-list-view blocks)
+              0
+              true
+              check-dominance?))]
+        (if check-dead-phis?
+          (opt-verify-no-dead-phis vars blocks)
+          (Ok)))]))
 
 (define (opt-verify-scan-post-terminator [blocks : (& ir.CompilerIrBlockList)]) : i64
   (match blocks
@@ -13820,7 +14380,7 @@
     (match func
       [(Function _ params _ vars blocks _ _)
         (match (opt-var-defs-index-checked (& params) vars blocks)
-          [(Index defs)
+          [(or (Index defs) (Duplicate defs))
             (for [var (iterator.range 0 vars)]
               (when (> (array-ref defs.blocks var) 0) (return var)))]
           [_ unit])
@@ -13910,36 +14470,58 @@
           (test.assert-true
             (not (opt-verify-single-defs? (& params) vars blocks))
             "final unroller boundary exercises non-SSA acceptance")]))
-    (for [kind
-      (iterator.range
-        0
-        (if final?
-          8
-          5))]
-      (let
-        [mutant : ir.CompilerIrFunction
-          (opt-verify-test-mutant func context kind)]
-        [verdict : ResultCompilerOptimizeVerify
+    (let
+      [fresh-text : String
+        (ir.compiler-ir-label-text
+          (opt-verify-test-unused-label (& context.index) -1))]
+      (for [kind
+        (iterator.range
+          0
           (if final?
-            (opt-verify-final-function (& mutant))
-            (opt-verify-function (& mutant)))]
-        [expected : String
-          (cond
-            [(or (= kind 0) (= kind 6))
-              (if (= (opt-cfg-index-block-count (& context.index)) 0)
-                "optimizer verify: unknown successor label"
-                "optimizer verify: duplicate block label")]
-            [(= kind 5) "optimizer verify: unknown successor label"]
-            [final? "Ok"]
-            [(= kind 1) "optimizer verify: duplicate var definition"]
-            [(= kind 3)
-              "optimizer verify: runtime-global marker used as an instruction value"]
-            [else "optimizer verify: use before definition"])]
-        (test.assert-true
-          (match verdict
-            [(Err reason) (string.eq reason expected)]
-            [(Ok) (string.eq expected "Ok")])
-          (str_cat.str-cat "full-verifier pass mutation: " (string.copy name)))))
+            8
+            5))]
+        (let
+          [mutant : ir.CompilerIrFunction
+            (opt-verify-test-mutant func context kind)]
+          [verdict : ResultCompilerOptimizeVerify
+            (if final?
+              (opt-verify-final-function (& mutant))
+              (opt-verify-function (& mutant)))]
+          [expected : String
+            (cond
+              [(or (= kind 0) (= kind 6))
+                (if (= (opt-cfg-index-block-count (& context.index)) 0)
+                  "optimizer verify: unknown successor label"
+                  "optimizer verify: duplicate block label")]
+              [(= kind 5) "optimizer verify: unknown successor label"]
+              [(= kind 7) "optimizer verify: var out of frame bounds"]
+              [(= kind 1)
+                (if (=
+                  (opt-verify-test-defined-var func)
+                  (opt-function-frame func))
+                  "optimizer verify: var out of frame bounds"
+                  (if final?
+                    "Ok"
+                    "optimizer verify: duplicate var definition"))]
+              [(= kind 3)
+                (if final?
+                  (str_cat.str-cat
+                    "block "
+                    (string.copy (& fresh-text))
+                    " instruction 0: optimizer verify: runtime-global marker used as an instruction value")
+                  "optimizer verify: runtime-global marker used as an instruction value")]
+              [else
+                (if final?
+                  (str_cat.str-cat
+                    "block "
+                    (string.copy (& fresh-text))
+                    " instruction 0: optimizer verify: use before definition")
+                  "optimizer verify: use before definition")])]
+          (test.assert-true
+            (match verdict
+              [(Err reason) (string.eq reason expected)]
+              [(Ok) (string.eq expected "Ok")])
+            (str_cat.str-cat "full-verifier pass mutation: " (string.copy name))))))
     (test.assert-true
       (< opt-verify-test-pass-count (array-length opt-verify-test-passes))
       "coverage capacity")
@@ -13997,10 +14579,11 @@
         [context (opt-cfg-context-build-borrowed blocks)]
         (opt-verify-function-with-context func context))]))
 
-(define (opt-verify-final-function-with-globals
+(define (opt-verify-final-function-with-globals-mode
   [type-segment-bases : i64]
   [func : (& func ir.CompilerIrFunction)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
+  [globals : (& globals return_storage.GlobalCells)]
+  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
   (opt-verify-test-result
     func
     (& (opt-cfg-context-build (opt-function-blocks func)))
@@ -14010,19 +14593,40 @@
         (let
           [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
           [_ (try (opt-verify-structure (& index) (& blocks)))]
-          ;; Final backend IR is not required to be SSA. Apply dominance/use
-          ;; checks when it is SSA-shaped; otherwise the structural CFG checks
-          ;; are the valid final-IR contract. The SSA-shape decision and the
-          ;; index the dominance checks read are one derivation.
+          ;; Final backend IR is not required to be SSA. Out-of-frame defs are
+          ;; always rejected; non-SSA functions skip only SSA dominance while
+          ;; retaining frame bounds, defined-use, phi-pred, sret, switch, and
+          ;; (for optimized IR) dead-phi checks.
           (match (opt-var-defs-index-checked (& params) vars blocks)
+            [(OutOfBounds) (Err "optimizer verify: var out of frame bounds")]
             [(Index defs)
               (opt-verify-final-function-body-with-defs
                 type-segment-bases
                 (& defs)
                 func
                 globals
-                index)]
-            [(Duplicate) (Ok)]))])))
+                index
+                true
+                check-dead-phis?)]
+            [(Duplicate defs)
+              (opt-verify-final-function-body-with-defs
+                type-segment-bases
+                (& defs)
+                func
+                globals
+                index
+                false
+                check-dead-phis?)]))])))
+
+(define (opt-verify-final-function-with-globals
+  [type-segment-bases : i64]
+  [func : (& func ir.CompilerIrFunction)]
+  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
+  (opt-verify-final-function-with-globals-mode
+    type-segment-bases
+    func
+    globals
+    true))
 
 (define (opt-verify-final-function-with-bases
   [type-segment-bases : i64]
@@ -14040,17 +14644,19 @@
     (ast.ast-node-pool-reader-type-segment-bases)
     func))
 
-(define (opt-verify-function-seq-with-globals
+(define (opt-verify-function-seq-with-globals-mode
   [type-segment-bases : i64]
   [functions : (& ir.CompilerIrFunctionSeq)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
+  [globals : (& globals return_storage.GlobalCells)]
+  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 functions.len)]
     (match (& (array-ref functions.slots index))
       [(Function name _ _ _ _ _ _)
-        (match (opt-verify-final-function-with-globals
+        (match (opt-verify-final-function-with-globals-mode
           type-segment-bases
           (& (array-ref functions.slots index))
-          globals)
+          globals
+          check-dead-phis?)
           [(Ok) unit]
           [(Err message)
             (return
@@ -14062,10 +14668,21 @@
                   message)))])]))
   (Ok))
 
-(define (opt-verify-program-with-owners
+(define (opt-verify-function-seq-with-globals
+  [type-segment-bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
+  (opt-verify-function-seq-with-globals-mode
+    type-segment-bases
+    functions
+    globals
+    true))
+
+(define (opt-verify-program-with-owners-mode
   [pools : ast.AstNodePoolContext]
   [interns : (& interns ci.InternCompatState)]
-  [program : (& program ir.CompilerIrProgram)]) : ResultCompilerOptimizeVerify
+  [program : (& program ir.CompilerIrProgram)]
+  [check-dead-phis? : bool]) : ResultCompilerOptimizeVerify
   (match program
     [(ir.CompilerIrProgram.Program globals functions externs authority)
       (let
@@ -14089,10 +14706,11 @@
           (return
             (ResultCompilerOptimizeVerify.Err
               (str_cat.str-cat "optimizer verify: " catalog.problem))))
-        (match (opt-verify-function-seq-with-globals
+        (match (opt-verify-function-seq-with-globals-mode
           bases
           (& functions)
-          (& global-cells))
+          (& global-cells)
+          check-dead-phis?)
           [(ResultCompilerOptimizeVerify.Err message)
             (return (ResultCompilerOptimizeVerify.Err message))]
           [(ResultCompilerOptimizeVerify.Ok) unit])
@@ -14111,6 +14729,12 @@
                 (return (ResultCompilerOptimizeVerify.Err message))])
             (set! i (+ i 1))))
         (ResultCompilerOptimizeVerify.Ok))]))
+
+(define (opt-verify-program-with-owners
+  [pools : ast.AstNodePoolContext]
+  [interns : (& interns ci.InternCompatState)]
+  [program : (& program ir.CompilerIrProgram)]) : ResultCompilerOptimizeVerify
+  (opt-verify-program-with-owners-mode pools interns program true))
 
 ;; An inline global cell is written by its initializer through the leading
 ;; sret pointer, so:
@@ -14434,19 +15058,30 @@
                 (set! b (+ b 1))))
             (ResultCompilerOptimizeVerify.Ok))))]))
 
-(define (compiler-opt-debug-finish-program
+(define (compiler-opt-debug-finish-program-with-mode
   [pools : ast.AstNodePoolContext]
   [interns : (& interns ci.InternCompatState)]
-  [program : (& program ir.CompilerIrProgram)]) : ir.CompilerIrProgram
+  [program : (& program ir.CompilerIrProgram)]
+  [check-dead-phis? : bool]) : ir.CompilerIrProgram
   (if compiler-opt-debug-verify-ir
     (let
       [message : String
-        (match (opt-verify-program-with-owners pools interns program)
+        (match (opt-verify-program-with-owners-mode
+          pools
+          interns
+          program
+          check-dead-phis?)
           [(Ok) ""]
           [(Err verify-message) verify-message])]
       (set! compiler-opt-owned-state.debug-state.verify-error message))
     unit)
   (owned_view.compiler-owned-reference-shared-view program))
+
+(define (compiler-opt-debug-finish-program
+  [pools : ast.AstNodePoolContext]
+  [interns : (& interns ci.InternCompatState)]
+  [program : (& program ir.CompilerIrProgram)]) : ir.CompilerIrProgram
+  (compiler-opt-debug-finish-program-with-mode pools interns program true))
 
 ;; --- register-group word split (pre-SSA) -------------------------------------
 ;;
@@ -61844,7 +62479,22 @@
                 (ir.compiler-ir-function-seq-ref (& functions) i))
               (let
                 [ssa-fn : ir.CompilerIrFunction
-                  (opt-ssa-construct-function type-segment-bases (& converted))]
+                  (match (opt-ssa-construct-function
+                    type-segment-bases
+                    (& converted))
+                    [(Function n p r fr bl abi c?)
+                      (let
+                        [pruned : ir.CompilerIrBlockList
+                          (match (opt-prune-dead-phis-blocks fr bl)
+                            [(Result b _) b])]
+                        (Function
+                          n
+                          p
+                          r
+                          fr
+                          (opt-dce-block-list-array-fixpoint fr (& pruned) 8)
+                          abi
+                          c?))])]
                 [ok? : bool
                   (match (& ssa-fn)
                     [(Function _ params _ vars blocks _ _)
@@ -107784,7 +108434,15 @@
             (opt-pass-blocks s)
             (compiler-opt-global-shared-view used))
           s))]
-    (Result s.func used)))
+    (match (opt-prune-dead-phis-blocks (opt-pass-frame s) (opt-pass-blocks s))
+      [(Result pruned pruned?)
+        (if pruned?
+          (let
+            [next-used : (__tl_dyn-array i64)
+              (opt-collect-blocks-uses-array (opt-pass-frame s) (& pruned))]
+            [next-s (opt-pass-with-blocks pruned s)]
+            (Result next-s.func next-used))
+          (Result s.func used))])))
 
 (define (optimize-function-level1-with-summaries
   [pools : ast.AstNodePoolContext]
@@ -109100,6 +109758,34 @@
         unblocked-changed?
         cache)]))
 
+(define (opt-dce-late-sweep-and-prune
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [cache : (&mut OptUseCache)]) : OptBlockListPassResult
+  (let
+    [current : ir.CompilerIrBlockList blocks]
+    [any-changed? : bool false]
+    [round : i64 0]
+    (while (< round 4)
+      (match (opt-dce-cached-sweep
+        frame
+        (& current)
+        (opt-dce-late-sweep-fuel)
+        cache)
+        [(Result swept changed?)
+          (set! current swept)
+          (when changed? (set! any-changed? true))])
+      (match (opt-prune-dead-phis-blocks frame current)
+        [(Result pruned pruned-changed?)
+          (set! current pruned)
+          (if pruned-changed?
+            (begin
+              (set! any-changed? true)
+              (opt-use-cache-bump! cache)
+              (+= round 1))
+            (set! round 4))]))
+    (Result current any-changed?)))
+
 (define (opt-dce-late-final-pass-fold-and-sweep
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
@@ -109122,11 +109808,7 @@
         (match (opt-zero-gep-elim-compute-blocks (& params) frame (& folded))
           [(OptZeroGepBlocks.Rewritten forwarded)
             (opt-use-cache-bump! cache)
-            (match (opt-dce-cached-sweep
-              frame
-              (& forwarded)
-              (opt-dce-late-sweep-fuel)
-              cache)
+            (match (opt-dce-late-sweep-and-prune frame forwarded cache)
               [(Result swept _)
                 (Result
                   (compiler-opt-debug-observe-function
@@ -109135,11 +109817,7 @@
                     (Function name params ret-ty frame swept function-abi cold?))
                   true)])]
           [(OptZeroGepBlocks.NoChange)
-            (match (opt-dce-cached-sweep
-              frame
-              (& folded)
-              (opt-dce-late-sweep-fuel)
-              cache)
+            (match (opt-dce-late-sweep-and-prune frame folded cache)
               [(Result swept swept-changed?)
                 (Result
                   (compiler-opt-debug-observe-function
@@ -115222,7 +115900,7 @@
               false
               (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
                 [(Branch _ on-true on-false) (not (= on-true on-false))]
-                [(Switch _ _ _ _) true]
+                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
                 [_ false])))])]))
 
 ;; The header label of the smallest natural loop whose body holds `label`, or
@@ -132501,7 +133179,11 @@
               externs
               (ir.compiler-ir-clone-return-storage-authority pools authority))]
           (Program
-            (compiler-opt-debug-finish-program pools interns (& retained))
+            (compiler-opt-debug-finish-program-with-mode
+              pools
+              interns
+              (& retained)
+              false)
             (opt-remap-spans-program spans (& retained))))
         (begin
           (cfg compile-profile (compiler-opt-profile-start profile-state))

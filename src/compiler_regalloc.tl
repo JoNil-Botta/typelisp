@@ -13648,12 +13648,6 @@
         (< dst (array-length def-status)))
         (set! (array-ref def-status dst) (bit-or (array-ref def-status dst) 1))
         unit)]
-    ;; Stack-slot address materialisation (`leaq slot(%rsp), %r`) has no
-    ;; register operand and rematerialises cleanly when spilled.
-    [(AddrOf dst _ _)
-      (if (and (>= dst 0) (< dst (array-length def-status)))
-        (set! (array-ref def-status dst) (bit-or (array-ref def-status dst) 1))
-        unit)]
     [_ unit]))
 
 (define (compiler-reg-ref-counts-add-instr-weighted-remat!

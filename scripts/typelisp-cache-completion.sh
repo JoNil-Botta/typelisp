@@ -8,23 +8,32 @@ _typelisp_cache_complete() {
         choices=cache
     elif [[ ${COMP_WORDS[1]} == cache ]]; then
         case $COMP_CWORD:${COMP_WORDS[2]} in
-            2:*) choices='location status verify --help -h' ;;
-            *:location|*:status|*:verify)
+            2:*) choices='location status verify prune restore purge --help -h' ;;
+            *:location|*:status|*:verify|*:prune)
                 case $previous in
                     --message-format) choices='human json' ;;
                     --manifest-path)
                         mapfile -t COMPREPLY < <(compgen -f -- "$current")
                         return ;;
                     *)
-                        local manifest=--manifest-path format=--message-format
-                        for (( index=3; index<COMP_CWORD; index+=2 )); do
+                        local manifest=--manifest-path format=--message-format apply=
+                        [[ ${COMP_WORDS[2]} == prune ]] && apply=--apply
+                        index=3
+                        while (( index < COMP_CWORD )); do
                             case ${COMP_WORDS[index]} in
                                 --manifest-path) manifest= ;;
                                 --message-format) format= ;;
+                                --apply)
+                                    [[ -n $apply ]] || return
+                                    apply=
+                                    index=$((index + 1))
+                                    continue
+                                    ;;
                                 *) return ;;
                             esac
+                            index=$((index + 2))
                         done
-                        choices="$manifest $format"
+                        choices="$manifest $format $apply"
                         if (( COMP_CWORD == 3 )); then
                             choices+=' --help -h'
                         fi

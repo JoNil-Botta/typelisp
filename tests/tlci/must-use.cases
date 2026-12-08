@@ -11,6 +11,15 @@ file discarded.tl
 (import tlci_pages as pages)
 (import compiler_surface_hydrate as hydrate)
 (import compiler_embedded_stdlib_tlci_codec as codec)
+(import compiler_parse_core as parse)
+(import compiler_symbols as symbols)
+(import sym_i64_env)
+(import compiler_object_archive as archive)
+(import compiler_object_coff as coff)
+(import compiler_object_elf as elf)
+(import compiler_eh_frame as eh)
+(import compiler_sframe_v3 as sframe)
+(import compiler_machine_x64 as x64)
 
 (define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (ctfe.compiler-ctfe-eval expr env 1)
@@ -39,6 +48,46 @@ file discarded.tl
 (define (discard-codec-model [payload : (& (__tl_dyn-array u8))])
   (codec.compiler-embedded-stdlib-tlci-codec-model payload)
   unit)
+
+(define (discard-parse [src : (& str)])
+  (parse.parse-ast-source src)
+  unit)
+
+(define (discard-parse-recovery [src : (& str)] [cfgs : sym_i64_env.SymI64Env])
+  (parse.parse-ast-source-recovery-diagnostic "input.tl" src cfgs 8)
+  unit)
+
+(define (discard-symbols [program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)])
+  (symbols.build-compiler-symbols-diagnostic-with-paths program paths)
+  unit)
+
+(define (discard-elf-object [render : (-> elf.ResultCompilerObjectElf)])
+  (render)
+  unit)
+
+(define (discard-coff-object [render : (-> coff.ResultCompilerObjectCoff)])
+  (render)
+  unit)
+
+(define (discard-archive-export [summary : (&mut archive.ExportSummary)] [name : (& str)])
+  (archive.record-export! summary name 1)
+  unit)
+
+(define (discard-eh-frame-decode
+  [bytes : (& (__tl_dyn-array u8))]
+  [limits : (& eh.CompilerEhFrameLimits)])
+  (eh.compiler-eh-frame-decode bytes 0 limits)
+  unit)
+
+(define (discard-sframe-encode
+  [image : (& sframe.CompilerSframeV3Image)]
+  [limits : (& sframe.CompilerSframeV3Limits)])
+  (sframe.compiler-sframe-v3-encode image 0 limits)
+  unit)
+
+(define (discard-machine-check [instr : x64.MachineInstr])
+  (x64.compiler-machine-x64-check instr)
+  unit)
 end-file
 file handled.tl
 (import compiler_ast_types as ast)
@@ -46,6 +95,12 @@ file handled.tl
 (import tlci_core as tlci)
 (import compiler_surface_hydrate as hydrate)
 (import compiler_embedded_stdlib_tlci_codec as codec)
+(import compiler_parse_core as parse)
+(import compiler_symbols as symbols)
+(import compiler_object_coff as coff)
+(import compiler_object_elf as elf)
+(import compiler_sframe_v3 as sframe)
+(import compiler_machine_x64 as x64)
 
 (define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (let [_eval-result (ctfe.compiler-ctfe-eval expr env 1)]
@@ -72,6 +127,37 @@ file handled.tl
 (define (discard-pattern-observation [observe : (-> ctfe.CtfePatternMatch)])
   (observe)
   unit)
+
+(define (check-parse [src : (& str)]) : i64
+  (match (parse.parse-ast-source src)
+    [(Ok _) 1]
+    [(Err _) -1]))
+
+(define (acknowledge-symbols [program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)])
+  (let [_symbols (symbols.build-compiler-symbols-diagnostic-with-paths program paths)]
+    unit))
+
+(define (discard-span-observation [observe : (-> ast.AstExprSpanOracleResult)])
+  (observe)
+  unit)
+
+(define (check-elf-object [render : (-> elf.ResultCompilerObjectElf)]) : i64
+  (match (render)
+    [(Ok _) 1]
+    [(Err _) -1]))
+
+(define (acknowledge-coff-object [render : (-> coff.ResultCompilerObjectCoff)])
+  (let [_object (render)]
+    unit))
+
+(define (check-machine-instr [instr : x64.MachineInstr]) : i64
+  (match (x64.compiler-machine-x64-check instr)
+    [(Ok) 1]
+    [(Err _) -1]))
+
+(define (discard-sframe-rule-observation [observe : (-> sframe.CompilerSframeV3Rule)])
+  (observe)
+  unit)
 end-file
 step source-lint
 run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
@@ -83,7 +169,16 @@ stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatc
 stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
 stdout contains unused must-use value of type compiler_surface_hydrate/ResultCompilerSurfaceKey
 stdout contains unused must-use value of type compiler_embedded_stdlib_tlci_codec/ResultCompilerEmbeddedStdlibTlciCodecModel
-stdout contains lint: 6 finding(s)
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgram
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgramRecovery
+stdout contains unused must-use value of type compiler_symbols/ResultCompilerSymbolsDiagnostic
+stdout contains unused must-use value of type compiler_object_elf/ResultCompilerObjectElf
+stdout contains unused must-use value of type compiler_object_coff/ResultCompilerObjectCoff
+stdout contains unused must-use value of type compiler_object_archive/ResultExport
+stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
+stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
+stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
+stdout contains lint: 15 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
@@ -102,7 +197,16 @@ stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatc
 stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
 stdout contains unused must-use value of type compiler_surface_hydrate/ResultCompilerSurfaceKey
 stdout contains unused must-use value of type compiler_embedded_stdlib_tlci_codec/ResultCompilerEmbeddedStdlibTlciCodecModel
-stdout contains lint: 6 finding(s)
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgram
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgramRecovery
+stdout contains unused must-use value of type compiler_symbols/ResultCompilerSymbolsDiagnostic
+stdout contains unused must-use value of type compiler_object_elf/ResultCompilerObjectElf
+stdout contains unused must-use value of type compiler_object_coff/ResultCompilerObjectCoff
+stdout contains unused must-use value of type compiler_object_archive/ResultExport
+stdout contains unused must-use value of type compiler_eh_frame/ResultCompilerEhFrameImage
+stdout contains unused must-use value of type compiler_sframe_v3/ResultCompilerSframeV3Bytes
+stdout contains unused must-use value of type compiler_machine_x64/MachineCheck
+stdout contains lint: 15 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 

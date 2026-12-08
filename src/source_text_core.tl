@@ -30,7 +30,22 @@
       (+= j 1))
     j))
 
-;; Offset just past the `\n` that ends the line containing `i`, or `n`.
+;; The one line-terminator rule, as LSP counts lines: `\r\n`, a lone `\r` and
+;; `\n` each end exactly one line. True when byte `i` (below the scan limit `n`)
+;; is the last byte of a terminator: a `\n`, or a `\r` that no `\n` follows. The
+;; `\r` of a `\r\n` pair is not, so it counts as a column of its line and line
+;; and column arithmetic over LF and CRLF text is unchanged.
+(define (source-text-line-break-end? [text : (& text str)] [i : i64] [n : i64]) : bool
+  (let
+    [c : char (string.string-ref text i)]
+    (cond
+      [(= c '\n') true]
+      [(= c '\r')
+        (not (and (< (+ i 1) n) (= (string.string-ref text (+ i 1)) '\n')))]
+      [else false])))
+
+;; Offset just past the `\n` that ends the `;` line comment containing `i`, or
+;; `n`. A comment runs to the next `\n` (SPEC 2.2), so it skips a lone `\r`.
 (define (source-text-skip-line [text : (& text str)] [i : i64] [n : i64])
   (:cold) : i64
   (let
@@ -118,9 +133,12 @@
     [line : i64 0]
     [col : i64 0]
     (while (and (< i n) (< line line0))
-      (when (= (string.string-ref text i) '\n') (+= line 1))
+      (when (source-text-line-break-end? text i n) (+= line 1))
       (+= i 1))
-    (while (and (< i n) (< col col0) (not (= (string.string-ref text i) '\n')))
+    (while (and
+      (< i n)
+      (< col col0)
+      (not (source-text-line-break-end? text i n)))
       (+= i 1)
       (+= col 1))
     i))
@@ -142,7 +160,7 @@
     [line : i64 1]
     [col : i64 1]
     (while (and (< i n) (< i off))
-      (if (= (string.string-ref text i) '\n')
+      (if (source-text-line-break-end? text i n)
         (begin
           (+= line 1)
           (set! col 1))
@@ -159,13 +177,23 @@
     [n : i64 (string.string-length text)]
     [line-count : i64 1]
     (for [index (iterator.range 0 n)]
-      (when (= (string.string-ref text index) '\n') (+= line-count 1)))
+      (let
+        [c : char (string.string-ref text index)]
+        (when
+          (or
+            (= c '\n')
+            (and (= c '\r') (source-text-line-break-end? text index n)))
+          (+= line-count 1))))
     (let
       [starts : (__tl_dyn-array i64) (__tl_make-array i64 line-count)]
       [line-index : i64 1]
       (for [index (iterator.range 0 n)]
         (when
-          (= (string.string-ref text index) '\n')
+          (let
+            [c : char (string.string-ref text index)]
+            (or
+              (= c '\n')
+              (and (= c '\r') (source-text-line-break-end? text index n))))
           (set! (array-ref starts line-index) (+ index 1))
           (+= line-index 1)))
       starts)))
@@ -230,12 +258,8 @@
     [n : i64 (string.string-length text)]
     (cond
       [(>= end n) end]
-      [(and
-          (= (string.string-ref text end) '\r')
-          (< (+ end 1) n)
-          (= (string.string-ref text (+ end 1)) '\n'))
-        (+ end 2)]
-      [else (+ end 1)])))
+      [(source-text-line-break-end? text end n) (+ end 1)]
+      [else (+ end 2)])))
 
 (test
   source-text-prefix-suffix-and-line-helpers
@@ -255,3 +279,37 @@
       (= (next-line-start "ab\n" 2) 3)
       (= (next-line-start "ab" 2) 2))
     (io.panic "source-text prefix/suffix/line helpers changed")))
+
+;; `\n`, `\r\n` and a lone `\r` each end one line: the same error on line 3
+;; reports the same line and column whatever the file's line endings.
+(define (source-text-line-col-is?
+  [text : (& text str)]
+  [off : i64]
+  [line : i64]
+  [col : i64]) : bool
+  (let
+    [at : SourceTextLineCol (source-text-line-col-at-offset text off false)]
+    (and (= at.line line) (= at.col col))))
+
+(test
+  source-text-line-terminators
+  (unless
+    (and
+      (source-text-line-break-end? "a\nb" 1 3)
+      (source-text-line-break-end? "a\rb" 1 3)
+      (source-text-line-break-end? "a\r" 1 2)
+      (not (source-text-line-break-end? "a\r\nb" 1 4))
+      (source-text-line-break-end? "a\r\nb" 2 4)
+      (source-text-line-col-is? "a\nb\n  c" 6 3 3)
+      (source-text-line-col-is? "a\r\nb\r\n  c" 8 3 3)
+      (source-text-line-col-is? "a\rb\r  c" 6 3 3)
+      (source-text-line-col-is? "a\r\nb" 1 1 2)
+      (= (array-length (source-text-line-starts "a\rb\r\nc\nd")) 4)
+      (= (array-ref (source-text-line-starts "a\rb\r\nc\nd") 2) 5)
+      (= (source-text-offset-at-byte-position "a\rb\rcd" 2 1) 5)
+      (= (source-text-offset-at-byte-position "ab\rcd" 0 9) 2)
+      (= (source-text-offset-at-byte-position "ab\r\ncd" 0 9) 3)
+      (= (source-text-skip-line "; x\ry" 0 5) 5)
+      (= (source-text-skip-line "; x\ry\nz" 0 7) 6)
+      (= (source-text-skip-line "; x\r\ny" 0 6) 5))
+    (io.panic "source-text line terminators changed")))

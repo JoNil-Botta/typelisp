@@ -41,7 +41,7 @@ program_local_reserved_binding_store_return_reject|check-fail|tests/safety/progr
 program_lifetime_return_param_borrow_reject|check-fail|tests/safety/program_lifetime_return_param_borrow_reject.tl|-|source lifetime `n` does not outlive required lifetime `program`
 program_lifetime_return_local_reject|check-fail|tests/safety/program_lifetime_return_local_reject.tl|-|reference value would escape lexical scope
 program_lifetime_field_param_borrow_reject|check-fail|tests/safety/program_lifetime_field_param_borrow_reject.tl|-|source lifetime `n` does not outlive required lifetime `program`
-program_lifetime_arena_name_reject|check-fail|tests/safety/program_lifetime_arena_name_reject.tl|-|error[E0100]: parse: with-arena region cannot be the reserved lifetime 'program'
+program_lifetime_arena_name_reject|check-fail|tests/safety/program_lifetime_arena_name_reject.tl|-|error[E0103]: parse: with-arena region cannot be the reserved lifetime 'program'
 entry_import_scope_wildcard_reject|check-fail|tests/safety/entry_import_scope_wildcard_reject.tl|tests/safety/entry_import_scope_user.tl:5:4|typecheck: unbound name helper
 entry_import_scope_item_reject|check-fail|tests/safety/entry_import_scope_item_reject.tl|tests/safety/entry_import_scope_user.tl:5:4|typecheck: unbound name helper
 entry_import_scope_item_alias_reject|check-fail|tests/safety/entry_import_scope_item_alias_reject.tl|tests/safety/entry_import_scope_alias_user.tl:4:4|typecheck: unbound name h
@@ -63,7 +63,7 @@ entry_value_scope_p01_fn|check-fail|tests/safety/entry_value_scope_p01_fn.tl|tes
 entry_value_scope_p02_global|check-fail|tests/safety/entry_value_scope_p02_global.tl|tests/safety/entry_value_scope_p02_global_ng.tl:3:3|typecheck: unbound name limit
 entry_value_scope_p03_enum|check-fail|tests/safety/entry_value_scope_p03_enum.tl|tests/safety/entry_value_scope_p03_enum_ne.tl:3:10|typecheck: unbound name Red
 entry_value_scope_p04_structctor|check-fail|tests/safety/entry_value_scope_p04_structctor.tl|tests/safety/entry_value_scope_p04_structctor_ns.tl:4:9|typecheck: unbound name Foo
-entry_value_scope_p05_set|check-fail|tests/safety/entry_value_scope_p05_set.tl|tests/safety/entry_value_scope_p05_set_nset.tl:1:1|typecheck: unbound name counter
+entry_value_scope_p05_set|check-fail|tests/safety/entry_value_scope_p05_set.tl|tests/safety/entry_value_scope_p05_set_nset.tl:2:1|typecheck: unbound name counter
 entry_value_scope_p06_fnvalue|check-fail|tests/safety/entry_value_scope_p06_fnvalue.tl|tests/safety/entry_value_scope_p06_fnvalue_nfv.tl:4:8|typecheck: unbound name helper
 entry_value_scope_p12_macro_named|check-fail|tests/safety/entry_value_scope_p12_macro_named.tl|tests/safety/entry_value_scope_p12_macro_named_nmac.tl:3:5|typecheck: unbound name helper
 entry_value_scope_p15_borrow|check-fail|tests/safety/entry_value_scope_p15_borrow.tl|tests/safety/entry_value_scope_p15_borrow_nbor.tl:3:3|typecheck: unbound name counter
@@ -98,7 +98,7 @@ entry_value_scope_s9_generated_entry_use_ok|run-exit|tests/safety/entry_value_sc
 entry_value_scope_s10_entry_import_and_define_named_reject|check-fail|tests/safety/entry_value_scope_s10_entry_import_and_define_named_reject.tl|tests/safety/entry_value_scope_s10_entry_import_and_define_named_reject_nb.tl:3:7|typecheck: unbound name from-dep
 entry_value_scope_r2_forged_name_value_expr|check-fail|tests/safety/entry_value_scope_r2_forged_name_value_expr.tl|tests/safety/entry_value_scope_r2_forged_name_value_expr_nz.tl:13:3|typecheck: unbound name helper
 entry_value_scope_r3_forged_name_hook|check-fail|tests/safety/entry_value_scope_r3_forged_name_hook.tl|tests/safety/entry_value_scope_r3_forged_name_hook_nz.tl:13:3|typecheck: unbound name helper
-entry_value_scope_r4_fresh_name_value_expr|check-fail|tests/safety/entry_value_scope_r4_fresh_name_value_expr.tl|tests/safety/entry_value_scope_r4_fresh_name_value_expr_nz.tl:1:1|module-value-expr: module  does not define value helper
+entry_value_scope_r4_fresh_name_value_expr|check-fail|tests/safety/entry_value_scope_r4_fresh_name_value_expr.tl|tests/safety/entry_value_scope_r4_fresh_name_value_expr_nz.tl:6:5|module-value-expr: module  does not define value helper
 entry_value_scope_r5_fresh_name_hook|check-fail|tests/safety/entry_value_scope_r5_fresh_name_hook.tl|tests/safety/entry_value_scope_r5_fresh_name_hook_nz.tl:10:3|typecheck: unbound name helper
 entry_value_scope_j2_generated_module_reflective_call_ok|run-exit|tests/safety/entry_value_scope_j2_generated_module_reflective_call_ok.tl|38|-
 entry_value_scope_j3_generated_module_reflective_global_ok|run-exit|tests/safety/entry_value_scope_j3_generated_module_reflective_global_ok.tl|39|-

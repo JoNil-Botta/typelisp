@@ -130,6 +130,7 @@
   `(owned_view.compiler-owned-reference-shared-view ,symbols))
 
 (defenum ResultCompilerSymbols
+  (:must-use)
   (Ok CompilerSymbols)
   (Err String))
 
@@ -137,6 +138,7 @@
 ;; source-facing adapter for callers that have declaration paths. Symbol
 ;; construction itself is deliberately used by small internal probes too.
 (defenum ResultCompilerSymbolsDiagnostic
+  (:must-use)
   (Ok CompilerSymbols)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -203,10 +205,12 @@
   `(owned_view.compiler-owned-reference-shared-view ,registries))
 
 (defenum ResultCompilerRegistries
+  (:must-use)
   (Ok CompilerRegistries)
   (Err String))
 
 (defenum ResultCompilerRegistriesDiagnostic
+  (:must-use)
   (Ok CompilerRegistries)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -254,6 +258,17 @@
     [(None)
       (set! compiler-symbols-last-error-span (ast.ast-decl-span-fallback))
       (set! compiler-symbols-last-error-has-span false)]))
+
+;; Whether a failed add has already located its error at a member of DECL (a
+;; duplicate variant or field). Only nominal declarations note member spans,
+;; and they have no body; the span noted for a definition is its body fallback,
+;; which the declaration's origin replaces (#8587).
+(define (compiler-symbols-last-error-at-member? [decl : (& ast.AstDecl)]) : bool
+  (and
+    compiler-symbols-last-error-has-span
+    (match (parser.compiler-parse-decl-body-span decl)
+      [(Some _) false]
+      [(None) true])))
 
 (define (compiler-symbols-note-last-error!
   [origin-key : i64]
@@ -1205,6 +1220,29 @@
           (compiler-symbol-map-put-if-absent! (&mut variants) key-id handle)]
         (CompilerRegistries variants fields identity))]))
 
+;; Bind a declaration's KEY-ID to HANDLE in one namespace MAP, or report false
+;; when the key is already taken. A root-module declaration takes over a key
+;; held by another module's declaration (an imported bare alias): unqualified
+;; lookup in the entry module never searches imports (SPEC 4.4.3), so the two
+;; cannot meet. Any other existing binding is a duplicate.
+(define (compiler-symbols-bind-declaration!
+  [symbols : (& symbols CompilerSymbols)]
+  [map : (&mut map CompilerSymbolMap)]
+  [module-id : i64]
+  [key-id : i64]
+  [handle : i64]) : bool
+  (or
+    (compiler-symbol-map-put-if-absent! map key-id handle)
+    (and
+      (compiler-symbol-root-module-id? module-id)
+      (match (compiler-symbol-map-lookup-id map key-id)
+        [(Some existing)
+          (compiler-symbols-handle-from-nonroot-owner? symbols existing)]
+        [(None) false])
+      (begin
+        (compiler-symbol-map-bind-id! map key-id handle)
+        true))))
+
 ;; SPEC 4.4.2 requires value and macro declarations to remain independent even
 ;; when their spelling is identical. Duplicate checks therefore consult only
 ;; the map for the namespace being populated.
@@ -1216,7 +1254,12 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-put-if-absent! (&mut values) name-id handle)
+      (if (compiler-symbols-bind-declaration!
+        symbols
+        (&mut values)
+        module-id
+        name-id
+        handle)
         (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-value-message
@@ -1230,28 +1273,16 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (match (compiler-symbol-map-lookup-id (& types) name-id)
-        [(Some existing)
-          (if (and
-            (compiler-symbol-root-module-id? module-id)
-            (compiler-symbols-handle-from-nonroot-owner? symbols existing))
-            (begin
-              (compiler-symbol-map-bind-id! (&mut types) name-id handle)
-              (Ok
-                (CompilerSymbols
-                  values
-                  types
-                  macros
-                  decls
-                  owner-names
-                  decl-count)))
-            (Err
-              (compiler-symbols-duplicate-type-message
-                (compiler-symbol-module-key-by-id module-id decl-name-id))))]
-        [(None)
-          (compiler-symbol-map-bind-id! (&mut types) name-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))])]))
+      (if (compiler-symbols-bind-declaration!
+        symbols
+        (&mut types)
+        module-id
+        name-id
+        handle)
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
+        (Err
+          (compiler-symbols-duplicate-type-message
+            (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
 
 (define (compiler-symbols-add-macro-id
   [symbols : (& CompilerSymbols)]
@@ -1261,7 +1292,12 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-put-if-absent! (&mut macros) name-id handle)
+      (if (compiler-symbols-bind-declaration!
+        symbols
+        (&mut macros)
+        module-id
+        name-id
+        handle)
         (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-macro-message
@@ -1330,64 +1366,6 @@
       [(No) false]
       [_ true])))
 
-(define (compiler-symbols-add-root-macro-id
-  [symbols : (& CompilerSymbols)]
-  [name-id : i64]
-  [module-id : i64]
-  [decl-name-id : i64]
-  [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
-    [(CompilerSymbols values types macros decls owner-names decl-count)
-      (match (compiler-symbol-map-lookup-id (& macros) name-id)
-        [(Some existing)
-          (if (compiler-symbols-handle-from-nonroot-owner? symbols existing)
-            (begin
-              (compiler-symbol-map-bind-id! (&mut macros) name-id handle)
-              (Ok
-                (CompilerSymbols
-                  values
-                  types
-                  macros
-                  decls
-                  owner-names
-                  decl-count)))
-            (Err
-              (compiler-symbols-duplicate-macro-message
-                (compiler-symbol-module-key-by-id module-id decl-name-id))))]
-        [(None)
-          (compiler-symbol-map-bind-id! (&mut macros) name-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))])]))
-
-(define (compiler-symbols-add-root-value-id
-  [symbols : (& CompilerSymbols)]
-  [name-id : i64]
-  [module-id : i64]
-  [decl-name-id : i64]
-  [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
-    [(CompilerSymbols values types macros decls owner-names decl-count)
-      (match (compiler-symbol-map-lookup-id (& values) name-id)
-        [(Some existing)
-          (if (compiler-symbols-handle-from-nonroot-owner? symbols existing)
-            (begin
-              (compiler-symbol-map-bind-id! (&mut values) name-id handle)
-              (Ok
-                (CompilerSymbols
-                  values
-                  types
-                  macros
-                  decls
-                  owner-names
-                  decl-count)))
-            (Err
-              (compiler-symbols-duplicate-value-message
-                (compiler-symbol-module-key-by-id module-id decl-name-id))))]
-        [(None)
-          (compiler-symbol-map-bind-id! (&mut values) name-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))])]))
-
 (define (compiler-symbols-add-value-in-module-id
   [symbols : (& CompilerSymbols)]
   [module-id : i64]
@@ -1397,19 +1375,7 @@
     [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
     [next
       (try
-        (if (compiler-symbol-root-module-id? module-id)
-          (compiler-symbols-add-root-value-id
-            symbols
-            key-id
-            module-id
-            name-id
-            handle)
-          (compiler-symbols-add-value-id
-            symbols
-            key-id
-            module-id
-            name-id
-            handle)))]
+        (compiler-symbols-add-value-id symbols key-id module-id name-id handle))]
     (if (compiler-symbols-comptime-module-id? module-id)
       (Ok next)
       (Ok
@@ -1470,39 +1436,24 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (match (compiler-symbol-map-lookup-id (& values) key-id)
-        [(Some existing)
-          (if (and
-            (compiler-symbol-root-module-id? module-id)
-            (compiler-symbols-handle-from-nonroot-owner? symbols existing))
-            (begin
-              (compiler-symbol-map-bind-id! (&mut values) key-id handle)
-              (Ok
-                (CompilerSymbols
-                  values
-                  types
-                  macros
-                  decls
-                  owner-names
-                  decl-count)))
-            (if (=
+      (if (or
+        (compiler-symbols-bind-declaration!
+          symbols
+          (&mut values)
+          module-id
+          key-id
+          handle)
+        ;; Another enum's variant keeps the flat alias.
+        (match (compiler-symbol-map-lookup-id (& values) key-id)
+          [(Some existing)
+            (=
               (compiler-symbol-handle-kind existing)
-              (compiler-symbol-kind-enum-variant))
-              (Ok
-                (CompilerSymbols
-                  values
-                  types
-                  macros
-                  decls
-                  owner-names
-                  decl-count))
-              (Err
-                (compiler-symbols-duplicate-value-message
-                  (compiler-symbol-module-key-by-id module-id display-name-id)))))]
-        [(None)
-          (compiler-symbol-map-bind-id! (&mut values) key-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))])]))
+              (compiler-symbol-kind-enum-variant))]
+          [(None) false]))
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
+        (Err
+          (compiler-symbols-duplicate-value-message
+            (compiler-symbol-module-key-by-id module-id display-name-id))))]))
 
 (define (compiler-symbols-add-variant-value-in-module-id
   [symbols : (& CompilerSymbols)]
@@ -1600,19 +1551,7 @@
     [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
     [next
       (try
-        (if (compiler-symbol-root-module-id? module-id)
-          (compiler-symbols-add-root-macro-id
-            symbols
-            key-id
-            module-id
-            name-id
-            handle)
-          (compiler-symbols-add-macro-id
-            symbols
-            key-id
-            module-id
-            name-id
-            handle)))]
+        (compiler-symbols-add-macro-id symbols key-id module-id name-id handle))]
     (Ok
       (compiler-symbols-add-macro-alias-key-id
         (& next)
@@ -3311,7 +3250,8 @@
                         (set! cur-symbols next-symbols)
                         (+= cur-index 1)]
                       [(Err message)
-                        (if compiler-symbols-last-error-has-span
+                        (if (compiler-symbols-last-error-at-member?
+                          (& decl-master))
                           unit
                           (compiler-symbols-note-last-error!
                             decl-origin-key

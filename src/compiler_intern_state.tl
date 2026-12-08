@@ -498,10 +498,8 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table : ci.InternStructuralTable
-          (owned_view.compiler-owned-array-element-shared-view
-            session.structural-table-cell
-            0)]
+        [table : (& session ci.InternStructuralTable)
+          (& (array-ref session.structural-table-cell 0))]
         [raw : i64 (intern-structural-key-raw key)]
         [prefix : i64
           (+
@@ -765,10 +763,8 @@
     (let
       [session : ci.InternSourceNameSession
         (intern-structural-session-handle-session handle)]
-      [table : ci.InternStructuralTable
-        (owned_view.compiler-owned-array-element-shared-view
-          session.structural-table-cell
-          0)]
+      [table : (& session ci.InternStructuralTable)
+        (& (array-ref session.structural-table-cell 0))]
       [count : i64 0]
       (for [index (iterator.range 0 table.len)]
         (if (= (cast (array-ref table.kinds index) : i64) kind)
@@ -1511,10 +1507,8 @@
       (let
         [session : ci.InternSourceNameSession
           (intern-structural-session-handle-session handle)]
-        [table : ci.InternStructuralTable
-          (owned_view.compiler-owned-array-element-shared-view
-            session.structural-table-cell
-            0)]
+        [table : (& session ci.InternStructuralTable)
+          (& (array-ref session.structural-table-cell 0))]
         [index : i64 (intern-structural-session-key-index key)]
         [kind : i64 (cast (array-ref table.kinds index) : i64)]
         [role : i64 (array-ref table.lefts index)]

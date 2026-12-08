@@ -184,7 +184,8 @@
         (io.arg 3)
         (io.arg 4)
         (linker.compiler-link-origins)
-        (linker.RequireDwarf))
+        (linker.RequireDwarf)
+        false).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])]
     [(string.eq (io.arg 1) "--benchmark-frames")

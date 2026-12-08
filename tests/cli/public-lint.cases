@@ -101,6 +101,28 @@ stdout contains raw arena operation
 stdout contains = help: use in-arena, with-scratch, with-arena, rewind-safe!, or destroy-safe!
 stdout contains lint: 1 finding(s)
 
+case lint-unknown-string-escape
+file lint_string_escape.tl
+; "\q" in a comment is not a string literal
+(define nul-char : char '\0')
+(define bell : String "a\bc")
+(define fine : String "tab\t\\q\"")
+;; lint-allow: unknown-string-escape
+(define quiet : String "\x01")
+end-file
+step lint-unknown-string-escape
+run lint "{{dir}}/lint_string_escape.tl" --format flat
+exit 0
+stderr empty
+stdout contains lint_string_escape.tl:3:25: unknown string escape: the escape denotes the literal next character
+stdout count = 1 unknown string escape
+step lint-unknown-string-escape-check
+run lint "{{dir}}/lint_string_escape.tl" --check
+exit nonzero
+stderr empty
+stdout contains warning[unknown-string-escape]:
+stdout contains = help: write the character itself, or build the bytes with byte_buf or raw UTF-8
+
 case lint-format-errors
 step lint-format-invalid
 run lint "{{work}}/lint_bad.tl" --format json

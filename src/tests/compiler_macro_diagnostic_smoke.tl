@@ -18,7 +18,7 @@
 (define (macro-diagnostic-frame-at?
   [labels : (& labels diagnostic.CompilerDiagnosticLabelList)]
   [index : i64]
-  [path : String]
+  [path : (& str)]
   [line : i64]
   [col : i64]
   [macro-name : String]) : bool
@@ -151,8 +151,8 @@
     "(defmacro (bad [values : Expr ...]) : Expr
   (expr-list-nth values 2))
 (define (main) : i64 (bad 1))"
-    1
-    1
+    2
+    3
     1
     3
     23
@@ -196,18 +196,18 @@
     ""))
 
 (define (macro-diagnostic-loaded-shape?
-  [entry-path : String]
-  [roots : svec.Vec]
-  [primary-path : String]
+  [entry-path : (& str)]
+  [roots : (& svec.Vec)]
+  [primary-path : (& str)]
   [primary-line : i64]
   [primary-col : i64]
   [frame-line : i64]
   [frame-col : i64]
   [macro-name : String]) : bool
   (match (load.compiler-load-file-with-paths-and-roots-cfg
-    (& entry-path)
+    entry-path
     (sym_i64_env.sym-i64-empty)
-    (& roots)
+    roots
     (parser.compiler-cfg-empty))
     [(Ok decls paths _ _)
       (match (tc_api.typecheck-compiler-program-with-paths
@@ -254,23 +254,23 @@
     [dir : String "target/tc_macro_diagnostic_frames"]
     [provider : String
       (load.compiler-load-join-root-path
-        (load.compiler-load-global-shared-view dir)
+        (string.copy (& dir))
         "tc_macro_diagnostic_provider.tl")]
     [generated-entry : String
       (load.compiler-load-join-root-path
-        (load.compiler-load-global-shared-view dir)
+        (string.copy (& dir))
         "generated_entry.tl")]
     [caller-entry : String
       (load.compiler-load-join-root-path
-        (load.compiler-load-global-shared-view dir)
+        (string.copy (& dir))
         "caller_entry.tl")]
     [binding-entry : String
       (load.compiler-load-join-root-path
-        (load.compiler-load-global-shared-view dir)
+        (string.copy (& dir))
         "binding_entry.tl")]
     [native-entry : String
       (load.compiler-load-join-root-path
-        (load.compiler-load-global-shared-view dir)
+        (string.copy (& dir))
         "native_entry.tl")]
     [roots : svec.Vec (svec.new)]
     (load.compiler-load-test-mkdir (& dir))
@@ -305,7 +305,7 @@
       [generated-ok : bool
         (macro-diagnostic-loaded-shape?
           generated-entry
-          (load.compiler-load-global-shared-view roots)
+          roots
           provider
           3
           14
@@ -319,8 +319,8 @@
       (let
         [caller-ok : bool
           (macro-diagnostic-loaded-shape?
-            (load.compiler-load-global-shared-view caller-entry)
-            (load.compiler-load-global-shared-view roots)
+            caller-entry
+            roots
             caller-entry
             2
             37
@@ -334,8 +334,8 @@
         (let
           [binding-ok : bool
             (macro-diagnostic-loaded-shape?
-              (load.compiler-load-global-shared-view binding-entry)
-              (load.compiler-load-global-shared-view roots)
+              binding-entry
+              roots
               binding-entry
               2
               44
@@ -350,7 +350,7 @@
           (let
             [native-ok : bool
               (macro-diagnostic-loaded-shape?
-                (load.compiler-load-global-shared-view native-entry)
+                native-entry
                 roots
                 native-entry
                 3

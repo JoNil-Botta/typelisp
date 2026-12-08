@@ -207,7 +207,7 @@ exit nonzero
 stdout empty
 stderr contains error[E0305]: compiler-load: unqualified import 'answer'
 stderr contains ambiguous.tl:1:1
-stderr contains ambiguous.tl:2:22
+stderr contains ambiguous.tl:2:1
 stderr contains 'answer' is declared here
 step module-identity
 # An explicit module declaration overrides the inferred file identity.
@@ -659,7 +659,7 @@ file pattern.tl
     [_ 0]))
 (define (main) : i64 0)
 end-file
-file unclassified.tl
+file removed-syntax.tl
 (define (main) : i64
   (box-get (box 42)))
 end-file
@@ -695,11 +695,11 @@ run check "{{dir}}/pattern.tl"
 exit nonzero
 stdout empty
 stderr contains error[E0104]: parse: slice pattern rest needs a space after `&`
-step unclassified
-run check "{{dir}}/unclassified.tl"
+step removed-syntax
+run check "{{dir}}/removed-syntax.tl"
 exit nonzero
 stdout empty
-stderr contains error[E0100]: parse: box-get was removed
+stderr contains error[E0107]: parse: box-get was removed
 step mixed-recovery-order
 run check "{{dir}}/mixed.tl"
 exit nonzero
@@ -709,7 +709,7 @@ stderr contains {{native-dir}}/mixed.tl:3:3
 stderr contains {{native-dir}}/mixed.tl:4:25
 stderr contains {{native-dir}}/mixed.tl:5:33
 stderr contains {{native-dir}}/mixed.tl:6:23
-stderr order error[E0103]: parse: if is missing its else branch || error[E0104]: parse: slice pattern || error[E0100]: parse: box-get was removed || error[E0101]: reader: mismatched delimiter || error[E0201]: typecheck: unbound name missing-name
+stderr order error[E0103]: parse: if is missing its else branch || error[E0104]: parse: slice pattern || error[E0107]: parse: box-get was removed || error[E0101]: reader: mismatched delimiter || error[E0201]: typecheck: unbound name missing-name
 
 case check-function-assignment-location
 file main.tl
@@ -4525,3 +4525,71 @@ stdout empty
 stderr count = 1 ^error\[
 stderr count = 1 closure body evaluated at compile time
 stderr contains error[E0505]: closure body evaluated at compile time
+
+# `check` typechecks a file's inline tests in a second, test-cfg phase (#8760).
+# That phase starts from fresh interns: on the first phase's table a generated
+# collection's bang macro (vector `push!`/`set!`, set and hashmap `insert!`)
+# expanded to its helper's computed name (`push-ref!`, `insert-ref!`), which
+# went unbound. An error that only the test-cfg phase sees is still reported.
+case check-inline-generated-helper
+file push.tl
+(import stdlib.vector)
+(defstruct Foo (x i64))
+(import (vector.vector Foo core) as foos)
+(define (probe) : unit
+  (let [v : foos.Vec (foos.new)] (foos.push! v (Foo 1)) unit))
+(test t (probe))
+end-file
+file set.tl
+(import stdlib.vector)
+(defstruct Foo (x i64))
+(import (vector.vector Foo core) as foos)
+(define (probe) : unit
+  (let [v : foos.Vec (foos.new)]
+    (foos.push! v (Foo 1))
+    (foos.set! v 0 (Foo 2))
+    unit))
+(test t (probe))
+end-file
+file set-insert.tl
+(import stdlib.set)
+(import (set.set String) as sset)
+(define (probe) : unit
+  (let [s : sset.Set (sset.new)] (sset.insert! s "a") unit))
+(test t (probe))
+end-file
+file hashmap-insert.tl
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as smap)
+(define (probe) : unit
+  (let [m : smap.Map (smap.new)] (smap.insert! m "a" 1) unit))
+(test t (probe))
+end-file
+file unbound.tl
+(import stdlib.vector)
+(defstruct Foo (x i64))
+(import (vector.vector Foo core) as foos)
+(test t (cfg test (foos.missing-helper!)))
+end-file
+step push
+run check "{{dir}}/push.tl"
+stdout contains Type checking passed!
+stderr empty
+step set
+run check "{{dir}}/set.tl" --no-prebuilt-stdlib
+stdout contains Type checking passed!
+stderr empty
+step set-insert
+run check "{{dir}}/set-insert.tl"
+stdout contains Type checking passed!
+stderr empty
+step hashmap-insert
+run check "{{dir}}/hashmap-insert.tl"
+stdout contains Type checking passed!
+stderr empty
+step unbound
+run check "{{dir}}/unbound.tl"
+exit 1
+stdout empty
+stderr count = 1 ^error\[
+stderr contains error[E0201]: typecheck: unbound name foos.missing-helper!

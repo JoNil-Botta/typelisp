@@ -893,14 +893,14 @@
 
 (define (compiler-ast-compaction-program-shape-ok?
   [pools : (& pools ast.AstNodePoolContext)]
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [source-body : i64]
   [source-lit : i64]
   [source-span : i64]
   [source-make : i64]) : bool
   (match program
     [(Program decls-box)
-      (match (ast.ast-decl-list-step (deref decls-box))
+      (match (ast.ast-decl-list-step decls-box)
         [(Cons first rest-box)
           (match first
             [(Def _ _ maybe-ty first-body)
@@ -1071,7 +1071,7 @@
               (= dest-decoy-ty 0)
               (compiler-ast-compaction-program-shape-ok?
                 out-pools
-                (owned_view.compiler-owned-shared-view out-program)
+                out-program
                 source-body
                 source-lit
                 source-span
@@ -1125,9 +1125,11 @@
       key)
     (ast.ast-decl-def-id (ci.intern-generated-name (& name)) No body)))
 
-(define (compiler-ast-generated-key-at [decls : ast.AstDeclList] [index : i64]) : String
+(define (compiler-ast-generated-key-at
+  [decls : (& ast.AstDeclList)]
+  [index : i64]) : String
   (let
-    [decl : ast.AstDecl (ast.ast-decl-list-get (& decls) index (Module 0))]
+    [decl : ast.AstDecl (ast.ast-decl-list-get decls index (Module 0))]
     (match (ast.ast-decl-generated-meta (& decl))
       [(Some _ _ _ key) key]
       [(No) "missing"])))
@@ -1190,14 +1192,8 @@
           [(Program decls-box)
             (let
               [decls : ast.AstDeclList (deref decls-box)]
-              [first : String
-                (compiler-ast-generated-key-at
-                  (owned_view.compiler-owned-shared-view decls)
-                  0)]
-              [second : String
-                (compiler-ast-generated-key-at
-                  (owned_view.compiler-owned-shared-view decls)
-                  1)]
+              [first : String (compiler-ast-generated-key-at decls 0)]
+              [second : String (compiler-ast-generated-key-at decls 1)]
               [third : String (compiler-ast-generated-key-at decls 2)]
               (unsafe
                 (ast.ast-node-pool-context-install! active-before))
@@ -1661,8 +1657,7 @@
     (while (>= i 0)
       (let
         [suffix : String (string.int->string i)]
-        [module : String
-          (str_cat.str-cat "m" (owned_view.compiler-owned-shared-view suffix))]
+        [module : String (str_cat.str-cat "m" (& suffix))]
         [module-id : i64 (ci.intern-generated-name (& module))]
         [path : String (str_cat.str-cat "p" suffix)]
         (set!
@@ -1770,9 +1765,7 @@
 (define (compiler-ast-generated-path-owner-smoke?) : bool
   (let
     [path : String "<generated ast smoke path>"]
-    [path-id : i64
-      (ci.intern-generated-canonical-name
-        (owned_view.compiler-owned-shared-view path))]
+    [path-id : i64 (ci.intern-generated-canonical-name (string.copy (& path)))]
     [paths : ast.AstDeclPathList
       (ast.ast-decl-path-list-prepend-builder-with-owner-id
         path
@@ -2058,9 +2051,7 @@
   [views : (& views (__tl_dyn-array i64))]
   [index : i64]) : bool
   (compiler-ast-maybe-span-start-line?
-    (ast.ast-node-pool-context-expr-view-span
-      pools
-      (array-ref (owned_view.compiler-owned-reference-shared-view views) index))
+    (ast.ast-node-pool-context-expr-view-span pools (array-ref views index))
     (+ index 1)))
 
 ;; Records on both sides of each segment boundary, and the last one.
@@ -2226,9 +2217,7 @@
   [index : i64]
   [first-line : i64]) : bool
   (compiler-ast-maybe-span-start-line?
-    (ast.ast-node-pool-context-expr-view-span
-      pools
-      (array-ref (owned_view.compiler-owned-reference-shared-view views) index))
+    (ast.ast-node-pool-context-expr-view-span pools (array-ref views index))
     (+ first-line index)))
 
 ;; ReSpan records use their own table (#8772). Re-wrap one literal past a full
@@ -2713,7 +2702,7 @@
 ;; The compacted views, in program order.
 (define (compiler-ast-reserve-compacted-views
   [pools : (& pools ast.AstNodePoolContext)]
-  [program : ast.AstProgram]) : ast.AstExprList
+  [program : (& ast.AstProgram)]) : ast.AstExprList
   (match program
     [(Program decls-box)
       (match (ast.ast-decl-list-get
@@ -3109,9 +3098,7 @@
         [(AstProgramCompaction out out-pools)
           (let
             [retained : ast.AstExprList
-              (compiler-ast-reserve-compacted-views
-                (& out-pools)
-                (owned_view.compiler-owned-shared-view out))]
+              (compiler-ast-reserve-compacted-views (& out-pools) out)]
             [second-map : (__tl_dyn-array i32)
               (ast.ast-compaction-id-map-create (- end base))]
             [_second : ast.AstProgramCompaction
@@ -3137,7 +3124,7 @@
                   (set! index (+ index 1))))]
             (and
               ids-ok
-              (match (owned_view.compiler-owned-shared-view out)
+              (match (& out)
                 [(Program decls)
                   (match (ast.ast-decl-list-get
                     (& (deref decls))

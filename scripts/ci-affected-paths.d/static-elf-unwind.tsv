@@ -1,2 +1,2 @@
 path	required	advisory	reason
-src/compiler_eh_frame.tl	stage2-static-elf-link	-	The linker decodes and selects compiler unwind records with this codec.
+src/compiler_eh_frame.tl	stage2-static-elf-link,stage2-must-use-metadata-and-abi-codegen	-	The linker decodes and selects compiler unwind records with this codec.

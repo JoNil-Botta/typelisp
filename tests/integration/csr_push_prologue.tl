@@ -18,7 +18,8 @@
 ;; `movq %rXX, N(%rsp)` and the entry is the bare `subq $(frame+8)`: proven
 ;; forcing).
 ;; Recursive on purpose so the leaf inliner cannot delete the call: probe3(x) = x.
-(define (probe3 [x : i64]) : i64
+(define (probe3 [x : i64])
+  (:export-symbol "tl_csr_push_prologue_probe3") : i64
   (if (<= x 0)
     0
     (+ 1 (probe3 (- x 1)))))

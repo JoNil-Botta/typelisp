@@ -256,7 +256,7 @@
     [cie : i64 (gc.add-node! (&mut c) gc.record 5)]
     [fdes : i64 (nodes! (&mut c) 2 gc.record)]
     (gc.set-enabled! (&mut c) false)
-    (gc.discard! (&mut c) (+ base 2))
+    (gc.discard! (&mut c) (+ base 2) (gc.ComdatLoser))
     (gc.add-root! (&mut c) base (gc.Entry))
     (edge! (&mut c) base (+ base 1) (gc.Relocation))
     (edge! (&mut c) (+ base 1) debug (gc.DebugDependency))
@@ -268,7 +268,7 @@
     (test.assert-true (ok? (mark! (&mut c))) "disabled GC marks")
     (assert-node (& c) base gc.live 1 -1 "entry keeps its reason")
     (assert-node (& c) (+ base 1) gc.live 8 -1 "retained without GC")
-    (assert-node (& c) (+ base 2) gc.discarded 0 -1 "discard stays dead")
+    (assert-node (& c) (+ base 2) gc.discarded 33 -1 "discard stays dead")
     (assert-node (& c) debug gc.retained 21 (+ base 1) "metadata follows owner")
     (assert-node (& c) (+ debug 1) gc.unreached 0 -1 "loser metadata dead")
     (assert-node (& c) fdes gc.live 19 (+ base 1) "FDE follows owner")
@@ -290,11 +290,11 @@
     (test.assert-true (ok? (gc.flush-roots! (&mut c))) "empty flush")
     (let
       [late : i64 (nodes! (&mut c) 2 gc.section)]
-      (gc.discard! (&mut c) (+ late 1))
+      (gc.discard! (&mut c) (+ late 1) (gc.GroupLoser))
       (test.assert-true (ok? (mark! (&mut c))) "late nodes mark")
       (assert-node (& c) first gc.live 8 -1 "early node retained")
       (assert-node (& c) late gc.live 8 -1 "late node retained")
-      (assert-node (& c) (+ late 1) gc.discarded 0 -1 "late discard dead")
+      (assert-node (& c) (+ late 1) gc.discarded 32 -1 "late discard dead")
       (test.assert-i64-eq (gc.count (& c)) 4 "no duplicate nodes"))))
 
 (define (assert-invalid) : unit
@@ -314,7 +314,7 @@
   (let
     [c : gc.Core (gc.new)]
     [base : i64 (nodes! (&mut c) 2 gc.section)]
-    (gc.discard! (&mut c) (+ base 1))
+    (gc.discard! (&mut c) (+ base 1) (gc.ComdatLoser))
     (gc.add-root! (&mut c) base (gc.Entry))
     (edge! (&mut c) base (+ base 1) (gc.Relocation))
     (test.assert-false (ok? (mark! (&mut c))) "discarded node cannot re-enter"))

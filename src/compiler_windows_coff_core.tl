@@ -74,6 +74,7 @@
           typecheck-state
           "backend.assembly-error"
           lower-state)
+        (compiler_driver_core.compiler-driver-release-optimize-output!)
         (Err
           (compiler-windows-batch-backend-diagnostic input-path diag)
           advisories)]
@@ -82,6 +83,7 @@
           typecheck-state
           "backend.assembly"
           lower-state)
+        (compiler_driver_core.compiler-driver-release-optimize-output!)
         (if (or force-assembly (not emit-entry))
           (Assembly
             asm

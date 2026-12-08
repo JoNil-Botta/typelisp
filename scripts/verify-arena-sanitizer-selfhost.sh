@@ -192,4 +192,57 @@ echo "[arena-sanitizer] overlap: peak_memory_bytes=$overlap_peak_bytes"
 cmp "$WORKDIR/selfhost-instrumented.s" "$WORKDIR/selfhost-ordinary.s" ||
     fail "instrumented self-compile emitted different assembly"
 
+# The optimized program's owner is released after each job's backend or IR
+# render (#8408). Repeated opt2 jobs in one process, a Windows COFF batch that
+# ends in a backend error and an IR dump must not read a released owner, and
+# each artifact must equal the ordinary compiler's.
+BATCH_DIR="$WORKDIR/optimize-output"
+rm -rf "$BATCH_DIR"
+mkdir -p "$BATCH_DIR"
+printf '(define (main) : i64 (unsafe (syscall 39)))\n' > "$BATCH_DIR/backend-error.tl"
+for name in ir_dump_layout_facts optimizer_fold; do
+    cp "tests/golden/$name.tl" "$BATCH_DIR/$name.tl"
+    "$COMPILER" compile "$BATCH_DIR/$name.tl" -o "$BATCH_DIR/$name.ordinary.s" \
+        --opt-level 2 --stdlib-root stdlib --no-prebuilt-stdlib ||
+        fail "ordinary compile of $name failed"
+done
+printf '%s\n' \
+    "$BATCH_DIR/ir_dump_layout_facts.tl|$BATCH_DIR/ir_dump_layout_facts.batch.s" \
+    "$BATCH_DIR/optimizer_fold.tl|$BATCH_DIR/optimizer_fold.batch.s" \
+    "$BATCH_DIR/ir_dump_layout_facts.tl|$BATCH_DIR/ir_dump_layout_facts.again.s" \
+    > "$BATCH_DIR/linux.batch"
+bounded optimize-output-batch "$SANITIZED" compile --batch "$BATCH_DIR/linux.batch" \
+    --opt-level 2 --verify-ir --stdlib-root stdlib --no-prebuilt-stdlib
+for name in ir_dump_layout_facts.batch ir_dump_layout_facts.again optimizer_fold.batch; do
+    cmp "$BATCH_DIR/${name%.*}.ordinary.s" "$BATCH_DIR/$name.s" ||
+        fail "instrumented batch job $name emitted different assembly"
+done
+# The COFF batch stops at its first failed job, so the backend error comes last.
+printf '%s\n' \
+    "$BATCH_DIR/ir_dump_layout_facts.tl|$BATCH_DIR/ir_dump_layout_facts.obj|$BATCH_DIR/ir_dump_layout_facts.win.s" \
+    "$BATCH_DIR/optimizer_fold.tl|$BATCH_DIR/optimizer_fold.obj|$BATCH_DIR/optimizer_fold.win.s" \
+    "$BATCH_DIR/backend-error.tl|$BATCH_DIR/backend-error.obj|$BATCH_DIR/backend-error.s" \
+    > "$BATCH_DIR/windows.batch"
+_windows_status=0
+"$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$LIMIT_MIB" \
+    --timeout-seconds 1800 --report "$BATCH_DIR/windows.report" \
+    -- "$SANITIZED" compile --batch "$BATCH_DIR/windows.batch" \
+    --target windows-x86_64 --opt-level 2 --verify-ir --stdlib-root stdlib \
+    --no-prebuilt-stdlib --windows-coff-plan "$BATCH_DIR/windows.plan" \
+    > "$BATCH_DIR/windows.stdout" 2> "$BATCH_DIR/windows.stderr" || _windows_status=$?
+[ "$_windows_status" -eq 1 ] ||
+    fail "instrumented Windows batch with a backend error exited $_windows_status; artifacts: $BATCH_DIR"
+grep -F E0722 "$BATCH_DIR/windows.stderr" >/dev/null ||
+    fail "instrumented Windows batch lost its backend error; artifacts: $BATCH_DIR"
+[ -s "$BATCH_DIR/ir_dump_layout_facts.obj" ] && [ -s "$BATCH_DIR/optimizer_fold.obj" ] ||
+    fail "instrumented Windows batch did not emit the jobs before its backend error"
+bounded optimize-output-dump-ir "$SANITIZED" compile "$BATCH_DIR/ir_dump_layout_facts.tl" \
+    --dump-ir --verify-ir --opt-level 2 -o "$BATCH_DIR/ir_dump_layout_facts.ir" \
+    --stdlib-root stdlib --no-prebuilt-stdlib
+"$COMPILER" compile "$BATCH_DIR/ir_dump_layout_facts.tl" --dump-ir --opt-level 2 \
+    -o "$BATCH_DIR/ir_dump_layout_facts.ordinary.ir" --stdlib-root stdlib \
+    --no-prebuilt-stdlib || fail "ordinary IR dump failed"
+cmp "$BATCH_DIR/ir_dump_layout_facts.ordinary.ir" "$BATCH_DIR/ir_dump_layout_facts.ir" ||
+    fail "instrumented IR dump differs from the ordinary compiler's"
+
 echo "arena sanitizer self-host passed: compiler check, identical opt1 self-compile, $(wc -l < "$WORKDIR/inline-tests.txt" | tr -d ' ') inline-test files in one session"

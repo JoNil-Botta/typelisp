@@ -2714,7 +2714,8 @@
   [mode : be_state.CompilerBackendMode]
   [opt-level : i64]
   [lower-state : compiler_lower.CompilerLowerState]
-  [harness-entry? : bool]) : ResultCompilerDriver
+  [harness-entry? : bool]
+  [crt-entry? : bool]) : ResultCompilerDriver
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
@@ -2742,7 +2743,7 @@
         mode
         opt-level
         true
-        false
+        crt-entry?
         profile-state
         backend-state
         (compiler_typecheck_core.tc-serial-job-state)
@@ -2780,6 +2781,7 @@
     mode
     opt-level
     lower-state
+    false
     false))
 
 (define (compiler-driver-emit-lowered-with-level

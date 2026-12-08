@@ -280,13 +280,18 @@ file.
 | Family | Examples | Code | Owner | Explain |
 | --- | --- | --- | --- | --- |
 | Unbalanced delimiter | `reader: unterminated list`, `reader: unexpected ')'`, `reader: mismatched delimiter`, `reader: unexpected end of input` | E0101 | reader | detailed |
-| Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown or unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
+| Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown escape in a character literal, unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
 | Malformed form | `parse: malformed <form>`, `<form> expects ...`, `<form> requires ...`, `... is missing ...`, `expected ':' in ...`, `expected type`, `expected declaration`, a part of the wrong syntactic kind, metadata before the items it must precede | E0103 | parser | detailed |
 | Invalid pattern syntax | `parse: expected pattern`, slice-pattern `&` rest errors, `(or ...)` with fewer than two alternatives, malformed `(fields ...)` entries | E0104 | parser | detailed |
 | Unknown metadata or keyword | `unknown <form> metadata`, `unknown extern ABI`, `unknown defdispatch ISA`, `unknown struct repr`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords, unknown macro `:kind` names and constraint forms | E0105 | parser | detailed |
 | Duplicate metadata | `duplicate <form> <key> metadata`, duplicate `:spmd-callable` fields and specializations, duplicate macro `:kind` names, `foreach domain bindings must use distinct names` | E0106 | parser | detailed |
 | Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, `:consume`, `packed repr is reserved`, source-level generics or traits | E0107 | parser | detailed |
 | Constraints, type position, REPL input and internal shapes | `unknown type constructor ...` and the deferred public SPMD source types (`varying`, `Vector`, `Mask`), reported through the type-argument parser's malformed-form tag; `field :align metadata requires struct (:repr c) metadata`, `:align value must be a power of two ...`, `lanes must be greater than one`, `... cannot be used on functions with comptime parameters`, `expected REPL input`, `trailing tokens after REPL input`, `malformed internal resolved type ...` | E0103 | parser | detailed |
+
+An unknown escape is E0102 only in a character literal (SPEC §5.1). In a
+string literal any escape other than `\n`, `\t`, `\r`, `\\` and `\"`
+denotes the next character literally (SPEC §2.3), so `"\0"` is the
+character `0`; `typelisp lint` reports it as `unknown-string-escape`.
 
 A parser error handed to other code through legacy text adapters
 (`parse-ast-source`, `parse-ast-expr`, `parse-ast-decl-maybe`) has no tag.

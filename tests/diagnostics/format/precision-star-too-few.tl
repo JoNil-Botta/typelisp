@@ -1,0 +1,5 @@
+(import stdlib.format)
+
+(define (main) : i64
+  (format.format "{:.*}" (cast 3 : i64))
+  0)

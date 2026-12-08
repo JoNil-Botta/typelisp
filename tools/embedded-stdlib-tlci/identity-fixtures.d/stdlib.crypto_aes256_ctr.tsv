@@ -1,0 +1,3 @@
+# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
+stdlib.crypto_aes256_ctr/decrypt	5	fixed	expr	tests/integration/stdlib_openssh_crypto_leaves.tl	ok	default	assembly
+stdlib.crypto_aes256_ctr/decrypt-controlled	5	fixed	expr	tests/integration/installed_stdlib_crypto.tl	ok	default	assembly

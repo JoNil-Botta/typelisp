@@ -78,8 +78,11 @@ See also:
 Description:
     The source holds text that is not a TypeLisp token: an unexpected
     character, a malformed integer literal, an unterminated string or
-    character literal, an unknown escape, or a dotted field access with an
-    empty or numeric field name.
+    character literal, an unknown escape in a character literal, or a
+    dotted field access with an empty or numeric field name. An unknown
+    escape is an error only in a character literal (SPEC.md section 5.1):
+    in a string literal it denotes the next character literally (SPEC.md
+    section 2.3), which `typelisp lint` reports as unknown-string-escape.
 
 Minimal failing example:
     (define (main) : i64
@@ -94,7 +97,8 @@ Corrected example:
       (cast '\\t' : i64))
 
 See also:
-    SPEC.md, \"Lexical structure\".
+    SPEC.md, \"Lexical structure\"; SPEC.md section 2.3, \"String
+    escapes\"; SPEC.md section 5.1, \"Literals\".
 ")
 
 (define (diagnostic-explain-e0103)

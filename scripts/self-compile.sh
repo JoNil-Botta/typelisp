@@ -1540,7 +1540,9 @@ sc_ledger_listed_record() {
 }
 
 # sc_ledger_listed_measure COMMIT HEAD DEST WORK  ->  measures COMMIT on this
-#   runner when the run's budget allows; returns 3 when it does not.
+#   runner when the run's budget allows; returns 3 when it does not. Prints
+#   nothing on stdout: the caller's stdout is the ledger's problem text, so
+#   the fallback's stage0 and build log goes to stderr.
 sc_ledger_listed_measure() {
     _sllm_n=$(cat "$4/measured" 2>/dev/null || echo 0)
     if [ "$_sllm_n" -ge "$SC_LISTED_MEASURE_LIMIT" ] ||
@@ -1548,7 +1550,7 @@ sc_ledger_listed_measure() {
         return 3
     fi
     echo $((_sllm_n + 1)) > "$4/measured"
-    sc_run_fallback "$1" "$2" "$3" parent-fallback || return 2
+    sc_run_fallback "$1" "$2" "$3" parent-fallback >&2 || return 2
     echo "measured on the ledger runner" > "$3.source"
 }
 

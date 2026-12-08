@@ -38,6 +38,7 @@
     [(= id (gc.discard-id (gc.GroupLoser))) "section group loser"]
     [(= id (gc.discard-id (gc.ComdatLoser))) "COMDAT selection loser"]
     [(= id (gc.discard-id (gc.NotAllocated))) "not allocated"]
+    [(= id gc.folded-id) "identical code"]
     [else "no reason recorded"]))
 
 (define (section-label [g : (& graph.Graph)] [section : i64]) : String
@@ -86,6 +87,7 @@
     [(= outcome gc.live) "live"]
     [(= outcome gc.retained) "retained"]
     [(= outcome gc.discarded) "discarded"]
+    [(= outcome gc.folded) "folded"]
     [else "unreached"]))
 
 (define (section-row [g : (& graph.Graph)] [section : i64]) : String
@@ -101,6 +103,10 @@
         [(= outcome gc.unreached) ""]
         [(= outcome gc.discarded)
           (cat.str-cat ": " (reason-label (gc.reason (& g.gc) node)))]
+        [(= outcome gc.folded)
+          (cat.str-cat
+            ": identical to "
+            (node-label g (gc.witness (& g.gc) node)))]
         [else (cat.str-cat ": " (chain g node))]))))
 
 (define (symbol-row
@@ -230,7 +236,7 @@
     (text.append! out (omitted symbols shown))
     (set! shown 0)
     (let
-      [counts : (Array i64 4) (make-array i64 4)]
+      [counts : (Array i64 5) (make-array i64 5)]
       [unallocated : i64 0]
       (for [i (iterator.range 0 g.sections.len)]
         (let
@@ -246,6 +252,8 @@
       (text.append! out (string.int->string (array-ref counts gc.unreached)))
       (text.append! out ", discarded ")
       (text.append! out (string.int->string (array-ref counts gc.discarded)))
+      (text.append! out ", folded ")
+      (text.append! out (string.int->string (array-ref counts gc.folded)))
       (text.append! out ", not allocated ")
       (text.append! out (string.int->string unallocated))
       (text.append! out "\n")

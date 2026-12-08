@@ -20,6 +20,7 @@
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
 (import stdlib.result)
+(import source_text_core as source_text)
 (import (result.result i64 String) as result_lex_i64)
 
 (defmacro (global-shared-view [place : Expr]) : Expr
@@ -585,27 +586,34 @@
             ")")
           (string-literal-source-offset src start end error.failure-offset))])))
 
+;; Index of the first `byte` in `src[start, end)`, relative to `start`, or -1.
+;; Same bounds-check discipline as the other scanners.
+(define (scan-byte-offset
+  [src : (& src str)]
+  [start : i64]
+  [end : i64]
+  [byte : u8]) : i64
+  (if (>= start end)
+    -1
+    (let
+      [length : i64 (- end start)]
+      (string.substring-bounds-check src start length)
+      (unsafe
+        (string.string-runtime-index-of-byte
+          (ptr-offset (string-data src) start)
+          length
+          byte)))))
+
 ;; Return the index of the end-of-line that ends a `;` line comment whose body
 ;; starts at `start`. `n` is the source length. Scans forward until a newline
 ;; or the end of the source, returning that index (the newline is
-;; left for the main loop's whitespace skip to consume). Same bounds-check
-;; discipline as the other scanners.
+;; left for the main loop's whitespace skip to consume).
 (define (scan-comment-end [src : (& src str)] [start : i64] [n : i64]) : i64
-  (if (>= start n)
-    start
-    (let
-      [length : i64 (- n start)]
-      (string.substring-bounds-check src start length)
-      (let
-        [offset : i64
-          (unsafe
-            (string.string-runtime-index-of-byte
-              (ptr-offset (string-data src) start)
-              length
-              (cast '\n' : u8)))]
-        (if (< offset 0)
-          n
-          (+ start offset))))))
+  (let
+    [offset : i64 (scan-byte-offset src start n (cast '\n' : u8))]
+    (if (< offset 0)
+      n
+      (+ start offset))))
 
 ;; An editor's UTF-8 byte order mark (EF BB BF) at the start of a file is
 ;; invisible in the rendered line, so name it instead of the bare byte.
@@ -685,8 +693,13 @@
   (let
     [next-line : i64 line]
     [next-col : i64 col]
+    [n : i64 (string.string-length src)]
     (for [j (iterator.range start end)]
-      (if (= (__tl_string_ref src j) '\n')
+      (if (let
+        [c : char (__tl_string_ref src j)]
+        (or
+          (= c '\n')
+          (and (= c '\r') (source_text.source-text-line-break-end? src j n))))
         (begin
           (+= next-line 1)
           (set! next-col 1))
@@ -706,12 +719,14 @@
     [breaks : i64 0]
     (while (and (> end 0) (is-space (__tl_string_ref src (- end 1))))
       (-= end 1)
-      (when (= (__tl_string_ref src end) '\n') (+= breaks 1)))
+      (when (source_text.source-text-line-break-end? src end n) (+= breaks 1)))
     (if (= breaks 0)
       (Position line (- col (- n end)))
       (let
         [start : i64 end]
-        (while (and (> start 0) (!= (__tl_string_ref src (- start 1)) '\n'))
+        (while (and
+          (> start 0)
+          (not (source_text.source-text-line-break-end? src (- start 1) n)))
           (-= start 1))
         (Position (- line breaks) (+ 1 (- end start)))))))
 
@@ -738,6 +753,8 @@
     [list-head-count : i64 0]
     [line : i64 1]
     [col : i64 1]
+    ;; Only a file with a `\r` needs the per-comment lone-`\r` search.
+    [has-cr : bool (>= (scan-byte-offset src 0 n (cast '\r' : u8)) 0)]
     [ok : bool true]
     [message : String ""]
     [err-pos : i64 0]
@@ -781,7 +798,11 @@
                     (cast 32 : u8)))
                   (+= i 1))
                 (+= col (- i space-start)))]
-            [(= b (cast 10 : u8))
+            [(or
+              (= b (cast 10 : u8))
+              (and
+                (= b (cast 13 : u8))
+                (source_text.source-text-line-break-end? src i n)))
               (+= line 1)
               (+= i 1)
               (let
@@ -893,7 +914,27 @@
             [(= c ';')
               (let
                 [end : i64 (scan-comment-end src (+ i 1) n)]
-                (+= col (- end i))
+                ;; The comment runs to the next `\n` (SPEC 2.2), but a lone `\r`
+                ;; inside it still ends a line for positions. The `\r` of the
+                ;; `\r\n` that ends it is no lone `\r`, so it is not searched.
+                (if (or
+                  (not has-cr)
+                  (<
+                    (scan-byte-offset
+                      src
+                      i
+                      (if (and
+                        (< end n)
+                        (= (__tl_string_ref src (- end 1)) '\r'))
+                        (- end 1)
+                        end)
+                      (cast '\r' : u8))
+                    0))
+                  (+= col (- end i))
+                  (match (advance-position src i end line col)
+                    [(Position next-line next-col)
+                      (set! line next-line)
+                      (set! col next-col)]))
                 (set! i end))]
             [(= c '"')
               (let
@@ -1086,35 +1127,14 @@
 ;; ---- Spanned token stream ----------------------------------------------------
 ;; Each token is paired with the 1-based line/column of its starting byte; the
 ;; trailing `token.Token.End` carries the position one past the last character.
-;; 1-based line of byte index `idx` in `src`: 1 + the number of newlines before
-;; `idx`.
-(define (index-line [src : (& src str)] [idx : i64]) : i64
-  (let
-    [line : i64 1]
-    (for [k (iterator.range 0 idx)]
-      (if (= (__tl_string_ref src k) '\n')
-        (+= line 1)
-        unit))
-    line))
-
-;; 1-based column of byte index `idx`: characters since the last newline (the
-;; first column is 1).
-(define (index-col [src : (& src str)] [idx : i64]) : i64
-  (let
-    [col : i64 1]
-    (for [k (iterator.range 0 idx)]
-      (if (= (__tl_string_ref src k) '\n')
-        (set! col 1)
-        (+= col 1)))
-    col))
-
+;; The error position is the 1-based line and byte column of `idx`.
 (define (source-error-at [src : (& src str)] [idx : i64] [message : String]) : token.SourceError
   (let
-    [line : i64 (index-line src idx)]
-    [col : i64 (index-col src idx)]
+    [at : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset src idx false)]
     (token.source-error-new
       message
-      (token.source-span-new line col line col)
+      (token.source-span-new at.line at.col at.line at.col)
       TokenError)))
 
 ;; Reusable spanned-token buffer, sized by TOKEN COUNT.

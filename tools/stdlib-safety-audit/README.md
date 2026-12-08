@@ -259,24 +259,33 @@ as separate outcomes. Source-call admission and compiler-private disposition
 still depend on the authority's other columns.
 
 The checked files in `policy.d/` record the verbatim authorities used by
-the projection, its original column order, the distinct unmatched IDs, and
-a commitment for each profile. Each commitment contains the profile name,
-row count and SHA-256 of its full sorted, unique LF body. That body includes
-every direct and transitive owner-to-operation row, its reported safety or
-missing status, and all referenced authority metadata. The stream header
-`profile<TAB>id` identifies the body and is outside the hash.
+the projection, its original column order and the distinct unmatched IDs in
+`authority.tsv`, and the profile commitments under `profiles.d/`. A profile's
+full sorted, unique LF body includes every direct and transitive
+owner-to-operation row, its reported safety or missing status, and all
+referenced authority metadata. The body is split like a production coverage
+group: a row belongs to the source file that declares its first ID, and the
+authority rows stay together. `profiles.d/<source>.tsv`, at the source's
+stdlib-relative path (`roots.tsv` for the root program), holds one
+`profile<TAB>name<TAB>SHA-256` row for each profile with rows from that
+source. `profiles.d/authority.tsv` commits each profile's authority rows.
+A change to one module rewrites only its own shard, so changes to independent
+modules do not edit the same commitment. The stream header `profile<TAB>id`
+identifies the body and is outside the hashes.
 
-The checked policy data totals 21,044 bytes. The archived per-target shared
-rows and profile deltas total 7,031,696 bytes. The compact files retain the
-authority text for review and bind each full profile with a digest.
+The checked policy data totals 155,900 bytes. The archived per-target shared
+rows and profile deltas total 9,721,492 bytes. The compact files retain the
+authority text for review and bind each source's slice of each profile with a
+digest.
 
 Strict verification always compares fresh projections with the tracked
 commitments. The authority diff shows changed metadata or unmatched IDs.
-The profile diff identifies the affected profiles, including changes to
-owner associations that leave the authority rows intact. Use `--policy` to
-inspect a full projection from a checkout or to compare two versions of the
-policy. After reviewing the full graph and authority changes, run
-`--regenerate` to replace the commitments.
+The shard diff identifies the affected sources and profiles, including
+changes to owner associations that leave the authority rows intact. A
+missing, extra or stale shard fails. Use `--policy` to inspect a full
+projection from a checkout or to compare two versions of the policy. After
+reviewing the full graph and authority changes, run `--regenerate` to replace
+the commitments. It also removes the shards of deleted sources.
 
 ## Family shards
 

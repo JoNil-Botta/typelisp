@@ -41,6 +41,7 @@ doc doc
 expand expand
 explain explain
 format fmt
+header header
 inspect inspect
 lint lint
 repl repl

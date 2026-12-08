@@ -421,7 +421,7 @@
           (CompilerDriverState
             expr-cell
             type-cell
-            (owned_view.compiler-owned-shared-view intern-cell)
+            intern-cell
             parser-state
             builtin-cell
             lower-cell
@@ -1099,10 +1099,7 @@
 
 (define (compiler-driver-state-owned-interns
   [state : (& state CompilerDriverState)]) : ci.InternCompatState
-  (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (owned_view.compiler-owned-element-view state.intern-state 0)))
+  (owned_view.compiler-owned-element-view state.intern-state 0))
 
 ;; The state's one-element intern cell array, a shallow view: the intern cell
 ;; is explicit interior mutability. A caller binds it and mutates
@@ -1257,32 +1254,32 @@
 (define (compiler-driver-runtime-prelude-cache-store-with-state
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
-  [decls : compiler_ast_types.AstDeclList]
-  [paths : compiler_ast_types.AstDeclPathList]
-  [modules : compiler_ast_types.AstDeclModuleList]
+  [decls : (& compiler_ast_types.AstDeclList)]
+  [paths : (& compiler_ast_types.AstDeclPathList)]
+  [modules : (& compiler_ast_types.AstDeclModuleList)]
   [seen : sym_i64_env.SymI64Env]) : unit
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-store
     (owned_view.compiler-owned-reference-shared-view load-state)
     (& key)
-    (& decls)
-    (& paths)
-    (& modules)
+    decls
+    paths
+    modules
     seen))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [key : compiler_load.CompilerLoadPreludeCacheKey]
-  [decls : compiler_ast_types.AstDeclList]
-  [paths : compiler_ast_types.AstDeclPathList]
-  [modules : compiler_ast_types.AstDeclModuleList]
+  [decls : (& compiler_ast_types.AstDeclList)]
+  [paths : (& compiler_ast_types.AstDeclPathList)]
+  [modules : (& compiler_ast_types.AstDeclModuleList)]
   [seen : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : unit
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-store-with-pools
     (owned_view.compiler-owned-reference-shared-view load-state)
     (& key)
-    (& decls)
-    (& paths)
-    (& modules)
+    decls
+    paths
+    modules
     seen
     pools))
 
@@ -1901,7 +1898,7 @@
 (cfg
   compile-profile
   (define (compiler-driver-profile-line
-    [phase : String]
+    [phase : (& str)]
     [elapsed-ms : i64]
     [alloc-delta : i64]
     [live-delta : i64]
@@ -2484,7 +2481,7 @@
             peak-delta))
         (io.print-error
           (compiler-driver-profile-line
-            (owned_view.compiler-owned-shared-view phase)
+            (& phase)
             (-
               end-ms
               (compiler-driver-profile-value
@@ -2507,7 +2504,7 @@
           (io.print-error
             (str_cat.str-cat
               "compile-profile-detail|intern.phase.render|"
-              (owned_view.compiler-owned-shared-view phase)
+              phase
               "|"
               (string.int->string
                 (-
@@ -3411,8 +3408,7 @@
             compile-profile
             (when
               (compiler-driver-route-retain-profile? route)
-              (compiler-driver-profile-start-phase
-                (owned_view.compiler-owned-shared-view profile-state)))
+              (compiler-driver-profile-start-phase profile-state))
             unit)]
         [emit-program : compiler_ir_types.CompilerIrProgram
           (if (compiler-driver-retirement-clone-shells? opt-level)
@@ -3426,7 +3422,7 @@
             (when
               (compiler-driver-route-retain-profile? route)
               (compiler-driver-profile-finish-phase
-                (owned_view.compiler-owned-shared-view profile-state)
+                profile-state
                 "retain.program"))
             unit)]
         [_profile-spans-start : unit
@@ -3434,8 +3430,7 @@
             compile-profile
             (when
               (compiler-driver-route-retain-profile? route)
-              (compiler-driver-profile-start-phase
-                (owned_view.compiler-owned-shared-view profile-state)))
+              (compiler-driver-profile-start-phase profile-state))
             unit)]
         [emit-spans : compiler_ir_types.CompilerSourceSpans
           (if (compiler-driver-retirement-clone-shells? opt-level)
@@ -3447,7 +3442,7 @@
             (when
               (compiler-driver-route-retain-profile? route)
               (compiler-driver-profile-finish-phase
-                (owned_view.compiler-owned-shared-view profile-state)
+                profile-state
                 "retain.spans"))
             unit)]
         [out : CompilerDriverEmitted
@@ -3464,8 +3459,7 @@
               compile-profile
               (when
                 (compiler-driver-route-retain-profile? route)
-                (compiler-driver-profile-start-phase
-                  (owned_view.compiler-owned-shared-view profile-state))))
+                (compiler-driver-profile-start-phase profile-state)))
             (if (>= opt-level 1)
               (compiler-driver-retire-lowered-source-arena!)
               unit)
@@ -3474,7 +3468,7 @@
               (when
                 (compiler-driver-route-retain-profile? route)
                 (compiler-driver-profile-finish-phase
-                  (owned_view.compiler-owned-shared-view profile-state)
+                  profile-state
                   "retain.release")))
             (let
               [result : ResultCompilerDriverEmit
@@ -3786,7 +3780,7 @@
           stdlib-roots
           cfgs
           profile-state)]
-      (match (owned_view.compiler-owned-shared-view cold)
+      (match (& cold)
         [(Ok decls paths modules seen)
           (compiler-driver-runtime-prelude-cache-store-with-state
             (& (compiler_load.compiler-load-active-session-state-shared-view))
@@ -3930,7 +3924,7 @@
           cfgs
           pools
           profile-state)]
-      (match (owned_view.compiler-owned-shared-view cold)
+      (match (& cold)
         [(Ok decls paths modules seen)
           (compiler-driver-runtime-prelude-cache-store-with-state-and-pools
             load-state
@@ -4026,18 +4020,17 @@
             ;; to resolve core_macros.tl from the embedded payload.
             (compiler_load.compiler-load-session-state-note-embedded-module!
               load-state
-              (&
-                (compiler_load.compiler-load-core-macro-prelude-path-shared-view)))
+              (& compiler_load.compiler-load-core-macro-prelude-path))
             ;; core_macros imports stdlib.clone for the late typed helper
             ;; splice. Hydration bypasses that import's ordinary source
             ;; provenance hook too, and the late splice runs after the primary
             ;; macro walk, so name the transitive macro owner explicitly.
             (compiler_load.compiler-load-session-state-note-embedded-module!
               load-state
-              (& (compiler_load.compiler-load-clone-prelude-path-shared-view)))
+              (& compiler_load.compiler-load-clone-prelude-path))
             (compiler_load.compiler-load-session-state-note-embedded-module!
               load-state
-              (& (compiler_load.compiler-load-runtime-prelude-path-shared-view)))
+              (& compiler_load.compiler-load-runtime-prelude-path))
             (compiler_load.compiler-load-session-state-note-embedded-stdlib-source!
               (owned_view.compiler-owned-reference-shared-view load-state))
             (compiler-driver-profile-note-prelude-hydration! profile-state)
@@ -4643,10 +4636,10 @@
           (compiler_parse_core.compiler-parse-state-control-addr
             (& state.parser-state)))
         unit)]
-    [parser-state : compiler_parse_core.CompilerParseState
-      (owned_view.compiler-owned-reference-shared-view (& state.parser-state))]
     [parse-cfgs : sym_i64_env.SymI64Env
-      (compiler_parse_core.compiler-parse-state-cfgs (& parser-state) cfgs)]
+      (compiler_parse_core.compiler-parse-state-cfgs
+        (& state.parser-state)
+        cfgs)]
     [load-start : i64 (events.compiler-phase-start)]
     ;; The sysroot archive is compiled for the executable code model (non-PIC),
     ;; so shared-object compiles stay on source stdlib.
@@ -4988,10 +4981,10 @@
           (compiler_parse_core.compiler-parse-state-control-addr
             (& state.parser-state)))
         unit)]
-    [parser-state : compiler_parse_core.CompilerParseState
-      (owned_view.compiler-owned-reference-shared-view (& state.parser-state))]
     [parse-cfgs : sym_i64_env.SymI64Env
-      (compiler_parse_core.compiler-parse-state-cfgs (& parser-state) cfgs)]
+      (compiler_parse_core.compiler-parse-state-cfgs
+        (& state.parser-state)
+        cfgs)]
     (match (events.compiler-phase
       "load"
       input-path
@@ -5880,17 +5873,16 @@
     emit-entry
     cfgs)
     [(Ok decls paths modules seen)
-      (Ok
-        (owned_view.compiler-owned-shared-view decls)
-        (compiler_load.compiler-load-package-owned-paths-for-decls
-          (& package-owner)
-          (& manifest-dir)
-          (& stdlib-roots)
-          (& input-path)
-          (& decls)
-          (& paths))
-        modules
-        seen)]
+      (let
+        [owned-paths : compiler_ast_types.AstDeclPathList
+          (compiler_load.compiler-load-package-owned-paths-for-decls
+            (& package-owner)
+            (& manifest-dir)
+            (& stdlib-roots)
+            (& input-path)
+            (& decls)
+            (& paths))]
+        (Ok decls owned-paths modules seen))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-driver-ir-summary-line [name : String] [value : i64]) : String

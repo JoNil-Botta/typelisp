@@ -13,9 +13,12 @@
 (import (hashmap.hashmap String i64) as ids)
 (import (hashmap.hashmap String String) as labels)
 
+;; The counts are the totals behind the status. They are reported beside the
+;; audit, not committed in it.
 (defstruct Projection
   (status String)
-  (body String))
+  (body String)
+  (counts String))
 
 (define policy-path : String
   "tools/public-language-surface/policy.tsv")
@@ -294,6 +297,27 @@
         (string.copy section)
         (cat.str-cat prior ", " (string.copy section))))))
 
+;; State whether a class of open records is empty. Totals are left out of the
+;; committed audit: every independent ledger change would rewrite them.
+(define (open-records [count : i64] [some : (& str)] [none : (& str)]) : String
+  (if (> count 0)
+    (string.copy some)
+    (string.copy none)))
+
+(define (open-dispositions [unreviewed : i64] [blocked : i64] [submitted : i64]) : String
+  (cat.str-cat
+    (open-records
+      unreviewed
+      "Unreviewed owners remain."
+      "No owner is unreviewed.")
+    " "
+    (open-records blocked "Blocked proofs remain." "No proof is blocked.")
+    " "
+    (open-records
+      submitted
+      "Submitted proofs await substantive review."
+      "No submitted proof awaits substantive review.")))
+
 (define (ledger-report [known : (& ids.Map)]) : Projection
   (let
     [lines (ledger-lines)]
@@ -304,7 +328,8 @@
           (if (= (ids.len known) 0)
             "The surface policy and proof ledger are absent."
             "The surface policy is available. The proof ledger is absent.")
-          "Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available.")))
+          "Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available."
+          "")))
     (unless
       (string.eq (col (& lines) 0) "schema\tstdlib-proof-ledger-v2")
       (invalid ledger-path "schema" "unsupported proof ledger"))
@@ -547,13 +572,9 @@
                 " of "
                 (string.int->string (ids.len (& observed)))
                 " distinct observed operations match the surface policy.")])
-          " Unreviewed owners: "
-          (string.int->string unreviewed)
-          ". Blocked proofs: "
-          (string.int->string blocked)
-          ". Submitted proofs awaiting substantive review: "
-          (string.int->string submitted)
-          ". Other production roots remain unassessed.")
+          " "
+          (open-dispositions unreviewed blocked submitted)
+          " Other production roots remain unassessed.")
         (cat.str-cat
           "The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../"
           scope
@@ -561,20 +582,23 @@
           (if (= unreviewed 0)
             "Every owner in this import closure has an explicit disposition. "
             "Disposition coverage in this import closure is incomplete. ")
-          "Unreviewed owners: "
-          (string.int->string unreviewed)
-          ". Blocked proofs: "
-          (string.int->string blocked)
-          ". Submitted proofs: "
-          (string.int->string submitted)
-          ". Submission records an obligation and witnesses. Substantive review and execution remain release requirements.\n\n"
-          "Distinct unresolved call sites (owner and site): "
-          (string.int->string (ids.len (& sites)))
-          ". Owners with unresolved sites: "
-          (string.int->string (ids.len (& affected)))
-          ". Owners with blocked call closures: "
-          (string.int->string (ids.len (& closures)))
-          ". Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.\n\n"
+          (open-dispositions unreviewed blocked submitted)
+          " The ledger's `coverage` records name each unreviewed owner, and each blocked or submitted proof is listed below. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.\n\n"
+          (open-records
+            (ids.len (& sites))
+            "Unresolved call sites remain."
+            "No call site is unresolved.")
+          " "
+          (open-records
+            (ids.len (& affected))
+            "Some owners have unresolved sites."
+            "No owner has an unresolved site.")
+          " "
+          (open-records
+            (ids.len (& closures))
+            "Some owners have blocked call closures."
+            "No owner has a blocked call closure.")
+          " The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key can name a location or a candidate declaration.\n\n"
           (if (= (ids.len known) 0)
             "Operation IDs cannot be joined until the surface policy is available."
             (cat.str-cat
@@ -589,7 +613,21 @@
             (cat.str-cat
               "\n| Proof group | Graph profiles or shared sections |\n|---|---|\n"
               (text_buf.render group-rows)))
-          (text_buf.render proofs))))))
+          (text_buf.render proofs))
+        (cat.str-cat
+          "unreviewed-owners\t"
+          (string.int->string unreviewed)
+          "\nblocked-proofs\t"
+          (string.int->string blocked)
+          "\nsubmitted-proofs\t"
+          (string.int->string submitted)
+          "\nunresolved-call-sites\t"
+          (string.int->string (ids.len (& sites)))
+          "\nowners-with-unresolved-sites\t"
+          (string.int->string (ids.len (& affected)))
+          "\nowners-with-blocked-call-closures\t"
+          (string.int->string (ids.len (& closures)))
+          "\n")))))
 
 (define (render) : Projection
   (let
@@ -602,4 +640,5 @@
         "### Source operations\n\n"
         surface
         "\n\n### Safe wrappers and unsafe declarations\n\n"
-        ledger.body))))
+        ledger.body)
+      ledger.counts)))

@@ -1,3 +1,4 @@
 # Bounded toolchain probe runner and Linux GCC/Clang discovery: fake-tool runner coverage on both hosts.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 toolchain_profile_probe_smoke|all|-|src/tests/toolchain_profile_probe_smoke.tl|42|-|-|toolchain_profile_probe.tl stdlib/process.tl stdlib/process_runtime.tl stdlib/crypto_sha256.tl stdlib/fs.tl|stage-stdlib
+toolchain_profile_linux_discovery_smoke|linux|-|src/tests/toolchain_profile_linux_discovery_smoke.tl|42|-|-|toolchain_profile_probe.tl toolchain_profile_linux_discovery.tl toolchain_profile_linux_discovery_parse.tl toolchain_profile_linux_discovery_types.tl stdlib/process.tl stdlib/process_runtime.tl|stage-stdlib

@@ -493,3 +493,4 @@ gap	117cda746fbbca1982dda8de88dd6f85515ca91d	push run cancelled before the repos
 gap	2ee51d2c42e790c2db4ed1f44b14f59538a98308	push run cancelled before the repository move; re-runs bootstrap with a newer stage0 (run 47779219223 attempt 3)
 gap	eac4aa9531a38f846310e316ac462cb3bc9cfa7e	push run cancelled before the repository move; re-runs bootstrap with a newer stage0 (run 47779219223 attempt 3)
 gap	7f2686f1194355c9573a3349784b4c92c8f0b42a	push run 47899547262 never started (stuck queued; cannot be cancelled or re-run)
+gap	869225c3dc7327d1be12ec2a3e1ee95e54b02fda	push runs 47899983561 and 47900904976 never started (stuck queued with zero jobs; cannot be cancelled or re-run)

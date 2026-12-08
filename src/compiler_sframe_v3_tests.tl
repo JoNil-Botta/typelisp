@@ -1,6 +1,5 @@
 ;; Independent golden and mutation coverage for compiler_sframe_v3.tl.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import compiler_sframe_v3 as sframe)
 (import stdlib.string)
 
@@ -200,21 +199,13 @@
         [(Ok image)
           (let
             [first : sframe.CompilerSframeV3Function
-              (owned_view.compiler-owned-array-element-shared-view
-                image.functions
-                0)]
+              (array-ref image.functions 0)]
             [second : sframe.CompilerSframeV3Function
-              (owned_view.compiler-owned-array-element-shared-view
-                image.functions
-                1)]
+              (array-ref image.functions 1)]
             [first-row : sframe.CompilerSframeV3Row
-              (owned_view.compiler-owned-array-element-shared-view
-                image.rows
-                first.row-start)]
+              (array-ref image.rows first.row-start)]
             [second-row : sframe.CompilerSframeV3Row
-              (owned_view.compiler-owned-array-element-shared-view
-                image.rows
-                (+ second.row-start 1))]
+              (array-ref image.rows (+ second.row-start 1))]
             (and
               (= image.fixed-fp-offset 0)
               (= image.fixed-ra-offset -8)
@@ -254,13 +245,9 @@
       [(Ok image)
         (let
           [first : sframe.CompilerSframeV3Function
-            (owned_view.compiler-owned-array-element-shared-view
-              image.functions
-              0)]
+            (array-ref image.functions 0)]
           [second : sframe.CompilerSframeV3Function
-            (owned_view.compiler-owned-array-element-shared-view
-              image.functions
-              1)]
+            (array-ref image.functions 1)]
           (and
             image.sorted?
             (= first.start-address 0x401000)
@@ -289,13 +276,9 @@
       [(Ok image)
         (let
           [first : sframe.CompilerSframeV3Function
-            (owned_view.compiler-owned-array-element-shared-view
-              image.functions
-              0)]
+            (array-ref image.functions 0)]
           [second : sframe.CompilerSframeV3Function
-            (owned_view.compiler-owned-array-element-shared-view
-              image.functions
-              1)]
+            (array-ref image.functions 1)]
           (and
             (not image.decoded-field-pcrel?)
             (= first.start-address 1100)
@@ -313,9 +296,7 @@
                     [(Ok normalized)
                       (let
                         [normalized-second : sframe.CompilerSframeV3Function
-                          (owned_view.compiler-owned-array-element-shared-view
-                            normalized.functions
-                            1)]
+                          (array-ref normalized.functions 1)]
                         (and
                           normalized.decoded-field-pcrel?
                           (= normalized-second.start-address 1200)
@@ -359,8 +340,7 @@
     [image : sframe.CompilerSframeV3Image (sframe-v3-test-mask-image)]
     [limits : sframe.CompilerSframeV3Limits
       (sframe.compiler-sframe-v3-default-limits)]
-    [function : sframe.CompilerSframeV3Function
-      (owned_view.compiler-owned-array-element-shared-view image.functions 0)]
+    [function : sframe.CompilerSframeV3Function (array-ref image.functions 0)]
     (and
       (match (sframe.compiler-sframe-v3-row-index-for-pc
         (& function)
@@ -382,9 +362,7 @@
             [(Ok decoded)
               (let
                 [decoded-function : sframe.CompilerSframeV3Function
-                  (owned_view.compiler-owned-array-element-shared-view
-                    decoded.functions
-                    0)]
+                  (array-ref decoded.functions 0)]
                 (and
                   decoded-function.mask-pc?
                   (= decoded-function.repetition-size 6)
@@ -446,19 +424,14 @@
                 [(Ok decoded)
                   (let
                     [function : sframe.CompilerSframeV3Function
-                      (owned_view.compiler-owned-array-element-shared-view
-                        decoded.functions
-                        0)]
+                      (array-ref decoded.functions 0)]
                     [first : sframe.CompilerSframeV3Row
-                      (owned_view.compiler-owned-array-element-shared-view
-                        decoded.rows
-                        function.row-start)]
+                      (array-ref decoded.rows function.row-start)]
                     (if (and
                       function.flex?
                       function.signal-frame?
                       (= first.cfa-register 12))
-                      (match (owned_view.compiler-owned-reference-shared-view
-                        (& first.ra-rule))
+                      (match (& first.ra-rule)
                         [(Register register deref? offset)
                           (and (= register 16) (not deref?) (= offset 0))]
                         [_ false])
@@ -500,13 +473,9 @@
           [(Ok decoded)
             (let
               [function : sframe.CompilerSframeV3Function
-                (owned_view.compiler-owned-array-element-shared-view
-                  decoded.functions
-                  0)]
+                (array-ref decoded.functions 0)]
               [row : sframe.CompilerSframeV3Row
-                (owned_view.compiler-owned-array-element-shared-view
-                  decoded.rows
-                  (+ function.row-start 1))]
+                (array-ref decoded.rows (+ function.row-start 1))]
               row.outermost?)])])))
 
 (define (sframe-v3-test-zero-fre-outermost?) : bool
@@ -528,9 +497,7 @@
           [(Ok decoded)
             (let
               [function : sframe.CompilerSframeV3Function
-                (owned_view.compiler-owned-array-element-shared-view
-                  decoded.functions
-                  0)]
+                (array-ref decoded.functions 0)]
               (and
                 (= (array-length bytes) 49)
                 (= function.row-count 0)
@@ -579,13 +546,9 @@
             [(Ok decoded)
               (let
                 [function : sframe.CompilerSframeV3Function
-                  (owned_view.compiler-owned-array-element-shared-view
-                    decoded.functions
-                    0)]
+                  (array-ref decoded.functions 0)]
                 [row : sframe.CompilerSframeV3Row
-                  (owned_view.compiler-owned-array-element-shared-view
-                    decoded.rows
-                    (+ function.row-start 1))]
+                  (array-ref decoded.rows (+ function.row-start 1))]
                 (and (= row.start-offset 256) (= row.cfa-offset 200)))]))])))
 
 (define (sframe-v3-test-mutations-and-limits?) : bool

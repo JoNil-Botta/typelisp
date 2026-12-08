@@ -8,6 +8,7 @@
 (import compiler_object_layout as layout)
 
 (defenum ResultCompilerObjectElf
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -42,6 +43,7 @@
   (entry-size i64))
 
 (defenum ResultElfSectionHeader
+  (:must-use)
   (Ok ElfSectionHeader)
   (Err String))
 

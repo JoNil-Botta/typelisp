@@ -104,7 +104,13 @@
       [_ ""])
     ""))
 
-(define (offset-token [source : (& Source)] [line : i32] [col : i32]) : i64
+;; The token that starts at `line`/`col`, or -1. With `inside`, a position
+;; within a token (an escape inside a string literal) resolves to that token.
+(define (offset-token-at
+  [source : (& Source)]
+  [line : i32]
+  [col : i32]
+  [inside : bool]) : i64
   (when
     (or (< line 1) (> (cast line : i64) source.lines.lines) (< col 1))
     (return -1))
@@ -121,11 +127,16 @@
         (if (< (array-ref source.stream.starts mid) offset)
           (set! lo (+ mid 1))
           (set! hi mid))))
-    (if (and
-      (< lo (- source.stream.count 1))
-      (= (array-ref source.stream.starts lo) offset))
-      lo
-      -1)))
+    (cond
+      [(and
+          (< lo (- source.stream.count 1))
+          (= (array-ref source.stream.starts lo) offset))
+        lo]
+      [(and inside (> lo 0)) (- lo 1)]
+      [else -1])))
+
+(define (offset-token [source : (& Source)] [line : i32] [col : i32]) : i64
+  (offset-token-at source line col false))
 
 (define (token-form [source : (& Source)] [first : i64]) : String
   (when (or (< first 0) (>= first (- source.stream.count 1))) (return ""))
@@ -285,7 +296,12 @@
   [provenance : (& str)]
   [subject : (& str)]) : String
   (let
-    [i (offset-token source span.start-line span.start-col)]
+    [i
+      (offset-token-at
+        source
+        span.start-line
+        span.start-col
+        (string.eq rule "unknown-string-escape"))]
     (when
       (and
         (>= i 0)

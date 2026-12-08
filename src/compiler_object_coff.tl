@@ -6,6 +6,7 @@
 (import compiler_object_layout as layout)
 
 (defenum ResultCompilerObjectCoff
+  (:must-use)
   (Ok String)
   (Err String))
 

@@ -47,8 +47,8 @@ if [ ! -s "$NORMALIZED_MANIFEST" ]; then
     echo "embedded stdlib payload has no build inputs" >&2
     exit 1
 fi
-if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 92 ]; then
-    echo "embedded stdlib payload must declare exactly 92 build inputs" >&2
+if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 132 ]; then
+    echo "embedded stdlib payload must declare exactly 132 build inputs" >&2
     exit 1
 fi
 if grep -n -v '^[A-Za-z0-9_][A-Za-z0-9_/]*\.tl$' "$NORMALIZED_MANIFEST" \
@@ -84,7 +84,17 @@ sed 's/.*stdlib\.//' "$IMPORTED_MODULES" |
     tr '.' '/' |
     sed 's/$/.tl/' |
     LC_ALL=C sort -u > "$IMPORTED_MODULES.sorted"
-LC_ALL=C comm -23 "$IMPORTED_MODULES.sorted" "$SORTED_MANIFEST" > "$MISSING_IMPORTS"
+LC_ALL=C comm -23 "$IMPORTED_MODULES.sorted" "$SORTED_MANIFEST" \
+    > "$MISSING_IMPORTS.candidates"
+# `(import stdlib.mod.Item)` selects an item of stdlib/mod.tl when no module
+# file stdlib/mod/Item.tl exists, so it needs the parent module embedded.
+: > "$MISSING_IMPORTS"
+while IFS= read -r module; do
+    if [ -f "stdlib/$module" ] ||
+        ! grep -qxF "${module%/*}.tl" "$SORTED_MANIFEST"; then
+        printf '%s\n' "$module" >> "$MISSING_IMPORTS"
+    fi
+done < "$MISSING_IMPORTS.candidates"
 if [ -s "$MISSING_IMPORTS" ]; then
     echo "embedded stdlib payload is missing imported modules:" >&2
     sed 's/^/  stdlib\//' "$MISSING_IMPORTS" >&2

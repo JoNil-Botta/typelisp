@@ -359,6 +359,12 @@
 
 (include-str-lzss payload-soa "../stdlib/soa.tl")
 
+(include-str-lzss payload-x509-trust-windows "../stdlib/x509_trust_windows.tl")
+
+(include-str-lzss
+  payload-x509-trust-windows-host
+  "../stdlib/x509_trust_windows_host.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -938,6 +944,14 @@
             query)]
         ["soa.tl"
           (,consume (& compiler_embedded_stdlib_payload.payload-soa) query)]
+        ["x509_trust_windows.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-trust-windows)
+            query)]
+        ["x509_trust_windows_host.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-x509-trust-windows-host)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -945,7 +959,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  151)
+  153)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1100,4 +1114,6 @@
     [148 "net/http_client.tl"]
     [149 "x509_trust_linux.tl"]
     [150 "soa.tl"]
+    [151 "x509_trust_windows.tl"]
+    [152 "x509_trust_windows_host.tl"]
     [_ ""]))

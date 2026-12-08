@@ -57,12 +57,15 @@
     (set! compiler-embedded-stdlib-dictionary-ready true)))
 
 (define (compiler-embedded-stdlib-dictionary-decode) : (__tl_dyn-array u8)
+  (payload.compiler-embedded-stdlib-payload-with-dictionary
+    compiler-embedded-stdlib-dictionary-decode-frame))
+
+(define (compiler-embedded-stdlib-dictionary-decode-frame
+  [compressed : (& compressed (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let
-    [compressed : (__tl_dyn-array u8)
-      (payload.compiler-embedded-stdlib-payload-dictionary)]
     [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
     (match (lzss.compiler-lzss-decode
-      (& compressed)
+      compressed
       (& none)
       (compiler-embedded-stdlib-source-limit))
       [(Ok bytes) bytes]
@@ -193,24 +196,60 @@
       (string.substring header (+ count-end 1) (- (- end count-end) 1))
       "")))
 
+;; What a caller asks of one embedded module's compressed frame.
+(defenum CompilerEmbeddedStdlibPayloadQuery
+  (CompilerEmbeddedStdlibPayloadPresence)
+  (CompilerEmbeddedStdlibPayloadFingerprint)
+  (CompilerEmbeddedStdlibPayloadView bool))
+
+(defenum CompilerEmbeddedStdlibPayloadAnswer
+  (CompilerEmbeddedStdlibPayloadMissing)
+  (CompilerEmbeddedStdlibPayloadPresent)
+  (CompilerEmbeddedStdlibPayloadRecorded String)
+  (CompilerEmbeddedStdlibPayloadSource String))
+
+(define (compiler-embedded-stdlib-payload-answer
+  [compressed : (& compressed (__tl_dyn-array u8))]
+  [query : CompilerEmbeddedStdlibPayloadQuery]) : CompilerEmbeddedStdlibPayloadAnswer
+  (match query
+    [(CompilerEmbeddedStdlibPayloadPresence)
+      (CompilerEmbeddedStdlibPayloadPresent)]
+    [(CompilerEmbeddedStdlibPayloadFingerprint)
+      (CompilerEmbeddedStdlibPayloadRecorded
+        (compiler-embedded-stdlib-header-fingerprint
+          (& (compiler-embedded-stdlib-frame-header compressed))))]
+    [(CompilerEmbeddedStdlibPayloadView canonical?)
+      (match (compiler-embedded-stdlib-source-view compressed canonical?)
+        [(CompilerEmbeddedStdlibSomeSource source)
+          (CompilerEmbeddedStdlibPayloadSource source)]
+        [(CompilerEmbeddedStdlibNoSource)
+          (CompilerEmbeddedStdlibPayloadMissing)])]))
+
+;; The payload table's query chain. Each module's frame is read through a
+;; borrow of its immutable buffer, so callers' effect summaries record no
+;; payload global as written.
+(payload.compiler-embedded-stdlib-payload-define-query
+  compiler-embedded-stdlib-payload-answer
+  CompilerEmbeddedStdlibPayloadQuery
+  CompilerEmbeddedStdlibPayloadAnswer
+  (CompilerEmbeddedStdlibPayloadMissing))
+
 ;: Whether `src` is byte for byte the source the embedded module `suffix` was
 ;: built from, by the fingerprint its frame header records, decoding nothing
 ;: past that header. False when the frame records no fingerprint.
 (define (compiler-embedded-stdlib-source-matches-recorded?
   [suffix : String]
   [src : (& src str)]) : bool
-  (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
-    [(CompilerEmbeddedStdlibPayloadNone) false]
-    [(CompilerEmbeddedStdlibPayloadSome compressed)
-      (let
-        [recorded : String
-          (compiler-embedded-stdlib-header-fingerprint
-            (& (compiler-embedded-stdlib-frame-header (& compressed))))]
-        (and
-          (> (string.string-length (& recorded)) 0)
-          (string.eq
-            (& recorded)
-            (& (compiler-embedded-stdlib-source-fingerprint src)))))]))
+  (match (compiler-embedded-stdlib-payload-query
+    (& suffix)
+    (CompilerEmbeddedStdlibPayloadFingerprint))
+    [(CompilerEmbeddedStdlibPayloadRecorded recorded)
+      (and
+        (> (string.string-length (& recorded)) 0)
+        (string.eq
+          (& recorded)
+          (& (compiler-embedded-stdlib-source-fingerprint src))))]
+    [_ false]))
 
 (define (compiler-embedded-stdlib-prefix-size) : i64
   (+ (string.string-length (compiler-embedded-stdlib-view-prefix)) 60))
@@ -316,10 +355,12 @@
 (define (compiler-embedded-stdlib-lookup-view
   [suffix : String]
   [canonical? : bool]) : CompilerEmbeddedStdlibSource
-  (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
-    [(CompilerEmbeddedStdlibPayloadNone) (CompilerEmbeddedStdlibNoSource)]
-    [(CompilerEmbeddedStdlibPayloadSome compressed)
-      (compiler-embedded-stdlib-source-view (& compressed) canonical?)]))
+  (match (compiler-embedded-stdlib-payload-query
+    (& suffix)
+    (CompilerEmbeddedStdlibPayloadView canonical?))
+    [(CompilerEmbeddedStdlibPayloadSource source)
+      (CompilerEmbeddedStdlibSomeSource source)]
+    [_ (CompilerEmbeddedStdlibNoSource)]))
 
 (define (compiler-embedded-stdlib-lookup [suffix : String]) : CompilerEmbeddedStdlibSource
   (compiler-embedded-stdlib-lookup-view suffix false))
@@ -327,9 +368,11 @@
 ;; Whether `suffix` names an embedded module, from the payload table alone:
 ;; presence checks need no decoded source.
 (define (compiler-embedded-stdlib-contains? [suffix : String]) : bool
-  (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
-    [(CompilerEmbeddedStdlibPayloadNone) false]
-    [(CompilerEmbeddedStdlibPayloadSome _) true]))
+  (match (compiler-embedded-stdlib-payload-query
+    (& suffix)
+    (CompilerEmbeddedStdlibPayloadPresence))
+    [(CompilerEmbeddedStdlibPayloadMissing) false]
+    [_ true]))
 
 (define (compiler-embedded-stdlib-suffix-count) : i64
   (payload.compiler-embedded-stdlib-payload-suffix-count))

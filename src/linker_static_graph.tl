@@ -14,6 +14,7 @@
 (import (vector.vector LinkSection core) as sections)
 (import (vector.vector LinkSymbol core) as symbols)
 (import (vector.vector LinkEdge core) as edges)
+(import (vector.vector i64 core) as ints)
 (import stdlib.iterator)
 
 (defstruct LinkSection
@@ -72,6 +73,8 @@
   ;; Dense winner per symbol, valid while `winners-current` holds.
   (winners (__tl_dyn-array i32))
   (winners-current bool)
+  ;; Selected COMDAT sections an adapter offers to identical-code folding.
+  (foldable ints.Vec)
   (failure FailureKind))
 
 ;; Why a link stopped. A classified kind names a cause the user can fix;
@@ -116,6 +119,7 @@
     (explain.new)
     (__tl_make-array i32 0)
     false
+    (ints.new)
     (Invariant)))
 
 ;; Record why the link stops and return `reason` for the failing status.
@@ -156,6 +160,9 @@
   (let
     [id : i64 (push-section! g s gc.section)]
     (gc.add-synthetic! (&mut g.gc) id root)))
+
+(define (foldable! [g : (&mut Graph)] [section : i64]) : unit
+  (ints.push-ref! (&mut g.foldable) section))
 
 (define (node [g : (& Graph)] [section : i64]) : i64
   (array-ref g.sections.slots section).node)

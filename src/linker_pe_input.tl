@@ -532,6 +532,12 @@
           (array-ref sections i).discard
           (set! (array-ref g.sections.slots (+ base i)).class -1)
           (graph.discard! g (+ base i) (gc.ComdatLoser)))
+        (when
+          (and
+            (or (= kind 1) (= kind 2))
+            (not (array-ref sections i).discard)
+            (= (array-ref g.sections.slots (+ base i)).class code))
+          (graph.foldable! g (+ base i)))
         ;; Non-COMDAT sections of an extracted object and prevailing callback
         ;; slots are roots. Associative slots follow their owner.
         (when

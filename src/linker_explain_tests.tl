@@ -150,7 +150,7 @@ symbol decisions: 3
   `shared`: section group keeps the first definition and discards the copy in demo.a(a.o)
   `w`: definition in demo.a(a.o) overrides a weak or common definition in primary object
   `missing_fn`: unresolved, referenced from .text in primary object
-sections: live 3, retained 0, unreached 7, discarded 1, not allocated 14
+sections: live 3, retained 0, unreached 7, discarded 1, folded 0, not allocated 14
   live .text in primary object: root: entry point
   unreached .data in primary object
   unreached .rodata in primary object
@@ -317,7 +317,7 @@ archive members: considered 1, loaded 1, skipped 0
 symbol decisions: 2
   `shared`: COMDAT selection keeps .text$s in primary object and discards .text$s in demo.lib member 2
   `missing_fn`: unresolved, referenced from .text in primary object
-sections: live 7, retained 0, unreached 2, discarded 1, not allocated 0
+sections: live 7, retained 0, unreached 2, discarded 1, folded 0, not allocated 0
   unreached (unnamed) in linker-generated input
   live .text in primary object: root: entry point
   live .data in primary object: root: forced

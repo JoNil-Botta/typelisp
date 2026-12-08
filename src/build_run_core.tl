@@ -207,6 +207,29 @@
       (process.args-cons remote (process.args-single root)))
     (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
 
+;; Resolve-only: lists the named refs of a remote without a repository,
+;; checkout, or cache. Locks record inactive tag/branch pins through it.
+;; The nonexistent --git-dir stops discovery of an enclosing repository, so
+;; its local config (url.*.insteadOf, core.sshCommand, http.*) is ignored
+;; exactly as it is for clone.
+(define (source-tool-git-ls-remote-command
+  [remote : String]
+  [refs : process.ProcessStringList])
+  (:cold) : process.ProcessCommand
+  (process.command-with-env-unsets
+    (process.command-with-args
+      (source-tool-command7
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "--git-dir=.typelisp-ls-remote-no-repository"
+        "ls-remote"
+        "--exit-code"
+        "--"
+        remote)
+      refs)
+    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
+
 (define (source-tool-git-checkout-command
   [root : String]
   [checkout-ref : String])

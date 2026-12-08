@@ -1,6 +1,8 @@
 # Sourced by the offline proof ledger verifier. Each checked program has
 # its own graph, including dependencies, SCCs and derived policy.
 
+. "$ROOT/scripts/lib-ci-timing.sh"
+
 # Name each batch by its family, or by the pair of initial letters (a-b,
 # c-d, ...) for families of fewer than five files, and cut each name in
 # census order into batches of up to six files. Related modules share an
@@ -217,6 +219,8 @@ test_coverage_shards() (
 )
 
 check_production_coverage() (
+    ci_timing_set_now_ms
+    coverage_started_ms=$CI_TIMING_NOW_MS
     coverage=$w/production-coverage
     mkdir "$coverage"
     cost_log=$coverage/costs
@@ -348,4 +352,6 @@ check_production_coverage() (
                 NR, allocated, peak, elapsed
         }
     ' "$cost_log" >&2
+    ci_timing_set_now_ms
+    echo "audit-cost coverage-wall ms=$((CI_TIMING_NOW_MS - coverage_started_ms))" >&2
 )

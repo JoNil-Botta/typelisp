@@ -59664,10 +59664,11 @@
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
     [ctfe-env : ctfe_support.CtfeEnv
       (tc-ctfe-env-for-comptime ctx (tc-global-shared-view inner))]
-    (match (ctfe_support.compiler-ctfe-eval
+    (match (ctfe_support.compiler-ctfe-eval-in-context
       (& inner)
       ctfe-env
-      (ctfe_support.ctfe-fuel-limit))
+      (ctfe_support.ctfe-fuel-limit)
+      (& expected))
       [(Ok value _) (tc-infer-comptime-value-type ctx value expected)]
       [(Err diag)
         (if (let

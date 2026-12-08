@@ -97749,3 +97749,172 @@ inl.entry.0.cont:
         (opt-gm-verified? (& ge-lo-hi))
         (opt-gm-verified? (& ge-hi-lo)))
       "every folded nest verifies")))
+
+(test
+  fat-ref-register-group-ssa-split-and-verify
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [empty-repr : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [reg : i64 (opt-test-symbol "fat_r")]
+    [slice-i64 : ast.AstType (ast.ast-ty-slice (& (ast.AstType.I64)))]
+    [fat-slice-ref : ast.AstType (ast.ast-ty-ref reg (& slice-i64))]
+    [fat-slice-mut : ast.AstType (ast.ast-ty-mut-ref reg (& slice-i64))]
+    [fat-bytes-ref : ast.AstType (ast.ast-ty-ref reg (& (ast.AstType.Bytes)))]
+    [fat-bytes-mut : ast.AstType
+      (ast.ast-ty-mut-ref reg (& (ast.AstType.Bytes)))]
+    [thin-i64-ref : ast.AstType (ast.ast-ty-ref reg (& (ast.AstType.I64)))]
+    [thin-i64-mut : ast.AstType (ast.ast-ty-mut-ref reg (& (ast.AstType.I64)))]
+    ;; Multi-def fat-reference loop (group_split splits into 2 scalar words;
+    ;; raw SSA must refuse it instead of inserting an I64 0 undef phi input).
+    [fat-loop : String
+      "function @fat_ref_loop(s=%0:(& fat_r (Slice i64)), n=%1:i64) -> i64 vars 10 {
+       entry:
+         %2 = mov %0 : (& fat_r (Slice i64))
+         %3 = mov 0 : i64
+         jump header
+       header:
+         %4 = lt %3, %1 : i64
+         branch %4, body, exit
+       body:
+         %5 = word %2, 0 : u64
+         %6 = word %2, 1 : i64
+         %7 = pack [%5, %6] : (& fat_r (Slice i64))
+         %2 = mov %7 : (& fat_r (Slice i64))
+         %8 = add %3, 1 : i64
+         %3 = mov %8 : i64
+         jump header
+       exit:
+         %9 = word %2, 1 : i64
+         return %9
+       }"]
+    ;; Two-branch tail-recursive function over a fat slice reference (same shape
+    ;; as opt-inline-innermost-loop-header under post-O2 tailrec).
+    [tailrec-fat : ir.CompilerIrFunction
+      (irt.func
+        "function @tailrec_fat_slice(s=%0:(& fat_r (Slice i64)), acc=%1:i64) -> i64 vars 12 {
+         entry:
+           %2 = word %0, 1 : i64
+           %3 = eq %2, 0 : i64
+           branch %3, done, step
+         done:
+           return %1
+         step:
+           %4 = word %0, 0 : u64
+           %5 = gep %4, 8 : u8
+           %6 = sub %2, 1 : i64
+           %7 = pack [%5, %6] : (& fat_r (Slice i64))
+           %8 = gt %6, 1 : i64
+           branch %8, left, right
+         left:
+           %9 = add %1, 1 : i64
+           tailcall tailrec_fat_slice(%7, %9) : i64
+         right:
+           tailcall tailrec_fat_slice(%7, %1) : i64
+         }")]
+    [tailrec-out : ir.CompilerIrFunctionSeq
+      (opt.opt-tailrec-post-o2-function-seq
+        bases
+        (ir.compiler-ir-function-seq-prepend
+          (& tailrec-fat)
+          (& (ir.compiler-ir-function-seq-empty))))]
+    [bad-fat-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_fat_phi(s=%0:(& fat_r (Slice i64)), c=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %1, left, join
+         left:
+           jump join
+         join:
+           %2 = phi [%0, left], [0, entry] : (& fat_r (Slice i64))
+           %3 = word %2, 1 : i64
+           return %3
+         }")]
+    [bad-str-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_str_phi(s=%0:String, c=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %1, left, join
+         left:
+           jump join
+         join:
+           %2 = phi [%0, left], [0, entry] : String
+           %3 = word %2, 1 : i64
+           return %3
+         }")]
+    [bad-fat-mov : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_fat_mov() -> i64 vars 2 {
+         entry:
+           %0 = mov 0 : (& fat_r (Slice i64))
+           %1 = word %0, 1 : i64
+           return %1
+         }")]
+    [bad-str-store : ir.CompilerIrFunction
+      (irt.func
+        "function @bad_str_store() -> unit vars 0 {
+         entry:
+           store @g_str, 0 : String
+           return
+         }")]
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-slice-ref)))
+      "immutable slice fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-slice-mut)))
+      "mutable slice fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-bytes-ref)))
+      "immutable bytes fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (not
+        (opt.opt-ssa-register-value-type-with-representations?
+          bases
+          (& empty-repr)
+          (& fat-bytes-mut)))
+      "mutable bytes fat ref is not a 1-word SSA register value")
+    (test.assert-true
+      (opt.opt-ssa-register-value-type-with-representations?
+        bases
+        (& empty-repr)
+        (& thin-i64-ref))
+      "thin immutable ref remains a 1-word SSA register value")
+    (test.assert-true
+      (opt.opt-ssa-register-value-type-with-representations?
+        bases
+        (& empty-repr)
+        (& thin-i64-mut))
+      "thin mutable ref remains a 1-word SSA register value")
+    (test.assert-true
+      (opt-gsplit-accepted? fat-loop)
+      "group_split splits multi-def fat refs for SSA while raw SSA refuses them")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-function
+            (ir.compiler-ir-function-seq-borrow (& tailrec-out) 0))))
+      "post-O2 tailrec over fat slice ref produces verifier-valid IR")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-fat-phi)))))
+      "verifier rejects non-var operand in fat-ref register-group phi")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-phi)))))
+      "verifier rejects non-var operand in String register-group phi")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-fat-mov)))))
+      "verifier rejects non-var operand in fat-ref register-group mov")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-store)))))
+      "verifier rejects non-var operand in String register-group store")))

@@ -13196,19 +13196,41 @@
     [(Sret _ _) (Err "optimizer verify: sret role on a non-result call")]
     [_ (Ok)]))
 
+(define (opt-verify-fixed-group-type?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.String) true]
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
+      (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)]
+    [(ast.AstType.Region _ inner)
+      (opt-verify-fixed-group-type?
+        type-segment-bases
+        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
+    [_ false]))
+
 (define (opt-verify-phi-input-uses
+  [type-segment-bases : i64]
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : ResultCompilerOptimizeVerify
-  (for [index (iterator.range 0 inputs.len)]
-    (let
-      [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-      (match (& input.value)
-        [(Var var)
-          (let
-            [_ (try (opt-verify-var-use-on-edge defs doms var input.label))]
-            unit)]
-        [_ unit])))
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [ty : (& ast.AstType)]) : ResultCompilerOptimizeVerify
+  (let
+    [group? : bool (opt-verify-fixed-group-type? type-segment-bases ty)]
+    (for [index (iterator.range 0 inputs.len)]
+      (let
+        [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
+        (match (& input.value)
+          [(Var var)
+            (let
+              [_ (try (opt-verify-var-use-on-edge defs doms var input.label))]
+              unit)]
+          [_
+            (when
+              group?
+              (return
+                (Err
+                  "optimizer verify: register-group phi requires var operand")))]))))
   (Ok))
 
 (define (opt-verify-two
@@ -13362,7 +13384,24 @@
         (if (> (string.string-length descriptor-error) 0)
           (Err descriptor-error)
           (opt-verify-uses uses defs doms block-id pos instr)))]
-    [(Phi _ inputs _) (opt-verify-phi-input-uses defs doms inputs)]
+    [(Mov _ src ty)
+      (if (and
+        (opt-verify-fixed-group-type? type-segment-bases ty)
+        (match src
+          [(Var _) false]
+          [_ true]))
+        (Err "optimizer verify: register-group mov requires var operand")
+        (opt-verify-uses uses defs doms block-id pos instr))]
+    [(Store _ value ty)
+      (if (and
+        (opt-verify-fixed-group-type? type-segment-bases ty)
+        (match value
+          [(Var _) false]
+          [_ true]))
+        (Err "optimizer verify: register-group store requires var operand")
+        (opt-verify-uses uses defs doms block-id pos instr))]
+    [(Phi _ inputs ty)
+      (opt-verify-phi-input-uses type-segment-bases defs doms inputs ty)]
     [(TailCallIndirect func args _)
       (opt-verify-two
         (& (opt-verify-value-use defs doms func block-id pos))
@@ -14949,6 +14988,10 @@
   [ty : (& ast.AstType)]) : ir.CompilerIrRepresentationKind
   (match ty
     [(ast.AstType.String) (RegisterGroup 2 0)]
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
+      (if (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)
+        (RegisterGroup 2 0)
+        Unknown)]
     [(ast.AstType.Region _ inner)
       (opt-group-split-repr-kind
         type-segment-bases
@@ -15670,14 +15713,18 @@
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
   [ty : (& ast.AstType)]) : bool
-  (if (opt-ssa-fixed-register-value-type? ty)
-    true
-    (match (ir.compiler-ir-representation-index-kind
-      type-segment-bases
-      representations
-      ty)
-      [(KnownOneWord) true]
-      [(or (RegisterGroup _ _) (Unknown)) false])))
+  (match ty
+    [(or (Ref _ inner) (MutRef _ inner))
+      (not (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner))]
+    [_
+      (if (opt-ssa-fixed-register-value-type? ty)
+        true
+        (match (ir.compiler-ir-representation-index-kind
+          type-segment-bases
+          representations
+          ty)
+          [(KnownOneWord) true]
+          [(or (RegisterGroup _ _) (Unknown)) false]))]))
 
 ;; Compatibility entry for standalone optimizer helpers and tests that do not
 ;; own a whole-program representation capability. It intentionally keeps the

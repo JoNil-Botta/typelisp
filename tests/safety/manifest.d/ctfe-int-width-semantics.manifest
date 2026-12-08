@@ -1,0 +1,19 @@
+# CTFE integer operations that trap at runtime are located comptime diagnostics,
+# never compiler aborts (#10920, #10921). Macro-body errors locate by file and
+# the expansion note; comptime folds locate at the fold.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+ctfe_int_i64_min_div_neg1_reject|check-fail|tests/safety/ctfe_int_i64_min_div_neg1_reject.tl|tests/safety/ctfe_int_i64_min_div_neg1_reject.tl|signed division overflow in comptime (minimum value divided by -1)
+ctfe_int_i64_min_mod_neg1_reject|check-fail|tests/safety/ctfe_int_i64_min_mod_neg1_reject.tl|tests/safety/ctfe_int_i64_min_mod_neg1_reject.tl:4:3|signed remainder overflow in comptime (minimum value modulo -1)
+ctfe_int_i64_shl_64_reject|check-fail|tests/safety/ctfe_int_i64_shl_64_reject.tl|tests/safety/ctfe_int_i64_shl_64_reject.tl|shift count out of range in comptime
+ctfe_int_i64_shr_negative_reject|check-fail|tests/safety/ctfe_int_i64_shr_negative_reject.tl|tests/safety/ctfe_int_i64_shr_negative_reject.tl:4:3|shift count out of range in comptime
+ctfe_int_i8_min_div_neg1_reject|check-fail|tests/safety/ctfe_int_i8_min_div_neg1_reject.tl|tests/safety/ctfe_int_i8_min_div_neg1_reject.tl:4:3|signed division overflow in comptime (minimum value divided by -1)
+ctfe_int_i16_min_mod_neg1_reject|check-fail|tests/safety/ctfe_int_i16_min_mod_neg1_reject.tl|tests/safety/ctfe_int_i16_min_mod_neg1_reject.tl:4:3|signed remainder overflow in comptime (minimum value modulo -1)
+ctfe_int_i32_min_div_neg1_let_tail_reject|check-fail|tests/safety/ctfe_int_i32_min_div_neg1_let_tail_reject.tl|tests/safety/ctfe_int_i32_min_div_neg1_let_tail_reject.tl:4:3|signed division overflow in comptime (minimum value divided by -1)
+ctfe_int_u8_shl_8_reject|check-fail|tests/safety/ctfe_int_u8_shl_8_reject.tl|tests/safety/ctfe_int_u8_shl_8_reject.tl|shift count out of range in comptime
+ctfe_int_u16_shl_16_match_tail_reject|check-fail|tests/safety/ctfe_int_u16_shl_16_match_tail_reject.tl|tests/safety/ctfe_int_u16_shl_16_match_tail_reject.tl:4:3|shift count out of range in comptime
+ctfe_int_i32_shr_40_if_tail_reject|check-fail|tests/safety/ctfe_int_i32_shr_40_if_tail_reject.tl|tests/safety/ctfe_int_i32_shr_40_if_tail_reject.tl:4:3|shift count out of range in comptime
+ctfe_int_u32_shr_32_begin_tail_reject|check-fail|tests/safety/ctfe_int_u32_shr_32_begin_tail_reject.tl|tests/safety/ctfe_int_u32_shr_32_begin_tail_reject.tl:4:3|shift count out of range in comptime
+ctfe_int_i8_shl_8_binding_reject|check-fail|tests/safety/ctfe_int_i8_shl_8_binding_reject.tl|tests/safety/ctfe_int_i8_shl_8_binding_reject.tl:4:3|shift count out of range in comptime
+ctfe_int_call_result_min_div_neg1_reject|check-fail|tests/safety/ctfe_int_call_result_min_div_neg1_reject.tl|tests/safety/ctfe_int_call_result_min_div_neg1_reject.tl|signed division overflow in comptime (minimum value divided by -1)
+ctfe_int_u64_div_zero_reject|check-fail|tests/safety/ctfe_int_u64_div_zero_reject.tl|tests/safety/ctfe_int_u64_div_zero_reject.tl:4:3|division by zero in comptime
+ctfe_int_i32_default_shl_40_reject|check-fail|tests/safety/ctfe_int_i32_default_shl_40_reject.tl|tests/safety/ctfe_int_i32_default_shl_40_reject.tl:4:3|shift count out of range in comptime

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/linker_explain_tests.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Static linker decision explanations over real ELF and COFF inputs.

@@ -72,12 +72,14 @@ file park.tl
   (cy f32)
   (cz f32))
 
-(define (f32-min [a : f32] [b : f32]) : f32
+(define (f32-min [a : f32] [b : f32])
+  (:export-symbol "tl_park_f32_min") : f32
   (if (< a b)
     a
     b))
 
-(define (f32-max [a : f32] [b : f32]) : f32
+(define (f32-max [a : f32] [b : f32])
+  (:export-symbol "tl_park_f32_max") : f32
   (if (> a b)
     a
     b))

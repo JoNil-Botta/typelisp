@@ -98,6 +98,7 @@ Summary:
     --link-lib <name>\t              Link a named native library for source builds
     --link-search <dir>\t            Add a native linker library search directory
     --link-arg <arg>\t               Pass a raw native linker argument
+    --link-explain <file>\t          Write why the internal linker kept or dropped each input
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
     --stdlib-root <dir>\t            Search root for stdlib/... imports
     --sysroot <dir>\t                Require the selected target bundle in this sysroot
@@ -108,24 +109,33 @@ Summary:
 (define (cli-cache-page) : CommandPage
   (CommandPage
     "cache"
-    "Inspect the package cache"
-    "location status verify"
+    "Inspect and prune the package cache"
+    "location status verify prune restore purge"
     "Usage:
     typelisp cache location [options]
     typelisp cache status [options]
     typelisp cache verify [options]
+    typelisp cache prune [--apply] [options]
+    typelisp cache restore <token> [options]
+    typelisp cache purge <token> [options]
 
 Commands:
     location  Show the effective package cache root
     status    Observe lock references, cache metadata, sizes and orphan entries
     verify    Verify the checkout of every locked cache reference
+    prune     List entries no lock row references; quarantine them with --apply
+    restore   Return a quarantined entry to its empty slot
+    purge     Delete one quarantined entry
 "
     "    --manifest-path <path>\t        Select a package manifest
+    --apply\t                       Quarantine the prune candidates (prune only)
     --message-format <human|json>\t Write schema-1 NDJSON with json
 "
     "
-All commands are read-only. Status observes metadata without verifying source integrity.
+Location, status, verify and prune without --apply are read-only.
+Status observes metadata without verifying source integrity.
 Verify exits nonzero if any locked checkout fails verification.
+Prune skips entries that a running build or worker is using.
 "))
 
 (define (cli-check-page) : CommandPage

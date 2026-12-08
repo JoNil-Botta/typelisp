@@ -653,6 +653,7 @@ blocked-call-closure	function:stdlib.thread.generated.i64/spawn	unknown
 blocked-call-closure	function:stdlib.thread/handle-spawn-bool	unknown
 blocked-call-closure	function:stdlib.thread/handle-spawn-i64	unknown
 blocked-call-closure	function:stdlib.thread/handle-spawn-unit	unknown
+blocked-call-closure	function:stdlib.thread/linux-child-entry	unknown
 blocked-call-closure	function:stdlib.thread/linux-child-main	unknown
 blocked-call-closure	function:stdlib.thread/linux-spawn	unknown
 blocked-call-closure	function:stdlib.thread/linux-spawn-protected	unknown
@@ -4907,6 +4908,8 @@ call	function:stdlib.thread/join-i64-vec	function:stdlib.thread/read-i64-vec
 call	function:stdlib.thread/join-i64-vec	function:stdlib.thread/task-join
 call	function:stdlib.thread/join-string	function:stdlib.thread/read-string
 call	function:stdlib.thread/join-string	function:stdlib.thread/task-join
+call	function:stdlib.thread/linux-child-entry	function:stdlib.thread/linux-child-main
+call	function:stdlib.thread/linux-child-entry	function:stdlib.thread/read-i64
 call	function:stdlib.thread/linux-child-main	extern:stdlib.thread/thread-linux-runtime-init
 call	function:stdlib.thread/linux-child-main	function:stdlib.thread/linux-exit-current
 call	function:stdlib.thread/linux-child-main	function:stdlib.thread/linux-futex-wake
@@ -4922,7 +4925,8 @@ call	function:stdlib.thread/linux-join	function:stdlib.thread/read-i64
 call	function:stdlib.thread/linux-monotonic-ms	function:stdlib.thread/array-i64-addr
 call	function:stdlib.thread/linux-spawn	function:stdlib.thread/linux-spawn-protected
 call	function:stdlib.thread/linux-spawn	function:stdlib.thread/linux-stack-unmap
-call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-child-main
+call	function:stdlib.thread/linux-spawn-protected	extern:stdlib.thread/thread-linux-clone
+call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-child-entry
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-clone-flags
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-stack-unmap
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-wait-i32-change
@@ -5825,6 +5829,7 @@ decl	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	extern	stdlib/sync.tl	436	3	un
 decl	extern:stdlib.sync/atomic-i64-load-ptr	extern	stdlib/sync.tl	424	3	unsafe	-	-	-
 decl	extern:stdlib.sync/atomic-i64-store-ptr!	extern	stdlib/sync.tl	428	3	unsafe	-	-	-
 decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-linux-clone	extern	stdlib/thread.tl	371	5	unsafe	-	-	-
 decl	extern:stdlib.thread/thread-linux-runtime-init	extern	stdlib/thread.tl	364	3	ordinary	-	-	-
 decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
 decl	function:crypto-success?	function	tools/stdlib-safety-audit/roots.tl	42	1	ordinary	-	-	-
@@ -8054,79 +8059,80 @@ decl	function:stdlib.thread.generated.i64/join	function	tools/stdlib-safety-audi
 decl	function:stdlib.thread.generated.i64/join-value-or	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	join-value-or	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/spawn	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	spawn	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/wait-for	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	wait-for	stdlib.thread:stdlib.thread/handle(type_i64)
-decl	function:stdlib.thread/addr->mut-i32	function	stdlib/thread.tl	494	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-i64	function	stdlib/thread.tl	500	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-i64-vec	function	stdlib/thread.tl	512	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-string	function	stdlib/thread.tl	506	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-i64-addr	function	stdlib/thread.tl	469	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-i64-vec-addr	function	stdlib/thread.tl	485	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-string-addr	function	stdlib/thread.tl	477	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-u64-addr	function	stdlib/thread.tl	461	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-u8-addr	function	stdlib/thread.tl	453	3	unsafe	-	-	-
-decl	function:stdlib.thread/count-affinity-bytes	function	stdlib/thread.tl	1438	1	ordinary	-	-	-
-decl	function:stdlib.thread/count-byte-bits	function	stdlib/thread.tl	1426	1	ordinary	-	-	-
-decl	function:stdlib.thread/default-worker-count	function	stdlib/thread.tl	1479	1	ordinary	-	-	-
-decl	function:stdlib.thread/handle-spawn-bool	function	stdlib/thread.tl	900	3	unsafe	-	-	-
-decl	function:stdlib.thread/handle-spawn-i64	function	stdlib/thread.tl	888	3	unsafe	-	-	-
-decl	function:stdlib.thread/handle-spawn-unit	function	stdlib/thread.tl	914	3	unsafe	-	-	-
-decl	function:stdlib.thread/i64-vec-copy	function	stdlib/thread.tl	593	1	ordinary	-	-	-
-decl	function:stdlib.thread/join	function	stdlib/thread.tl	1191	3	unsafe	-	-	-
-decl	function:stdlib.thread/join-box-i64	function	stdlib/thread.tl	1412	1	ordinary	-	-	-
-decl	function:stdlib.thread/join-i64-vec	function	stdlib/thread.tl	1401	1	ordinary	-	-	-
+decl	function:stdlib.thread/addr->mut-i32	function	stdlib/thread.tl	505	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-i64	function	stdlib/thread.tl	511	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-i64-vec	function	stdlib/thread.tl	523	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-string	function	stdlib/thread.tl	517	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-i64-addr	function	stdlib/thread.tl	480	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-i64-vec-addr	function	stdlib/thread.tl	496	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-string-addr	function	stdlib/thread.tl	488	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-u64-addr	function	stdlib/thread.tl	472	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-u8-addr	function	stdlib/thread.tl	464	3	unsafe	-	-	-
+decl	function:stdlib.thread/count-affinity-bytes	function	stdlib/thread.tl	1482	1	ordinary	-	-	-
+decl	function:stdlib.thread/count-byte-bits	function	stdlib/thread.tl	1470	1	ordinary	-	-	-
+decl	function:stdlib.thread/default-worker-count	function	stdlib/thread.tl	1523	1	ordinary	-	-	-
+decl	function:stdlib.thread/handle-spawn-bool	function	stdlib/thread.tl	944	3	unsafe	-	-	-
+decl	function:stdlib.thread/handle-spawn-i64	function	stdlib/thread.tl	932	3	unsafe	-	-	-
+decl	function:stdlib.thread/handle-spawn-unit	function	stdlib/thread.tl	958	3	unsafe	-	-	-
+decl	function:stdlib.thread/i64-vec-copy	function	stdlib/thread.tl	604	1	ordinary	-	-	-
+decl	function:stdlib.thread/join	function	stdlib/thread.tl	1235	3	unsafe	-	-	-
+decl	function:stdlib.thread/join-box-i64	function	stdlib/thread.tl	1456	1	ordinary	-	-	-
+decl	function:stdlib.thread/join-i64-vec	function	stdlib/thread.tl	1445	1	ordinary	-	-	-
 decl	function:stdlib.thread/join-result-value-or	function	stdlib/thread.tl	347	1	ordinary	-	-	-
-decl	function:stdlib.thread/join-string	function	stdlib/thread.tl	1391	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-child-main	function	stdlib/thread.tl	652	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-clone-flags	function	stdlib/thread.tl	604	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-default-worker-count	function	stdlib/thread.tl	1448	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-exit-current	function	stdlib/thread.tl	645	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-futex-wait	function	stdlib/thread.tl	609	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-futex-wait-for	function	stdlib/thread.tl	615	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-futex-wake	function	stdlib/thread.tl	640	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-join	function	stdlib/thread.tl	1137	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-monotonic-ms	function	stdlib/thread.tl	625	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-spawn	function	stdlib/thread.tl	754	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-spawn-protected	function	stdlib/thread.tl	700	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-stack-unmap	function	stdlib/thread.tl	695	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-for	function	stdlib/thread.tl	1013	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-i32-change	function	stdlib/thread.tl	680	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-retry?	function	stdlib/thread.tl	1008	1	ordinary	-	-	-
-decl	function:stdlib.thread/read-i32	function	stdlib/thread.tl	518	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-i64	function	stdlib/thread.tl	537	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-i64-vec	function	stdlib/thread.tl	575	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-string	function	stdlib/thread.tl	556	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-close	function	stdlib/thread.tl	1586	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-create	function	stdlib/thread.tl	1515	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-create-handle-or	function	stdlib/thread.tl	1487	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-post	function	stdlib/thread.tl	1563	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-wait	function	stdlib/thread.tl	1531	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn	function	stdlib/thread.tl	833	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn-box-i64	function	stdlib/thread.tl	986	1	ordinary	-	-	-
-decl	function:stdlib.thread/spawn-i64-vec	function	stdlib/thread.tl	958	1	ordinary	-	-	-
+decl	function:stdlib.thread/join-string	function	stdlib/thread.tl	1435	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-child-entry	function	stdlib/thread.tl	695	5	unsafe	-	-	-
+decl	function:stdlib.thread/linux-child-main	function	stdlib/thread.tl	663	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-clone-flags	function	stdlib/thread.tl	615	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-default-worker-count	function	stdlib/thread.tl	1492	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-exit-current	function	stdlib/thread.tl	656	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-futex-wait	function	stdlib/thread.tl	620	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-futex-wait-for	function	stdlib/thread.tl	626	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-futex-wake	function	stdlib/thread.tl	651	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-join	function	stdlib/thread.tl	1181	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-monotonic-ms	function	stdlib/thread.tl	636	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-spawn	function	stdlib/thread.tl	798	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-spawn-protected	function	stdlib/thread.tl	736	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-stack-unmap	function	stdlib/thread.tl	731	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-for	function	stdlib/thread.tl	1057	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-i32-change	function	stdlib/thread.tl	715	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-retry?	function	stdlib/thread.tl	1052	1	ordinary	-	-	-
+decl	function:stdlib.thread/read-i32	function	stdlib/thread.tl	529	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-i64	function	stdlib/thread.tl	548	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-i64-vec	function	stdlib/thread.tl	586	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-string	function	stdlib/thread.tl	567	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-close	function	stdlib/thread.tl	1630	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-create	function	stdlib/thread.tl	1559	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-create-handle-or	function	stdlib/thread.tl	1531	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-post	function	stdlib/thread.tl	1607	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-wait	function	stdlib/thread.tl	1575	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn	function	stdlib/thread.tl	877	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn-box-i64	function	stdlib/thread.tl	1030	1	ordinary	-	-	-
+decl	function:stdlib.thread/spawn-i64-vec	function	stdlib/thread.tl	1002	1	ordinary	-	-	-
 decl	function:stdlib.thread/spawn-result-clear-tid-addr-or	function	stdlib/thread.tl	321	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-handle-or	function	stdlib/thread.tl	312	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-ok?	function	stdlib/thread.tl	305	1	ordinary	-	-	-
 decl	function:stdlib.thread/spawn-result-result-addr-or	function	stdlib/thread.tl	330	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-thread-or	function	stdlib/thread.tl	339	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn-string	function	stdlib/thread.tl	929	1	ordinary	-	-	-
-decl	function:stdlib.thread/task-acquire	function	stdlib/thread.tl	1223	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-close	function	stdlib/thread.tl	1283	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-join	function	stdlib/thread.tl	1341	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-locked-row	function	stdlib/thread.tl	1202	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-spawn	function	stdlib/thread.tl	848	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-wait-for	function	stdlib/thread.tl	1244	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-yield	function	stdlib/thread.tl	1264	3	unsafe	-	-	-
-decl	function:stdlib.thread/test-assert	function	stdlib/thread.tl	1605	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-assert-i64-eq	function	stdlib/thread.tl	1611	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-assert-semaphore-err	function	stdlib/thread.tl	1615	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-fail	function	stdlib/thread.tl	1600	1	ordinary	-	-	-
-decl	function:stdlib.thread/wait-for	function	stdlib/thread.tl	1125	3	unsafe	-	-	-
-decl	function:stdlib.thread/wait-for-box-i64	function	stdlib/thread.tl	1386	1	ordinary	-	-	-
-decl	function:stdlib.thread/wait-for-i64-vec	function	stdlib/thread.tl	1381	1	ordinary	-	-	-
-decl	function:stdlib.thread/wait-for-string	function	stdlib/thread.tl	1376	1	ordinary	-	-	-
-decl	function:stdlib.thread/write-i32!	function	stdlib/thread.tl	528	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-i64!	function	stdlib/thread.tl	547	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-i64-vec!	function	stdlib/thread.tl	585	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-string!	function	stdlib/thread.tl	566	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn-string	function	stdlib/thread.tl	973	1	ordinary	-	-	-
+decl	function:stdlib.thread/task-acquire	function	stdlib/thread.tl	1267	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-close	function	stdlib/thread.tl	1327	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-join	function	stdlib/thread.tl	1385	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-locked-row	function	stdlib/thread.tl	1246	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-spawn	function	stdlib/thread.tl	892	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-wait-for	function	stdlib/thread.tl	1288	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-yield	function	stdlib/thread.tl	1308	3	unsafe	-	-	-
+decl	function:stdlib.thread/test-assert	function	stdlib/thread.tl	1649	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-assert-i64-eq	function	stdlib/thread.tl	1655	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-assert-semaphore-err	function	stdlib/thread.tl	1659	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-fail	function	stdlib/thread.tl	1644	1	ordinary	-	-	-
+decl	function:stdlib.thread/wait-for	function	stdlib/thread.tl	1169	3	unsafe	-	-	-
+decl	function:stdlib.thread/wait-for-box-i64	function	stdlib/thread.tl	1430	1	ordinary	-	-	-
+decl	function:stdlib.thread/wait-for-i64-vec	function	stdlib/thread.tl	1425	1	ordinary	-	-	-
+decl	function:stdlib.thread/wait-for-string	function	stdlib/thread.tl	1420	1	ordinary	-	-	-
+decl	function:stdlib.thread/write-i32!	function	stdlib/thread.tl	539	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-i64!	function	stdlib/thread.tl	558	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-i64-vec!	function	stdlib/thread.tl	596	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-string!	function	stdlib/thread.tl	577	3	unsafe	-	-	-
 decl	function:stdlib.time/error-message	function	stdlib/time.tl	36	1	ordinary	-	-	-
 decl	function:stdlib.time/linux-clock-ms	function	stdlib/time.tl	146	3	ordinary	-	-	-
 decl	function:stdlib.time/linux-sleep-ms	function	stdlib/time.tl	175	3	ordinary	-	-	-
@@ -9025,8 +9031,8 @@ decl	value:stdlib.sync/mutex-cell-payload-slot	value	stdlib/sync.tl	333	1	ordina
 decl	value:stdlib.sync/mutex-raw-field-count	value	stdlib/sync.tl	321	1	ordinary	-	-	-
 decl	value:stdlib.sync/mutex-registry-field-count	value	stdlib/sync.tl	325	1	ordinary	-	-	-
 decl	value:stdlib.text_buf/text-buf-ascii-printable-table	value	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-ascii-printable-table	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_97_115_99_105_105_45_112_114_105_110_116_97_98_108_101_45_116_97_98_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	value:stdlib.thread/default-stack-size	value	stdlib/thread.tl	428	1	ordinary	-	-	-
-decl	value:stdlib.thread/semaphore-max-count	value	stdlib/thread.tl	432	1	ordinary	-	-	-
+decl	value:stdlib.thread/default-stack-size	value	stdlib/thread.tl	439	1	ordinary	-	-	-
+decl	value:stdlib.thread/semaphore-max-count	value	stdlib/thread.tl	443	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-field-count	value	stdlib/thread.tl	210	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-bool	value	stdlib/thread.tl	222	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-box-i64	value	stdlib/thread.tl	238	1	ordinary	-	-	-
@@ -9035,10 +9041,10 @@ decl	value:stdlib.thread/task-kind-i64	value	stdlib/thread.tl	218	1	ordinary	-	-
 decl	value:stdlib.thread/task-kind-i64-vec	value	stdlib/thread.tl	234	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-string	value	stdlib/thread.tl	230	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-unit	value	stdlib/thread.tl	226	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-infinite	value	stdlib/thread.tl	444	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-max-finite-ms	value	stdlib/thread.tl	448	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-object-0	value	stdlib/thread.tl	436	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-timeout	value	stdlib/thread.tl	440	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-infinite	value	stdlib/thread.tl	455	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-max-finite-ms	value	stdlib/thread.tl	459	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-object-0	value	stdlib/thread.tl	447	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-timeout	value	stdlib/thread.tl	451	1	ordinary	-	-	-
 extern-link	extern:stdlib.arena/tl_arena_current	tl_arena_current
 extern-link	extern:stdlib.arena/tl_arena_destroy	tl_arena_destroy
 extern-link	extern:stdlib.arena/tl_arena_make	tl_arena_make
@@ -9090,6 +9096,7 @@ extern-link	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	tl_atomic_i64_fetch_add
 extern-link	extern:stdlib.sync/atomic-i64-load-ptr	tl_atomic_i64_load_ptr
 extern-link	extern:stdlib.sync/atomic-i64-store-ptr!	tl_atomic_i64_store_ptr
 extern-link	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	tl_memcpy
+extern-link	extern:stdlib.thread/thread-linux-clone	tl_linux_clone
 extern-link	extern:stdlib.thread/thread-linux-runtime-init	tl_thread_init
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 operation	function:main	surface:array
@@ -16522,6 +16529,11 @@ operation	function:stdlib.thread/join-box-i64	surface:in-arena
 operation	function:stdlib.thread/join-box-i64	surface:unsafe
 operation	function:stdlib.thread/join-i64-vec	surface:unsafe
 operation	function:stdlib.thread/join-string	surface:unsafe
+operation	function:stdlib.thread/linux-child-entry	surface:+
+operation	function:stdlib.thread/linux-child-entry	surface:cast
+operation	function:stdlib.thread/linux-child-entry	surface:int->ptr
+operation	function:stdlib.thread/linux-child-entry	surface:ptr-read
+operation	function:stdlib.thread/linux-child-entry	surface:unsafe
 operation	function:stdlib.thread/linux-child-main	surface:begin
 operation	function:stdlib.thread/linux-child-main	surface:cast
 operation	function:stdlib.thread/linux-child-main	surface:unsafe
@@ -16564,7 +16576,6 @@ operation	function:stdlib.thread/linux-spawn	surface:syscall
 operation	function:stdlib.thread/linux-spawn	surface:unsafe
 operation	function:stdlib.thread/linux-spawn-protected	surface:+
 operation	function:stdlib.thread/linux-spawn-protected	surface:<
-operation	function:stdlib.thread/linux-spawn-protected	surface:=
 operation	function:stdlib.thread/linux-spawn-protected	surface:begin
 operation	function:stdlib.thread/linux-spawn-protected	surface:cast
 operation	function:stdlib.thread/linux-spawn-protected	surface:if
@@ -46041,6 +46052,15 @@ reaches-operation	function:stdlib.thread/join-string	surface:ptr-write!
 reaches-operation	function:stdlib.thread/join-string	surface:syscall
 reaches-operation	function:stdlib.thread/join-string	surface:unsafe
 reaches-operation	function:stdlib.thread/join-string	surface:while
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:+
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:begin
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:cast
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:int->ptr
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:ptr-cast
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:ptr-read
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:ptr-write!
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:syscall
+reaches-operation	function:stdlib.thread/linux-child-entry	surface:unsafe
 reaches-operation	function:stdlib.thread/linux-child-main	surface:begin
 reaches-operation	function:stdlib.thread/linux-child-main	surface:cast
 reaches-operation	function:stdlib.thread/linux-child-main	surface:int->ptr
@@ -48841,6 +48861,7 @@ scc	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	extern:stdlib.sync/atomic-i64-f
 scc	extern:stdlib.sync/atomic-i64-load-ptr	extern:stdlib.sync/atomic-i64-load-ptr
 scc	extern:stdlib.sync/atomic-i64-store-ptr!	extern:stdlib.sync/atomic-i64-store-ptr!
 scc	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+scc	extern:stdlib.thread/thread-linux-clone	extern:stdlib.thread/thread-linux-clone
 scc	extern:stdlib.thread/thread-linux-runtime-init	extern:stdlib.thread/thread-linux-runtime-init
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	function:crypto-success?	function:crypto-success?
@@ -51091,6 +51112,7 @@ scc	function:stdlib.thread/join-box-i64	function:stdlib.thread/join-box-i64
 scc	function:stdlib.thread/join-i64-vec	function:stdlib.thread/join-i64-vec
 scc	function:stdlib.thread/join-result-value-or	function:stdlib.thread/join-result-value-or
 scc	function:stdlib.thread/join-string	function:stdlib.thread/join-string
+scc	function:stdlib.thread/linux-child-entry	function:stdlib.thread/linux-child-entry
 scc	function:stdlib.thread/linux-child-main	function:stdlib.thread/linux-child-main
 scc	function:stdlib.thread/linux-clone-flags	function:stdlib.thread/linux-clone-flags
 scc	function:stdlib.thread/linux-default-worker-count	function:stdlib.thread/linux-default-worker-count
@@ -52246,13 +52268,13 @@ unresolved-call	function:stdlib.text_buf_borrowed/chunk-string	function:stdlib.s
 unresolved-call	function:stdlib.text_buf_borrowed/slice-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	function:stdlib.string/string-length
-unresolved-call	function:stdlib.thread/handle-spawn-bool	unknown@904:16
-unresolved-call	function:stdlib.thread/handle-spawn-i64	unknown@892:12
-unresolved-call	function:stdlib.thread/handle-spawn-unit	unknown@918:12
-unresolved-call	function:stdlib.thread/linux-child-main	unknown@673:24
-unresolved-call	function:stdlib.thread/spawn-box-i64	unknown@997:49
-unresolved-call	function:stdlib.thread/spawn-i64-vec	unknown@970:58
-unresolved-call	function:stdlib.thread/spawn-string	unknown@941:46
+unresolved-call	function:stdlib.thread/handle-spawn-bool	unknown@948:16
+unresolved-call	function:stdlib.thread/handle-spawn-i64	unknown@936:12
+unresolved-call	function:stdlib.thread/handle-spawn-unit	unknown@962:12
+unresolved-call	function:stdlib.thread/linux-child-main	unknown@684:24
+unresolved-call	function:stdlib.thread/spawn-box-i64	unknown@1041:49
+unresolved-call	function:stdlib.thread/spawn-i64-vec	unknown@1014:58
+unresolved-call	function:stdlib.thread/spawn-string	unknown@985:46
 unresolved-call	function:stdlib.vector.generated.String/fold-from	unknown@919:26
 unresolved-call	function:stdlib.vector.generated.String/map-build-from	unknown@936:28
 unresolved-call	function:stdlib.vector.generated.i64/fold-from	unknown@919:26
@@ -52496,6 +52518,7 @@ unsafe-declaration-path	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-load-ptr	present
 unsafe-declaration-path	extern:stdlib.sync/atomic-i64-store-ptr!	present
 unsafe-declaration-path	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	present
+unsafe-declaration-path	extern:stdlib.thread/thread-linux-clone	present
 unsafe-declaration-path	function:main	present
 unsafe-declaration-path	function:stdlib.arena/current	present
 unsafe-declaration-path	function:stdlib.arena/destroy	present
@@ -53698,6 +53721,7 @@ unsafe-declaration-path	function:stdlib.thread/join	present
 unsafe-declaration-path	function:stdlib.thread/join-box-i64	present
 unsafe-declaration-path	function:stdlib.thread/join-i64-vec	present
 unsafe-declaration-path	function:stdlib.thread/join-string	present
+unsafe-declaration-path	function:stdlib.thread/linux-child-entry	present
 unsafe-declaration-path	function:stdlib.thread/linux-child-main	present
 unsafe-declaration-path	function:stdlib.thread/linux-default-worker-count	present
 unsafe-declaration-path	function:stdlib.thread/linux-futex-wait	present

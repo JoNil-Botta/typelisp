@@ -9,6 +9,7 @@
 (import stdlib.string)
 (import stdlib.result)
 (import lex as lexer)
+(import source_text_core as source_text)
 
 (defenum FormatToken
   (LParen)
@@ -181,12 +182,15 @@
   (:cold) : bool
   (let
     [pos : i64 (format-token-start stream idx)]
+    [n : i64 (string.string-length stream.source)]
     (while (> pos 0)
       (-= pos 1)
-      (let
-        [c : char (string.string-ref stream.source pos)]
-        (when (= c '\n') (return false))
-        (unless (lexer.is-space c) (return true))))
+      (when
+        (source_text.source-text-line-break-end? stream.source pos n)
+        (return false))
+      (unless
+        (lexer.is-space (string.string-ref stream.source pos))
+        (return true)))
     false))
 
 (define (format-token-count [stream : (& stream FormatTokenStream)])
@@ -216,20 +220,9 @@
 (define (fmt-source-position-at [src : (& src str)] [target : i64])
   (:cold) : FormatPosition
   (let
-    [n : i64 (string.string-length src)]
-    [i : i64 0]
-    [line : i64 1]
-    [col : i64 1]
-    (while (and (< i target) (< i n))
-      (let
-        [c : char (string.string-ref src i)]
-        (if (= c '\n')
-          (begin
-            (+= line 1)
-            (set! col 1))
-          (+= col 1))
-        (+= i 1)))
-    (FormatPosition line col)))
+    [at : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset src target false)]
+    (FormatPosition at.line at.col)))
 
 (define (fmt-point-span [pos : FormatPosition])
   (:cold) : FormatSourceSpan

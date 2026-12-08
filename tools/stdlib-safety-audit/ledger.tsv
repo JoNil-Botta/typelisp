@@ -2443,6 +2443,11 @@ evidence	extern:stdlib.thread/thread-linux-backtrace-stack-set	data-race-orderin
 evidence	extern:stdlib.thread/thread-linux-backtrace-stack-set	lifetime-ownership	-	-
 evidence	extern:stdlib.thread/thread-linux-backtrace-stack-set	memory-validity	-	-
 evidence	extern:stdlib.thread/thread-linux-backtrace-stack-set	resource-state	-	-
+evidence	extern:stdlib.thread/thread-linux-clone	abi-callback	-	-
+evidence	extern:stdlib.thread/thread-linux-clone	data-race-ordering	-	-
+evidence	extern:stdlib.thread/thread-linux-clone	lifetime-ownership	-	-
+evidence	extern:stdlib.thread/thread-linux-clone	memory-validity	-	-
+evidence	extern:stdlib.thread/thread-linux-clone	resource-state	-	-
 evidence	extern:stdlib.thread/thread-linux-runtime-init	abi-callback	-	-
 evidence	extern:stdlib.thread/thread-linux-runtime-init	data-race-ordering	-	-
 evidence	extern:stdlib.thread/thread-linux-runtime-init	lifetime-ownership	-	-
@@ -6532,6 +6537,12 @@ evidence	function:stdlib.thread/join-string	data-race-ordering	-	-
 evidence	function:stdlib.thread/join-string	lifetime-ownership	fixture|tests/integration/thread_safe_string.tl|  (match (thread.join-string worker)	-
 evidence	function:stdlib.thread/join-string	memory-validity	-	-
 evidence	function:stdlib.thread/join-string	resource-state	-	-
+evidence	function:stdlib.thread/linux-child-entry	abi-callback	-	-
+evidence	function:stdlib.thread/linux-child-entry	aliasing	-	-
+evidence	function:stdlib.thread/linux-child-entry	data-race-ordering	-	-
+evidence	function:stdlib.thread/linux-child-entry	lifetime-ownership	-	-
+evidence	function:stdlib.thread/linux-child-entry	memory-validity	-	-
+evidence	function:stdlib.thread/linux-child-entry	resource-state	-	-
 evidence	function:stdlib.thread/linux-child-main	abi-callback	-	-
 evidence	function:stdlib.thread/linux-child-main	data-race-ordering	-	-
 evidence	function:stdlib.thread/linux-child-main	lifetime-ownership	-	-
@@ -8021,6 +8032,7 @@ proof	extern:stdlib.sync/sync-windows-virtual-alloc	unsafe-public-api	blocked	Us
 proof	extern:stdlib.sync/sync-windows-virtual-free	unsafe-public-api	blocked	Use a supported extent and platform allocation contract. Only the mapping owner may release a quiescent allocation once.	Windows kernel32 `VirtualFree` for runtime-owned channel storage.	Use a supported extent and platform allocation contract. Only the mapping owner may release a quiescent allocation once.	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	unsafe-public-api	blocked	Unsafe entry. The linked runtime must implement the declared target ABI.	Copies n bytes between raw ranges through tl_memcpy.	Keep n nonnegative and representable, with n initialized readable source bytes and n disjoint, exclusively writable destination bytes, all live throughout the ABI call.	JoNil-Botta/typelisp#7466
 proof	extern:stdlib.thread/thread-linux-backtrace-stack-set	unsafe-public-api	blocked	Supply the current worker’s actual live stack bounds.	Install the raw-clone worker's stack bounds for allocation-free debug-build fatal backtraces. The declaration and call disappear outside backtrace builds, so ordinary thread startup remains byte-for-byte unchanged.	Supply the current worker’s actual live stack bounds.	JoNil-Botta/typelisp#7470
+proof	extern:stdlib.thread/thread-linux-clone	unsafe-public-api	blocked	Supply valid Linux clone flags, an owned writable child stack top, a live aligned control page, and a valid child closure address.	Linux register-only clone(2) trampoline; starts child-closure on child-stack with %rbp = 0 and control as its sole argument, never sharing the parent frame.	Supply valid Linux clone flags, an owned writable child stack top, a live aligned control page, and a valid child closure address.	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.thread/thread-linux-runtime-init	safe-wrapper	blocked	Worker runtime is initializing its thread-local arena.	Linux runtime hook that installs this thread's default arena TLS slot.	-	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.thread/thread-windows-active-processor-count	safe-wrapper	blocked	-	Windows kernel32 `GetActiveProcessorCount`.	-	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.thread/thread-windows-close-handle	unsafe-public-api	blocked	Own the issued handle and close it once after outstanding users finish.	Windows kernel32 `CloseHandle`.	Own the issued handle and close it once after outstanding users finish.	JoNil-Botta/typelisp#7470
@@ -9446,6 +9458,7 @@ proof	function:stdlib.thread/join-box-i64	safe-wrapper	blocked	Consume an issued
 proof	function:stdlib.thread/join-i64-vec	safe-wrapper	blocked	Consume an issued matching handle once. Its result cell and spanning atomic owner are live through join.	After successful native join, reads the published owned vector copied into the spanning arena. On native failure returns the error.	-	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread/join-result-value-or	safe-wrapper	submitted	A matching typed join result and a scalar fallback.	Returns the successful scalar, including zero, or the fallback on the error arm.	-	-
 proof	function:stdlib.thread/join-string	safe-wrapper	blocked	Consume an issued matching handle once. Its result cell and spanning atomic owner are live through join.	After successful native join, reads the published spanning-arena string. On native failure returns the error.	-	JoNil-Botta/typelisp#7470
+proof	function:stdlib.thread/linux-child-entry	unsafe-public-api	blocked	Enter on the reserved worker stack with %rbp = 0 and a live control page populated at offsets +32..+56.	Reads start parameters from control+32..+56 and transfers control to linux-child-main on the child stack.	Enter on the reserved worker stack with %rbp = 0 and a live control page populated at offsets +32..+56.	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread/linux-child-main	unsafe-public-api	blocked	Enter on the reserved worker stack with writable result and handshake cells and a valid entry and spanning context.	Initializes worker arena TLS, acknowledges startup, calls the entry, writes the result and exits the current worker.	Enter on the reserved worker stack with writable result and handshake cells and a valid entry and spanning context.	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread/linux-clone-flags	safe-wrapper	blocked	-	Linux raw clone flags for same-process worker threads.	-	JoNil-Botta/typelisp#7470
 proof	function:stdlib.thread/linux-default-worker-count	safe-wrapper	blocked	-	Linux implementation of `default-worker-count`.	-	JoNil-Botta/typelisp#7470

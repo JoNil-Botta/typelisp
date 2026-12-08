@@ -1,11 +1,11 @@
-;; Decode the compiler's ordinary AMD64 COFF profile. Physical symbol slots
-;; include auxiliary records and must be translated before creating graph edges.
-(import linker_coff_import_reader as coff)
+;; Admit checked AMD64 COFF/bigobj records (linker_coff_object_reader) into the
+;; link graph. Symbol-table slots include auxiliary records and must be
+;; translated before creating graph edges.
+(import linker_coff_object_reader as cor)
 (import linker_archive_core as ar)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_explain as explain)
-(import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
@@ -101,23 +101,23 @@
   [raw : (& r (__tl_dyn-array u8))]
   [origin : (& ObjectOrigin)]
   [index : i64]
-  [h : i64]
+  [h : (& co cor.CoffSection)]
   [libraries : (& stems.Vec)]) : graph.Status
   (let
     [section
       (dr.CoffDirectiveSection
-        (object-label origin (le.read-u32 raw (+ h 20)))
+        (object-label origin h.offset)
         index
         ".drectve"
-        (le.read-u32 raw (+ h 36))
-        (le.read-u16 raw (+ h 32))
-        (le.read-u16 raw (+ h 34)))]
+        h.characteristics
+        h.relocation-count
+        h.line-count)]
     [records
       (match (dr.read-directives
         (& section)
         raw
-        (le.read-u32 raw (+ h 20))
-        (le.read-u32 raw (+ h 16))
+        h.offset
+        h.size
         (& (dr.default-limits)))
         [(Ok records) records]
         [(Err error) (return (Err error.message))])]
@@ -255,41 +255,6 @@
         callbacks]
       [else -1])))
 
-(define (name-at
-  [raw : (& r (__tl_dyn-array u8))]
-  [at : i64]
-  [strings : i64]
-  [section? : bool]) : String
-  (let
-    [start at]
-    [end (+ at 8)]
-    [long : i64 -1]
-    (cond
-      [(and section? (= (le.byte-le-at raw at) 47))
-        (set! long 0)
-        (for [j (iterator.range (+ at 1) end)]
-          (let
-            [c (le.byte-le-at raw j)]
-            (when (= c 0) (break))
-            (when (or (< c 48) (> c 57)) (return ""))
-            (set! long (+ (* long 10) (- c 48)))))]
-      [(and (not section?) (= (le.read-u32 raw at) 0))
-        (set! long (le.read-u32 raw (+ at 4)))]
-      [else unit])
-    (when
-      (>= long 0)
-      (set! end (+ strings (le.read-u32 raw strings)))
-      (set! start (+ strings long))
-      (when (or (< long 4) (>= start end)) (return "")))
-    (let
-      [i start]
-      (while (and (< i end) (!= (le.byte-le-at raw i) 0))
-        (when (>= (- i start) 4096) (return ""))
-        (+= i 1))
-      (if (and (>= long 0) (= i end))
-        ""
-        (coff.copy-text raw start (- i start) false)))))
-
 (defstruct Section
   (flags i64)
   (kind i64)
@@ -304,49 +269,53 @@
     [(or (and (>= kind 2) (<= kind 9)) (= kind 11)) 4]
     [else 0]))
 
-(define (file-symbol? [raw : (& r (__tl_dyn-array u8))] [s : i64]) : bool
-  ;; IMAGE_SYM_CLASS_FILE in IMAGE_SYM_DEBUG; its auxiliary records hold the name.
-  (and
-    (= (le.byte-le-at raw (+ s 16)) 103)
-    (= (le.read-u16 raw (+ s 12)) 0xfffe)))
+;; IMAGE_SYM_CLASS_FILE in IMAGE_SYM_DEBUG; its auxiliary records hold the name.
+(define (file-symbol? [sym : (& co cor.CoffSymbol)]) : bool
+  (and (= sym.storage 103) (= sym.section -2)))
 
 (define (object!
   [g : (&mut graph.Graph)]
   [keys : (&mut groups.Map)]
   [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]
   [origin : (& ObjectOrigin)]
   [inspect? : bool]
   [libraries : (& stems.Vec)]) : graph.Status
-  (when
-    (or
-      (< (array-length raw) 20)
-      (!= (le.read-u16 raw 0) 0x8664)
-      (!= (le.read-u16 raw 16) 0)
-      (not (coff.object-tables-fit? raw false)))
-    (return (Err "invalid AMD64 COFF tables")))
   (let
-    [n (le.read-u16 raw 2)]
-    [symtab (le.read-u32 raw 8)]
-    [count (le.read-u32 raw 12)]
-    [strings (+ symtab (* count 18))]
+    [n o.sections.len]
+    [symtab o.symbol-table]
+    [count o.slot-count]
     [base g.sections.len]
     [sections (__tl_make-array Section n)]
     [payload-budget symtab]
-    [name-budget (+ 65536 (* 4 (array-length raw)))]
     [reloc-budget symtab]
     (when
-      (or (= count 0) (> count 4194304) (> (+ n base) 1048576))
+      (or (= count 0) (> (+ n base) 1048576))
       (return (Err "unsupported COFF section or symbol count")))
     (for [i (iterator.range 0 n)]
       (let
-        [h (+ 20 (* i 40))]
-        [flags (le.read-u32 raw (+ h 36))]
+        [record : (& co cor.CoffSection) (& (array-ref o.sections.slots i))]
+        [h record.header]
+        [flags record.characteristics]
         [align-code (bit-and 15 (shr flags 20))]
-        [name (name-at raw h strings true)]
+        [name (string.copy (& record.name))]
         [class (section-class (& name) flags)]
-        [size (le.read-u32 raw (+ h 16))]
-        [offset (le.read-u32 raw (+ h 20))]
+        [size record.size]
+        [offset record.offset]
         [uninitialized (= (bit-and flags 0x80) 0x80)]
+        ;; Nothing in an internal PE link walks the CRT initializer and
+        ;; terminator tables, so admitting them would drop their calls.
+        (when
+          (and
+            (= class -1)
+            (string.is-string-prefix-at (& name) ".CRT$X" 0)
+            (not (string.is-string-prefix-at (& name) ".CRT$XL" 0)))
+          (return
+            (Err
+              (cat.str-cat
+                "unsupported COFF section "
+                name
+                ": the internal PE linker links no CRT startup that runs C/C++ initializer or terminator tables"))))
         (when
           (or
             (= class -1)
@@ -359,7 +328,7 @@
               (not uninitialized)
               (> size 0)
               (or
-                (< offset (+ 20 (* n 40)))
+                (< offset (+ o.headers (* n 40)))
                 (not (reader.range-present? symtab offset size)))))
           (return
             (Err
@@ -404,104 +373,111 @@
               (graph.add-section! g section))))
         (when
           (= class directives)
-          (try (directives! raw origin (+ i 1) h libraries)))
+          (try (directives! raw origin (+ i 1) record libraries)))
         (set! (array-ref sections i).flags flags)))
     ;; Record selection before admitting any symbols so a duplicate associative
     ;; child cannot become the winner just because it precedes its parent.
-    (let
-      [i : i64 0]
-      (while (< i count)
-        (let
-          [s (+ symtab (* i 18))]
-          [sec (- (le.read-u16 raw (+ s 12)) 1)]
-          [storage (le.byte-le-at raw (+ s 16))]
-          [aux (le.byte-le-at raw (+ s 17))]
-          (when
-            (or (>= (+ i aux) count) (and (> aux 1) (not (file-symbol? raw s))))
-            (return (Err "invalid COFF auxiliary record")))
-          (when
-            (and (= aux 1) (not (file-symbol? raw s)))
+    (for [j (iterator.range 0 o.symbols.len)]
+      (let
+        [sym : (& co cor.CoffSymbol) (& (array-ref o.symbols.slots j))]
+        [sec (- sym.section 1)]
+        [storage sym.storage]
+        [aux sym.aux-count]
+        (when
+          (and (> aux 1) (not (file-symbol? sym)))
+          (return (Err "invalid COFF auxiliary record")))
+        (when
+          (and (= aux 1) (not (file-symbol? sym)))
+          (unless
+            (and
+              (= storage 3)
+              (>= sec 0)
+              (< sec n)
+              (not (array-ref sections sec).definition))
+            (return (Err "unsupported COFF auxiliary symbol")))
+          (let
+            [definition (cor.section-definition o j)]
+            [kind definition.selection]
+            [comdat (!= 0 (bit-and (array-ref sections sec).flags 0x1000))]
+            ;; A static symbol's auxiliary record that is not a section
+            ;; definition (a function definition, for example).
+            (when (< kind 0) (return (Err "unsupported COFF auxiliary symbol")))
+            (set! (array-ref sections sec).definition true)
+            (set! (array-ref sections sec).kind kind)
             (unless
-              (and
-                (= storage 3)
-                (>= sec 0)
-                (< sec n)
-                (not (array-ref sections sec).definition))
-              (return (Err "unsupported COFF auxiliary symbol")))
-            (let
-              [kind (le.byte-le-at raw (+ s 32))]
-              [comdat (!= 0 (bit-and (array-ref sections sec).flags 0x1000))]
-              (set! (array-ref sections sec).definition true)
-              (set! (array-ref sections sec).kind kind)
-              (unless
-                (= comdat (!= kind 0))
-                (return (Err "COFF COMDAT flag mismatch")))
-              (cond
-                [(= kind 5)
+              (= comdat (!= kind 0))
+              (return (Err "COFF COMDAT flag mismatch")))
+            (cond
+              [(= kind 5)
+                (let
+                  [owner (- definition.number 1)]
+                  (when
+                    (or (< owner 0) (>= owner n) (= owner sec))
+                    (return (Err "invalid associative COMDAT owner")))
+                  (set! (array-ref sections sec).parent owner))]
+              [(or (= kind 1) (= kind 2))
+                ;; The key is the first symbol after the section's own,
+                ;; external or static (a /Gy static function). A static
+                ;; key is local to its object, as its symbol is, so no
+                ;; other object's section can share its selection.
+                (let
+                  [k : (& co cor.CoffSymbol)
+                    (&
+                      (array-ref
+                        o.symbols.slots
+                        (if (< (+ j 1) o.symbols.len)
+                          (+ j 1)
+                          j)))]
+                  [class k.storage]
+                  (unless
+                    (and
+                      (< (+ j 1) o.symbols.len)
+                      (or (= class 2) (= class 3))
+                      (= k.section (+ sec 1)))
+                    (return (Err "missing COMDAT key")))
                   (let
-                    [owner (- (le.read-u16 raw (+ s 30)) 1)]
+                    [key (string.copy (& k.name))]
                     (when
-                      (or (< owner 0) (>= owner n) (= owner sec))
-                      (return (Err "invalid associative COMDAT owner")))
-                    (set! (array-ref sections sec).parent owner))]
-                [(or (= kind 1) (= kind 2))
-                  ;; The key is the first symbol after the section's own,
-                  ;; external or static (a /Gy static function). A static
-                  ;; key is local to its object, as its symbol is, so no
-                  ;; other object's section can share its selection.
-                  (let
-                    [k (+ s 36)]
-                    [class (le.byte-le-at raw (+ k 16))]
-                    (unless
-                      (and
-                        (< (+ i 2) count)
-                        (or (= class 2) (= class 3))
-                        (= (le.read-u16 raw (+ k 12)) (+ sec 1)))
-                      (return (Err "missing COMDAT key")))
-                    (let
-                      [key (name-at raw k strings false)]
-                      (when
-                        (string.eq (& key) "")
-                        (return (Err "empty COMDAT key")))
-                      (cond
-                        [(= class 3) unit]
-                        [(>=
+                      (string.eq (& key) "")
+                      (return (Err "empty COMDAT key")))
+                    (cond
+                      [(= class 3) unit]
+                      [(>=
+                          (groups.lookup-value-or
+                            (groups.get-borrowed keys (& key))
+                            -1)
+                          0)
+                        (let
+                          [first
                             (groups.lookup-value-or
                               (groups.get-borrowed keys (& key))
-                              -1)
-                            0)
-                          (let
-                            [first
-                              (groups.lookup-value-or
-                                (groups.get-borrowed keys (& key))
-                                -1)]
-                            (explain.note!
-                              (&mut g.explain)
-                              (if (= kind 1)
-                                explain.symbol-duplicate
-                                explain.symbol-comdat-loser)
-                              (& key)
-                              first
-                              (+ base sec))
-                            (when
-                              (= kind 1)
-                              (return
-                                (Err
-                                  (graph.fail!
-                                    g
-                                    (graph.DuplicateSymbol)
-                                    (cat.str-cat
-                                      "duplicate symbol: "
-                                      key
-                                      (explain.duplicate-note
-                                        (& g.explain)
-                                        first
-                                        (+ base sec)))))))
-                            (set! (array-ref sections sec).discard true))]
-                        [else (groups.insert-ref! keys key (+ base sec))])))]
-                [(!= kind 0) (return (Err "unsupported COMDAT selection"))]
-                [else unit])))
-          (+= i (+ 1 aux)))))
+                              -1)]
+                          (explain.note!
+                            (&mut g.explain)
+                            (if (= kind 1)
+                              explain.symbol-duplicate
+                              explain.symbol-comdat-loser)
+                            (& key)
+                            first
+                            (+ base sec))
+                          (when
+                            (= kind 1)
+                            (return
+                              (Err
+                                (graph.fail!
+                                  g
+                                  (graph.DuplicateSymbol)
+                                  (cat.str-cat
+                                    "duplicate symbol: "
+                                    key
+                                    (explain.duplicate-note
+                                      (& g.explain)
+                                      first
+                                      (+ base sec)))))))
+                          (set! (array-ref sections sec).discard true))]
+                      [else (groups.insert-ref! keys key (+ base sec))])))]
+              [(!= kind 0) (return (Err "unsupported COMDAT selection"))]
+              [else unit])))))
     (for [i (iterator.range 0 n)]
       (let
         [kind (array-ref sections i).kind]
@@ -556,25 +532,23 @@
               (gc.Forced))))))
     (let
       [mapping (__tl_make-array i64 count)]
-      [i : i64 0]
-      (while (< i count)
+      (for [j (iterator.range 0 o.symbols.len)]
         (let
-          [s (+ symtab (* i 18))]
-          [sec (le.read-u16 raw (+ s 12))]
-          [storage (le.byte-le-at raw (+ s 16))]
-          [value (le.read-u32 raw (+ s 8))]
-          [aux (le.byte-le-at raw (+ s 17))]
-          [name (name-at raw s strings false)]
+          [sym : (& co cor.CoffSymbol) (& (array-ref o.symbols.slots j))]
+          [sec sym.section]
+          [storage sym.storage]
+          [value sym.value]
+          [name (string.copy (& sym.name))]
           [common (and (= sec 0) (> value 0))]
           [id
             (cond
-              [(file-symbol? raw s) graph.absent]
+              [(file-symbol? sym) graph.absent]
               [(= sec 0) graph.undefined]
-              [(= sec 65535) graph.absolute]
-              [(<= sec n) (+ base (- sec 1))]
+              [(= sec -1) graph.absolute]
+              [(> sec 0) (+ base (- sec 1))]
               [else graph.absent])]
           ;; A source-file name names nothing a relocation may reach.
-          (when (file-symbol? raw s) (+= i (+ aux 1)) (continue))
+          (when (file-symbol? sym) (continue))
           (when
             (or
               (string.eq (& name) "")
@@ -584,10 +558,6 @@
               (and common (> value max-bytes))
               (and (>= id 0) (> value (array-ref g.sections.slots id).size)))
             (return (Err "unsupported COFF symbol")))
-          (set! name-budget (- name-budget (string.string-length (& name))))
-          (when
-            (< name-budget 0)
-            (return (Err "COFF symbol names exceed input budget")))
           (when
             common
             (let
@@ -606,7 +576,7 @@
                   -1
                   -1
                   0))))
-          (set! (array-ref mapping i) (+ g.symbols.len 1))
+          (set! (array-ref mapping sym.slot) (+ g.symbols.len 1))
           (try
             (graph.add-symbol!
               g
@@ -614,7 +584,6 @@
                 name
                 (if (and
                   (> sec 0)
-                  (< sec 65535)
                   (= storage 2)
                   (array-ref sections (- sec 1)).discard)
                   graph.undefined
@@ -630,47 +599,19 @@
                 0
                 (if common
                   value
-                  0))))
-          (+= i (+ aux 1))))
+                  0))))))
       (for [j (iterator.range 0 n)]
         (let
-          [h (+ 20 (* j 40))]
-          [p (le.read-u32 raw (+ h 24))]
-          [nr (le.read-u16 raw (+ h 32))]
+          [record : (& co cor.CoffSection) (& (array-ref o.sections.slots j))]
+          [h record.header]
+          [p record.relocations]
+          [nr record.relocation-count]
           [section (+ base j)]
           [debug?
             (and
               inspect?
               (= (array-ref g.sections.slots section).class codeview))]
           [length (array-length (array-ref g.sections.slots section).bytes)]
-          (when
-            (!= (bit-and (array-ref sections j).flags 0x01000000) 0)
-            (unless
-              (and
-                (= nr 65535)
-                (reader.range-present? symtab p 10)
-                (= (le.read-u32 raw (+ p 4)) 0)
-                (= (le.read-u16 raw (+ p 8)) 0))
-              (return
-                (Err
-                  (relocation-error
-                    origin
-                    debug?
-                    (+ j 1)
-                    p
-                    "bad COFF relocation overflow marker"))))
-            (set! nr (- (le.read-u32 raw p) 1))
-            (when
-              (< nr 65535)
-              (return
-                (Err
-                  (relocation-error
-                    origin
-                    debug?
-                    (+ j 1)
-                    p
-                    "short COFF relocation overflow table"))))
-            (+= p 10))
           (when
             (> (* nr 10) reloc-budget)
             (return
@@ -701,10 +642,15 @@
                   (/ (+ length 7) 8)))]
             (for [r (iterator.range 0 nr)]
               (let
-                [row (+ p (* r 10))]
-                [off (le.read-u32 raw row)]
-                [idx (le.read-u32 raw (+ row 4))]
-                [kind (le.read-u16 raw (+ row 8))]
+                [rel : (& co cor.CoffRelocation)
+                  (&
+                    (array-ref
+                      o.relocations.slots
+                      (+ record.first-relocation r)))]
+                [row rel.at]
+                [off rel.offset]
+                [idx rel.symbol]
+                [kind rel.kind]
                 [w (width kind)]
                 [invalid
                   (cond

@@ -1,18 +1,15 @@
-;# Installed-compiler plain HTTP/1.1 over the embedded stdlib: one GET from
-;# stdlib.net.http_connector and http_exchange to a loopback listener thread.
+;# Installed-compiler plain HTTP/1.1 over the embedded stdlib: one GET through
+;# the public stdlib.net.http_client to a loopback listener thread.
 (import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
-(import stdlib.net.http_connector as connector)
-(import stdlib.net.http_exchange as exchange)
-(import stdlib.net.http_trailer_policy as trailer_policy)
+(import stdlib.net.http_client as client)
 (import stdlib.net.http_types as http)
 (import stdlib.net.ip)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config as config)
-(import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
 (import stdlib.net.url)
 (cfg (not windows) (import stdlib.net_linux as sockets))
@@ -121,118 +118,90 @@
       [(Opened state) state]
       [(OpenFailed _) (io.panic "resolver open failed")])))
 
-(defstruct BodyOutput
-  (:cleanup drop-body-output)
-  (text String)
-  (disposition exchange.HttpExchangeDisposition (:owned)))
+(defenum Drained
+  (DrainedOk byte_buf.ByteBuf)
+  (DrainedFailed))
 
-(define (drive-head [step : exchange.HttpExchangeHeadStep]) : exchange.HttpExchangeBody
-  (match step
-    [(HttpExchangeHeadPending _ next)
-      (drive-head
-        (exchange.exchange-head-step next (exchange.HttpExchangeContinue)))]
-    [(HttpExchangeInformational _ next)
-      (drive-head
-        (exchange.exchange-head-step next (exchange.HttpExchangeContinue)))]
-    [(HttpExchangeResponse resp) resp]
-    [(HttpExchangeHeadFailed _) (io.panic "response head failed")]))
-
-(define (drive-body
-  [step : exchange.HttpExchangeBodyStep]
-  [acc : byte_buf.ByteBuf]
-  [chunk : byte_buf.ByteBuf]) : BodyOutput
-  (match step
-    [(HttpExchangeBodyPending _ next)
+;; Read the whole body through a 128-byte staging view.
+(define (drain
+  [http-client : (&mut client.HttpClient)]
+  [response : client.HttpClientResponse]
+  [scratch : (&mut bytes)]
+  [acc : byte_buf.ByteBuf]) : Drained
+  (match (client.response-read!
+    http-client
+    response
+    scratch
+    (query.Capabilities (sockets.adapter) entropy never?))
+    [(ClientReadData count next)
       (let
-        [next-step
-          (exchange.exchange-body-step
-            next
-            (exchange.HttpExchangeContinue)
-            (byte_buf.as-mut-bytes (&mut chunk)))]
-        (drive-body next-step acc chunk))]
-    [(HttpExchangeBodyData n next)
-      (for [i (iterator.range 0 n)]
-        (set! acc (byte_buf.push acc (byte_buf.ref (& chunk) i))))
-      (let
-        [next-step
-          (exchange.exchange-body-step
-            next
-            (exchange.HttpExchangeContinue)
-            (byte_buf.as-mut-bytes (&mut chunk)))]
-        (drive-body next-step acc chunk))]
-    [(HttpExchangeBodyComplete _ _ _ disp)
-      (BodyOutput (byte_buf.to-string acc) disp)]
-    [(HttpExchangeBodyFailed _) (io.panic "response body failed")]))
+        [grown : byte_buf.ByteBuf acc]
+        (for [i (iterator.range 0 count)]
+          (set! grown (byte_buf.push grown (byte_buf.bytes-ref scratch i))))
+        (drain http-client next scratch grown))]
+    [(ClientReadComplete _) (DrainedOk acc)]
+    [(ClientReadFailed _) (DrainedFailed)]))
 
-(define (client [port : i64]) : i64
+;; GET /hello and require status 200 with body "hello".
+(define (fetch
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [target : url.HttpUrl]) : i64
+  (let
+    [headers (http.headers-empty)]
+    (match (client.client-request
+      http-client
+      (http.HttpMethod (byte_buf.from-string "GET"))
+      target
+      (& headers)
+      (http.HttpRequestBodyNone))
+      [(HttpClientRequestRejected _) 12]
+      [(HttpClientRequestOk request)
+        (match (client.client-send!
+          http-client
+          state
+          request
+          (client.ClientNoBody)
+          (query.Capabilities (sockets.adapter) entropy never?))
+          [(HttpClientFailed _) 13]
+          [(HttpClientOk response)
+            (let
+              [status : i64 (client.response-head (& response)).status.code]
+              [scratch : byte_buf.ByteBuf
+                (byte_buf.from-array (__tl_make-array u8 128))]
+              (match (drain
+                http-client
+                response
+                (byte_buf.as-mut-bytes (&mut scratch))
+                (byte_buf.new))
+                [(DrainedOk body)
+                  (cond
+                    [(!= status 200) 14]
+                    [(string.eq (byte_buf.to-string body) "hello") 42]
+                    [else 15])]
+                [(DrainedFailed) 16]))])])))
+
+(define (get-hello [port : i64]) : i64
   (let
     [state (make-resolver)]
-    [host (str_cat.str-cat "127.0.0.1:" (string.int->string port))]
     [target
       (match (url.parse-http-url
-        (& (str_cat.str-cat "http://" (string.copy host) "/hello"))
+        (&
+          (str_cat.str-cat
+            "http://127.0.0.1:"
+            (string.int->string port)
+            "/hello"))
         (url.default-url-limits))
         [(HttpUrlOk u) u]
         [(HttpUrlErr _) (return 10)])]
-    [settings
-      (connector.HttpConnectorConfig
-        (connector.HttpPlainTcp)
-        (policy.OnlyV4)
-        (connector.HttpPhaseDeadlines
-          5000
-          5000
-          5000
-          5000
-          5000
-          5000
-          (connector.HttpNoOverallDeadline))
-        1
-        16
-        1024
-        1024)]
-    (match (connector.connect-url!
-      (&mut state)
-      (& target)
-      settings
-      (query.Capabilities (sockets.adapter) entropy never?))
-      [(HttpConnectErr _) 11]
-      [(HttpConnectOk stream)
-        (match (exchange.exchange-start
-          (connector.connected-stream-into-connection stream)
-          (http.HttpMethod (byte_buf.from-string "GET"))
-          (http.HttpRequestTarget (byte_buf.from-string "/hello"))
-          (http.headers-append
-            (http.headers-empty)
-            (http.HttpHeaderField
-              (http.HttpHeaderName (byte_buf.from-string "host"))
-              (http.HttpHeaderValue (byte_buf.from-string host))
-              (http.HttpHeaderPublic)))
-          (exchange.default-exchange-limits)
-          (trailer_policy.trailer-policy-empty))
-          [(HttpExchangeRejected _ c)
-            (exchange.exchange-close c)
-            12]
-          [(HttpExchangeStarted pending)
-            (let
-              [out
-                (drive-body
-                  (exchange.HttpExchangeBodyPending
-                    (exchange.HttpExchangeAdvance)
-                    (drive-head
-                      (exchange.HttpExchangeHeadPending
-                        (exchange.HttpExchangeAdvance)
-                        pending)))
-                  (byte_buf.new)
-                  (byte_buf.from-array (__tl_make-array u8 128)))]
-              [body-ok? (string.eq out.text "hello")]
-              (match out.disposition
-                [(HttpExchangeClosed)
-                  (if body-ok?
-                    42
-                    13)]
-                [(HttpExchangeReusable c)
-                  (exchange.exchange-close c)
-                  14]))])])))
+    (match (client.client-new (client.default-client-config))
+      [(HttpClientRejected _) 11]
+      [(HttpClientReady value)
+        (let
+          [http-client value]
+          [result (fetch (&mut http-client) (&mut state) target)]
+          (client.client-close http-client)
+          result)])))
 
 (define (main) : i64
   (let
@@ -245,7 +214,7 @@
           [port (await-port deadline)]
           [result
             (if (> port 0)
-              (client port)
+              (get-hello port)
               21)]
           [served
             (thread.join-result-value-or

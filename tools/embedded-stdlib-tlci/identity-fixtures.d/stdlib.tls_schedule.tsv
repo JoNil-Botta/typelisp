@@ -1,0 +1,4 @@
+# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
+stdlib.tls_schedule/advance-application	2	fixed	expr	tests/integration/c105_tls_schedule.tl	ok	default	assembly
+stdlib.tls_schedule/client-finished	2	fixed	expr	tests/integration/c105_tls_schedule.tl	ok	default	assembly
+stdlib.tls_schedule/update-traffic	1	fixed	expr	tests/integration/c105_tls_schedule.tl	ok	default	assembly

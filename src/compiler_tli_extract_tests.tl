@@ -232,24 +232,42 @@
             "portable lifetime")]
         [_ (io.panic "expected lifetime-parameterized nominal")])
       (test.assert-i64-eq
-        (array-length stash.summary.global-writes)
+        (array-length
+          (array-ref row.global-write-sets stash.summary.global-write-set))
         1
         "one direct global write")
       (test.assert-i64-eq
-        (array-length relay.summary.global-writes)
+        (array-length
+          (array-ref row.global-write-sets relay.summary.global-write-set))
         1
         "one transitive global write")
       (let
-        [write (& (array-ref relay.summary.global-writes 0))]
+        [write
+          (&
+            (array-ref
+              (array-ref row.global-write-sets relay.summary.global-write-set)
+              0))]
         (test.assert-string-eq
           (& write.symbol)
           "fixture/g"
           "global write symbol")
         (test.assert-i64-eq (cast write.flags : i64) 2 "transitive write flag"))
       (test.assert-i64-eq
-        (cast (array-ref stash.summary.global-writes 0).flags : i64)
+        (cast
+          (array-ref
+            (array-ref row.global-write-sets stash.summary.global-write-set)
+            0).flags
+          : i64)
         1
-        "direct write flag"))
+        "direct write flag")
+      (test.assert-i64-eq
+        (extract-fixture-fn (& row) "stash-in-arena").summary.global-write-set
+        stash.summary.global-write-set
+        "summaries writing the same globals share a write set")
+      (test.assert-i64-eq
+        (extract-fixture-fn (& row) "borrow").summary.global-write-set
+        -1
+        "a function writing no global names no write set"))
     (let
       [explicit (extract-fixture-fn (& row) "stash-in-arena")]
       [put (extract-fixture-fn (& row) "put")]
@@ -279,7 +297,8 @@
         0
         "generated function is runtime and can mutate globals")
       (test.assert-i64-eq
-        (array-length mutate.summary.global-writes)
+        (array-length
+          (array-ref row.global-write-sets mutate.summary.global-write-set))
         1
         "generated function records its global write"))
     (test.assert-i64-eq (bit-and row.flags 1) 1 "module has global inits")
@@ -610,5 +629,5 @@
       1
       "the row takes the lambda's parameters")
     (test.assert-true
-      (> (array-length int-row.summary.global-writes) 0)
+      (>= int-row.summary.global-write-set 0)
       "the row names the global writes of the indirect union")))

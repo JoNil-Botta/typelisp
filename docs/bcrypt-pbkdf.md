@@ -116,7 +116,7 @@ units. Cancellation still returns `BcryptPbkdfCancelled`.
 
 ## Vectors
 
-The tests in `tests/inline/bcrypt_pbkdf.tl` check the following vectors:
+The tests in `stdlib/tests/crypto_bcrypt_pbkdf_inline.tl` check the following vectors:
 
 - the OpenBSD-compatible vectors collected by RustCrypto `bcrypt-pbkdf`.
   These cover embedded NUL bytes, rounds 4, 8 and 42, output lengths 16, 32

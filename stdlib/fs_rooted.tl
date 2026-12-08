@@ -411,6 +411,25 @@
           (+ fs.owned-tree-max-depth 1))]
       (Status (linux-outcome result.operation) (linux-outcome result.close)))))
 
+;: Remove the physical directory tree named `name` under the caller's
+;: coordination guard. A link, reparse point or file at `name` is rejected;
+;: below it, links are leaves and walks are bounded.
+(define (remove-entry-tree! [parent : (& Directory)] [name : (& str)]) : Status
+  (cfg
+    windows
+    (windows-status
+      (native.remove-entry-tree!
+        (& parent.owner)
+        name
+        (+ fs.owned-tree-max-depth 1)))
+    (with
+      ([dir (reopen-directory parent name) drop-directory])
+      (let
+        [opened : Status (directory-status (& dir))]
+        (if (ok? opened.operation)
+          (remove-owned-tree! parent name (&mut dir))
+          opened)))))
+
 ;: Close a directory once. A second call returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome
   (cfg

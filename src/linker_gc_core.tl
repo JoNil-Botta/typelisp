@@ -32,6 +32,12 @@
   (UnwindCie)
   (DebugDependency))
 
+;; Why a node can never become live.
+(defenum Discard
+  (GroupLoser)
+  (ComdatLoser)
+  (NotAllocated))
+
 ;; Stable reason IDs. Roots are below every edge reason.
 (define (root-id [root : Root]) : i64
   (match root
@@ -53,6 +59,12 @@
     [(UnwindFde) 19]
     [(UnwindCie) 20]
     [(DebugDependency) 21]))
+
+(define (discard-id [why : Discard]) : i64
+  (match why
+    [(GroupLoser) 32]
+    [(ComdatLoser) 33]
+    [(NotAllocated) 34]))
 
 ;; Node kinds. A section is expanded by its adapter's relocations as well; a
 ;; record is a subsection such as an FDE or CIE; metadata is retained only
@@ -173,10 +185,11 @@
     id))
 
 ;; A resolver, group, or COMDAT loser. It can never become live.
-(define (discard! [c : (&mut Core)] [node : i64]) : unit
+(define (discard! [c : (&mut Core)] [node : i64] [why : Discard]) : unit
   (when
     (= (array-ref c.outcomes.slots node) unreached)
-    (set! (array-ref c.outcomes.slots node) discarded)))
+    (set! (array-ref c.outcomes.slots node) discarded)
+    (set! (array-ref c.reasons.slots node) (discard-id why))))
 
 ;; A linker-generated contribution is live by construction; its producer
 ;; adds whatever it needs directly, so it is not expanded.

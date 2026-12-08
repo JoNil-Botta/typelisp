@@ -96,6 +96,10 @@ require a schema version increment.
   `dependency` alias, `remote`, `remote_id` (SHA-256 of the declared URL),
   `pin_kind` and `pin_value`. Credential-bearing remote names and pin values
   are redacted. The slot ID identifies the physical slot.
+- **`cache-prune`** carries an `action` (`candidate`, `pruned`, `skipped`,
+  `restored`, `purged` or `error`), the v2 `slot` name (`-` when an error has
+  no slot), and a `detail`: the reason, or the token of a pruned, restored or
+  purged entry.
 - **`cache-inventory-error`** carries `scope` and a stable `message`
   describing a lock read or cache traversal failure.
 - **`git-invocation`** carries `operation`, the package `dependency` alias

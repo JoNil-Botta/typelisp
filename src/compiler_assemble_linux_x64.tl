@@ -33,6 +33,7 @@
   (exports archive.ExportSummary))
 
 (defenum ResultTables
+  (:must-use)
   (Ok Tables)
   (Err String))
 

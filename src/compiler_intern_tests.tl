@@ -889,8 +889,7 @@
           post-copy-restored?
           (= (ci.tl_arena_current) home)))
       (let
-        [grown-structural-table : ci.InternStructuralTable
-          (ci.intern-array-shared-view state.structural-table-cell 0)]
+        [grown-structural-table (& (array-ref state.structural-table-cell 0))]
         (set!
           ok
           (and
@@ -958,7 +957,7 @@
     [model : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
     (for [id (iterator.range 0 mark)]
       (let
-        [name : String (ci.intern-array-shared-view state.pool-slots id)]
+        [name (& (array-ref state.pool-slots id))]
         [slot : i64 (ci.intern-bucket (ci.intern-hash (& name)) capacity)]
         (while (not (= (array-ref model slot) 0))
           (set! slot (ci.intern-bucket (+ slot 1) capacity)))

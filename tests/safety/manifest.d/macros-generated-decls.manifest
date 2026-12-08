@@ -2,7 +2,7 @@
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 macro_body_sequence_effect|check-fail|tests/safety/macro_body_sequence_effect.tl|-|first macro body effect
-macro_body_sequence_imported_effect|check-fail|tests/safety/macro_body_sequence_imported_effect.tl|-|second macro body effect
+macro_body_sequence_imported_effect|check-fail|tests/safety/macro_body_sequence_imported_effect.tl|tests/safety/macro_body_sequence_effect_dep.tl:6:3|second macro body effect
 macro_missing_result_type_reject|check-fail|tests/safety/macro_missing_result_type_reject.tl|-|parse: malformed defmacro
 macro_missing_body_reject|check-fail|tests/safety/macro_missing_body_reject.tl|-|parse: malformed defmacro
 free_name_scan_macro_binding_ok|run-exit|tests/safety/free_name_scan_macro_binding_ok.tl|42|-

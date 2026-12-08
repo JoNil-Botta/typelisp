@@ -63,7 +63,7 @@ param bool
 param bool
 end
 export fb_bool_xor fb_bool_xor$typelisp
-at 51 1 53 17 tests/integration/ffi_header_byvalue.tl
+at 51 1 53 12 tests/integration/ffi_header_byvalue.tl
 ret bool
 param bool
 param bool

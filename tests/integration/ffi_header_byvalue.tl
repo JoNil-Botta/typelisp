@@ -50,7 +50,7 @@
 
 (define (bool-xor [a : bool] [b : bool])
   (:export-symbol "fb_bool_xor") : bool
-  (not (= a b)))
+  (!= a b))
 
 (define (bool-count
   [a : bool]

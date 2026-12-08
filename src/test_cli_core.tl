@@ -51,6 +51,7 @@
 (import compiler_symbols as csym)
 (import compiler_typecheck_api)
 (import compiler_typecheck_core as tc_core)
+(import compiler_regalloc as regalloc)
 (import stdlib.string)
 (import stdlib.time)
 (import stdlib.thread)
@@ -153,13 +154,40 @@
   (seed-set bool)
   (seed u64))
 
+;; What `build` links for a package beside its own code, resolved in the test
+;; context: the package's and its dependencies' archives and native `(link ...)`
+;; inputs (#9744). The command layer owns that resolution, so it hands
+;; `tltest-run-from` a provider; a provider reports its own failure.
+(defenum ResultTlTestPackageLinkInputs
+  (Ok build_run_core.SourceToolLinkInputs)
+  (Failed))
+
+(define (tltest-package-link-inputs-none
+  [_paths : cli_option.CompilerInvocationPaths]
+  [_manifest-path : String]
+  [_manifest : compiler_load.CompilerPkgManifest]
+  [_profile : pkg_profile.PackageProfile]
+  [_target : be_state.CompilerBackendTarget])
+  (:cold) : ResultTlTestPackageLinkInputs
+  (ResultTlTestPackageLinkInputs.Ok
+    (build_run_core.source-tool-link-inputs-empty)))
+
 (defstruct TestCompilerInputs
   (cfgs cli_svec.Vec)
   (debug bool)
   (graph-cfgs cli_svec.Vec)
   (graph-roots cli_svec.Vec)
   (graph-debug bool)
-  (paths cli_option.CompilerInvocationPaths))
+  (paths cli_option.CompilerInvocationPaths)
+  (package-link-provider
+    (->
+      cli_option.CompilerInvocationPaths
+      String
+      compiler_load.CompilerPkgManifest
+      pkg_profile.PackageProfile
+      be_state.CompilerBackendTarget
+      ResultTlTestPackageLinkInputs))
+  (package-link-inputs build_run_core.SourceToolLinkInputs))
 
 (defenum TestOutputPolicy
   (Failures)
@@ -231,7 +259,9 @@
       (cli_svec.new)
       (cli_svec.new)
       false
-      paths)
+      paths
+      tltest-package-link-inputs-none
+      (build_run_core.source-tool-link-inputs-empty))
     (TestExecutionSettings
       false
       false
@@ -6047,7 +6077,8 @@
               (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
             [link-inputs : build_run_core.SourceToolLinkInputs
               (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                (build_run_core.source-tool-link-inputs-empty))]
+                (build_run_core.clone-source-tool-link-inputs
+                  (& invocation.compiler.package-link-inputs)))]
             (match (build_run_core.source-tool-link-program
               (build_run_core.SourceToolLinkRequest
                 (string.copy (& source))
@@ -6066,8 +6097,11 @@
               [(Err message)
                 (io.print-error
                   (cdiag.compiler-diagnostic-tool-message (TestHarness) message))
-                (build_run_core.source-tool-clean-temp-files files true)
-                failed]
+                ;; First error wins: the link failure stands over cleanup.
+                (let
+                  [_cleanup
+                    (build_run_core.source-tool-clean-temp-files files true)]
+                  failed)]
               [(Ok)
                 (driver.compiler-driver-reset-analysis-state!)
                 (cond
@@ -6099,21 +6133,28 @@
                           (& source)
                           0
                           invocation)]
-                      (build_run_core.source-tool-clean-temp-files files true)
-                      status)]
+                      (build_run_core.source-tool-temp-cleanup-status
+                        status
+                        (build_run_core.source-tool-clean-temp-files files true)))]
                   [else
                     (match (process.output
                       (tltest-run-command (& files) target (& source)))
                       [(OkProcessOutput output)
                         (build_run_core.source-tool-forward-output output)
-                        (build_run_core.source-tool-clean-temp-files files true)
-                        (if (process.success? (& output))
-                          0
-                          (begin
-                            (tltest-report-child-status
-                              (process.output-status (& output))
-                              (process.output-stderr (& output)))
-                            1))]
+                        (let
+                          [cleanup : build_run_core.SourceToolCommandStatus
+                            (build_run_core.source-tool-clean-temp-files
+                              files
+                              true)]
+                          (build_run_core.source-tool-temp-cleanup-status
+                            (if (process.success? (& output))
+                              0
+                              (begin
+                                (tltest-report-child-status
+                                  (process.output-status (& output))
+                                  (process.output-stderr (& output)))
+                                1))
+                            cleanup))]
                       [(ErrProcessOutput error)
                         (io.print-error
                           (cdiag.compiler-diagnostic-tool-message
@@ -6132,8 +6173,10 @@
                 entry-path)
               diagnostic-source
               (tltest-harness-compile-diagnostic (deref diag))))
-          (build_run_core.source-tool-clean-temp-files files true)
-          failed])]
+          ;; First error wins: the compile failure stands over cleanup.
+          (let
+            [_cleanup (build_run_core.source-tool-clean-temp-files files true)]
+            failed)])]
     (lower.compiler-lower-state-reset! lower-state)
     (lower.compiler-lower-arena-state-release!
       (lower.compiler-lower-state-arenas lower-state))
@@ -6825,6 +6868,13 @@
       ;; `compiler-driver-reset-file-state!` recreates `tc-entry-hidden-arena`;
       ;; release it immediately so isolated batch entries retain no hidden arena.
       (tc_core.tc-entry-hidden-names-release!)
+      ;; Retire this entry's parse-origin arena now; otherwise it stays live
+      ;; until the next entry's first parse resets the standalone storage.
+      (parser.compiler-parse-standalone-origin-reset!)
+      ;; Single-program caches would otherwise hold this entry's typecheck index
+      ;; and register-allocation call facts until the next program replaces them.
+      (tc_core.tc-bare-variant-index-release!)
+      (regalloc.compiler-reg-clear-c-memory-call-names!)
       (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
         (compiler_load.compiler-load-serial-test-session-state))
       (compiler_load.compiler-load-session-fresh-reset!)
@@ -7092,6 +7142,16 @@
           (return
             (build_run_core.source-tool-report-dependency-worker-failure
               failure))])
+      (unless
+        (tltest-check-mode? test-mode)
+        (match (invocation.compiler.package-link-provider
+          (cli_option.clone-compiler-invocation-paths (& cli-options.paths))
+          (string.copy (& source-set.manifest-path))
+          (compiler_load.clone-compiler-pkg-manifest manifest)
+          (pkg_profile.clone-package-profile (& profile))
+          (be_state.clone-compiler-backend-target (& backend-target)))
+          [(Ok inputs) (set! invocation.compiler.package-link-inputs inputs)]
+          [(Failed) (return 1)]))
       (let
         [status : i64
           (tltest-package-check-entry
@@ -8245,7 +8305,8 @@
                             (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
                           [link-inputs : build_run_core.SourceToolLinkInputs
                             (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                              (build_run_core.source-tool-link-inputs-empty))]
+                              (build_run_core.clone-source-tool-link-inputs
+                                (& invocation.compiler.package-link-inputs)))]
                           (match (build_run_core.source-tool-link-program
                             (build_run_core.SourceToolLinkRequest
                               (string.copy first-source)
@@ -8530,25 +8591,36 @@
                   compile-status)]
               (unsafe
                 (arena.destroy run-arena))
-              (build_run_core.source-tool-clean-temp-files files true)
-              (cond
-                [(< result 0) (- (- 0 result) 1)]
-                [(= result 4) 1]
-                [else
-                  (io.print-error
-                    (str_cat.str-cat
-                      "test: --combined fallback to single-file mode ("
-                      (tltest-combined-failure-label result)
-                      ")\n"))
-                  (tltest-run-batch-run-paths
-                    paths
-                    target
-                    roots
-                    opt-level
-                    backend-mode
-                    backend-target
-                    false
-                    invocation)])))]))))
+              (let
+                [cleanup : build_run_core.SourceToolCommandStatus
+                  (build_run_core.source-tool-clean-temp-files files true)]
+                (if (< result 0)
+                  (build_run_core.source-tool-temp-cleanup-status
+                    (- (- 0 result) 1)
+                    cleanup)
+                  (if (= result 4)
+                    ;; First error wins: the combined failure stands over
+                    ;; cleanup.
+                    (let
+                      [_cleanup cleanup]
+                      1)
+                    (begin
+                      (io.print-error
+                        (str_cat.str-cat
+                          "test: --combined fallback to single-file mode ("
+                          (tltest-combined-failure-label result)
+                          ")\n"))
+                      (build_run_core.source-tool-temp-cleanup-status
+                        (tltest-run-batch-run-paths
+                          paths
+                          target
+                          roots
+                          opt-level
+                          backend-mode
+                          backend-target
+                          false
+                          invocation)
+                        cleanup)))))))]))))
 
 (define (tltest-run-batch-run
   [paths : cli_svec.Vec]
@@ -9137,10 +9209,21 @@
     1))
 
 ;; Run the `test` command over arguments starting at `start`.
-(define (tltest-run-from [start : i64] [count : i64])
+(define (tltest-run-from
+  [start : i64]
+  [count : i64]
+  [package-link-provider
+    : (->
+      cli_option.CompilerInvocationPaths
+      String
+      compiler_load.CompilerPkgManifest
+      pkg_profile.PackageProfile
+      be_state.CompilerBackendTarget
+      ResultTlTestPackageLinkInputs)])
   (:cold) : i64
   (let
     [invocation : TestInvocation (tltest-invocation)]
+    (set! invocation.compiler.package-link-provider package-link-provider)
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-package-link-cancellation.sh	stage2-package-link-cancellation	@compiler	Package build cancellation while the host linker runs.

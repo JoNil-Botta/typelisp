@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/compile_cli_core.tl	stage2-inline-typelisp-tests	@compiler	Its must-use declarations are checked by an inline gate.
+src/cli_option_core.tl	stage2-inline-typelisp-tests	@compiler	Its must-use declarations are checked by an inline gate.
+src/repl_cli_core.tl	stage2-inline-typelisp-tests	@compiler	Its must-use declarations are checked by an inline gate.

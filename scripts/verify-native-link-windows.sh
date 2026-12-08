@@ -931,6 +931,91 @@ EOF
     [ ! -e "$out" ] || fail "clean left the profile directory ($work)"
 }
 
+# #10385: a build forcibly terminated while its host linker runs takes the
+# linker with it through the contained Job; nothing is published and the
+# retry links the same image. TerminateProcess runs no handler, so the
+# killed build's own stage may remain; the retry must not add another.
+run_windows_link_termination() {
+    echo "[windows-native-link] terminate a package build during its host link"
+    mkdir -p "$ROOT/target/exp/package-link-cancellation"
+    work=$(mktemp -d "$ROOT/target/exp/package-link-cancellation/windows.XXXXXX")
+    mkdir "$work/src"
+    printf '%s\n' '(package (name "link_cancel") (version "1") (kind bin)' \
+        '  (link (libraries "kernel32")))' > "$work/typelisp.pkg"
+    printf '%s\n' '(define (main) : i64 7)' > "$work/src/main.tl"
+    # Run the real linker, record that it finished, then hold until killed.
+    cat > "$work/hold.tl" <<'TL'
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.process)
+(import stdlib.time)
+(define (main) : i64
+  (let
+    [args : process.ProcessStringList (process.args-empty)]
+    [real : String
+      (match (env.get "TL_REAL_LINK")
+        [(EnvSomeString value) value]
+        [(EnvNoString) (io.panic "TL_REAL_LINK is unset")])]
+    (for [index (iterator.range 1 (io.arg-count))]
+      (set! args (process.args-cons (io.arg (- (io.arg-count) index)) args)))
+    (match (process.inherit (process.command real args))
+      [(OkProcessOutput output)
+        (when
+          (!= (process.output-status (& output)) 0)
+          (return (process.output-status (& output))))]
+      [(ErrProcessOutput error) (io.panic (process.error-message error))])
+    (match (env.get "TL_LINK_MARKER")
+      [(EnvSomeString marker)
+        (io.write-file (& marker) (byte_buf.str-as-bytes "linked"))]
+      [(EnvNoString) unit])
+    (match (time.sleep-ms 120000)
+      [(OkTimeUnit) 0]
+      [(ErrTimeUnit _) 1])))
+TL
+    "$COMPILER" build "$work/hold.tl" -o "$work/tl-link-hold.exe"
+    real_link=$(to_windows_path "$(command -v "$LLD_LINK_COMMAND")")
+    out="$work/target/dev"
+    link_build() {
+        LIB="$MSVC_ARCHIVE_LIB" TYPELISP_WINDOWS_LINK="$1" TL_REAL_LINK="$real_link" \
+            TL_LINK_MARKER=$(to_windows_path "$work/linked") \
+            "$COMPILER" build --manifest-path "$(to_windows_path "$work/typelisp.pkg")"
+    }
+    link_build "$LLD_LINK_COMMAND" > "$work/reference.log"
+    cp "$out/link_cancel.exe" "$work/reference.exe"
+    rm -rf "$work/target" "$work/linked"
+    # `exec` makes `$!` the native build's own stub, which names its winpid.
+    (LIB="$MSVC_ARCHIVE_LIB" TL_REAL_LINK="$real_link" \
+        TYPELISP_WINDOWS_LINK="$(to_windows_path "$work/tl-link-hold.exe")" \
+        TL_LINK_MARKER="$(to_windows_path "$work/linked")" \
+        exec "$COMPILER" build --manifest-path "$(to_windows_path "$work/typelisp.pkg")") \
+        > "$work/killed.log" 2>&1 &
+    build=$!
+    attempt=0
+    while [ ! -s "$work/linked" ]; do
+        [ "$attempt" -lt 600 ] || fail "host link never held ($work)"
+        sleep 0.1
+        attempt=$((attempt + 1))
+    done
+    winpid=$(tr -cd '0-9' < "/proc/$build/winpid")
+    taskkill //F //PID "$winpid" > /dev/null || fail "could not terminate the build ($work)"
+    wait "$build" || true
+    # Job teardown and process release complete asynchronously.
+    attempt=0
+    while tasklist //FI "IMAGENAME eq tl-link-hold.exe" //NH | grep -q tl-link-hold; do
+        [ "$attempt" -lt 100 ] || fail "host linker survived the terminated build ($work)"
+        sleep 0.1
+        attempt=$((attempt + 1))
+    done
+    [ ! -e "$out/link_cancel.exe" ] || fail "terminated build published an image ($work)"
+    stages=$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)
+    link_build "$LLD_LINK_COMMAND" > "$work/retry.log"
+    cmp "$work/reference.exe" "$out/link_cancel.exe" || fail "retry linked a different image ($work)"
+    [ "$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)" = "$stages" ] ||
+        fail "retry left a stage ($work)"
+}
+
 run_windows_link_smoke msvc-auto ""
 
 LLD_LINK_COMMAND=$(resolve_lld_link_command || true)
@@ -1074,5 +1159,6 @@ run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-li
 run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link
 run_windows_msvc_debug_smoke
 run_windows_archive_cancellation
+run_windows_link_termination
 
 echo "windows native link smoke passed"

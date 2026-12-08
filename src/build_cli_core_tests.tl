@@ -2505,3 +2505,60 @@
                 winx))
             "build: package lock entry for remote dependency `core` is stale; run with --update-lock to refresh typelisp.lock"))
         (io.panic "build package locked preflight full-contract test failed")))))
+
+;; #8836: a pathless primary names the entry file, and a label in an imported
+;; file reports that file's physical path, not its owned package path.
+(cfg
+  test
+  (test
+    build-package-diagnostic-physical-label-paths
+    (let
+      [owned : String "diag-probe/src/helper.tl"]
+      [source : test_cli_core.TlTestDiagnosticSource
+        (test_cli_core.TlTestDiagnosticSource
+          "src/main.tl"
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-empty)
+            (ci.intern (string.copy (& owned)))
+            (ci.intern "src/helper.tl")))]
+      [diag : compiler_diagnostic.CompilerDiagnostic
+        (compiler_diagnostic.compiler-diagnostic-with-secondary
+          (&
+            (compiler_diagnostic.compiler-diagnostic-with-secondary
+              (&
+                (compiler_diagnostic.compiler-diagnostic-at-start
+                  ""
+                  "typecheck: probe"))
+              (compiler_diagnostic.CompilerDiagnosticSpan owned 4 26 4 26)
+              (compiler_diagnostic.CompilerDiagnosticSomeString "imported")))
+          (compiler_diagnostic.CompilerDiagnosticSpan "" 2 1 2 1)
+          (compiler_diagnostic.CompilerDiagnosticNoString))]
+      [mapped : compiler_diagnostic.CompilerDiagnostic
+        (build.build-package-diagnostic-physical "src/main.tl" (& source) diag)]
+      [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+        (compiler_diagnostic.compiler-diagnostic-secondary-spans (& mapped))]
+      [local : compiler_diagnostic.CompilerDiagnosticLabel
+        (compiler_diagnostic.compiler-diagnostic-label-list-get (& labels) 0)]
+      [imported : compiler_diagnostic.CompilerDiagnosticLabel
+        (compiler_diagnostic.compiler-diagnostic-label-list-get (& labels) 1)]
+      (unless
+        (and
+          (string.eq
+            (& (compiler_diagnostic.compiler-diagnostic-path (& mapped)))
+            "src/main.tl")
+          (=
+            (compiler_diagnostic.compiler-diagnostic-label-list-count
+              (& labels))
+            2)
+          (string.eq
+            (&
+              (compiler_diagnostic.compiler-diagnostic-span-path (& local.span)))
+            "")
+          (string.eq
+            (&
+              (compiler_diagnostic.compiler-diagnostic-span-path
+                (& imported.span)))
+            "src/helper.tl")
+          (= imported.span.start-line 4)
+          (= imported.span.start-col 26))
+        (io.panic "package diagnostic paths were not made physical")))))

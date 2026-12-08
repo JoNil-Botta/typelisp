@@ -43,9 +43,7 @@
   (load_tests.compiler-load-write-file-text (overlay-test-path name) text))
 
 (define (overlay-test-setup!) : unit
-  (if (compiler_load.compiler-load-test-mkdir "target/check_overlay")
-    unit
-    unit)
+  (compiler_load.compiler-load-test-mkdir "target/check_overlay")
   (overlay-test-write! "a.tl" (string.copy overlay-test-a))
   (overlay-test-write! "b.tl" (string.copy overlay-test-b))
   (overlay-test-write! "c.tl" "(define (unused) : i64 0)")
@@ -534,23 +532,11 @@
       "(define (inc [x : i64]) : i64 (+ x 1))
 (define (twice [x : i64]) : i64 (* x 2))"]
     (overlay-test-setup!)
-    (if (compiler_load.compiler-load-test-mkdir (& (string.copy base)))
-      unit
-      unit)
-    (if (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/app")
-      unit
-      unit)
-    (if (compiler_load.compiler-load-test-mkdir
-      "target/check_overlay/pkg/app/src")
-      unit
-      unit)
-    (if (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/math")
-      unit
-      unit)
-    (if (compiler_load.compiler-load-test-mkdir
-      "target/check_overlay/pkg/math/src")
-      unit
-      unit)
+    (compiler_load.compiler-load-test-mkdir (& (string.copy base)))
+    (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/app")
+    (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/app/src")
+    (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/math")
+    (compiler_load.compiler-load-test-mkdir "target/check_overlay/pkg/math/src")
     (load_tests.compiler-load-write-file-text
       (string.copy manifest)
       "(package (name \"math\") (version \"1\") (kind staticlib) (entry \"src/add.tl\"))")
@@ -584,14 +570,10 @@
             (source_overlay.compiler-source-overlay-default-limits)))]
       [_write-tlci : unit
         (begin
-          (if (compiler_load.compiler-load-test-mkdir
+          (compiler_load.compiler-load-test-mkdir
             "target/check_overlay/pkg/math/target")
-            unit
-            unit)
-          (if (compiler_load.compiler-load-test-mkdir
+          (compiler_load.compiler-load-test-mkdir
             "target/check_overlay/pkg/math/target/dev")
-            unit
-            unit)
           (load_tests.compiler-load-write-file-text
             (string.copy tlci)
             "not a tlci image"))]

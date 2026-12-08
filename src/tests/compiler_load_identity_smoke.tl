@@ -1,10 +1,10 @@
 ;; compiler_load_identity_smoke.tl - Loader module identity stays interned.
 (import stdlib.io)
+(import stdlib.string)
 (import compiler_load)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
-(import compiler_owned_view as owned_view)
 (import compiler_parse_core as parser)
 (import stdlib.test)
 
@@ -104,7 +104,7 @@
       (match (compiler_load.compiler-load-check-expected-module
         "src/loader_identity.tl"
         (Some source-id)
-        (owned_view.compiler-owned-shared-view module-name)
+        (string.copy (& module-name))
         -1)
         [(Ok _ checked-id) (= checked-id source-id)]
         [(Err _) false])

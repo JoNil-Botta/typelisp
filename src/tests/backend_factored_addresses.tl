@@ -12,7 +12,6 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_diagnostic as diagnostic)
-(import compiler_owned_view as view)
 (import stdlib.arena)
 (import stdlib.test)
 
@@ -84,8 +83,8 @@
         2
         (Mul)
         (Var 0)
-        (view.compiler-owned-shared-view rhs)
-        (view.compiler-owned-shared-view ty)))
+        (ir.compiler-ir-clone-value (& rhs))
+        (ast.clone-ast-type (& ty))))
     (set!
       (array-ref slots 1)
       (if (= mode 14)
@@ -129,12 +128,12 @@
     (fixtures.set-state-gep-fold-cursor! b 0)
     (when
       (= mode 15)
-      (begin
+      (let
+        [use-counts : (__tl_dyn-array i64) (__tl_make-array i64 6)]
         (set! (array-ref fuse 3) 2)
+        (set! (array-ref use-counts 3) 2)
         (fixtures.set-state-fuse-need-ready! b true)
-        (fixtures.set-state-fuse-use-counts!
-          b
-          (view.compiler-owned-shared-view fuse))
+        (fixtures.set-state-fuse-use-counts! b use-counts)
         (fixtures.set-state-fuse-free-counts! b fuse)))
     (let
       [instrs (ir.CompilerIrInstrSeq slots 4)]
@@ -148,7 +147,9 @@
                   (Return (Some (Var 2)))
                   (ir.compiler-ir-instr-seq-empty))))
             (ir.compiler-ir-block-list-empty))
-          (ir.CompilerIrBlock.Block 0 (view.compiler-owned-shared-view instrs)))]
+          (ir.CompilerIrBlock.Block
+            0
+            (ir.clone-compiler-ir-instr-seq (& instrs))))]
       [uses (backend.compiler-backend-function-use-counts 6 blocks)]
       [ctx
         (be_state.CompilerBackendEmissionContext

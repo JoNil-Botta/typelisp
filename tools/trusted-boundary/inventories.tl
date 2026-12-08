@@ -2,14 +2,17 @@
 ;; belong to the producing gates. An absent producer is a reportable gap.
 (import stdlib.byte_buf)
 (import stdlib.env)
+(import stdlib.fs)
 (import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
+(import (sort.vec String) as strings-sort)
 (import (hashmap.hashmap String i64) as ids)
 (import (hashmap.hashmap String String) as labels)
 
@@ -24,6 +27,8 @@
   "tools/public-language-surface/policy.tsv")
 (define ledger-path : String
   "tools/stdlib-safety-audit/ledger.tsv")
+(define ledger-shards-path : String
+  "tools/stdlib-safety-audit/ledger.d")
 
 (define (invalid [path : (& str)] [id : (& str)] [why : (& str)]) : never
   (io.panic
@@ -97,9 +102,82 @@
         (when (or (< digit '0') (> digit '9')) (return false))))
     true))
 
+;; A fixed-width prefix orders shard rows by the index line of their header.
+(define (section-key [line : i64]) : String
+  (let
+    [key (string.int->string line)]
+    (while (< (string.string-length (& key)) 10)
+      (set! key (cat.str-cat "0" key)))
+    (cat.str-cat key "\t")))
+
+;; Key one source shard's rows by the section header each follows. Every
+;; header must name a section of the index.
+(define (collect-ledger-shard!
+  [path : (& str)]
+  [headers : (& ids.Map)]
+  [rows : (&mut strings.Vec)]) : unit
+  (let
+    [shard (optional-lines path)]
+    [seen (ids.new)]
+    [key ""]
+    (for [j (iterator.range 0 (strings.len (& shard)))]
+      (let
+        [record (col (& shard) j)]
+        [separator (string.index-of-byte (& record) 0 (cast '\t' : u8))]
+        [kind
+          (if (> separator 0)
+            (string.slice (& record) 0 separator)
+            "")]
+        (if (classification? (& kind) "|shared|profile|")
+          (let
+            [line
+              (ids.lookup-value-or (ids.get-borrowed headers (& record)) -1)]
+            (when
+              (< line 0)
+              (invalid path (& record) "missing or mismatched graph shard"))
+            (unique! (&mut seen) (string.copy (& record)) path j)
+            (set! key (section-key line)))
+          (begin
+            (unless
+              (and
+                (> (string.string-length (& key)) 0)
+                (classification?
+                  (& kind)
+                  "|decl|call|extern-link|operation|reaches-operation|scc|unsafe-declaration-path|unresolved-call|blocked-call-closure|"))
+              (invalid path (& record) "invalid graph shard record"))
+            (strings.push-ref! rows (cat.str-cat (string.copy (& key)) record))))))))
+
+;; Collect the source shards under DIR. Host directory order is not stable;
+;; the caller sorts the keyed rows.
+(define (collect-ledger-shards!
+  [dir : (& str)]
+  [headers : (& ids.Map)]
+  [rows : (&mut strings.Vec)]) : unit
+  (match (fs.try-read-dir dir)
+    [(fs.OkIoStringVector entries)
+      (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
+        (let
+          [path
+            (cat.str-cat
+              (string.copy dir)
+              "/"
+              (fs.string-vector-get (& entries) i ""))]
+          (match (fs.try-file-kind-no-follow (& path))
+            [(fs.OkFsFileKind kind)
+              (if (fs.file-kind-directory? kind)
+                (collect-ledger-shards! (& path) headers rows)
+                (collect-ledger-shard! (& path) headers rows))]
+            [(fs.ErrFsFileKind error)
+              (invalid (& path) "read" (io.error-message error))])))]
+    [(fs.ErrIoStringVector error) (invalid dir "read" (io.error-message error))]))
+
+;; Rebuild the ledger stream: each index section header is followed by the
+;; sorted rows that the source shards under ledger.d/ file under it.
 (define (ledger-lines) : strings.Vec
   (let
     [index (optional-lines ledger-path)]
+    [headers (ids.new)]
+    [rows (strings.new)]
     [lines (strings.new)]
     (for [i (iterator.range 0 (strings.len (& index)))]
       (let
@@ -114,7 +192,6 @@
               (& kind)
               "|scope|configuration|shared|profile|proofs|coverage|evidence|proof|"))
           (invalid ledger-path (& kind) "unexpected ledger index record"))
-        (strings.push-ref! (&mut lines) (string.copy (& line)))
         (when
           (classification? (& kind) "|shared|profile|")
           (unless
@@ -122,30 +199,44 @@
               (classification? (& id) "|linux|windows|")
               (profile-id? (& id)))
             (invalid ledger-path (& id) "invalid graph shard identity"))
-          (let
-            [path
-              (cat.str-cat
-                "tools/stdlib-safety-audit/ledger.d/"
-                kind
-                "-"
-                (string.copy (& id))
-                ".tsv")]
-            [shard (optional-lines (& path))]
-            (unless
-              (string.eq (col (& shard) 0) (& line))
-              (invalid (& path) (& id) "missing or mismatched graph shard"))
-            (for [j (iterator.range 1 (strings.len (& shard)))]
-              (let
-                [record (col (& shard) j)]
-                [separator (string.index-of-byte (& record) 0 (cast '\t' : u8))]
-                (unless
-                  (and
-                    (> separator 0)
-                    (classification?
-                      (string.slice (& record) 0 separator)
-                      "|decl|call|extern-link|operation|reaches-operation|scc|unsafe-declaration-path|unresolved-call|blocked-call-closure|"))
-                  (invalid (& path) (& id) "invalid graph shard record"))
-                (strings.push-ref! (&mut lines) record)))))))
+          (ids.insert-ref! (&mut headers) line i))))
+    (when
+      (> (strings.len (& index)) 0)
+      (collect-ledger-shards! ledger-shards-path (& headers) (&mut rows))
+      (strings-sort.sort! (&mut rows) sort.string-less?))
+    (let
+      [next : i64 0]
+      (for [i (iterator.range 0 (strings.len (& index)))]
+        (let
+          [line (col (& index) i)]
+          (strings.push-ref! (&mut lines) (string.copy (& line)))
+          (when
+            (=
+              (ids.lookup-value-or (ids.get-borrowed (& headers) (& line)) -1)
+              i)
+            (let
+              [key (section-key i)]
+              [width (string.string-length (& key))]
+              [more true]
+              (while more
+                (let
+                  [row (col (& rows) next)]
+                  (if (string.is-string-prefix-at (& row) (& key) 0)
+                    (begin
+                      (strings.push-ref!
+                        (&mut lines)
+                        (string.slice
+                          (& row)
+                          width
+                          (- (string.string-length (& row)) width)))
+                      (+= next 1))
+                    (set! more false))))))))
+      (unless
+        (= next (strings.len (& rows)))
+        (invalid
+          ledger-shards-path
+          "rows"
+          "graph shard row outside its section")))
     lines))
 
 (define (policy-report [known : (&mut ids.Map)]) : String

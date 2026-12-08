@@ -102,15 +102,19 @@ semantic snapshots, then emits a full v2 stream with the sorted census after
 the configuration matrix and before the first shared graph section.
 
 The LF-delimited index `ledger.tsv` holds the matrix, section headers, and
-proof dispositions. Each header identifies a file under `ledger.d/`.
-`shared-<target>.tsv` holds the sorted intersection for that target.
-`profile-<id>.tsv` holds the sorted remaining records for one representative.
-Both files start with the corresponding header from the index. To recover
-a configuration, look up its profile ID in the matrix and merge that profile
-with its shared section in C locale sort order. Identical configurations
-across targets can reference the same profile. The two sections are disjoint.
-The verifier reconstructs each configuration, validates the union, and
-checks the index and exact shard set. `--emit-ledger` writes the complete
+proof dispositions. A `shared` section holds the sorted intersection for its
+target. A `profile` section holds the sorted remaining records for one
+representative. The graph rows live under `ledger.d/`, one file per source
+that declares their owner, at the census path with `.tsv` appended
+(`roots.tsv` for the checked root). Within a file, each section's rows follow
+its header from the index, in index order. Independent modules therefore
+change disjoint files. To recover a section, concatenate its rows from every
+file in C locale sort order. To recover a configuration, look up its profile
+ID in the matrix and merge that profile with its shared section. Identical
+configurations across targets can reference the same profile. The two
+sections are disjoint. The verifier reconstructs each configuration,
+validates the union, and checks the index and the exact file set and bytes
+under `ledger.d/`. `--emit-ledger` writes the complete
 `stdlib-proof-ledger-v2` stream with each section inline.
 The current owner is
 `<kind>:<compiler-qualified declaration name>`. Unnamed entry-module members

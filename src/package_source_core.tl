@@ -32,6 +32,7 @@
   (sources svec.Vec))
 
 (defenum ResultPackageSourceSet
+  (:must-use)
   (Ok PackageSourceSet)
   (Err String))
 
@@ -40,6 +41,7 @@
   (DiscoveryFailure String))
 
 (defenum ResultPackageSourceSetDiagnostic
+  (:must-use)
   (Ok PackageSourceSet)
   (Err PackageSourceFailure))
 
@@ -61,6 +63,7 @@
       (package-source-render-failure (ManifestFailure diag))]))
 
 (defenum ResultPackageSourceList
+  (:must-use)
   (Ok svec.Vec)
   (Err String))
 
@@ -68,6 +71,7 @@
 ;; Callers must validate a package-controlled path without following symbolic
 ;; links or Windows reparse points before any later API is allowed to open it.
 (defenum ResultPackageSourceConfinedPath
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -77,6 +81,7 @@
   (Any))
 
 (defenum ResultPackageSourceDigest
+  (:must-use)
   (Ok i64)
   (Err String))
 
@@ -85,6 +90,7 @@
   (SourceReadFailure String String))
 
 (defenum ResultPackageSourceDigestDiagnostic
+  (:must-use)
   (Ok i64)
   (Err PackageSourceDigestFailure))
 
@@ -95,6 +101,7 @@
     [(or (InvalidSourceSet message) (SourceReadFailure _ message)) message]))
 
 (defenum PackageSourceBindingVerification
+  (:must-use)
   (Match i64)
   ;; Stable ordering: expected/current-source digest first, actual/image
   ;; digest second.

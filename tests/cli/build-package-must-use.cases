@@ -1,0 +1,75 @@
+# Build, source-tool, package lock and package cache results (#7458, #7459):
+# a discarded result is flagged; an underscore binding or a match is accepted;
+# the excluded observations PackageLockMaybeEntry, BuildPackageArtifactState
+# and the prune Presence may be discarded.
+do none
+target -
+opt -
+
+case build-package-must-use-results
+file discarded.tl
+(import build_cli_core as build)
+(import build_run_core as run)
+(import package_cache_core as cache)
+(import package_lock_core as lock)
+
+(define (discard-build-commit [commit : (-> build.ResultBuildPackageCommit)])
+  (commit)
+  unit)
+
+(define (discard-command-status)
+  (run.SourceToolCommandStatus.Err "failed")
+  unit)
+
+(define (discard-lock-parse)
+  (lock.package-lock-parse "")
+  unit)
+
+(define (discard-cache-key)
+  (cache.package-cache-observed-key "root" "slot")
+  unit)
+end-file
+file handled.tl
+(import build_cli_core as build)
+(import build_run_core as run)
+(import package_cache_core as cache)
+(import package_cache_prune as prune)
+(import package_lock_core as lock)
+
+(define (acknowledge-results [commit : (-> build.ResultBuildPackageCommit)]) : unit
+  (let
+    [_commit (commit)]
+    [_status (run.SourceToolCommandStatus.Err "failed")]
+    [_lock (lock.package-lock-parse "")]
+    [_key (cache.package-cache-observed-key "root" "slot")]
+    unit))
+
+(define (handle-lock-parse) : bool
+  (match (lock.package-lock-parse "")
+    [(Ok _) true]
+    [(Err _) false]))
+
+(define (discard-observations)
+  (lock.PackageLockMaybeEntry.No)
+  (build.BuildPackageArtifactState.Missing)
+  (prune.directory-presence "slot")
+  unit)
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 4 finding(s)
+stdout count-fixed = 4 unused must-use value of type
+stdout contains unused must-use value of type build_cli_core/ResultBuildPackageCommit
+stdout contains unused must-use value of type build_run_core/SourceToolCommandStatus
+stdout contains unused must-use value of type package_lock_core/ResultPackageLockFile
+stdout contains unused must-use value of type package_cache_core/ResultPackageCacheKey
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

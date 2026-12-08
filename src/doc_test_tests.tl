@@ -317,6 +317,36 @@
         (= (doc_test.doc-test-error-list-count ordinary-errors) 0)
         false)]))
 
+;; SPEC.md section 2.2: only top-level doc comments attach. `;#` and `;:`
+;; lines inside a form are ordinary comments, and the example after the form
+;; keeps its physical source line.
+(define (doc-test-in-form-comments-ok?) : bool
+  (match (doc_test.doc-test-extract-source
+    ";: Documented.
+(define (documented) : i64
+  ;# ```typelisp
+  ;# (define (inner-module) : i64 true)
+  ;# ```
+  ;: ```typelisp
+  ;: (define (inner-item) : i64 true)
+  ;: ```
+  (define nested : i64 1)
+  nested)
+;# ```typelisp
+;# (define (outer) : i64 1)
+;# ```
+")
+    [(Extraction examples errors)
+      (and
+        (= (doc_test.doc-test-error-list-count errors) 0)
+        (= (doc_test.doc-test-example-list-count examples) 1)
+        (doc-test-example-ok?
+          (doc_test.doc-test-example-list-ref examples 0)
+          1
+          11
+          false
+          "(define (outer)"))]))
+
 (define (doc-test-legacy-item-smoke-ok?) : bool
   (match (doc_test.doc-test-extract-source
     ";: Legacy item docs
@@ -422,6 +452,9 @@
       (unless
         (doc-test-ordinary-comments-ok?)
         (return (io.panic "doc-test: ordinary comment smoke mismatch")))
+      (unless
+        (doc-test-in-form-comments-ok?)
+        (return (io.panic "doc-test: in-form doc comment smoke mismatch")))
       (unless
         (doc-test-legacy-item-smoke-ok?)
         (return (io.panic "doc-test: legacy item smoke mismatch")))

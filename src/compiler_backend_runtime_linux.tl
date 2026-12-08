@@ -587,7 +587,7 @@ tl_alloc_aligned:
       (compiler-backend-runtime-linux-register-root-hook arena-debug)
       "    ret
 ABORT:
-    movq $60, %rax
+    movq $231, %rax
     movq $134, %rdi
     syscall
 ")
@@ -709,7 +709,7 @@ tl_thread_init:
     movq %rsi, %fs:tl_current_arena@tpoff
     ret
 .L_tl_thread_init_abort:
-    movq $60, %rax
+    movq $231, %rax
     movq $134, %rdi
     syscall
     .size tl_thread_init, . - tl_thread_init

@@ -3210,7 +3210,7 @@
       global-inits
       "    call main
     movq %rax, %rdi
-    movq $60, %rax
+    movq $231, %rax
     syscall
 "
       "    .size _tl_start, . - _tl_start

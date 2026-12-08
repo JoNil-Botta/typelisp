@@ -86,6 +86,7 @@
   (slot String))
 
 (defenum ResultRecord
+  (:must-use)
   (Ok Record)
   (Missing)
   (Err String))
@@ -370,6 +371,7 @@
     (Report text true)))
 
 (defenum Outcome
+  (:must-use)
   (Pruned String)
   (Skipped String)
   (Failed String))
@@ -517,6 +519,7 @@
     report))
 
 (defenum ResultRecordReport
+  (:must-use)
   (Ok Record)
   (Err Report))
 

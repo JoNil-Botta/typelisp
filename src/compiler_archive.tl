@@ -5,6 +5,7 @@
 (import (vector.vector String) as cli_svec)
 (import linker_archive_core as core)
 (import linker_ar_dialect_reader as ar)
+(import linker_coff_object_reader as cor)
 (import linker_archive_output as output)
 (import stdlib.byte_buf as buf)
 (import stdlib.hashmap)
@@ -145,18 +146,25 @@
         (+ 8 (* 4 ordinary) (* 4 count) names)
         0))))
 
+;; Microsoft bigobj objects share the short-import signature (Sig1 0, Sig2
+;; 0xFFFF), so those payloads take the COFF reader's full classification
+;; (version, class ID and header); only a checked object is a member.
 (define (supported-payload? [bytes : (& str)] [windows? : bool]) : bool
   (and
     (not (string.is-string-prefix-at bytes "!<arch>\n" 0))
     (not (string.is-string-prefix-at bytes "!<thin>\n" 0))
-    (not
-      (and
-        windows?
-        (>= (string.string-length bytes) 4)
-        (= (cast (string.string-ref bytes 0) : u8) (cast 0 : u8))
-        (= (cast (string.string-ref bytes 1) : u8) (cast 0 : u8))
-        (= (cast (string.string-ref bytes 2) : u8) (cast 255 : u8))
-        (= (cast (string.string-ref bytes 3) : u8) (cast 255 : u8))))))
+    (or
+      (not windows?)
+      (< (string.string-length bytes) 4)
+      (!= (cast (string.string-ref bytes 0) : u8) (cast 0 : u8))
+      (!= (cast (string.string-ref bytes 1) : u8) (cast 0 : u8))
+      (!= (cast (string.string-ref bytes 2) : u8) (cast 255 : u8))
+      (!= (cast (string.string-ref bytes 3) : u8) (cast 255 : u8))
+      (match (cor.read
+        (& (buf.to-array (buf.from-bytes (buf.str-as-bytes bytes))))
+        (& (cor.default-limits)))
+        [(Object _) true]
+        [_ false]))))
 
 (define (member-error [ordinal : i64] [message : String]) : String
   (str_cat.str-cat "archive member " (string.int->string ordinal) ": " message))

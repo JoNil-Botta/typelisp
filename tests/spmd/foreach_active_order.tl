@@ -78,6 +78,7 @@
     (foreach
       ([i : i64 0 9])
       (begin
+        ;; lint-allow: identical-if-branches -- foreach-active in both arms of a varying if
         (if (= (% i 2) 0)
           (foreach-active
             [lane : i64]

@@ -10,6 +10,10 @@
 (import compiler_ast_types as ast)
 (import stdlib.process)
 (import stdlib.string)
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
 (import compiler_backend_source_tests as source_tests)
@@ -447,3 +451,84 @@
   archive-member-encoder-and-validation-errors
   (assert-archive-member-errors (Linux))
   (assert-archive-member-errors (Windows)))
+
+(define (source-tool-cleanup-test-ok
+  [result : io.ResultIoUnit]
+  [what : (& str)]) : unit
+  (match result
+    [(OkIoUnit) unit]
+    [(ErrIoUnit error)
+      (test.assert-true
+        false
+        (str_cat.str-cat (string.copy what) ": " (io.error-message error)))]))
+
+(define (source-tool-cleanup-test-run
+  [root : (& str)]
+  [asm : (& str)]
+  [obj : (& str)]
+  [bin : (& str)]) : build_run.SourceToolCommandStatus
+  (build_run.source-tool-clean-temp-files
+    (build_run.SourceToolTempFiles
+      (string.copy root)
+      (string.copy asm)
+      (string.copy obj)
+      (string.copy bin))
+    true))
+
+;; A non-empty directory at the assembly path makes the first removal fail.
+;; Cleanup still removes the later files and returns that first failure. After
+;; success the failure fails the command; after a failure the status stands.
+(test
+  source-tool-temp-cleanup-keeps-first-error
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp source tool cleanup")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [asm : String (fs.path-join (& root) "program.s")]
+    [inner : String (fs.path-join (& asm) "inner")]
+    [obj : String (fs.path-join (& root) "program.o")]
+    [bin : String (fs.path-join (& root) "program")]
+    (source-tool-cleanup-test-ok (fs.try-mkdir (& asm)) "mkdir assembly path")
+    (source-tool-cleanup-test-ok
+      (io.try-write-file (& inner) (byte_buf.str-as-bytes "x"))
+      "write blocker")
+    (source-tool-cleanup-test-ok
+      (io.try-write-file (& obj) (byte_buf.str-as-bytes "x"))
+      "write object")
+    (source-tool-cleanup-test-ok
+      (io.try-write-file (& bin) (byte_buf.str-as-bytes "x"))
+      "write binary")
+    (match (source-tool-cleanup-test-run (& root) (& asm) (& obj) (& bin))
+      [(Ok) (test.assert-true false "cleanup ignored a failed removal")]
+      [(Err message)
+        (test.assert-true (string.contains (& message) (& asm)) message)])
+    (test.assert-true
+      (not (io.file-exists? (string.copy (& obj))))
+      "cleanup stopped before removing the object")
+    (test.assert-true
+      (not (io.file-exists? (string.copy (& bin))))
+      "cleanup stopped before removing the binary")
+    (test.assert-true
+      (=
+        (build_run.source-tool-temp-cleanup-status
+          0
+          (source-tool-cleanup-test-run (& root) (& asm) (& obj) (& bin)))
+        1)
+      "cleanup failure after success did not fail the command")
+    (test.assert-true
+      (=
+        (build_run.source-tool-temp-cleanup-status
+          3
+          (source-tool-cleanup-test-run (& root) (& asm) (& obj) (& bin)))
+        3)
+      "cleanup failure replaced the primary status")
+    (source-tool-cleanup-test-ok
+      (fs.try-remove-file-if-exists (& inner))
+      "remove blocker")
+    (source-tool-cleanup-test-ok
+      (fs.try-remove-dir-if-exists (& asm))
+      "remove assembly path")
+    (source-tool-cleanup-test-ok
+      (fs.try-remove-dir-if-exists (& root))
+      "remove root")))

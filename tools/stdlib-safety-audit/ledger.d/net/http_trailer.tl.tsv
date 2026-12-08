@@ -1,0 +1,510 @@
+shared	linux
+blocked-call-closure	function:stdlib.net.http_trailer/process-completed-response-trailer-line	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-declared-valid?	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-parser-feed	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-parser-new	unknown
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/as-bytes
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/bytes-slice-view
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-bounded-add
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-field-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-head-limits
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-policy-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer_policy/trailer-field-disposition
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/copy-field-line-parts
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/headers-push!
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/validate-field-line-parts
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.byte_buf/bytes-length
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_types/header-name-set-ref
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_types/header-name-set-valid?
+call	function:stdlib.net.http_trailer/response-trailer-field-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/bytes-length
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/bytes-ref
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/push
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/process-completed-response-trailer-line
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function:stdlib.net.http_trailer/response-trailer-local-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function:stdlib.byte_buf/capacity
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.byte_buf/with-capacity
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-declared-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-limits-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-local-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer_policy/trailer-policy-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_types/headers-empty
+call	function:stdlib.net.http_trailer/response-trailer-policy-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind	enum	stdlib/net/http_trailer.tl	23	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult	enum	stdlib/net/http_trailer.tl	72	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult	enum	stdlib/net/http_trailer.tl	88	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult	enum	stdlib/net/http_trailer.tl	81	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult	enum	stdlib/net/http_trailer.tl	93	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult	enum	stdlib/net/http_trailer.tl	66	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState	enum	stdlib/net/http_trailer.tl	44	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/default-response-trailer-limits	function	stdlib/net/http_trailer.tl	100	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function	stdlib/net/http_trailer.tl	248	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-bounded-add	function	stdlib/net/http_trailer.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function	stdlib/net/http_trailer.tl	147	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-field-error	function	stdlib/net/http_trailer.tl	183	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-head-limits	function	stdlib/net/http_trailer.tl	120	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-limits-valid?	function	stdlib/net/http_trailer.tl	105	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-local-error	function	stdlib/net/http_trailer.tl	169	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-consumed	function	stdlib/net/http_trailer.tl	236	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-feed	function	stdlib/net/http_trailer.tl	318	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-finish	function	stdlib/net/http_trailer.tl	455	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	function	stdlib/net/http_trailer.tl	494	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function	stdlib/net/http_trailer.tl	480	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function	stdlib/net/http_trailer.tl	503	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-new	function	stdlib/net/http_trailer.tl	201	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes	function	stdlib/net/http_trailer.tl	241	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-peer-error	function	stdlib/net/http_trailer.tl	176	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-policy-error	function	stdlib/net/http_trailer.tl	192	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerError	struct	stdlib/net/http_trailer.tl	37	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits	struct	stdlib/net/http_trailer.tl	14	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerParser	struct	stdlib/net/http_trailer.tl	52	1	ordinary	-	-	-
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:=
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>=
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:not
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:while
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:<=
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>=
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:!=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:cast
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:not
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:while
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:not
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:*
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:+
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:-
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_array-data
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_array-set!
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_box-take
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:if
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:not
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-cast
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:return
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:*
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_array-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_array-set!
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_box-take
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:return
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:return
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:while
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState
+scc	function:stdlib.net.http_trailer/default-response-trailer-limits	function:stdlib.net.http_trailer/default-response-trailer-limits
+scc	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/process-completed-response-trailer-line
+scc	function:stdlib.net.http_trailer/response-trailer-bounded-add	function:stdlib.net.http_trailer/response-trailer-bounded-add
+scc	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_trailer/response-trailer-declared-valid?
+scc	function:stdlib.net.http_trailer/response-trailer-field-error	function:stdlib.net.http_trailer/response-trailer-field-error
+scc	function:stdlib.net.http_trailer/response-trailer-head-limits	function:stdlib.net.http_trailer/response-trailer-head-limits
+scc	function:stdlib.net.http_trailer/response-trailer-limits-valid?	function:stdlib.net.http_trailer/response-trailer-limits-valid?
+scc	function:stdlib.net.http_trailer/response-trailer-local-error	function:stdlib.net.http_trailer/response-trailer-local-error
+scc	function:stdlib.net.http_trailer/response-trailer-parser-consumed	function:stdlib.net.http_trailer/response-trailer-parser-consumed
+scc	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/response-trailer-parser-feed
+scc	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.net.http_trailer/response-trailer-parser-finish
+scc	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	function:stdlib.net.http_trailer/response-trailer-parser-fresh?
+scc	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function:stdlib.net.http_trailer/response-trailer-parser-into-fields
+scc	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity
+scc	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-parser-new
+scc	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes
+scc	function:stdlib.net.http_trailer/response-trailer-peer-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+scc	function:stdlib.net.http_trailer/response-trailer-policy-error	function:stdlib.net.http_trailer/response-trailer-policy-error
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerError	struct:stdlib.net.http_trailer/HttpResponseTrailerError
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerParser	struct:stdlib.net.http_trailer/HttpResponseTrailerParser
+unsafe-declaration-path	function:stdlib.net.http_trailer/process-completed-response-trailer-line	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-declared-valid?	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-parser-feed	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-parser-new	present
+shared	windows
+blocked-call-closure	function:stdlib.net.http_trailer/process-completed-response-trailer-line	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-declared-valid?	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-parser-feed	unknown
+blocked-call-closure	function:stdlib.net.http_trailer/response-trailer-parser-new	unknown
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/as-bytes
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/bytes-slice-view
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-bounded-add
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-field-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-head-limits
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/response-trailer-policy-error
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer_policy/trailer-field-disposition
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/copy-field-line-parts
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/headers-push!
+call	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_types/validate-field-line-parts
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.byte_buf/bytes-length
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_types/header-name-set-ref
+call	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_types/header-name-set-valid?
+call	function:stdlib.net.http_trailer/response-trailer-field-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/bytes-length
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/bytes-ref
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.byte_buf/push
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/process-completed-response-trailer-line
+call	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.byte_buf/len
+call	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.net.http_trailer/response-trailer-peer-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function:stdlib.net.http_trailer/response-trailer-local-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function:stdlib.byte_buf/capacity
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.byte_buf/with-capacity
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-declared-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-limits-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-local-error
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer_policy/trailer-policy-valid?
+call	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_types/headers-empty
+call	function:stdlib.net.http_trailer/response-trailer-policy-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind	enum	stdlib/net/http_trailer.tl	23	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult	enum	stdlib/net/http_trailer.tl	72	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult	enum	stdlib/net/http_trailer.tl	88	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult	enum	stdlib/net/http_trailer.tl	81	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult	enum	stdlib/net/http_trailer.tl	93	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult	enum	stdlib/net/http_trailer.tl	66	1	ordinary	-	-	-
+decl	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState	enum	stdlib/net/http_trailer.tl	44	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/default-response-trailer-limits	function	stdlib/net/http_trailer.tl	100	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function	stdlib/net/http_trailer.tl	248	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-bounded-add	function	stdlib/net/http_trailer.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function	stdlib/net/http_trailer.tl	147	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-field-error	function	stdlib/net/http_trailer.tl	183	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-head-limits	function	stdlib/net/http_trailer.tl	120	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-limits-valid?	function	stdlib/net/http_trailer.tl	105	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-local-error	function	stdlib/net/http_trailer.tl	169	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-consumed	function	stdlib/net/http_trailer.tl	236	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-feed	function	stdlib/net/http_trailer.tl	318	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-finish	function	stdlib/net/http_trailer.tl	455	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	function	stdlib/net/http_trailer.tl	494	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function	stdlib/net/http_trailer.tl	480	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function	stdlib/net/http_trailer.tl	503	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-new	function	stdlib/net/http_trailer.tl	201	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes	function	stdlib/net/http_trailer.tl	241	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-peer-error	function	stdlib/net/http_trailer.tl	176	1	ordinary	-	-	-
+decl	function:stdlib.net.http_trailer/response-trailer-policy-error	function	stdlib/net/http_trailer.tl	192	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerError	struct	stdlib/net/http_trailer.tl	37	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits	struct	stdlib/net/http_trailer.tl	14	1	ordinary	-	-	-
+decl	struct:stdlib.net.http_trailer/HttpResponseTrailerParser	struct	stdlib/net/http_trailer.tl	52	1	ordinary	-	-	-
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:=
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>=
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
+operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:not
+operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:while
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:<=
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>=
+operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:!=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:+
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:cast
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:not
+operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:while
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:-
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:>
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:begin
+operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:=
+operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:if
+operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:not
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:*
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:+
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:-
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_array-data
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_array-set!
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_box-take
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:if
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:not
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-cast
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:return
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-bounded-add	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-declared-valid?	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-limits-valid?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:*
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_array-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_array-set!
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_box-take
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:return
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:while
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-finish	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:!=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:+
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:-
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:<=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:>
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:>=
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:__tl_bytes-view
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:array-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:array-ref
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:begin
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:cast
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:if
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:not
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:ptr-offset
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:ptr-read
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:return
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:string-data
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:string-length
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:unsafe
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-new	surface:while
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind	enum:stdlib.net.http_trailer/HttpResponseTrailerErrorKind
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFeedResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFieldsResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult	enum:stdlib.net.http_trailer/HttpResponseTrailerFinishResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult	enum:stdlib.net.http_trailer/HttpResponseTrailerLineResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult	enum:stdlib.net.http_trailer/HttpResponseTrailerParserNewResult
+scc	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState	enum:stdlib.net.http_trailer/HttpResponseTrailerParserState
+scc	function:stdlib.net.http_trailer/default-response-trailer-limits	function:stdlib.net.http_trailer/default-response-trailer-limits
+scc	function:stdlib.net.http_trailer/process-completed-response-trailer-line	function:stdlib.net.http_trailer/process-completed-response-trailer-line
+scc	function:stdlib.net.http_trailer/response-trailer-bounded-add	function:stdlib.net.http_trailer/response-trailer-bounded-add
+scc	function:stdlib.net.http_trailer/response-trailer-declared-valid?	function:stdlib.net.http_trailer/response-trailer-declared-valid?
+scc	function:stdlib.net.http_trailer/response-trailer-field-error	function:stdlib.net.http_trailer/response-trailer-field-error
+scc	function:stdlib.net.http_trailer/response-trailer-head-limits	function:stdlib.net.http_trailer/response-trailer-head-limits
+scc	function:stdlib.net.http_trailer/response-trailer-limits-valid?	function:stdlib.net.http_trailer/response-trailer-limits-valid?
+scc	function:stdlib.net.http_trailer/response-trailer-local-error	function:stdlib.net.http_trailer/response-trailer-local-error
+scc	function:stdlib.net.http_trailer/response-trailer-parser-consumed	function:stdlib.net.http_trailer/response-trailer-parser-consumed
+scc	function:stdlib.net.http_trailer/response-trailer-parser-feed	function:stdlib.net.http_trailer/response-trailer-parser-feed
+scc	function:stdlib.net.http_trailer/response-trailer-parser-finish	function:stdlib.net.http_trailer/response-trailer-parser-finish
+scc	function:stdlib.net.http_trailer/response-trailer-parser-fresh?	function:stdlib.net.http_trailer/response-trailer-parser-fresh?
+scc	function:stdlib.net.http_trailer/response-trailer-parser-into-fields	function:stdlib.net.http_trailer/response-trailer-parser-into-fields
+scc	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity	function:stdlib.net.http_trailer/response-trailer-parser-line-capacity
+scc	function:stdlib.net.http_trailer/response-trailer-parser-new	function:stdlib.net.http_trailer/response-trailer-parser-new
+scc	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes	function:stdlib.net.http_trailer/response-trailer-parser-retained-bytes
+scc	function:stdlib.net.http_trailer/response-trailer-peer-error	function:stdlib.net.http_trailer/response-trailer-peer-error
+scc	function:stdlib.net.http_trailer/response-trailer-policy-error	function:stdlib.net.http_trailer/response-trailer-policy-error
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerError	struct:stdlib.net.http_trailer/HttpResponseTrailerError
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits	struct:stdlib.net.http_trailer/HttpResponseTrailerLimits
+scc	struct:stdlib.net.http_trailer/HttpResponseTrailerParser	struct:stdlib.net.http_trailer/HttpResponseTrailerParser
+unsafe-declaration-path	function:stdlib.net.http_trailer/process-completed-response-trailer-line	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-declared-valid?	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-parser-feed	present
+unsafe-declaration-path	function:stdlib.net.http_trailer/response-trailer-parser-new	present

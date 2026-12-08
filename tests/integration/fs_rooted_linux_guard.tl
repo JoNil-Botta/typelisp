@@ -155,9 +155,7 @@
 (define (check-cleanup-releases [root : (& root rooted.FsLinuxRootedDirectory)]) : i64
   (with
     ([scoped (acquire root "scoped-lock") rooted.cleanup-linux-rooted-guard])
-    (if (rooted.linux-rooted-guard-locked? (& scoped))
-      unit
-      unit))
+    (rooted.linux-rooted-guard-locked? (& scoped)))
   (if (= (acquire-code root "scoped-lock") 0)
     0
     20))

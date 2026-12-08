@@ -13196,10 +13196,25 @@
     [(Sret _ _) (Err "optimizer verify: sret role on a non-result call")]
     [_ (Ok)]))
 
+(define (opt-verify-fixed-group-type?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.String) true]
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
+      (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)]
+    [(ast.AstType.Region _ inner)
+      (opt-verify-fixed-group-type?
+        type-segment-bases
+        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
+    [_ false]))
+
 (define (opt-verify-phi-input-uses
+  [type-segment-bases : i64]
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : ResultCompilerOptimizeVerify
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [ty : (& ast.AstType)]) : ResultCompilerOptimizeVerify
   (for [index (iterator.range 0 inputs.len)]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
@@ -13208,7 +13223,11 @@
           (let
             [_ (try (opt-verify-var-use-on-edge defs doms var input.label))]
             unit)]
-        [_ unit])))
+        [_
+          (when
+            (opt-verify-fixed-group-type? type-segment-bases ty)
+            (return
+              (Err "optimizer verify: register-group phi requires var operand")))])))
   (Ok))
 
 (define (opt-verify-two
@@ -13362,7 +13381,24 @@
         (if (> (string.string-length descriptor-error) 0)
           (Err descriptor-error)
           (opt-verify-uses uses defs doms block-id pos instr)))]
-    [(Phi _ inputs _) (opt-verify-phi-input-uses defs doms inputs)]
+    [(Mov _ src ty)
+      (if (and
+        (match src
+          [(Var _) false]
+          [_ true])
+        (opt-verify-fixed-group-type? type-segment-bases ty))
+        (Err "optimizer verify: register-group mov requires var operand")
+        (opt-verify-uses uses defs doms block-id pos instr))]
+    [(Store _ value ty)
+      (if (and
+        (match value
+          [(Var _) false]
+          [_ true])
+        (opt-verify-fixed-group-type? type-segment-bases ty))
+        (Err "optimizer verify: register-group store requires var operand")
+        (opt-verify-uses uses defs doms block-id pos instr))]
+    [(Phi _ inputs ty)
+      (opt-verify-phi-input-uses type-segment-bases defs doms inputs ty)]
     [(TailCallIndirect func args _)
       (opt-verify-two
         (& (opt-verify-value-use defs doms func block-id pos))
@@ -14949,6 +14985,10 @@
   [ty : (& ast.AstType)]) : ir.CompilerIrRepresentationKind
   (match ty
     [(ast.AstType.String) (RegisterGroup 2 0)]
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
+      (if (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)
+        (RegisterGroup 2 0)
+        Unknown)]
     [(ast.AstType.Region _ inner)
       (opt-group-split-repr-kind
         type-segment-bases
@@ -15660,6 +15700,22 @@
       true]
     [_ false]))
 
+(define (opt-ssa-fat-ref-type?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ref _ inner) (MutRef _ inner))
+      (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)]
+    [_ false]))
+
+(define (opt-ssa-fixed-register-value-type-with-bases?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ref _ inner) (MutRef _ inner))
+      (not (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner))]
+    [_ (opt-ssa-fixed-register-value-type? ty)]))
+
 ;; SSA may rename a resolved nominal only when the job-owned pre-optimizer
 ;; index positively proves its value is one register word. A missing key,
 ;; unresolved Var/VarArgs, conflicting evidence, and every register group stay
@@ -15670,7 +15726,7 @@
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
   [ty : (& ast.AstType)]) : bool
-  (if (opt-ssa-fixed-register-value-type? ty)
+  (if (opt-ssa-fixed-register-value-type-with-bases? type-segment-bases ty)
     true
     (match (ir.compiler-ir-representation-index-kind
       type-segment-bases
@@ -60513,6 +60569,8 @@
 ;; argument at this call site; it is independent of enclosing function size and
 ;; layout.
 (define (opt-tailrec-hybrid-identity-args-from?
+  [type-segment-bases : i64]
+  [has-phi? : bool]
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrValueSeq)]
   [index : i64]) : bool
@@ -60521,14 +60579,26 @@
     (match (ir.compiler-ir-param-seq-borrow params index)
       [(Param _ ty var-id)
         (if (and
-          (not (opt-ssa-register-value-type? ty))
+          (if has-phi?
+            (not
+              (opt-ssa-fixed-register-value-type-with-bases?
+                type-segment-bases
+                ty))
+            (opt-ssa-fat-ref-type? type-segment-bases ty))
           (match (ir.compiler-ir-value-seq-borrow args index)
             [(Var source) (= source var-id)]
             [_ false]))
           true
-          (opt-tailrec-hybrid-identity-args-from? params args (+ index 1)))])))
+          (opt-tailrec-hybrid-identity-args-from?
+            type-segment-bases
+            has-phi?
+            params
+            args
+            (+ index 1)))])))
 
 (define (opt-tailrec-instrs-have-hybrid-identity-from?
+  [type-segment-bases : i64]
+  [has-phi? : bool]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [fname : i64]
   [n : i64]
@@ -60541,6 +60611,8 @@
             (ir.compiler-ir-symbol-eq? name fname)
             (= (ir.compiler-ir-call-args-count (& args)) n)
             (opt-tailrec-hybrid-identity-args-from?
+              type-segment-bases
+              has-phi?
               params
               (& (opt-tailrec-args-to-seq args))
               0))
@@ -60549,6 +60621,8 @@
   false)
 
 (define (opt-tailrec-blocks-have-hybrid-identity?
+  [type-segment-bases : i64]
+  [has-phi? : bool]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [fname : i64]
   [n : i64]
@@ -60558,6 +60632,8 @@
       [(Block _ instrs)
         (when
           (opt-tailrec-instrs-have-hybrid-identity-from?
+            type-segment-bases
+            has-phi?
             (& instrs)
             fname
             n
@@ -61822,13 +61898,13 @@
             [hybrid? : bool
               (or
                 promote-phi?
-                (and
+                (opt-tailrec-blocks-have-hybrid-identity?
+                  type-segment-bases
                   (opt-ssa-blocks-have-phi? blocks)
-                  (opt-tailrec-blocks-have-hybrid-identity?
-                    (ir.compiler-ir-block-list-view blocks)
-                    name
-                    n
-                    (& params))))]
+                  (ir.compiler-ir-block-list-view blocks)
+                  name
+                  n
+                  (& params)))]
             [rewritten : ir.CompilerIrBlockList
               (opt-tailrec-rewrite-blocks
                 (& blocks)

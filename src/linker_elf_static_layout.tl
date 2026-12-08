@@ -14,6 +14,10 @@
 (define max-image : i64
   build_id.max-image)
 
+;; PT_GNU_EH_FRAME follows the optional PT_TLS as the last program header.
+(define gnu-eh-frame : i64
+  1685382480)
+
 (defstruct Range
   (start i64)
   (end i64)
@@ -24,7 +28,7 @@
   (bytes (__tl_dyn-array u8)))
 
 (defstruct Plan
-  (ranges (Array Range 10))
+  (ranges (Array Range 11))
   (headers i64)
   (entry i64)
   (debug (__tl_dyn-array DebugSection)))
@@ -35,6 +39,7 @@
 
 (define (last-class [p : (& Plan)]) : i64
   (cond
+    [(> (array-ref p.ranges input.unwind-index).alignment 0) input.unwind-index]
     [(> (array-ref p.ranges input.unwind).alignment 0) input.unwind]
     [(> (array-ref p.ranges input.backtrace-map).alignment 0)
       input.backtrace-strings]
@@ -86,13 +91,14 @@
 
 (define (plan! [g : (&mut g graph.Graph)] [entry : i64]) : ResultPlan
   (let
-    [p : Plan (Plan (make-array Range 10) 6 0 (__tl_make-array DebugSection 0))]
-    [order : (Array i64 9)
+    [p : Plan (Plan (make-array Range 11) 6 0 (__tl_make-array DebugSection 0))]
+    [order : (Array i64 10)
       (array
         input.rodata
         input.backtrace-map
         input.backtrace-strings
         input.unwind
+        input.unwind-index
         input.abort-rows
         input.code
         input.data
@@ -114,9 +120,12 @@
             (> s.alignment (array-ref p.ranges s.class).alignment)
             (set! (array-ref p.ranges s.class).alignment s.alignment)))))
     (when (> (array-ref p.ranges input.tbss).alignment 0) (+= p.headers 1))
+    (when
+      (> (array-ref p.ranges input.unwind-index).alignment 0)
+      (+= p.headers 1))
     (let
       [cursor : i64 (+ 112 (* 56 p.headers))]
-      (for [pos (iterator.range 0 9)]
+      (for [pos (iterator.range 0 10)]
         (let
           [class : i64 (array-ref order pos)]
           [a : i64 (array-ref p.ranges class).alignment]

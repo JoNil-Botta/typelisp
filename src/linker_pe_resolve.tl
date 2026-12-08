@@ -5,13 +5,13 @@
 (import linker_archive_core as ar)
 (import linker_ar_dialect_reader as index)
 (import linker_coff_import_reader as coff)
+(import linker_coff_object_reader as cor)
 (import linker_pe_input as input)
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_explain as explain)
 (import stdlib.byte_buf as buf)
-(import stdlib.byte_le as le)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.iterator)
@@ -27,7 +27,8 @@
 (defstruct Object
   (origin input.ObjectOrigin)
   (first-section i64)
-  (raw (__tl_dyn-array u8)))
+  (raw (__tl_dyn-array u8))
+  (coff cor.CoffObject))
 
 (defstruct Inspection
   (enabled bool)
@@ -47,6 +48,19 @@
   [inspect : (&mut Inspection)]
   [origin : input.ObjectOrigin]
   [raw : (__tl_dyn-array u8)]) : graph.Status
+  (match (cor.read (& raw) (& (cor.default-limits)))
+    [(Object o) (admit-object! g keys libraries inspect origin raw o)]
+    [(ShortImport) (Err "a short import object is not a linkable COFF object")]
+    [(Failed e) (Err (cor.describe (& e)))]))
+
+(define (admit-object!
+  [g : (&mut graph.Graph)]
+  [keys : (&mut names.Map)]
+  [libraries : (& paths.Vec)]
+  [inspect : (&mut Inspection)]
+  [origin : input.ObjectOrigin]
+  [raw : (__tl_dyn-array u8)]
+  [o : cor.CoffObject]) : graph.Status
   (let
     [first g.sections.len]
     (explain.open-input!
@@ -57,11 +71,12 @@
       origin.member.ordinal
       ""
       first)
-    (try (input.object! g keys (& raw) (& origin) inspect.enabled libraries))
+    (try
+      (input.object! g keys (& raw) (& o) (& origin) inspect.enabled libraries))
     (explain.close-input! (&mut g.explain) g.sections.len)
     (when
       inspect.enabled
-      (objects.push-ref! (&mut inspect.objects) (Object origin first raw)))
+      (objects.push-ref! (&mut inspect.objects) (Object origin first raw o)))
     (Ok)))
 
 (defstruct Member
@@ -244,40 +259,46 @@
     [raw
       (buf.to-array
         (buf.from-bytes-range (buf.str-as-bytes (& file.bytes)) m.offset m.size))]
-    (if (and (>= (array-length raw) 20) (= (le.read-u16 (& raw) 0) 0))
-      (match (coff.read
-        (& raw)
-        (ar.clone-archive-member-id (& m.id))
-        (& (coff.default-limits)))
-        [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
-        [(ReadFailed error)
-          (return
-            (Err
-              (index.diagnostic
-                path
-                m.id.ordinal
-                -1
-                (+ m.offset error.offset)
-                error.field)))]
-        [_
-          (return
-            (Err
-              (index.diagnostic
-                path
-                m.id.ordinal
-                -1
-                m.offset
-                "unsupported COFF import member")))])
-      (match (admit!
-        g
-        (&mut libs.keys)
-        (& libs.paths)
-        inspect
-        (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
-        raw)
-        [(Ok) unit]
-        [(Err reason)
-          (return (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))]))
+    ;; The full signature decides the shape; short imports have their own
+    ;; reader.
+    (match (cor.read (& raw) (& (cor.default-limits)))
+      [(ShortImport)
+        (match (coff.read
+          (& raw)
+          (ar.clone-archive-member-id (& m.id))
+          (& (coff.default-limits)))
+          [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
+          [(ReadFailed error)
+            (return
+              (Err
+                (index.diagnostic
+                  path
+                  m.id.ordinal
+                  -1
+                  (+ m.offset error.offset)
+                  error.field)))])]
+      [(Failed error)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              (+ m.offset error.offset)
+              (cor.describe (& error)))))]
+      [(Object o)
+        (match (admit-object!
+          g
+          (&mut libs.keys)
+          (& libs.paths)
+          inspect
+          (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
+          raw
+          o)
+          [(Ok) unit]
+          [(Err reason)
+            (return
+              (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))])])
     (set! (array-ref libs.members.slots id).loaded true)
     (Ok)))
 

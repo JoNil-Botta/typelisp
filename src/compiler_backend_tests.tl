@@ -13366,6 +13366,27 @@ f:
           7))
       "preserve the exact branch prefix and first space after its mnemonic")))
 
+(define (compiler-backend-layout-return-line? [line : String] [want : i64]) : bool
+  (let
+    [data : (Ptr u8)
+      (unsafe
+        (string-data line))]
+    [len : i64 (string.string-length (& line))]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [flags : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref starts 0) 0)
+    (set! (array-ref starts 1) (+ len 1))
+    (be_peephole.compiler-backend-layout-classify-lines!
+      data
+      1
+      (unsafe
+        (__tl_array-data starts))
+      (unsafe
+        (__tl_array-data flags)))
+    (and
+      (= (be_peephole.compiler-backend-layout-classify-line data 0 len) want)
+      (= (array-ref flags 0) want))))
+
 (test
   backend-layout-classifies-bare-ret
   (let
@@ -13398,7 +13419,46 @@ f:
           (bit-or
             be_peephole.compiler-backend-layout-flag-jcc
             (shl 4 be_peephole.compiler-backend-layout-flag-ops-shift))))
-      "identify returns by mnemonic and preserve a branch to a symbol named ret")))
+      "identify returns by mnemonic and preserve a branch to a symbol named ret")
+    (test.assert-true
+      (and
+        (compiler-backend-layout-return-line?
+          "    ret"
+          be_peephole.compiler-backend-layout-flag-ret)
+        (compiler-backend-layout-return-line?
+          "\tret"
+          be_peephole.compiler-backend-layout-flag-ret)
+        (compiler-backend-layout-return-line?
+          "ret"
+          be_peephole.compiler-backend-layout-flag-ret)
+        (compiler-backend-layout-return-line?
+          "    retq"
+          be_peephole.compiler-backend-layout-flag-ret)
+        (compiler-backend-layout-return-line?
+          "    ret $16"
+          be_peephole.compiler-backend-layout-flag-ret)
+        (compiler-backend-layout-return-line? "r" 0)
+        (compiler-backend-layout-return-line? "re" 0)
+        (compiler-backend-layout-return-line? "    return" 0)
+        (compiler-backend-layout-return-line? "    retf" 0))
+      "classify-line and classify-lines! agree on bare ret and non-ret prefixes")
+    (test.assert-true
+      (compiler-backend-layout-unchanged?
+        be_peephole.compiler-backend-layout-mode-dup
+        ".globl f
+    .type f,@function
+f:
+.Lf0_entry:
+    jmp .Lf0_join
+.Lf0_body:
+    addq $1, %r9
+.Lf0_join:
+    ret
+.Lf0_dead:
+    jmp .Lf0_body
+    .size f, . - f
+")
+      "bare ret acts as a return barrier blocking tail duplication into following dead label")))
 
 ;; PREDICTED-COLD ARM OUT-OF-LINING, one case per prediction rule.
 (define (compiler-backend-layout-cold-arm-ok?) : bool
@@ -54425,3 +54485,194 @@ entry:
               (& obj)
               (final_tests.bytes-from-hex "010603000622027001600000")))
           "all Win64 C-ABI export symbols and >4-arg SEH unwind codes assemble cleanly to COFF")])))
+
+(define (compiler-backend-switch-assemble-status
+  [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]) : String
+  (match (backend.compiler-backend-emit-program-target-with-mode
+    program
+    target
+    (Scalar)
+    (ir.compiler-source-spans-empty)
+    false)
+    [(Ok asm)
+      (match (source_tests.assemble-for-target (& asm) target)
+        [(Ok _) "ok"]
+        [(Err msg) (str_cat.str-cat "asm: " msg)])]
+    [(Err diag)
+      (str_cat.str-cat
+        "emit: "
+        (cdiag.compiler-diagnostic-message (& (deref diag))))]))
+
+(test
+  backend-switch-index-adjust-out-of-imm32
+  (let
+    [i64-min : i64 (- (- 0 9223372036854775807) 1)]
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust 0 "%r8" "%r9")
+        "")
+      "zero switch base emits no adjustment")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust
+          (- 0 2147483648)
+          "%r8"
+          "%r9")
+        "    subq $-2147483648, %r8\n")
+      "signed imm32 min (-2^31) stays immediate subq")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust 2147483647 "%r8" "%r9")
+        "    subq $2147483647, %r8\n")
+      "signed imm32 max (2^31 - 1) stays immediate subq")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust 4294967292 "%r8" "%r9")
+        "    movl $4294967292, %r9d\n    subq %r9, %r8\n")
+      "u32 high base materializes via zero-extending movl then subq reg")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust 2147483648 "%r8" "%r9")
+        "    movl $2147483648, %r9d\n    subq %r9, %r8\n")
+      "2^31 base materializes via movl then subq reg")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust 5000000000 "%r8" "%r9")
+        "    movq $5000000000, %r9\n    subq %r9, %r8\n")
+      "positive >u32 base materializes via 64-bit movq then subq reg")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust
+          (- 0 2147483649)
+          "%r8"
+          "%r9")
+        "    movq $-2147483649, %r9\n    subq %r9, %r8\n")
+      "negative <-2^31 base materializes via 64-bit movq then subq reg")
+    (test.assert-true
+      (string.eq
+        (be_calls.compiler-backend-switch-index-adjust i64-min "%r8" "%r9")
+        "    movq $-9223372036854775808, %r9\n    subq %r9, %r8\n")
+      "i64::MIN base materializes via 64-bit movq then subq reg"))
+  (let
+    [pos-src : String
+      "function @sw_pos(x=%0:i64) -> i64 vars 2 {
+entry:
+  switch %0 base 4294967292 [4294967292:c0, 4294967293:c1, 4294967294:c2, 4294967295:c3] default def
+c0:
+  return 1
+c1:
+  return 2
+c2:
+  return 3
+c3:
+  return 4
+def:
+  return 0
+}
+function @main() -> i64 vars 1 {
+entry:
+  %0 = call @sw_pos(4294967294) : i64
+  return %0
+}"]
+    [neg-src : String
+      "function @sw_neg(x=%0:i64) -> i64 vars 2 {
+entry:
+  switch %0 base -2147483649 [-2147483649:c0, -2147483648:c1, -2147483647:c2, -2147483646:c3] default def
+c0:
+  return 10
+c1:
+  return 20
+c2:
+  return 30
+c3:
+  return 40
+def:
+  return 0
+}
+function @main() -> i64 vars 1 {
+entry:
+  %0 = call @sw_neg(-2147483648) : i64
+  return %0
+}"]
+    [min-src : String
+      "function @sw_min(x=%0:i64) -> i64 vars 2 {
+entry:
+  switch %0 base -9223372036854775808 [-9223372036854775808:c0, -9223372036854775807:c1, -9223372036854775806:c2, -9223372036854775805:c3] default def
+c0:
+  return 10
+c1:
+  return 20
+c2:
+  return 30
+c3:
+  return 40
+def:
+  return 0
+}
+function @main() -> i64 vars 1 {
+entry:
+  %0 = call @sw_min(-9223372036854775807) : i64
+  return %0
+}"]
+    [s1 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program (string.copy (& pos-src)))
+        (be_state.CompilerBackendTarget.Linux))]
+    [s2 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program pos-src)
+        (be_state.CompilerBackendTarget.Windows))]
+    [s3 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program (string.copy (& neg-src)))
+        (be_state.CompilerBackendTarget.Linux))]
+    [s4 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program neg-src)
+        (be_state.CompilerBackendTarget.Windows))]
+    [s5 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program (string.copy (& min-src)))
+        (be_state.CompilerBackendTarget.Linux))]
+    [s6 : String
+      (compiler-backend-switch-assemble-status
+        (irt.program min-src)
+        (be_state.CompilerBackendTarget.Windows))]
+    (test.assert-true (string.eq (& s1) "ok") s1)
+    (test.assert-true (string.eq (& s2) "ok") s2)
+    (test.assert-true (string.eq (& s3) "ok") s3)
+    (test.assert-true (string.eq (& s4) "ok") s4)
+    (test.assert-true (string.eq (& s5) "ok") s5)
+    (test.assert-true (string.eq (& s6) "ok") s6)))
+
+(test
+  backend-phi-edge-copy-orders-reg-read-before-imm-overwrite
+  ;; Non-coalesced edge: %432 in %r12 -> %433 in %r13, while dead %760 in %r12 <- 0.
+  ;; Parallel move ordering must emit movq %r12, %r13 BEFORE xorl %r12d, %r12d.
+  (let
+    [program-index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%r12 %1=%r12 %2=%r13")]
+    [instrs : ir.CompilerIrInstrSeq
+      (irt.instrs
+        "%1 = phi [0, pred], [1, alt] : i64
+         %2 = phi [%0, pred], [%0, alt] : i64
+         return %2")]
+    (match (be_calls.compiler-backend-emit-leading-phi-copies
+      (ast.ast-node-pool-reader-type-segment-bases)
+      assignments
+      instrs
+      (ir.compiler-ir-label "pred")
+      program-index
+      3)
+      [(Ok asm)
+        (test.assert-true
+          (asm-has? asm "    movq %r12, %r13\n    xorl %r12d, %r12d\n")
+          "phi parallel move emits reg-to-reg read of %r12 before zeroing %r12")]
+      [(Err _)
+        (test.assert-true false "phi edge copy emission unexpectedly failed")])))

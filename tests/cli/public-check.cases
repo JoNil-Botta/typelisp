@@ -4593,3 +4593,126 @@ exit 1
 stdout empty
 stderr count = 1 ^error\[
 stderr contains error[E0201]: typecheck: unbound name foos.missing-helper!
+
+# `compile`, `run` and `build` typecheck a file's doc examples, then its inline
+# tests, then compile it (#11013). The inline-test phase starts from fresh
+# interns: on the doc phase's table a generated collection's bang macro
+# (hashmap `insert!`, vector `push!`) expanded to its helper's computed name
+# (`insert-ref!`, `push-ref!`), which went unbound. The compile after the reset
+# still builds a working program, with or without the doc example.
+case compile-run-build-doc-and-inline-generated-helper
+file hashmap-doc.tl
+;# A map whose doc example also instantiates the hashmap.
+;# ```typelisp
+;# (import stdlib.hashmap)
+;# (import (hashmap.hashmap String i64) as smap)
+;# (define (main) : i64
+;#   (let [m : smap.Map (smap.new)] (smap.insert! m "a" 1) 0))
+;# ```
+
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as smap)
+(define (filled) : smap.Map
+  (let [m : smap.Map (smap.new)]
+    (smap.insert! m "a" 1)
+    (smap.insert! m "b" 2)
+    m))
+(define (main) : i64 (let [m : smap.Map (filled)] (+ 40 (smap.len (& m)))))
+(test t (let [m : smap.Map (filled)] (smap.insert! m "c" 3) unit))
+end-file
+file vector-doc.tl
+;# A vector whose doc example also instantiates the vector.
+;# ```typelisp
+;# (import stdlib.vector)
+;# (import (vector.vector i64 core) as ivec)
+;# (define (main) : i64
+;#   (let [v : ivec.Vec (ivec.new)] (ivec.push! v 1) 0))
+;# ```
+
+(import stdlib.vector)
+(import (vector.vector i64 core) as ivec)
+(define (filled) : ivec.Vec
+  (let [v : ivec.Vec (ivec.new)]
+    (ivec.push! v 1)
+    (ivec.push! v 2)
+    v))
+(define (main) : i64 (let [v : ivec.Vec (filled)] (+ 40 (ivec.len (& v)))))
+(test t (let [v : ivec.Vec (filled)] (ivec.push! v 3) unit))
+end-file
+file hashmap.tl
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as smap)
+(define (filled) : smap.Map
+  (let [m : smap.Map (smap.new)]
+    (smap.insert! m "a" 1)
+    (smap.insert! m "b" 2)
+    m))
+(define (main) : i64 (let [m : smap.Map (filled)] (+ 40 (smap.len (& m)))))
+(test t (let [m : smap.Map (filled)] (smap.insert! m "c" 3) unit))
+end-file
+file vector.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as ivec)
+(define (filled) : ivec.Vec
+  (let [v : ivec.Vec (ivec.new)]
+    (ivec.push! v 1)
+    (ivec.push! v 2)
+    v))
+(define (main) : i64 (let [v : ivec.Vec (filled)] (+ 40 (ivec.len (& v)))))
+(test t (let [v : ivec.Vec (filled)] (ivec.push! v 3) unit))
+end-file
+run compile "{{dir}}/hashmap-doc.tl" --target {{host-target}} -o "{{dir}}/hashmap-doc.s"
+stderr empty
+step hashmap-doc-run
+run run "{{dir}}/hashmap-doc.tl" --target {{host-target}}
+exit 42
+stderr empty
+step hashmap-doc-build
+run build "{{dir}}/hashmap-doc.tl" --target {{host-target}} -o "{{dir}}/hashmap-doc{{exe}}"
+stderr empty
+step hashmap-doc-execute
+exec "{{dir}}/hashmap-doc{{exe}}"
+exit 42
+stderr empty
+step vector-doc-compile
+run compile "{{dir}}/vector-doc.tl" --target {{host-target}} -o "{{dir}}/vector-doc.s"
+stderr empty
+step vector-doc-run
+run run "{{dir}}/vector-doc.tl" --target {{host-target}}
+exit 42
+stderr empty
+step vector-doc-build
+run build "{{dir}}/vector-doc.tl" --target {{host-target}} -o "{{dir}}/vector-doc{{exe}}"
+stderr empty
+step vector-doc-execute
+exec "{{dir}}/vector-doc{{exe}}"
+exit 42
+stderr empty
+step hashmap-compile
+run compile "{{dir}}/hashmap.tl" --target {{host-target}} -o "{{dir}}/hashmap.s"
+stderr empty
+step hashmap-run
+run run "{{dir}}/hashmap.tl" --target {{host-target}}
+exit 42
+stderr empty
+step hashmap-build
+run build "{{dir}}/hashmap.tl" --target {{host-target}} -o "{{dir}}/hashmap{{exe}}"
+stderr empty
+step hashmap-execute
+exec "{{dir}}/hashmap{{exe}}"
+exit 42
+stderr empty
+step vector-compile
+run compile "{{dir}}/vector.tl" --target {{host-target}} -o "{{dir}}/vector.s"
+stderr empty
+step vector-run
+run run "{{dir}}/vector.tl" --target {{host-target}}
+exit 42
+stderr empty
+step vector-build
+run build "{{dir}}/vector.tl" --target {{host-target}} -o "{{dir}}/vector{{exe}}"
+stderr empty
+step vector-execute
+exec "{{dir}}/vector{{exe}}"
+exit 42
+stderr empty

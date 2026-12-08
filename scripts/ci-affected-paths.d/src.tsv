@@ -61,7 +61,7 @@ src/compiler_pointer_proof_input.tl	stage2-selfhost-compile-manifest	@compiler	D
 src/compiler_regalloc.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_semantic_index.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_semantic_lint_facts.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_specialize.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_specialize.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_spmd_logical_gang.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_stack_traffic.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_state_schema.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -83,12 +83,12 @@ src/format_cst.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked inpu
 src/format_render_buf.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/format_rules.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/format_tokens.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/lex.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/lex.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_ar_dialect_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_archive_core_tests.tl	stage2-selfhost-compile-manifest,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_coff_import_reader.tl	stage2-selfhost-compile-manifest,stage2-static-pe-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_elf_object_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/read.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/read.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/sym_i64_env.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/token.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/build_cli_core_tests.tl	stage2-compile-profile-verifier	@compiler	Direct named source input to its owning verifier.

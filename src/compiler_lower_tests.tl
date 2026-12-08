@@ -19496,6 +19496,7 @@
       effect-flags
       0
       (__tl_make-array i64 0)
+      -1
       (__tl_make-array tli.TliGlobalWrite 0)
       -1
       (cast 0 : u8)
@@ -19784,6 +19785,8 @@
         vals
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -19823,6 +19826,8 @@
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle

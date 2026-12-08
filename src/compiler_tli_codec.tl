@@ -521,6 +521,7 @@
   (tli-write-u32! ctx (array-length row.arena-arg-store-extra))
   (for [index (iterator.range 0 (array-length row.arena-arg-store-extra))]
     (tli-write-u32! ctx (array-ref row.arena-arg-store-extra index)))
+  (tli-write-u32! ctx (+ row.arena-call-set 1))
   (let
     [count : i64 (array-length row.global-writes)]
     [order : keys.Vec
@@ -913,6 +914,14 @@
               (tli-write-dispatch! ctx (& (array-ref row.dispatches key.index)))))
           (set! (array-ref starts count) ctx.out.len)
           (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count)))))
+  (tli-write-types! ctx (& row.arena-call-types))
+  (tli-write-u32! ctx (array-length row.arena-call-sets))
+  (for [index (iterator.range 0 (array-length row.arena-call-sets))]
+    (let
+      [set (& (array-ref row.arena-call-sets index))]
+      (tli-write-u32! ctx (array-length (deref set)))
+      (for [k (iterator.range 0 (array-length (deref set)))]
+        (tli-write-u32! ctx (array-ref (deref set) k)))))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -2484,6 +2493,7 @@
   (let
     [mask : i64 (cursor.read-u64! (&mut rd.cursor))]
     [extra : (__tl_dyn-array i64) (tli-read-arena-extras! rd)]
+    [call-set : i64 (- (tli-read-u32! rd) 1)]
     [writes : (__tl_dyn-array tli.TliGlobalWrite)
       (tli-read-global-writes! rd pool)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2532,6 +2542,7 @@
       effect-flags
       mask
       extra
+      call-set
       writes
       call-memory
       (cast call-clean-raw : u8)
@@ -3482,20 +3493,64 @@
         rd
         tli-error-tag
         "TLI record name or flags disagree with its directory entry"))
-    (tli.TliModuleRecord
-      name
-      source
-      source-hash
-      cfg-hash
-      flags
-      (tli-read-imports! rd pool)
-      (tli-read-names! rd pool)
-      (tli-read-type-decls! rd pool)
-      (tli-read-fn-decls! rd pool directory)
-      (tli-read-value-decls! rd pool)
-      (tli-read-macro-handles! rd pool)
-      (tli-read-dispatches! rd pool directory)
-      (tli-read-template-payload! rd flags directory.flags))))
+    (let
+      [record : tli.TliModuleRecord
+        (tli.TliModuleRecord
+          name
+          source
+          source-hash
+          cfg-hash
+          flags
+          (tli-read-imports! rd pool)
+          (tli-read-names! rd pool)
+          (tli-read-type-decls! rd pool)
+          (tli-read-fn-decls! rd pool directory)
+          (tli-read-value-decls! rd pool)
+          (tli-read-macro-handles! rd pool)
+          (tli-read-dispatches! rd pool directory)
+          (tli-read-types! rd pool false 1)
+          (read-counted!
+            rd
+            (__tl_dyn-array i64)
+            4
+            (tli-read-arena-call-set! rd))
+          (tli-read-template-payload! rd flags directory.flags))]
+      (tli-check-arena-call-sets! rd (& record))
+      record)))
+
+(define (tli-read-arena-call-set!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (__tl_dyn-array
+    i64)
+  (read-counted! rd i64 4 (tli-read-u32! rd)))
+
+;; Every summary names a call-set row of its record, and every row names a
+;; call type of it.
+(define (tli-check-arena-call-sets!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [record : (& record tli.TliModuleRecord)]) : unit
+  (let
+    [sets : i64 (array-length record.arena-call-sets)]
+    [types : i64 (array-length record.arena-call-types)]
+    [bad : bool false]
+    (for [index (iterator.range 0 (array-length record.functions))]
+      (when
+        (>= (array-ref record.functions index).summary.arena-call-set sets)
+        (set! bad true)))
+    (for [index (iterator.range 0 (array-length record.dispatches))]
+      (when
+        (>= (array-ref record.dispatches index).summary.arena-call-set sets)
+        (set! bad true)))
+    (for [index (iterator.range 0 sets)]
+      (let
+        [set (& (array-ref record.arena-call-sets index))]
+        (for [k (iterator.range 0 (array-length (deref set)))]
+          (when (>= (array-ref (deref set) k) types) (set! bad true)))))
+    (when
+      bad
+      (tli-fail!
+        rd
+        tli-error-offset
+        "TLI arena call set names a row its record does not have"))))
 
 (defenum TliBudgetedModuleResult
   (Ok tli.TliModuleRecord i64)

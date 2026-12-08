@@ -88020,11 +88020,11 @@ exit:
               (opt.opt-ssa-env-register (opt.opt-ssa-env-with-capacity 1 1 1) 0)
               0
               2)
-            (ir.clone-compiler-ir-spmd-call-arg-seq (& args)))]
+            (owned_view.compiler-owned-shared-view args))]
         [else
           (opt-sccp-rewrite-spmd-call-args
             (opt.opt-sccp-env-make 1)
-            (ir.clone-compiler-ir-spmd-call-arg-seq (& args)))])]
+            (owned_view.compiler-owned-shared-view args))])]
     (test.assert-true (= out.len count) "logical count survives mapping")
     (test.assert-true
       (= (array-length out.slots) count)
@@ -89604,7 +89604,7 @@ exit:
   [env : (& opt.OptCopyEnv)]
   [args : (& ir.CompilerIrSpmdCallArgSeq)]) : ir.CompilerIrSpmdCallArgSeq
   (ir.compiler-ir-spmd-call-args-map
-    (ir.clone-compiler-ir-spmd-call-arg-seq args)
+    (owned_view.compiler-owned-reference-shared-view args)
     opt-copy-subst-spmd-value
     env))
 

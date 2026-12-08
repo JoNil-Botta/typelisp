@@ -4,6 +4,7 @@
 (import build_run_core)
 (import package_dep_core)
 (import build_cli_core)
+(import test_cli_core)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
 
@@ -1380,6 +1381,26 @@
         false)
       resolved.deps
       inputs)))
+
+;; `typelisp test` package harnesses link the same inputs (#9744).
+(define (doc-test-package-link-inputs-for-test
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : compiler_load.CompilerPkgManifest]
+  [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : test_cli_core.ResultTlTestPackageLinkInputs
+  (match (doc-test-package-link-inputs
+    (&mut paths)
+    (& manifest-path)
+    manifest
+    profile
+    target)
+    [(Err failure)
+      (doc-report-build-failure failure)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Failed)]
+    [(Ok link-inputs _ _)
+      (test_cli_core.ResultTlTestPackageLinkInputs.Ok link-inputs)]))
 
 (define (doc-test-package
   [manifest-path : String]

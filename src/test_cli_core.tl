@@ -153,13 +153,40 @@
   (seed-set bool)
   (seed u64))
 
+;; What `build` links for a package beside its own code, resolved in the test
+;; context: the package's and its dependencies' archives and native `(link ...)`
+;; inputs (#9744). The command layer owns that resolution, so it hands
+;; `tltest-run-from` a provider; a provider reports its own failure.
+(defenum ResultTlTestPackageLinkInputs
+  (Ok build_run_core.SourceToolLinkInputs)
+  (Failed))
+
+(define (tltest-package-link-inputs-none
+  [_paths : cli_option.CompilerInvocationPaths]
+  [_manifest-path : String]
+  [_manifest : compiler_load.CompilerPkgManifest]
+  [_profile : pkg_profile.PackageProfile]
+  [_target : be_state.CompilerBackendTarget])
+  (:cold) : ResultTlTestPackageLinkInputs
+  (ResultTlTestPackageLinkInputs.Ok
+    (build_run_core.source-tool-link-inputs-empty)))
+
 (defstruct TestCompilerInputs
   (cfgs cli_svec.Vec)
   (debug bool)
   (graph-cfgs cli_svec.Vec)
   (graph-roots cli_svec.Vec)
   (graph-debug bool)
-  (paths cli_option.CompilerInvocationPaths))
+  (paths cli_option.CompilerInvocationPaths)
+  (package-link-provider
+    (->
+      cli_option.CompilerInvocationPaths
+      String
+      compiler_load.CompilerPkgManifest
+      pkg_profile.PackageProfile
+      be_state.CompilerBackendTarget
+      ResultTlTestPackageLinkInputs))
+  (package-link-inputs build_run_core.SourceToolLinkInputs))
 
 (defenum TestOutputPolicy
   (Failures)
@@ -231,7 +258,9 @@
       (cli_svec.new)
       (cli_svec.new)
       false
-      paths)
+      paths
+      tltest-package-link-inputs-none
+      (build_run_core.source-tool-link-inputs-empty))
     (TestExecutionSettings
       false
       false
@@ -5957,7 +5986,8 @@
               (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
             [link-inputs : build_run_core.SourceToolLinkInputs
               (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                (build_run_core.source-tool-link-inputs-empty))]
+                (build_run_core.clone-source-tool-link-inputs
+                  (& invocation.compiler.package-link-inputs)))]
             (match (build_run_core.source-tool-link-program
               (build_run_core.SourceToolLinkRequest
                 (string.copy (& source))
@@ -7002,6 +7032,16 @@
           (return
             (build_run_core.source-tool-report-dependency-worker-failure
               failure))])
+      (unless
+        (tltest-check-mode? test-mode)
+        (match (invocation.compiler.package-link-provider
+          (cli_option.clone-compiler-invocation-paths (& cli-options.paths))
+          (string.copy (& source-set.manifest-path))
+          (compiler_load.clone-compiler-pkg-manifest manifest)
+          (pkg_profile.clone-package-profile (& profile))
+          (be_state.clone-compiler-backend-target (& backend-target)))
+          [(Ok inputs) (set! invocation.compiler.package-link-inputs inputs)]
+          [(Failed) (return 1)]))
       (let
         [status : i64
           (tltest-package-check-entry
@@ -8125,7 +8165,8 @@
                             (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
                           [link-inputs : build_run_core.SourceToolLinkInputs
                             (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                              (build_run_core.source-tool-link-inputs-empty))]
+                              (build_run_core.clone-source-tool-link-inputs
+                                (& invocation.compiler.package-link-inputs)))]
                           (match (build_run_core.source-tool-link-program
                             (build_run_core.SourceToolLinkRequest
                               (string.copy first-source)
@@ -9017,10 +9058,21 @@
     1))
 
 ;; Run the `test` command over arguments starting at `start`.
-(define (tltest-run-from [start : i64] [count : i64])
+(define (tltest-run-from
+  [start : i64]
+  [count : i64]
+  [package-link-provider
+    : (->
+      cli_option.CompilerInvocationPaths
+      String
+      compiler_load.CompilerPkgManifest
+      pkg_profile.PackageProfile
+      be_state.CompilerBackendTarget
+      ResultTlTestPackageLinkInputs)])
   (:cold) : i64
   (let
     [invocation : TestInvocation (tltest-invocation)]
+    (set! invocation.compiler.package-link-provider package-link-provider)
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)

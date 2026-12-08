@@ -45,7 +45,7 @@
       manifest
       sources)))
 
-(define (export-test-paths [decls : ast.AstDeclList]) : ast.AstDeclPathList
+(define (export-test-paths [decls : (& ast.AstDeclList)]) : ast.AstDeclPathList
   (match (ast.ast-decl-list-step decls)
     [(Nil) (ast.ast-decl-path-list-new)]
     [(Cons _ rest)
@@ -97,15 +97,11 @@
               (match program
                 [(Program decls-box)
                   (let
-                    [decls : ast.AstDeclList
-                      (owned_view.compiler-owned-box-shared-view decls-box)]
+                    [decls : ast.AstDeclList (deref decls-box)]
                     [manifest : load.CompilerPkgManifest (export-test-manifest)]
                     [sources : source_set.PackageSourceSet
-                      (export-test-sources
-                        (owned_view.compiler-owned-shared-view manifest))]
-                    [paths : ast.AstDeclPathList
-                      (export-test-paths
-                        (owned_view.compiler-owned-shared-view decls))]
+                      (export-test-sources manifest)]
+                    [paths : ast.AstDeclPathList (export-test-paths decls)]
                     [context : producer.TlciNativeSourceContext
                       (producer.tlci-native-source-context-new
                         (ast.ast-node-pool-context-capture-active)
@@ -116,7 +112,7 @@
                         ;; unsafe: the native report strings are read before this arena ends
                         (build.build-package-tlci-capture-exports
                           (& context)
-                          (& manifest)
+                          (& sources.manifest)
                           (& (strings.new))
                           mode
                           decls
@@ -212,9 +208,9 @@
             (string.eq (array-ref names 0) "capture.macros/unsupported")
             (string.eq (array-ref names 1) "capture.macros/wrap")
             (export-test-emit-ok?
-              (owned_view.compiler-owned-shared-view metadata)
+              (string.copy (& metadata))
               (owned_view.compiler-owned-shared-view names)
-              (owned_view.compiler-owned-shared-view source)
+              (string.copy (& source))
               false)
             (export-test-emit-ok? metadata names source true))
           (io.panic "captured native source retained frontend references"))])))

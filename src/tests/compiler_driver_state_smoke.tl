@@ -163,18 +163,17 @@
     (spec_tests.compiler-generated-decl-reuse-program)))
 
 (define (driver-state-specialize-result-ok?
-  [result : spec.ResultSpecProgramWithPaths]) : bool
+  [result : (& spec.ResultSpecProgramWithPaths)]) : bool
   (match result
     [(Ok _ _) true]
     [(Err _) false]))
 
 (define (driver-state-specialize-result-decl-count
-  [result : spec.ResultSpecProgramWithPaths]) : i64
+  [result : (& spec.ResultSpecProgramWithPaths)]) : i64
   (match result
     [(Ok program _)
       (match program
-        [(Program decls-box)
-          (ast.ast-decl-list-len (& (__tl-box-place decls-box)))])]
+        [(Program decls-box) (ast.ast-decl-list-len decls-box)])]
     [(Err _) -1]))
 
 (define (driver-state-specialize-result-diagnostic
@@ -282,11 +281,9 @@
                     [before-decoy-generated-text : String
                       (ci.intern-compat-state-str state-b b-generated)]
                     [baseline-ok : bool
-                      (driver-state-specialize-result-ok?
-                        (owned_view.compiler-owned-shared-view serial-result))]
+                      (driver-state-specialize-result-ok? serial-result)]
                     [baseline-count : i64
-                      (driver-state-specialize-result-decl-count
-                        (owned_view.compiler-owned-shared-view serial-result))]
+                      (driver-state-specialize-result-decl-count serial-result)]
                     [baseline-diagnostic : String
                       (driver-state-specialize-result-diagnostic serial-result)]
                     [owned-result : spec.ResultSpecProgramWithPaths
@@ -328,11 +325,9 @@
                     [after-decoy-generated-text : String
                       (ci.intern-compat-state-str state-b b-generated)]
                     [owned-ok : bool
-                      (driver-state-specialize-result-ok?
-                        (owned_view.compiler-owned-shared-view owned-result))]
+                      (driver-state-specialize-result-ok? owned-result)]
                     [owned-count : i64
-                      (driver-state-specialize-result-decl-count
-                        (owned_view.compiler-owned-shared-view owned-result))]
+                      (driver-state-specialize-result-decl-count owned-result)]
                     [owned-diagnostic : String
                       (driver-state-specialize-result-diagnostic owned-result)]
                     [decoy-node-ok : bool

@@ -158,9 +158,14 @@ BUILDER_BIN="$TOOL_CACHE/build-stdlib-sysroot$NL_BIN_EXT"
 if [ ! -x "$BUILDER_BIN" ]; then
     # The builder compile runs for minutes; a lane that waits on this cache
     # while another lane compiles the same tool must not give up on the lock.
-    BOUNDED_POOL_LOCK_SECONDS=900
+    # Only this wait is long: the module pool's and the publisher's locks keep
+    # the default, so a stuck pool lock fails in a minute, not fifteen. POSIX
+    # leaves a prefix assignment to a function call free to persist.
     mkdir -p "$TOOL_CACHE/lock"
+    POOL_LOCK_SECONDS=$BOUNDED_POOL_LOCK_SECONDS
+    BOUNDED_POOL_LOCK_SECONDS=900
     bounded_pool_lock "$TOOL_CACHE/lock"
+    BOUNDED_POOL_LOCK_SECONDS=$POOL_LOCK_SECONDS
     TOOL_LOCK_HELD=1
     TOOL_TEMP=
     cleanup_tool_build() {

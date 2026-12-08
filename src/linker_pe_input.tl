@@ -444,12 +444,17 @@
                       (return (Err "invalid associative COMDAT owner")))
                     (set! (array-ref sections sec).parent owner))]
                 [(or (= kind 1) (= kind 2))
+                  ;; The key is the first symbol after the section's own,
+                  ;; external or static (a /Gy static function). A static
+                  ;; key is local to its object, as its symbol is, so no
+                  ;; other object's section can share its selection.
                   (let
                     [k (+ s 36)]
+                    [class (le.byte-le-at raw (+ k 16))]
                     (unless
                       (and
                         (< (+ i 2) count)
-                        (= (le.byte-le-at raw (+ k 16)) 2)
+                        (or (= class 2) (= class 3))
                         (= (le.read-u16 raw (+ k 12)) (+ sec 1)))
                       (return (Err "missing COMDAT key")))
                     (let
@@ -457,20 +462,22 @@
                       (when
                         (string.eq (& key) "")
                         (return (Err "empty COMDAT key")))
-                      (if (>=
-                        (groups.lookup-value-or
-                          (groups.get-borrowed keys (& key))
-                          -1)
-                        0)
-                        (if (= kind 1)
-                          (return
-                            (Err
-                              (graph.fail!
-                                g
-                                (graph.DuplicateSymbol)
-                                (cat.str-cat "duplicate symbol: " key))))
-                          (set! (array-ref sections sec).discard true))
-                        (groups.insert-ref! keys key (+ base sec)))))]
+                      (cond
+                        [(= class 3) unit]
+                        [(>=
+                            (groups.lookup-value-or
+                              (groups.get-borrowed keys (& key))
+                              -1)
+                            0)
+                          (if (= kind 1)
+                            (return
+                              (Err
+                                (graph.fail!
+                                  g
+                                  (graph.DuplicateSymbol)
+                                  (cat.str-cat "duplicate symbol: " key))))
+                            (set! (array-ref sections sec).discard true))]
+                        [else (groups.insert-ref! keys key (+ base sec))])))]
                 [(!= kind 0) (return (Err "unsupported COMDAT selection"))]
                 [else unit])))
           (+= i (+ 1 aux)))))

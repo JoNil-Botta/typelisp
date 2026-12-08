@@ -379,17 +379,3 @@
       (try (expand-relocations! g at))
       (set! at (gc.next! (&mut g.gc)))))
   (gc-status (gc.finish! (&mut g.gc))))
-
-;; Live and dead sections and edges, relocation edges included.
-(define (summary [g : (& Graph)]) : gc.Summary
-  (let
-    [live-edges : i64 0]
-    (for [i (iterator.range 0 g.sections.len)]
-      (when
-        (live? g i)
-        (let
-          [edge : i64 (array-ref g.sections.slots i).first-edge]
-          (while (>= edge 0)
-            (+= live-edges 1)
-            (set! edge (array-ref g.edges.slots edge).next)))))
-    (gc.summary (& g.gc) live-edges g.edges.len)))

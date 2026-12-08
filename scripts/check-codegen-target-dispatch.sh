@@ -17,16 +17,36 @@
 # scanned without being listed: every `src/compiler_<family>*.tl` for the
 # families below. A module's role follows from its name: `*_tests.tl` is test,
 # `*_linux.tl` / `*_windows.tl` is leaf, `compiler_lower*` is lower,
-# `compiler_abi*` is abi, anything else is shared core. The target-token family
-# includes the ABI enum (`CompilerRegTargetAbi.{Linux,Windows}` and
-# `compiler-abi-{linux,windows}?`), so shared code cannot launder a target test
-# through the ABI value. Every target token found must match exactly one row of
+# `compiler_abi*` is abi, anything else is shared core.
+#
+# Target tokens are matched textually, outside `;;` comment lines:
+#   - backend target: `CompilerBackendTarget.{Linux,Windows}`, `BackendTarget*`,
+#     `compiler-backend-target-{linux,windows}?`;
+#   - lower mode: `CompilerLowerMode.*`, `CompilerLower{Linux,Windows}*`,
+#     `lower-mode-{linux,windows}-*`;
+#   - ABI enum: `CompilerRegTargetAbi.{Linux,Windows}`,
+#     `compiler-abi-{linux,windows}?`, and the bare variants `(Linux)` and
+#     `(Windows)` (exact parens, so `(LinuxAvx2)` is not one). A bare variant is
+#     how a match arm or constructor of either enum is spelled; in a covered
+#     module it is a target test whichever enum it belongs to;
+#   - names: `target-{linux,windows}`, `{linux,windows}-x86_64`;
+#   - `defenum` arms of CompilerBackendTarget, CompilerLowerMode and
+#     CompilerRegTargetAbi (reported under their qualified name, not as bare).
+# Not covered: comments, other spellings of a target test (for example a
+# variable bound to a variant and compared later, or a predicate whose name
+# is outside the families above), and modules outside the covered family.
+#
+# Every target token found must match exactly one row of
 # the per-module inventory directory (`scripts/codegen-target-dispatch.d/<module>.tsv`),
 # with that row's count and a boundary its module's role admits. Production
 # modules require exact positive integer counts; `role == test` (`*_tests.tl`)
 # modules may use `*` (meaning >=1 observed match) as well as exact counts.
 # A test module may cover itself with one `*`-scope row; every other row names
-# its scope. The optimizer may have no row at all.
+# its scope. `abi-table` rows (abi modules only) may classify ABI-enum tokens
+# only. The optimizer may have no row except one named policy row: its LICM
+# register-pool estimate prices pressure against the fixed System V pools on
+# both targets (bare `(Linux)` in OPTIMIZER_ABI_POLICY_SCOPE, boundary policy,
+# category abi), which keeps optimizer output target-identical for IR parity.
 #
 # Usage: scripts/check-codegen-target-dispatch.sh [--self-test]
 set -eu
@@ -45,6 +65,13 @@ if [ "${1:-}" != "--run-self-test" ]; then
 fi
 
 FAMILY_RE='^src/compiler_(lower|backend|regalloc|optimize|liveness|parallel_move|abi|x64|target_cfg)[a-z0-9_]*[.]tl$'
+
+# The one optimizer scope allowed a row, for bare `(Linux)` only (see above).
+OPTIMIZER_ABI_POLICY_SCOPE='opt-licm-int-register-pool'
+
+BARE_RE='[(](Linux|Windows)[)]'
+
+ABI_TOKEN_RE='^(CompilerRegTargetAbi[.](Linux|Windows)|compiler-abi-(linux|windows)[?]|[(](Linux|Windows)[)])$'
 
 TOKEN_RE='CompilerLowerMode[.](Linux|Windows)[[:alnum:]_]*|CompilerLower(Linux|Windows)[[:alnum:]_]*|lower-mode-(linux|windows)-[[:alnum:]_?-]+|CompilerBackendTarget[.](Linux|Windows)|BackendTarget(Linux|Windows)|compiler-backend-target-(linux|windows)[?]|CompilerRegTargetAbi[.](Linux|Windows)|compiler-abi-(linux|windows)[?]|target-(linux|windows)|(linux|windows)-x86_64'
 
@@ -123,7 +150,7 @@ EOF
 
 # Print `file<TAB>scope<TAB>token<TAB>line` for every target token.
 scan_tokens() {
-    awk -v token_re="$TOKEN_RE" '
+    awk -v token_re="$TOKEN_RE" -v bare_re="$BARE_RE" '
 function scope_name(text) {
     sub(/[[:space:]].*/, "", text)
     sub(/\).*/, "", text)
@@ -192,6 +219,15 @@ FNR == 1 {
         printf "%s\t%s\t%s\t%d\n", FILENAME, scope, token, FNR
         rest = substr(rest, RSTART + RLENGTH)
     }
+
+    if (scope !~ /^enum:/) {
+        rest = line
+        while (match(rest, bare_re)) {
+            token = substr(rest, RSTART, RLENGTH)
+            printf "%s\t%s\t%s\t%d\n", FILENAME, scope, token, FNR
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+    }
 }
 ' "$@"
 }
@@ -210,7 +246,7 @@ run_check() {
     # shellcheck disable=SC2046
     scan_tokens $(cut -f1 "$modules") | sort > "$observed"
 
-    awk -F '\t' -v inv_list="$inv_files" -v modules="$modules" -v observed="$observed" '
+    awk -F '\t' -v inv_list="$inv_files" -v modules="$modules" -v observed="$observed" -v opt_scope="$OPTIMIZER_ABI_POLICY_SCOPE" -v abi_token_re="$ABI_TOKEN_RE" '
 BEGIN {
     valid_category["abi"] = 1
     valid_category["backend-mode"] = 1
@@ -279,7 +315,7 @@ FILENAME == inv_list {
             printf "target dispatch inventory %s:%d: boundary test and category test-only go together\n", inv_path, lno > "/dev/stderr"
             failed = 1
         }
-        if (f[1] ~ /^src\/compiler_optimize/) {
+        if (f[1] ~ /^src\/compiler_optimize/ && !(f[2] == opt_scope && f[3] == "policy" && f[4] == "abi" && f[5] == "[(]Linux[)]")) {
             printf "target dispatch inventory %s:%d: the optimizer must stay target-free\n", inv_path, lno > "/dev/stderr"
             failed = 1
         }
@@ -336,6 +372,10 @@ FILENAME == observed {
     }
     if (matched == 1) {
         actual[matched_row] += 1
+        if (row_boundary[matched_row] == "abi-table" && $3 !~ abi_token_re) {
+            printf "abi-table row admits ABI-enum tokens only: %s:%s scope=%s token=%s\n", $1, $4, $2, $3 > "/dev/stderr"
+            failed = 1
+        }
     } else if (matched == 0) {
         printf "unclassified target dispatch in %s module: %s:%s scope=%s token=%s\n", role[$1], $1, $4, $2, $3 > "/dev/stderr"
         failed = 1
@@ -569,6 +609,64 @@ EOF
   (if (compiler-abi-linux? abi) 6 4))
 EOF
     expect optimizer-abi-branch fail "unclassified target dispatch in core module: src/compiler_optimize.tl:2 scope=opt-call-cost token=compiler-abi-linux?"
+
+    # The qualified ABI spelling in the optimizer fails too.
+    write_tree "$base/optimizer-abi-qualified"
+    cat > "$base/optimizer-abi-qualified/src/compiler_optimize.tl" <<'EOF'
+(define (opt-call-cost) : i64
+  (cabi.compiler-abi-gp-arg-register-count (cabi.CompilerRegTargetAbi.Linux)))
+EOF
+    expect optimizer-abi-qualified fail "unclassified target dispatch in core module: src/compiler_optimize.tl:2 scope=opt-call-cost token=CompilerRegTargetAbi.Linux"
+
+    # A bare enum arm in shared core is a target test, whichever enum it is.
+    write_tree "$base/bare-arm-core-unclassified"
+    cat >> "$base/bare-arm-core-unclassified/src/compiler_backend.tl" <<'EOF'
+
+(define (compiler-backend-home-space [abi : cabi.CompilerRegTargetAbi]) : i64
+  (match abi
+    [(Windows) 32]
+    [_ 0]))
+EOF
+    expect bare-arm-core-unclassified fail "unclassified target dispatch in core module: src/compiler_backend.tl:11 scope=compiler-backend-home-space token=(Windows)"
+
+    # A bare constructor in the optimizer, outside the named policy, fails.
+    write_tree "$base/bare-optimizer-constructor"
+    cat > "$base/bare-optimizer-constructor/src/compiler_optimize.tl" <<'EOF'
+(define (opt-call-cost) : i64
+  (cabi.compiler-abi-gp-arg-register-count (Linux)))
+EOF
+    expect bare-optimizer-constructor fail "unclassified target dispatch in core module: src/compiler_optimize.tl:2 scope=opt-call-cost token=(Linux)"
+
+    # The named optimizer policy row passes, and admits System V pricing only.
+    write_tree "$base/optimizer-named-policy"
+    cat > "$base/optimizer-named-policy/src/compiler_optimize.tl" <<'EOF'
+(define (opt-licm-int-register-pool) : i64
+  (cabi.compiler-abi-caller-saved-gp-register-count (Linux) (Internal)))
+EOF
+    printf '%s\n' \
+        '# file	scope	boundary	category	token-regex	count	rationale' \
+        'src/compiler_optimize.tl	opt-licm-int-register-pool	policy	abi	[(]Linux[)]	1	Target-neutral System V pricing.' \
+        > "$base/optimizer-named-policy/scripts/inventory.d/compiler_optimize.tsv"
+    expect optimizer-named-policy pass
+    write_tree "$base/optimizer-policy-windows"
+    sed 's/(Linux)/(Windows)/' "$base/optimizer-named-policy/src/compiler_optimize.tl" > "$base/optimizer-policy-windows/src/compiler_optimize.tl"
+    printf '%s\n' \
+        '# file	scope	boundary	category	token-regex	count	rationale' \
+        'src/compiler_optimize.tl	opt-licm-int-register-pool	policy	abi	[(]Windows[)]	1	Not the named policy.' \
+        > "$base/optimizer-policy-windows/scripts/inventory.d/compiler_optimize.tsv"
+    expect optimizer-policy-windows fail "the optimizer must stay target-free"
+
+    # An abi-table row may not classify a non-ABI target token.
+    write_tree "$base/abi-table-non-abi-token"
+    cat > "$base/abi-table-non-abi-token/src/compiler_abi.tl" <<'EOF'
+(define (compiler-abi-target-name) : String
+  "windows-x86_64")
+EOF
+    printf '%s\n' \
+        '# file	scope	boundary	category	token-regex	count	rationale' \
+        'src/compiler_abi.tl	compiler-abi-target-name	abi-table	abi	windows-x86_64	1	Not an ABI-enum token.' \
+        > "$base/abi-table-non-abi-token/scripts/inventory.d/compiler_abi.tsv"
+    expect abi-table-non-abi-token fail "abi-table row admits ABI-enum tokens only"
 
     # A row for a file outside the covered family.
     write_tree "$base/uncovered-row"

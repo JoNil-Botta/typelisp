@@ -12,3 +12,6 @@ src/compiler_target_cfg_core.tl	compiler-target-cfg-conflict	policy	target-cfg	t
 src/compiler_target_cfg_core.tl	compiler-target-cfg-conflict	policy	target-cfg	target-windows	1	Checks the opposite preset through its shared cfg names.
 src/compiler_target_cfg_core.tl	compiler-target-name	policy	target-cfg	linux-x86_64	1	Names the selected Linux target in public configuration.
 src/compiler_target_cfg_core.tl	compiler-target-name	policy	target-cfg	windows-x86_64	1	Names the selected Windows target in public configuration.
+src/compiler_target_cfg_core.tl	compiler-target-cfg-conflict	policy	target-cfg	[(]Linux[)]|[(]Windows[)]	2	Per-target cfg conflict check of the shared target-cfg presets.
+src/compiler_target_cfg_core.tl	compiler-target-cfgs	policy	target-cfg	[(]Linux[)]|[(]Windows[)]	2	Enables the selected target cfg preset.
+src/compiler_target_cfg_core.tl	compiler-target-name	policy	target-cfg	[(]Linux[)]|[(]Windows[)]	2	Names each target cfg.

@@ -1,0 +1,14 @@
+# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
+# file	scope	boundary	category	token-regex	count	rationale
+src/compiler_regalloc.tl	compiler-reg-callee-saved-integer-registers-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the SysV or Win64 callee-saved integer pool by ABI; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-vector-registers-for-abi-build	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Builds the per-ABI vector allocation pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-xmm-registers-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the per-ABI XMM allocation pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-vector-registers-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the per-ABI vector allocation pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-xmm-callee-registers-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the per-ABI callee-saved XMM pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-vector-callee-registers-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the per-ABI callee-saved vector pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-abi-caller-saved-xmm-mask	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Per-ABI caller-saved XMM mask; duplicates the compiler_abi caller-saved XMM table (#8546).
+src/compiler_regalloc.tl	compiler-reg-linux-abi?	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Regalloc-local ABI predicate; its callers branch on the ABI through it, unguarded (#8546).
+src/compiler_regalloc.tl	compiler-reg-greedy-integer-pool-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Picks the per-ABI greedy integer pool; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-greedy-caller-saved-count-for-abi	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Per-ABI greedy caller-saved count; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-group-pair-caller-saved-count	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Per-ABI group-pair caller-saved count; not yet routed through compiler_abi register facts (#8546).
+src/compiler_regalloc.tl	compiler-reg-group-pair-caller-saved	policy	abi	[(]Linux[)]|[(]Windows[)]	2	Per-ABI group-pair caller-saved register; not yet routed through compiler_abi register facts (#8546).

@@ -373,6 +373,31 @@ Summary:
 "
     ""))
 
+(define (cli-header-page) : CommandPage
+  (CommandPage
+    "header"
+    "Render the C header of a source file's C exports"
+    ""
+    "Usage:
+    typelisp header <file.tl> --export <name>... [--out <file>] [--emit-abi] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+
+Summary:
+    Check a source file and print the deterministic C header for the named
+    C exports: functions carrying (:export-symbol \"<name>\") that --export
+    names. Rendering never assembles, links or needs a C compiler.
+"
+    "    --export <name>\t                Export the function with this :export-symbol name (repeatable)
+    --out <file>\t                   Write the header to a file instead of stdout
+    --emit-abi\t                     Print the canonical C ABI table instead of the header
+    --target <target>\t              linux-x86_64 or windows-x86_64
+    --cfg <name>\t                   Enable a compile-time cfg predicate name
+    --backend-mode <mode>\t          Validate scalar, sse2, avx2, or avx512; no code is emitted
+    --opt-level <0|1|2|s>|-Os\t            Validate optimizer selection; no code is emitted
+    --debug, -g, --backtrace\t        Accept debug selection; no code is emitted
+    --stdlib-root <dir>\t            Search root for stdlib/... imports
+"
+    ""))
+
 (define (scaffold-option-rows) : String
   "    --lib\t                           Scaffold a static library (default binary)
     --layout <src|flat>\t             Place source under src/ (default) or in the package root
@@ -657,17 +682,18 @@ Summary:
     [8 (cli-expand-page)]
     [9 (cli-explain-page)]
     [10 (cli-fmt-page)]
-    [11 (cli-init-page)]
-    [12 (cli-inspect-page)]
-    [13 (cli-lint-page)]
-    [14 (cli-lsp-page)]
-    [15 (cli-new-page)]
-    [16 (cli-repl-page)]
-    [17 (cli-run-page)]
-    [18 (cli-test-page)]
-    [19 (cli-help-page)]
-    [20 (cli-completions-page)]
-    [21 (cli-reference-page)]
+    [11 (cli-header-page)]
+    [12 (cli-init-page)]
+    [13 (cli-inspect-page)]
+    [14 (cli-lint-page)]
+    [15 (cli-lsp-page)]
+    [16 (cli-new-page)]
+    [17 (cli-repl-page)]
+    [18 (cli-run-page)]
+    [19 (cli-test-page)]
+    [20 (cli-help-page)]
+    [21 (cli-completions-page)]
+    [22 (cli-reference-page)]
     [_ (CommandPage "" "" "" "" "" "")]))
 
 (define (page [name : (& str)]) : CommandPage

@@ -1,0 +1,4 @@
+# Native integration cases: closure captures of (Box T) and (Unit) (#10934).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c215_lower_box_capture|all|0,1,2|tests/integration/c215_lower_box_capture.tl|42|-|-|-|-

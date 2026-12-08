@@ -86,7 +86,8 @@ cwd {{dir}}
 step check-source
 run check parser_results.tl --cfg discard-parser-results --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 16 must-use findings from its own check (#7351).
+stderr count-fixed = 16 unused must-use value of type
 step discarded-source
 run lint parser_results.tl --cfg discard-parser-results --format flat --check --stdlib-root "{{root}}/stdlib"
 exit nonzero
@@ -107,7 +108,8 @@ stdout contains lint: 0 finding(s)
 step check-embedded
 run check parser_results.tl --cfg discard-parser-results
 exit 0
-stderr empty
+# check publishes lint's 16 must-use findings from its own check (#7351).
+stderr count-fixed = 16 unused must-use value of type
 step discarded-embedded
 run lint parser_results.tl --cfg discard-parser-results --format flat --check
 exit nonzero

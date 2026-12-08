@@ -9969,9 +9969,9 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (owned_view.compiler-owned-shared-view source)
             (owned_view.compiler-owned-shared-view stdlib-roots)
-            (compiler_driver_core.compiler-driver-target-cfgs
+            (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
               target
-              (target_cfg.compiler-target-user-cfgs (& cfg-names)))
+              (& cfg-names))
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin

@@ -3870,6 +3870,20 @@
         [_ (native-data-value-none)])]
     [_ (native-data-value-none)]))
 
+;; Open a status expression that charges one unit of comptime fuel through the
+;; host and yields its failure status, binding it to `name`; the caller appends
+;; the guarded status expression and closes both forms with "))".
+(define (native-fuel-guard-open [name : String])
+  (:cold) : String
+  (str_cat.str-cat
+    "  (let ["
+    (string.copy (& name))
+    " : i64 (comptime-host-fuel-check host session 0 0 0)] (if (not (= "
+    (string.copy (& name))
+    " 0)) "
+    name
+    "\n"))
+
 ;; Render a data value as a status expression that stores its successful value
 ;; in `target`. Probe failures remain the public bad-request status instead of
 ;; becoming ordinary scalar data. Refs #5656.
@@ -5189,6 +5203,7 @@
             (let
               [status : String (native-temp-name!)]
               [guard : String (native-temp-name!)]
+              [fuel : String (native-temp-name!)]
               ;; Reevaluate the entire condition, including its probes and
               ;; temporaries, after each successful iteration.
               (str_cat.str-cat
@@ -5204,10 +5219,14 @@
                   " : i64 0]\n  (set! "
                   (& status)
                   "\n")
+                ;; Charge one unit of comptime fuel per iteration, as the
+                ;; entry does per call, so a loop that never ends stops with
+                ;; the fuel diagnostic instead of hanging the compiler (#11045).
+                (native-fuel-guard-open (string.copy (& fuel)))
                 (native-data-store-status-code
                   condition
                   (string.copy (& guard)))
-                (string.concat3-borrowed ")\n  (if (= " (& status) " 0) (= ")
+                (string.concat3-borrowed ")))\n  (if (= " (& status) " 0) (= ")
                 guard
                 (string.concat3-borrowed
                   " 1) false))\n  false)\n  (set! "
@@ -7449,7 +7468,7 @@
             (when (> arm-sites 0) (+= partial-count 1))
             (source_buf.byte-buf-builder-append-string
               (&mut out)
-              "  (let [q99 : i64 (comptime-host-fuel-check host session 0 0 0)] (if (not (= q99 0)) q99\n")
+              (native-fuel-guard-open "q99"))
             (source_buf.byte-buf-builder-append-string (&mut out) body-text)
             (source_buf.byte-buf-builder-append-string (&mut out) ")))\n")))))
     (set! (array-ref embedded-stdlib-tlci-native-report-count 0) native-count)

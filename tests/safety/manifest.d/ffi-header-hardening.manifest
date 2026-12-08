@@ -1,0 +1,7 @@
+# Safety corpus cases: stdlib.ffi C-string hardening for the C-ABI header generator (#6971).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+ffi_header_cstr_interior_nul_trap|run-trap|tests/safety/ffi_header_cstr_interior_nul_trap.tl|134|ffi: interior NUL byte in C string
+ffi_header_cbytes_interior_nul_trap|run-trap|tests/safety/ffi_header_cbytes_interior_nul_trap.tl|134|ffi: interior NUL byte in C string
+ffi_header_copy_bytes_negative_n_trap|run-trap|tests/safety/ffi_header_copy_bytes_negative_n_trap.tl|134|array index out of bounds
+ffi_header_copy_null_dst|run-exit|tests/safety/ffi_header_copy_null_dst.tl|42|-
+ffi_header_write_u8_overflow_trap|run-trap|tests/safety/ffi_header_write_u8_overflow_trap.tl|134|ffi: byte value out of range

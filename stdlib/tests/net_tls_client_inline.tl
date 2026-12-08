@@ -39,11 +39,15 @@
         (set! i (+ end 1))))
     (io.panic "missing fixture row")))
 
-(define (row [corpus : (& str)] [name : (& str)]) : buf.ByteBuf
-  (schedule.hex-bytes (row-hex corpus name)))
+(cfg
+  test
+  (define (row [corpus : (& str)] [name : (& str)]) : buf.ByteBuf
+    (schedule.hex-bytes (row-hex corpus name))))
 
-(define (data [name : (& str)]) : buf.ByteBuf
-  (row (& trace) name))
+(cfg
+  test
+  (define (data [name : (& str)]) : buf.ByteBuf
+    (row (& trace) name)))
 
 (define (nonce! [out : (&mut out bytes)]) : random.ResultFillRandom
   (let
@@ -58,8 +62,10 @@
   (buf.bytes-set! out 31 (cast 1 : u8))
   (random.CryptoRandomHostFilled 32))
 
-(define (key) : ecdh.KeyGenResult
-  (ecdh.generate-from (ecdh.Injected 1 one!)))
+(cfg
+  test
+  (define (key) : ecdh.KeyGenResult
+    (ecdh.generate-from (ecdh.Injected 1 one!))))
 
 (define (make-authentication
   [host : (& str)]
@@ -95,15 +101,17 @@
 (define (authentication [host : (& str)] [now : i64] [ca : (& str)]) : tls.Authentication
   (make-authentication host now ca false))
 
-(define (open [host : (& str)] [now : i64]) : tls.Client
-  (match (tls.start
-    (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
-    (authentication host now (& root))
-    (tls.Randomness nonce! key)
-    (wire.default-limits)
-    (history.default-limits))
-    [(tls.Started c) c]
-    [_ (io.panic "client start")]))
+(cfg
+  test
+  (define (open [host : (& str)] [now : i64]) : tls.Client
+    (match (tls.start
+      (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
+      (authentication host now (& root))
+      (tls.Randomness nonce! key)
+      (wire.default-limits)
+      (history.default-limits))
+      [(tls.Started c) c]
+      [_ (io.panic "client start")])))
 
 (define (sent [c : tls.Client] [expected : (& buf.ByteBuf)] [step : i64]) : tls.Client
   (let
@@ -144,49 +152,57 @@
         (set! i (+ i (tls.consumed-input (& c))))))
     c))
 
-(define (hello-sent [host : (& str)] [now : i64]) : tls.Client
-  (sent (open host now) (& (data "client")) 1))
+(cfg
+  test
+  (define (hello-sent [host : (& str)] [now : i64]) : tls.Client
+    (sent (open host now) (& (data "client")) 1)))
 
-(define (after-hello [host : (& str)] [now : i64]) : tls.Client
-  (received (hello-sent host now) (& (data "server")) 1))
+(cfg
+  test
+  (define (after-hello [host : (& str)] [now : i64]) : tls.Client
+    (received (hello-sent host now) (& (data "server")) 1)))
 
 (define now : i64
   1798761600000)
 
-(define (establish [flight : (& str)] [chunk : i64]) : tls.Client
-  (let
-    [c (after-hello "localhost" now)]
-    (set! c (tls.write c (buf.str-as-bytes "premature")))
-    (test.assert-i64-eq (tls.consumed-input (& c)) 0 "outbound gate")
-    (set! c (received c (& (data flight)) chunk))
-    (test.assert-true
-      (tls.authenticated? (& c))
-      "authenticated server Finished")
-    (test.assert-true
-      (trust.bytes-equal? (tls.negotiated-alpn (& c)) (buf.str-as-bytes "h2"))
-      "authenticated ALPN")
-    c))
+(cfg
+  test
+  (define (establish [flight : (& str)] [chunk : i64]) : tls.Client
+    (let
+      [c (after-hello "localhost" now)]
+      (set! c (tls.write c (buf.str-as-bytes "premature")))
+      (test.assert-i64-eq (tls.consumed-input (& c)) 0 "outbound gate")
+      (set! c (received c (& (data flight)) chunk))
+      (test.assert-true
+        (tls.authenticated? (& c))
+        "authenticated server Finished")
+      (test.assert-true
+        (trust.bytes-equal? (tls.negotiated-alpn (& c)) (buf.str-as-bytes "h2"))
+        "authenticated ALPN")
+      c)))
 
-(define (exchange [flight : (& str)] [chunk : i64]) : tls.Client
-  (let
-    [c (establish flight chunk)]
-    ;; Server may send immediately, with client Finished still partially pending.
-    (set! c (received c (& (data "response")) chunk))
-    (test.assert-true
-      (trust.bytes-equal?
-        (tls.application-data (& c))
-        (buf.str-as-bytes "response"))
-      "early server write after authenticated Finished")
-    (tls.consume! (&mut c))
-    (set! c (tls.write c (buf.str-as-bytes "request")))
-    (test.assert-i64-eq
-      (tls.consumed-input (& c))
-      0
-      "client Finished ordered first")
-    (set! c (sent c (& (data "client_finished")) chunk))
-    (set! c (tls.write c (buf.str-as-bytes "request")))
-    (test.assert-i64-eq (tls.consumed-input (& c)) 7 "request accepted")
-    (sent c (& (data "request")) chunk)))
+(cfg
+  test
+  (define (exchange [flight : (& str)] [chunk : i64]) : tls.Client
+    (let
+      [c (establish flight chunk)]
+      ;; Server may send immediately, with client Finished still partially pending.
+      (set! c (received c (& (data "response")) chunk))
+      (test.assert-true
+        (trust.bytes-equal?
+          (tls.application-data (& c))
+          (buf.str-as-bytes "response"))
+        "early server write after authenticated Finished")
+      (tls.consume! (&mut c))
+      (set! c (tls.write c (buf.str-as-bytes "request")))
+      (test.assert-i64-eq
+        (tls.consumed-input (& c))
+        0
+        "client Finished ordered first")
+      (set! c (sent c (& (data "client_finished")) chunk))
+      (set! c (tls.write c (buf.str-as-bytes "request")))
+      (test.assert-i64-eq (tls.consumed-input (& c)) 7 "request accepted")
+      (sent c (& (data "request")) chunk))))
 
 (define (expect-alert [c : tls.Client] [code : i64]) : unit
   (test.assert-true (not (tls.authenticated? (& c))) "authentication cleared")
@@ -312,23 +328,29 @@
       "read after rotation batches")
     (tls.close c)))
 
-(define (retry-data [name : (& str)]) : buf.ByteBuf
-  (row (& retry-trace) name))
+(cfg
+  test
+  (define (retry-data [name : (& str)]) : buf.ByteBuf
+    (row (& retry-trace) name)))
 
-(define (retry-start) : tls.Client
-  (match (tls.start
-    (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
-    (authentication "localhost" now (& ec-root))
-    (tls.Randomness nonce! key)
-    (wire.default-limits)
-    (history.default-limits))
-    [(tls.Started c) (sent c (& (data "client")) 1)]
-    [_ (io.panic "client start")]))
+(cfg
+  test
+  (define (retry-start) : tls.Client
+    (match (tls.start
+      (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
+      (authentication "localhost" now (& ec-root))
+      (tls.Randomness nonce! key)
+      (wire.default-limits)
+      (history.default-limits))
+      [(tls.Started c) (sent c (& (data "client")) 1)]
+      [_ (io.panic "client start")])))
 
-(define (after-retry) : tls.Client
-  (let
-    [c (received (retry-start) (& (retry-data "hrr")) 1)]
-    (sent c (& (retry-data "client2")) 1)))
+(cfg
+  test
+  (define (after-retry) : tls.Client
+    (let
+      [c (received (retry-start) (& (retry-data "hrr")) 1)]
+      (sent c (& (retry-data "client2")) 1))))
 
 (test
   c165-tls-cookie-retry-empty-certificate
@@ -502,14 +524,16 @@
 
 (include-str rfc "stdlib/tests/fixtures/tls_client/rfc8448.trace.in")
 
-(define (rfc-scalar! [out : (&mut chunk bytes)]) : random.CryptoRandomHostStep
-  (let
-    [scalar (row (& rfc) "scalar")]
-    [i : i64 0]
-    (while (< i 32)
-      (buf.bytes-set! out i (buf.bytes-ref (buf.as-bytes (& scalar)) i))
-      (set! i (+ i 1)))
-    (random.CryptoRandomHostFilled 32)))
+(cfg
+  test
+  (define (rfc-scalar! [out : (&mut chunk bytes)]) : random.CryptoRandomHostStep
+    (let
+      [scalar (row (& rfc) "scalar")]
+      [i : i64 0]
+      (while (< i 32)
+        (buf.bytes-set! out i (buf.bytes-ref (buf.as-bytes (& scalar)) i))
+        (set! i (+ i 1)))
+      (random.CryptoRandomHostFilled 32))))
 
 (test
   c165-tls-rfc8448-retry-epochs
@@ -631,10 +655,12 @@
 
 (include-str negotiation "stdlib/tests/fixtures/tls_client/negotiation.trace.in")
 
-(define (reject-server [name : (& str)] [alert : i64]) : unit
-  (expect-alert
-    (received (hello-sent "localhost" now) (& (row (& negotiation) name)) 7)
-    alert))
+(cfg
+  test
+  (define (reject-server [name : (& str)] [alert : i64]) : unit
+    (expect-alert
+      (received (hello-sent "localhost" now) (& (row (& negotiation) name)) 7)
+      alert)))
 
 (test
   c165-tls-server-parameters
@@ -685,26 +711,30 @@
       "partial ciphertext")
     (tls.acknowledge c (- n k))))
 
-(define (check-split
-  [flight : (& buf.ByteBuf)]
-  [ch : (& buf.ByteBuf)]
-  [sh : (& buf.ByteBuf)]
-  [cf : (& buf.ByteBuf)]
-  [k : i64]) : unit
-  (let
-    [c (split-write (open "localhost" now) ch k)]
-    [n (buf.len flight)]
-    (set! c (received c sh 65535))
-    (set! c (tls.feed c (buf.bytes-slice-view (buf.as-bytes flight) 0 k)))
-    (test.assert-i64-eq (tls.consumed-input (& c)) k "first read")
-    (unless
-      (= k n)
-      (test.assert-true (not (tls.authenticated? (& c))) "incomplete Finished")
-      (set!
-        c
-        (tls.feed c (buf.bytes-slice-view (buf.as-bytes flight) k (- n k)))))
-    (test.assert-true (tls.authenticated? (& c)) "both reads authenticate")
-    (tls.close (split-write c cf k))))
+(cfg
+  test
+  (define (check-split
+    [flight : (& buf.ByteBuf)]
+    [ch : (& buf.ByteBuf)]
+    [sh : (& buf.ByteBuf)]
+    [cf : (& buf.ByteBuf)]
+    [k : i64]) : unit
+    (let
+      [c (split-write (open "localhost" now) ch k)]
+      [n (buf.len flight)]
+      (set! c (received c sh 65535))
+      (set! c (tls.feed c (buf.bytes-slice-view (buf.as-bytes flight) 0 k)))
+      (test.assert-i64-eq (tls.consumed-input (& c)) k "first read")
+      (unless
+        (= k n)
+        (test.assert-true
+          (not (tls.authenticated? (& c)))
+          "incomplete Finished")
+        (set!
+          c
+          (tls.feed c (buf.bytes-slice-view (buf.as-bytes flight) k (- n k)))))
+      (test.assert-true (tls.authenticated? (& c)) "both reads authenticate")
+      (tls.close (split-write c cf k)))))
 
 (test
   c165-tls-every-partial-split
@@ -733,16 +763,18 @@
     (received (exchange "combined" 65535) (& (data "post_auth")) 1)
     wire.alert-unexpected-message))
 
-(define (with-limits [limits : wire.TlsWireLimits] [ca : (& str)]) : tls.Client
-  (match (tls.start
-    (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
-    (authentication "localhost" now ca)
-    (tls.Randomness nonce! key)
-    limits
-    (history.default-limits))
-    [(tls.Started c)
-      (received (sent c (& (data "client")) 1) (& (data "server")) 1)]
-    [_ (io.panic "limits: start")]))
+(cfg
+  test
+  (define (with-limits [limits : wire.TlsWireLimits] [ca : (& str)]) : tls.Client
+    (match (tls.start
+      (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
+      (authentication "localhost" now ca)
+      (tls.Randomness nonce! key)
+      limits
+      (history.default-limits))
+      [(tls.Started c)
+        (received (sent c (& (data "client")) 1) (& (data "server")) 1)]
+      [_ (io.panic "limits: start")])))
 
 (test
   c165-tls-policy-and-alert-output
@@ -777,8 +809,10 @@
 
 (include-str limit-trace "stdlib/tests/fixtures/tls_client/limits.trace.in")
 
-(define (limit-row [name : (& str)]) : buf.ByteBuf
-  (row (& limit-trace) name))
+(cfg
+  test
+  (define (limit-row [name : (& str)]) : buf.ByteBuf
+    (row (& limit-trace) name)))
 
 (define (injected-rejection
   [chain : (& chain wire.TlsCertificate)]
@@ -792,16 +826,18 @@
   (test.assert-true (!= code -999) "verifier called before frame accepted")
   (verify.Rejected code (verify.MalformedChain)))
 
-(define (start-bounded
-  [auth : tls.Authentication]
-  [limits : wire.TlsWireLimits]
-  [budget : history.TlsTranscriptLimits]) : tls.Start
-  (tls.start
-    (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
-    auth
-    (tls.Randomness nonce! key)
-    limits
-    budget))
+(cfg
+  test
+  (define (start-bounded
+    [auth : tls.Authentication]
+    [limits : wire.TlsWireLimits]
+    [budget : history.TlsTranscriptLimits]) : tls.Start
+    (tls.start
+      (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
+      auth
+      (tls.Randomness nonce! key)
+      limits
+      budget)))
 
 (define (wire-budget [n : i64]) : wire.TlsWireLimits
   (let
@@ -815,30 +851,40 @@
     (set! limits.max-frame-body n)
     limits))
 
-(define (verifier-client [wire-body : i64] [transcript-body : i64] [code : i64]) : tls.Client
-  (match (start-bounded
-    (make-authentication "localhost" code (& root) true)
-    (wire-budget wire-body)
-    (frame-budget transcript-body))
-    [(tls.Started c)
-      (received (sent c (& (data "client")) 1) (& (data "server")) 7)]
-    [_ (io.panic "bounded client start")]))
+(cfg
+  test
+  (define (verifier-client
+    [wire-body : i64]
+    [transcript-body : i64]
+    [code : i64]) : tls.Client
+    (match (start-bounded
+      (make-authentication "localhost" code (& root) true)
+      (wire-budget wire-body)
+      (frame-budget transcript-body))
+      [(tls.Started c)
+        (received (sent c (& (data "client")) 1) (& (data "server")) 7)]
+      [_ (io.panic "bounded client start")])))
 
-(define (check-rejection
-  [injected : i64]
-  [expected : i64]
-  [alert-row : (& str)]) : unit
-  (let
-    [c (received (verifier-client 4096 4096 injected) (& (data "combined")) 17)]
-    (expect-alert (sent c (& (limit-row alert-row)) 1) expected)))
+(cfg
+  test
+  (define (check-rejection
+    [injected : i64]
+    [expected : i64]
+    [alert-row : (& str)]) : unit
+    (let
+      [c
+        (received (verifier-client 4096 4096 injected) (& (data "combined")) 17)]
+      (expect-alert (sent c (& (limit-row alert-row)) 1) expected))))
 
-(define (check-certificate-admission
-  [input : (& str)]
-  [expected : i64]
-  [alert-row : (& str)]) : unit
-  (let
-    [c (received (verifier-client 4096 4096 -999) (& (limit-row input)) 1)]
-    (expect-alert (sent c (& (limit-row alert-row)) 1) expected)))
+(cfg
+  test
+  (define (check-certificate-admission
+    [input : (& str)]
+    [expected : i64]
+    [alert-row : (& str)]) : unit
+    (let
+      [c (received (verifier-client 4096 4096 -999) (& (limit-row input)) 1)]
+      (expect-alert (sent c (& (limit-row alert-row)) 1) expected))))
 
 (test
   c165-tls-certificate-admission
@@ -877,25 +923,27 @@
   (check-rejection -1 wire.alert-bad-certificate "bad_cert_alert")
   (check-rejection 255 wire.alert-bad-certificate "bad_cert_alert"))
 
-(define (check-header-cap [wire-body : i64] [transcript-body : i64]) : unit
-  (let
-    [c
-      (received
-        (verifier-client wire-body transcript-body -999)
-        (& (limit-row "cert_prefix"))
-        1)]
-    (match (tls.poll (& c))
-      [(tls.NeedInput) unit]
-      [_ (io.panic "partial Certificate header")])
-    (expect-alert
-      (received c (& (limit-row "cert_header_end")) 1)
-      wire.alert-decode-error)
-    (expect-alert
-      (received
-        (verifier-client wire-body transcript-body -999)
-        (& (data "combined"))
-        65535)
-      wire.alert-decode-error)))
+(cfg
+  test
+  (define (check-header-cap [wire-body : i64] [transcript-body : i64]) : unit
+    (let
+      [c
+        (received
+          (verifier-client wire-body transcript-body -999)
+          (& (limit-row "cert_prefix"))
+          1)]
+      (match (tls.poll (& c))
+        [(tls.NeedInput) unit]
+        [_ (io.panic "partial Certificate header")])
+      (expect-alert
+        (received c (& (limit-row "cert_header_end")) 1)
+        wire.alert-decode-error)
+      (expect-alert
+        (received
+          (verifier-client wire-body transcript-body -999)
+          (& (data "combined"))
+          65535)
+        wire.alert-decode-error))))
 
 (test
   c165-tls-handshake-body-budget
@@ -913,17 +961,19 @@
       (received c (& (limit-row "cert_body")) 1)
       wire.alert-access-denied)))
 
-(define (check-invalid-record-limit [plain : i64] [cipher : i64]) : unit
-  (let
-    [limits (wire.default-limits)]
-    (set! limits.max-plaintext-fragment plain)
-    (set! limits.max-ciphertext-fragment cipher)
-    (match (start-bounded
-      (authentication "localhost" now (& root))
-      limits
-      (history.default-limits))
-      [(tls.InvalidConfiguration) unit]
-      [_ (io.panic "undersized KeyUpdate limit accepted")])))
+(cfg
+  test
+  (define (check-invalid-record-limit [plain : i64] [cipher : i64]) : unit
+    (let
+      [limits (wire.default-limits)]
+      (set! limits.max-plaintext-fragment plain)
+      (set! limits.max-ciphertext-fragment cipher)
+      (match (start-bounded
+        (authentication "localhost" now (& root))
+        limits
+        (history.default-limits))
+        [(tls.InvalidConfiguration) unit]
+        [_ (io.panic "undersized KeyUpdate limit accepted")]))))
 
 (test
   c165-tls-minimum-control-record

@@ -70,7 +70,7 @@ decl	extern:stdlib.runtime/runtime-backtrace-string-begin	extern	stdlib/runtime.
 decl	extern:stdlib.runtime/runtime-backtrace-string-end	extern	stdlib/runtime.tl	61	3	ordinary	-	-	-
 decl	extern:stdlib.runtime/runtime-copy-bytes!	extern	stdlib/runtime.tl	101	5	unsafe	-	-	-
 decl	extern:stdlib.string/string-runtime-copy-bytes!	extern	stdlib/string.tl	48	5	unsafe	-	-	-
-decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	372	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-linux-backtrace-stack-set	extern	stdlib/thread.tl	383	5	unsafe	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-current	function	stdlib/profile.tl	76	3	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-finish!	function	stdlib/profile.tl	65	3	ordinary	-	-	-
 decl	function:stdlib.profile/compile-wide-peak-note!	function	stdlib/profile.tl	45	3	ordinary	-	-	-

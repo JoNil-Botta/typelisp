@@ -99,22 +99,17 @@
                           "invalid COFF archive index symbol length"))))))
               (Library library)]))])))
 
-;; An import descriptor's DLL as written in its `.idata$6` and ASCII-folded,
-;; the same key a short import of that DLL carries.
-(defstruct CoffImportDll
-  (spelling String)
-  (key String))
-
 ;; One loaded member payload. Ordinary and bigobj objects share `Object`.
 ;; Microsoft and LLVM import libraries pair short imports with three
-;; long-format objects: a DLL's import descriptor, the shared null descriptor
-;; and the DLL's null thunk (named by the DLL stem). `Rejected` keeps a fixed
+;; long-format objects: a DLL's import descriptor (named by the DLL as its
+;; `.idata$6` writes it), the shared null descriptor and the DLL's null thunk
+;; (named by the DLL stem). `Rejected` keeps a fixed
 ;; reason and a payload byte; no hostile byte is copied into it.
 (defenum CoffMember
   (:must-use)
   (Object cor.CoffObject)
   (ShortImport coff.CoffImportRecord)
-  (ImportDescriptor CoffImportDll)
+  (ImportDescriptor String)
   (NullImportDescriptor)
   (NullThunk String)
   (Rejected String i64))
@@ -391,10 +386,7 @@
               2)
             (thunk-symbol? o (array-ref symbols 6) (& stem) 0)
             (descriptor-relocations? o table (& symbols)))
-            (ImportDescriptor
-              (CoffImportDll
-                (string.copy (& spelling))
-                (coff.copy-text raw s.offset (- end s.offset) true)))
+            (ImportDescriptor (string.copy (& spelling)))
             reject))))))
 
 ;; Exactly one of the three maintained shapes; anything else carrying an

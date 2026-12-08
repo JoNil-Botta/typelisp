@@ -353,7 +353,7 @@
           [(Omitted) (Err "missing PE oracle selection")])))))
 
 ;; The reader's stable record projection for one object, compared with
-;; llvm-readobj by tools/pe-static-oracle/coff-dump-oracle.sh.
+;; llvm-readobj by scripts/verify-coff-object-dump.sh.
 (define (coff-dump [path : (& str)]) : graph.Status
   (match (io.try-read-file path)
     [(ErrIoBytes error) (Err (io.error-message error))]

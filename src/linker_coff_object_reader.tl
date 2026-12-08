@@ -407,8 +407,6 @@
 (define (ordinary-section-number [raw : i64]) : i64
   (cond [(= raw 0xffff) -1] [(= raw 0xfffe) -2] [(>= raw 0xff00) -3] [else raw]))
 
-;; Classifies `data` by its full signature and, for an ordinary or bigobj
-;; AMD64 object, returns its checked records.
 ;; Reserved COMDAT selections (above 7), weak-external tags that name an
 ;; auxiliary slot, and associative parents that name their own section or
 ;; close a cycle are impossible. A negative `offset` means none was found.
@@ -473,6 +471,8 @@
           (set! at (array-ref parent at)))))
     (CoffObjectError (AuxiliaryChain) "" -1 0)))
 
+;; Classifies `data` by its full signature and, for an ordinary or bigobj
+;; AMD64 object, returns its checked records.
 (define (read
   [data : (& d (__tl_dyn-array u8))]
   [limits : (& CoffObjectLimits)]) : CoffInput

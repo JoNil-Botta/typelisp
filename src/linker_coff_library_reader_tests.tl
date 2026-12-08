@@ -74,8 +74,7 @@
         o.sections.len)]
     [(ShortImport r)
       (format.format "short {} {} {}" r.dll-key r.plan.public-name r.plan.kind)]
-    [(ImportDescriptor dll)
-      (format.format "descriptor {} {}" dll.spelling dll.key)]
+    [(ImportDescriptor dll) (format.format "descriptor {}" dll)]
     [(NullImportDescriptor) "null-descriptor"]
     [(NullThunk stem) (format.format "null-thunk {}" stem)]
     [(Rejected reason at) (format.format "rejected {}@{}" reason at)]))
@@ -158,7 +157,7 @@
     "llvm-ar")
   (test.assert-string-eq
     (summary (& (text-of (& dlltool-lib))))
-    "M\t0\t8\t/\t174\tfirst-index\nM\t1\t242\t/\t184\tsecond-index\nM\t2\t486\tkernel32.dll\t373\tdescriptor kernel32.dll kernel32.dll\nM\t3\t920\tkernel32.dll\t127\tnull-descriptor\nM\t4\t1108\tkernel32.dll\t164\tnull-thunk kernel32\nM\t5\t1332\tkernel32.dll\t45\tshort kernel32.dll ExitProcess 0\nM\t6\t1438\tkernel32.dll\t46\tshort kernel32.dll GetTickCount 0\nH\t0\t__IMPORT_DESCRIPTOR_kernel32\t2\nH\t1\t__NULL_IMPORT_DESCRIPTOR\t3\nH\t2\t<127>kernel32_NULL_THUNK_DATA\t4\nH\t3\t__imp_ExitProcess\t5\nH\t4\tExitProcess\t5\nH\t5\t__imp_GetTickCount\t6\nH\t6\tGetTickCount\t6\n"
+    "M\t0\t8\t/\t174\tfirst-index\nM\t1\t242\t/\t184\tsecond-index\nM\t2\t486\tkernel32.dll\t373\tdescriptor kernel32.dll\nM\t3\t920\tkernel32.dll\t127\tnull-descriptor\nM\t4\t1108\tkernel32.dll\t164\tnull-thunk kernel32\nM\t5\t1332\tkernel32.dll\t45\tshort kernel32.dll ExitProcess 0\nM\t6\t1438\tkernel32.dll\t46\tshort kernel32.dll GetTickCount 0\nH\t0\t__IMPORT_DESCRIPTOR_kernel32\t2\nH\t1\t__NULL_IMPORT_DESCRIPTOR\t3\nH\t2\t<127>kernel32_NULL_THUNK_DATA\t4\nH\t3\t__imp_ExitProcess\t5\nH\t4\tExitProcess\t5\nH\t5\t__imp_GetTickCount\t6\nH\t6\tGetTickCount\t6\n"
     "llvm-dlltool")
   (test.assert-string-eq
     (summary (& (text-of (& msvc-lib))))
@@ -172,7 +171,7 @@
 (define (import-member-tests) : unit
   (test.assert-string-eq
     (classify-bytes (& msvc-descriptor))
-    "descriptor KERNEL32.dll kernel32.dll"
+    "descriptor KERNEL32.dll"
     "MSVC descriptor")
   (test.assert-string-eq
     (classify-bytes (& msvc-null-descriptor))
@@ -184,7 +183,7 @@
     "MSVC null thunk")
   (test.assert-string-eq
     (classify-bytes (& llvm-descriptor))
-    "descriptor kernel32.dll kernel32.dll"
+    "descriptor kernel32.dll"
     "LLVM descriptor")
   (test.assert-string-eq
     (classify-bytes (& llvm-null-descriptor))
@@ -196,7 +195,7 @@
     "LLVM null thunk")
   (test.assert-string-eq
     (classify-bytes (& llvm22-descriptor))
-    "descriptor example.dll example.dll"
+    "descriptor example.dll"
     "LLVM 22 descriptor"))
 
 ;; The byte at `at` of `data` replaced by `value` must leave a near miss.

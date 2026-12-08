@@ -218,9 +218,7 @@
               m.id.ordinal
               -1
               m.offset
-              (mslib.long-import-reason
-                "import descriptor member"
-                (& dll.spelling)))))]
+              (mslib.long-import-reason "import descriptor member" (& dll)))))]
       [(NullImportDescriptor)
         (return
           (Err

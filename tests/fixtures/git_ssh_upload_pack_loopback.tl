@@ -2,15 +2,16 @@
 ;# client and the #7080 adapter, against the disposable sshd started by
 ;# scripts/verify-ssh-openssh-loopback.sh, and verify every object of the pack.
 (import stdlib.byte_buf as buf)
-(import stdlib.crypto_x25519 as x25519)
+(import stdlib.crypto_random as random)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.net)
-(import stdlib.ssh_auth_policy as auth)
-(import stdlib.ssh_client_transport as client)
-(import stdlib.ssh_known_hosts as hosts)
-(import stdlib.ssh_known_hosts_hash as hashed)
-(import stdlib.ssh_known_hosts_parse as parse)
+(import stdlib.net.connect)
+(import stdlib.net.resolver_config as config)
+(import stdlib.net.resolver_policy as family)
+(import stdlib.net.resolver_linux as native)
+(import stdlib.ssh_client as ssh)
+(import stdlib.ssh_key_login as keys)
+(import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_session as sess)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -19,59 +20,58 @@
 (import git_protocol_core as proto)
 (import git_ssh_remote_core as remote)
 (import git_ssh_transport_core as gs)
-(import ssh_openssh_loopback as base)
 
-(define port : i64
-  0)
-(define line : String
-  "")
-(define user : String
-  "")
-(define key-file : String
-  "")
+;: The expected refs/heads/main commit.
 (define head : String
   "")
+
+;: The listed refs/heads/main commit.
 (define listed : String
   "")
+
+;: The received pack bytes.
 (define packed : String
   "")
 
-(define (identity) : parse.KnownHostsIdentity
-  (parse.KnownHostsIdentity "127.0.0.1" (parse.KnownHostsHostName) port))
+;: The fixture's uncancelable probe.
+(define (never) : bool
+  false)
 
-(define (exchanger) : client.Exchanger
+;: A resolver with an explicit empty configuration; the IP literal bypasses DNS.
+(define (open-resolver) : native.Resolver
   (let
-    [sources (array (buf.from-bytes (buf.str-as-bytes (& line))))]
-    [policy
-      (match (hosts.prepare (& sources) (identity) (& (hashed.default-limits)))
-        [(Ready policy) policy]
-        [_ (io.panic "invalid Git SSH fixture known_hosts policy")])]
-    (client.exchanger
-      (identity)
-      (client.known-hosts-trust policy)
-      x25519.generate)))
+    [servers : (Array config.Nameserver 0) (make-array config.Nameserver 0)]
+    [suffixes : (Array String 0) (make-array String 0)]
+    [hosts (buf.str-as-bytes "")]
+    (match (native.open
+      (config.from-explicit (& servers) (& suffixes) hosts 1000))
+      [(Opened state) state]
+      [(OpenFailed _) (io.panic "Git SSH fixture resolver open failed")])))
 
-;: Pin the host key, authenticate with the fixture key, hand over the
-;: connection. `context` points to the stream slot of a live caller frame.
-(define (login [context : i64]) : base.Authenticated
-  (match (base.handshake (base.start context) (exchanger))
-    [(Untrusted) (io.panic "Git SSH fixture rejected the generated host pin")]
-    [(Ready transport exchange)
-      (base.extend-deadline! 20000)
-      (match (client.begin-userauth
-        transport
-        (auth.Config
-          (string.copy (& user))
-          (auth.default-order)
-          (auth.default-limits)
-          base.deadline
-          false)
-        (base.now))
-        [(Authenticating c)
-          (base.authenticate-key c exchange (string.copy (& key-file)))]
-        [(UserauthFailed why) (base.auth-error why)]
-        [(NotReady _) (io.panic "Git SSH fixture transport not ready")])]))
+;: The clear fixture key must never prompt.
+(define (reject-passphrase-prompt) : private_key.Passphrase
+  (io.panic "Git SSH fixture clear client key requested a passphrase"))
 
+;: Unlock the fixture's clear client key file.
+(define (client-key [path : (& str)] [conf : (& ssh.Config)]) : private_key.Key
+  (let
+    [attempts (private_key.attempts 0)]
+    [armor
+      (match (io.try-read-file path)
+        [(OkIoBytes data) data]
+        [_ (io.panic "Git SSH fixture client key file unreadable")])]
+    [unlock
+      (keys.unlock-key
+        (buf.as-bytes (& armor))
+        reject-passphrase-prompt
+        (&mut attempts)
+        conf)]
+    (random.wipe! (buf.as-mut-bytes (&mut armor)))
+    (match unlock
+      [(Unlocked key) key]
+      [(Rejected _) (io.panic "Git SSH fixture client key rejected")])))
+
+;: Fetch limits under a 30 s deadline.
 (define (limits) : gs.GitSshLimits
   (gs.GitSshLimits
     (sess.Limits
@@ -91,10 +91,11 @@
       4096
       10000
       2000
-      (+ (base.now) 30000))
+      (+ (ssh.now) 30000))
     4096
     4096))
 
+;: An ls-refs session for HEAD and refs/heads/.
 (define (session) : proto.GitSession
   (let
     [prefixes : (__tl_dyn-array String) (__tl_make-array String 0)]
@@ -105,6 +106,7 @@
       (proto.GitFetchOptions false true true)
       (proto.git-protocol-default-limits))))
 
+;: Record the listed refs/heads/main commit.
 (define (want [refs : (& refs (__tl_dyn-array proto.GitLsRef))]) : unit
   (for [index (iterator.range 0 (array-length refs))]
     (match (& (array-ref refs index))
@@ -114,6 +116,7 @@
           (set! listed (string.copy (& ref.id.hex))))]
       [(Unborn _ _) unit])))
 
+;: A stable name for a fetch failure.
 (define (error-name [error : (& error gs.GitSshError)]) : String
   (match error
     [(GitSshOpenRefused _) "open refused"]
@@ -133,85 +136,95 @@
     [(GitSshMissingExitStatus) "missing exit status"]
     [_ "start"]))
 
-;: Drive the fetch on its one connection and channel.
-(define (drive [step : gs.GitSshStep] [exchange : client.Exchanger]) : String
-  (match step
-    [(GitSshAdvance t)
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshWait _ _ t)
-      (base.pause)
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshNeedKexInit t)
-      (let
-        [answer (client.init exchange (gs.git-ssh-exchange-transport (& t)))]
-        (match answer.step
-          [(Init bytes)
-            (drive
-              (gs.git-ssh-step
-                (gs.git-ssh-kex-init t (buf.as-bytes (& bytes)))
-                (gs.GitSshContinue)
-                (base.now))
-              answer.exchanger)]
-          [_ (io.panic "Git SSH fixture KEX init failed")]))]
-    [(GitSshNeedKexReply t)
-      (let
-        [answer (client.reply exchange (gs.git-ssh-exchange-transport (& t)))]
-        (match answer.step
-          [(Keys keys)
-            (drive
-              (gs.git-ssh-step
-                (gs.git-ssh-kex-keys t keys)
-                (gs.GitSshContinue)
-                (base.now))
-              answer.exchanger)]
-          [_ (io.panic "Git SSH fixture KEX reply failed")]))]
-    [(GitSshPack bytes t)
-      (set! packed (str_cat.str-cat (string.copy (& packed)) bytes))
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshProgress _ t)
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshShallow _ t)
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshRefs refs t)
-      (want (& refs))
-      (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
-    [(GitSshNeedWants t)
-      (unless
-        (string.eq (& listed) (& head))
-        (io.panic "Git SSH fixture: refs/heads/main was not listed at HEAD"))
-      (let
-        [wants : (__tl_dyn-array String) (__tl_make-array String 0)]
-        (__tl_array-push! wants (string.copy (& head)))
-        (drive (gs.git-ssh-want t wants) exchange))]
-    [(GitSshComplete facts)
-      (client.close-exchanger exchange)
-      (match facts.version
-        [(V2) "v2"]
-        [_ "v0"])]
-    [(GitSshFailed error text)
-      (client.close-exchanger exchange)
-      (io.eprintln "upload-pack stderr: {}" text)
-      (io.panic
-        (str_cat.str-cat
-          "Git SSH fixture fetch failed: "
-          (error-name (& error))))]))
-
-;: Log in on `stream` and run the fetch there. The stream slot of this frame
-;: is the transport's I/O context, so the fetch runs inside it.
-(define (run-on
-  [stream : (&mut net.TcpStream)]
-  [request : remote.GitSshUploadPackRequest]) : String
+;: Answer the caller steps of the fetch until it ends; the selected version.
+(define (drive [pumped : gs.GitSshPumped]) : String
   (let
-    [context
-      (unsafe
-        (cast (ptr->int (ptr-addr-of stream)) : i64))]
-    [authenticated (login context)]
-    [conn authenticated.conn]
-    [exchange authenticated.exchange]
-    (drive
-      (gs.git-ssh-start conn request (session) (limits) (base.now))
-      exchange)))
+    [link pumped.link]
+    (match pumped.step
+      [(GitSshPack bytes t)
+        (set! packed (str_cat.str-cat (string.copy (& packed)) bytes))
+        (drive
+          (gs.git-ssh-pump
+            link
+            (gs.git-ssh-step t (gs.GitSshContinue) (ssh.now))))]
+      [(GitSshProgress _ t)
+        (drive
+          (gs.git-ssh-pump
+            link
+            (gs.git-ssh-step t (gs.GitSshContinue) (ssh.now))))]
+      [(GitSshShallow _ t)
+        (drive
+          (gs.git-ssh-pump
+            link
+            (gs.git-ssh-step t (gs.GitSshContinue) (ssh.now))))]
+      [(GitSshRefs refs t)
+        (want (& refs))
+        (drive
+          (gs.git-ssh-pump
+            link
+            (gs.git-ssh-step t (gs.GitSshContinue) (ssh.now))))]
+      [(GitSshNeedWants t)
+        (unless
+          (string.eq (& listed) (& head))
+          (io.panic "Git SSH fixture: refs/heads/main was not listed at HEAD"))
+        (let
+          [wants : (__tl_dyn-array String) (__tl_make-array String 0)]
+          (__tl_array-push! wants (string.copy (& head)))
+          (drive (gs.git-ssh-pump link (gs.git-ssh-want t wants))))]
+      [(GitSshComplete facts)
+        (gs.git-ssh-close-link link)
+        (match facts.version
+          [(V2) "v2"]
+          [_ "v0"])]
+      [(GitSshFailed error text)
+        (gs.git-ssh-close-link link)
+        (io.eprintln "upload-pack stderr: {}" text)
+        (io.panic
+          (str_cat.str-cat
+            "Git SSH fixture fetch failed: "
+            (error-name (& error))))]
+      [(GitSshAdvance t) (drive (gs.git-ssh-pump link (gs.GitSshAdvance t)))]
+      [(GitSshWait readable blocked t)
+        (drive (gs.git-ssh-pump link (gs.GitSshWait readable blocked t)))]
+      [(GitSshNeedKexInit t)
+        (drive (gs.git-ssh-pump link (gs.GitSshNeedKexInit t)))]
+      [(GitSshNeedKexReply t)
+        (drive (gs.git-ssh-pump link (gs.GitSshNeedKexReply t)))])))
 
+;: Dispatch the remote through ssh_client and run the fetch on its one connection.
+(define (run
+  [request : remote.GitSshUploadPackRequest]
+  [line : (& str)]
+  [key-file : (& str)]) : String
+  (let
+    [conf (ssh.config (+ (ssh.now) 20000) never)]
+    [state (open-resolver)]
+    [sources (array (buf.from-bytes (buf.str-as-bytes line)))]
+    (with
+      ([key (client-key key-file (& conf)) private_key.close-key])
+      (match (native.resolve-and-connect!
+        (&mut state)
+        (& request.remote.endpoint.host)
+        (cast request.remote.endpoint.port : u16)
+        (connect.Request (family.V6ThenV4) conf.deadline conf.work 16)
+        never)
+        [(Stopped _ _) (io.panic "Git SSH fixture TCP connect failed")]
+        [(Connected stream _)
+          (match (gs.git-ssh-remote-start
+            (ssh.socket stream (& conf))
+            request
+            "git"
+            (& sources)
+            (&mut key)
+            (& conf)
+            (session)
+            (limits))
+            [(GitSshRemoteRefused why)
+              (io.eprintln "Git SSH fixture: {}" (ssh.failure-label (& why)))
+              (io.panic "Git SSH fixture login failed")]
+            [(GitSshRemoteStarted pumped) (drive pumped)])]))))
+
+;: The pack reader's uncancelable probe.
 (define (keep-going) : bool
   true)
 
@@ -252,6 +265,7 @@
                     (io.panic "Git SSH fixture head missing from pack")])]
               [_ (io.panic "Git SSH fixture head id")])]))]))
 
+;: Fetch over one session and verify the pack.
 (define (main) : i64
   (unless
     (= (io.arg-count) 10)
@@ -265,14 +279,13 @@
       (match (string.parse-i64 (& (io.arg 9)))
         [(OkParseI64 n) n]
         [_ (io.panic "invalid Git SSH fixture object count")])]
-    (set!
-      port
+    [port
       (match (string.parse-i64 (& (io.arg 2)))
         [(OkParseI64 n) n]
-        [_ (io.panic "invalid Git SSH fixture port")]))
-    (set! user (io.arg 3))
-    (set! line (io.arg 4))
-    (set! key-file (io.arg 5))
+        [_ (io.panic "invalid Git SSH fixture port")])]
+    [user (io.arg 3)]
+    [line (io.arg 4)]
+    [key-file (io.arg 5)]
     (set! head (io.arg 8))
     (unless
       (and (string.eq (& host) "127.0.0.1") (> port 1023) (<= port 65535))
@@ -282,12 +295,15 @@
         (match (remote.git-ssh-upload-pack-request (& remote-text))
           [(Ok request) request]
           [(Err _) (io.panic "invalid Git SSH fixture remote")])]
-      (base.extend-deadline! 20000)
+      (unless
+        (and
+          request.remote.endpoint.has-user
+          (string.eq (& request.remote.endpoint.user) (& user))
+          (string.eq (& request.remote.endpoint.host) (& host))
+          (= request.remote.endpoint.port port))
+        (io.panic "Git SSH fixture remote does not name the daemon"))
       (let
-        [version : String
-          (with
-            ([stream (base.connect (& (identity))) net.cleanup-tcp-stream])
-            (run-on (&mut stream) request))]
+        [version : String (run request (& line) (& key-file))]
         (unless
           (string.eq (& version) (& expect))
           (io.panic (str_cat.str-cat "Git SSH fixture selected " version)))

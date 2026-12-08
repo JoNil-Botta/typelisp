@@ -242,15 +242,6 @@ classify_check_batch_stream() {
             if (d_is_error && !d_primary) d_malformed = 1
             if (d_is_error && d_intended && d_located) d_matched = 1
         }
-        # A reviewed manifest row may name one exact legacy parse fallback.
-        # Extra headers, even duplicates, require their own specific code.
-        function parse_fallback_allowed(err_n, needle,    k, seen) {
-            for (k = 1; k <= err_n; k++) {
-                if (err_buf[k] ~ /^error\[E0100\]: / &&
-                    (err_buf[k] != needle || ++seen > 1)) return 0
-            }
-            return 1
-        }
         function classify_rejection(code, out_n, err_n, diag_src, needle,    k, line, loc, path, st) {
             st = classify_status(code)
             if (st != "normal") return st
@@ -275,7 +266,7 @@ classify_check_batch_stream() {
                     d_primary = 0
                     d_located = 0
                     d_intended = (index(line, needle) > 0)
-                    if (line ~ /^error\[E0200\]: /) d_wrong = 1
+                    if (line ~ /^error\[E0[12]00\]: /) d_wrong = 1
                 } else if (line ~ /^  --> /) {
                     if (!d_header) d_malformed = 1
                     loc = substr(line, 7)
@@ -303,13 +294,15 @@ classify_check_batch_stream() {
             }
             diag_finish()
             if (d_malformed) return "malformed-output"
-            if (d_wrong || !d_matched || !parse_fallback_allowed(err_n, needle)) return "wrong-diagnostic"
+            if (d_wrong || !d_matched) return "wrong-diagnostic"
             return "rejected-invalid"
         }
         function check_decoded(case_label, err_n, out_n,    k) {
             for (k = 1; k <= err_n; k++) {
                 if (index(err_buf[k], "error[E0200]") > 0)
                     fail_entry(case_label " regressed to generic E0200; assign a specific code or update the taxonomy", out_n, err_n)
+                if (index(err_buf[k], "error[E0100]") > 0)
+                    fail_entry(case_label " regressed to generic E0100; assign a specific code or update the taxonomy", out_n, err_n)
                 if (index(err_buf[k], "__tl_tc_") > 0)
                     fail_entry(case_label " rendered an internal typecheck error transport instead of decoding it", out_n, err_n)
             }
@@ -421,8 +414,6 @@ classify_check_batch_stream() {
                     }
                     if (!found_needle)
                         fail_entry(cid " Windows-target stderr did not match expectation (" route " stdlib): " m_needle[i], out_n, err_n)
-                    if (!parse_fallback_allowed(err_n, m_needle[i]))
-                        fail_entry(cid " emitted an unlisted E0100 (" route " stdlib)", out_n, err_n)
                     check_decoded(cid " (" route " stdlib)", err_n, out_n)
                 } else {
                     fail_entry(cid " unexpected mode in check batch: " mode, out_n, err_n)
@@ -608,7 +599,7 @@ rejection_oracle_self_test() {
     oracle_expect mismatched-diagnostic-blocks 1 wrong-diagnostic
     printf 'error[E0100]: intended move\n  --> fixture.tl:3:1\n' > "$oracle_err"
     oracle_expect unlisted-parse-fallback 1 wrong-diagnostic
-    oracle_expect_needle listed-parse-fallback 1 rejected-invalid 'error[E0100]: intended move'
+    oracle_expect_needle listed-parse-fallback 1 wrong-diagnostic 'error[E0100]: intended move'
     printf 'error[E0100]: intended move\n  --> fixture.tl:4:1\n' >> "$oracle_err"
     oracle_expect_needle extra-parse-fallback 1 wrong-diagnostic 'error[E0100]: intended move'
     printf 'error[E0200]: intended move\n  --> fixture.tl:3:1\n' > "$oracle_err"

@@ -22,6 +22,8 @@
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
+(import package_cache_transaction as cache_tx)
 (import stdlib.env)
 (import stdlib.process)
 (import stdlib.vector)
@@ -834,6 +836,11 @@
       (DocDepSites
         (__tl_make-array doc_html.DocDepSite 0)
         (__tl_make-array DocSiteFiles 0))]
+    (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& source-set.manifest-path)
+        (& config.values))
+      (return (Err 1)))
     (when
       no-deps?
       (for [i (iterator.range 0 count)]
@@ -846,11 +853,6 @@
             out.sites
             (doc_html.DocDepSite aliases "" "" (doc_module_vec.new)))))
       (return (Ok out)))
-    (unless
-      (build_run_core.source-tool-validate-package-target-cfg
-        (& source-set.manifest-path)
-        (& config.values))
-      (return (Err 1)))
     (let
       [resolved : compiler_load.CompilerPkgManifest
         (match (build_cli_core.build-package-resolve-manifest-deps
@@ -936,6 +938,45 @@
               (unless (= status 0) (return (Err status)))))))
       (Ok out))))
 
+;; `--no-deps` drops the dependency sites an earlier run wrote under
+;; `<output>/deps`. Only that physical directory below the output root is
+;; removed: a link at `deps` is refused, and links inside it are removed as
+;; leaves, never followed.
+(define (doc-remove-dep-sites [output-dir : (& str)])
+  (:cold) : bool
+  (let
+    [error : String
+      (with
+        ([root
+            (rooted.open-root output-dir rooted.never-cancelled)
+            rooted.drop-directory])
+        (let
+          [opened : rooted.Status (rooted.directory-status (& root))]
+          [removed : rooted.Status
+            (if (rooted.ok? opened.operation)
+              (rooted.remove-entry-tree! (& root) "deps")
+              opened)]
+          [operation : rooted.Outcome
+            (match removed.operation
+              [(NotFound) rooted.Ok]
+              [_ removed.operation])]
+          (cache_tx.status-error
+            "remove"
+            (rooted.Status operation (rooted.close-directory! (&mut root))))))]
+    (or
+      (string.eq (& error) "")
+      (begin
+        (events.report-error
+          (cdiag.compiler-diagnostic-tool-message
+            (ToolWrite)
+            (str_cat.str-cat
+              "doc: cannot remove stale dependency docs '"
+              (fs.path-join output-dir "deps")
+              "': "
+              error
+              "\n")))
+        false))))
+
 (define (doc-generate-package-local-site
   [source-set : (& source-set package_source_core.PackageSourceSet)]
   [viewer : DocViewer]
@@ -986,7 +1027,8 @@
         (doc-ensure-directory (string.copy (& output-dir)))
         (or
           (= (array-length deps.files) 0)
-          (doc-ensure-directory (fs.path-join (& output-dir) "deps"))))
+          (doc-ensure-directory (fs.path-join (& output-dir) "deps")))
+        (or (not no-deps?) (doc-remove-dep-sites (& output-dir))))
       (return 1))
     (for [files (& deps.files)]
       (let
@@ -1341,38 +1383,35 @@
         (build_run_core.source-tool-backend-target-cfg
           (be_state.clone-compiler-backend-target (& target))))]
     [resolved
-      (match (build_cli_core.build-package-resolve-manifest-deps
-        paths
-        (string.copy (& path))
-        manifest
-        (build_cli_core.BuildPackageLockPolicy.Default)
-        (package_dep_core.PackageDepContext.TestContext)
-        (build_run_core.source-tool-backend-target-cfg
-          (be_state.clone-compiler-backend-target (& target))))
-        [(Ok value) value]
-        [(Err failure) (return (Err failure))])]
+      (try
+        (build_cli_core.build-package-resolve-manifest-deps
+          paths
+          (string.copy (& path))
+          manifest
+          (build_cli_core.BuildPackageLockPolicy.Default)
+          (package_dep_core.PackageDepContext.TestContext)
+          (build_run_core.source-tool-backend-target-cfg
+            (be_state.clone-compiler-backend-target (& target)))))]
     [graph
-      (match (build_cli_core.build-package-dependency-graph
-        paths
-        (string.copy (& path))
-        (& declared-deps)
-        (& resolved.deps))
-        [(Ok value) value]
-        [(Err failure) (return (Err failure))])]
+      (try
+        (build_cli_core.build-package-dependency-graph
+          paths
+          (string.copy (& path))
+          (& declared-deps)
+          (& resolved.deps)))]
     [inputs
       (build_cli_core.build-package-graph-manifest-inputs
         (& path)
         (& resolved)
         (& graph.order))]
     [dep-inputs
-      (match (build_cli_core.build-package-graph-link-inputs
-        paths.force-dependency-source
-        false
-        graph.order
-        profile
-        target)
-        [(Ok inputs) inputs]
-        [(Err failure) (return (Err failure))])]
+      (try
+        (build_cli_core.build-package-graph-link-inputs
+          paths.force-dependency-source
+          false
+          graph.order
+          profile
+          target))]
     (Ok
       (build_run_core.source-tool-link-inputs-merge-with
         manifest-inputs

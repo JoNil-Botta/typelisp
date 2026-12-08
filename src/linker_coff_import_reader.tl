@@ -4,7 +4,6 @@
 (import linker_coff_import_member_writer as imports)
 (import stdlib.byte_le as le)
 (import stdlib.string)
-(import stdlib.byte_reader as reader)
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.str_cat_runtime as cat)
 
@@ -61,13 +60,11 @@
   (public-offset i64)
   (dll-offset i64))
 
-;; Other COFF results validate only the fixed header and table extents. Their
-;; section/symbol semantics remain the ordinary/bigobj reader's responsibility.
+;; Ordinary and bigobj objects are classified by linker_coff_object_reader;
+;; this reader accepts only the short-import shape.
 (defenum CoffImportReadResult
   (:must-use)
   (ShortImport CoffImportRecord)
-  (OrdinaryCoff)
-  (BigObj)
   (ReadFailed CoffImportError))
 
 (define (failed
@@ -87,50 +84,6 @@
     (<= limits.max-output-bytes 1048576)
     (>= limits.max-work 0)
     (<= limits.max-work 268435520)))
-
-(define (object-tables-fit? [data : (& d (__tl_dyn-array u8))] [big : bool]) : bool
-  (let
-    [n : i64 (array-length data)]
-    [header : i64
-      (if big
-        56
-        20)]
-    [optional : i64
-      (if big
-        0
-        (le.read-u16 data 16))]
-    [sections : i64
-      (if big
-        (le.read-u32 data 44)
-        (le.read-u16 data 2))]
-    [symbols : i64
-      (le.read-u32
-        data
-        (if big
-          52
-          12))]
-    [offset : i64
-      (le.read-u32
-        data
-        (if big
-          48
-          8))]
-    [width : i64
-      (if big
-        20
-        18)]
-    (unless (reader.range-present? n header optional) (return false))
-    (when (> sections (/ (- (- n header) optional) 40)) (return false))
-    (if (= offset 0)
-      (= symbols 0)
-      (and
-        (>= offset (+ header optional (* sections 40)))
-        (reader.range-present? n offset 4)
-        (<= symbols (/ (- (- n offset) 4) width))
-        (let
-          [strings : i64 (+ offset (* symbols width))]
-          [size : i64 (le.read-u32 data strings)]
-          (and (>= size 4) (reader.range-present? n strings size)))))))
 
 (define (string-end [data : (& d (__tl_dyn-array u8))] [start : i64]) : i64
   (let
@@ -188,55 +141,12 @@
       [sig1 : i64 (le.read-u16 data 0)]
       [sig2 : i64 (le.read-u16 data 2)]
       [version : i64 (le.read-u16 data 4)]
-      (when
-        (= sig1 0x8664)
-        (return
-          (if (object-tables-fit? data false)
-            (OrdinaryCoff)
-            (failed member (MalformedHeader) "COFF tables" 2))))
       (unless
         (= sig1 0)
         (return (failed member (UnsupportedMachine) "Machine/Sig1" 0)))
       (unless
         (= sig2 0xffff)
         (return (failed member (MalformedHeader) "Sig2" 2)))
-      (when
-        (= version 2)
-        (when
-          (< n 56)
-          (return (failed member (MalformedHeader) "bigobj header" n)))
-        (unless
-          (= (le.read-u16 data 6) 0x8664)
-          (return (failed member (UnsupportedMachine) "Machine" 6)))
-        (let
-          [magic : (Array u8 16)
-            (array
-              0xc7
-              0xa1
-              0xba
-              0xd1
-              0xee
-              0xba
-              0xa9
-              0x4b
-              0xaf
-              0x20
-              0xfa
-              0xf6
-              0x6a
-              0xa4
-              0xdc
-              0xb8)]
-          [i : i64 0]
-          (while (< i 16)
-            (unless
-              (= (array-ref data (+ 12 i)) (array-ref magic i))
-              (return (failed member (MalformedHeader) "bigobj UUID" (+ 12 i))))
-            (set! i (+ i 1))))
-        (return
-          (if (object-tables-fit? data true)
-            (BigObj)
-            (failed member (MalformedHeader) "bigobj tables" 44))))
       (unless
         (= version 0)
         (return (failed member (UnsupportedVersion) "Version" 4)))

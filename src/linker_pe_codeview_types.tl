@@ -473,7 +473,7 @@
         [object : (& inspect resolve.Object)
           (& (array-ref inspect.objects.slots i))]
         [map (ints.new)]
-        (for [j (iterator.range 0 (le.read-u16 (& object.raw) 2))]
+        (for [j (iterator.range 0 object.coff.sections.len)]
           (let
             [sec : (& g graph.LinkSection)
               (& (array-ref g.sections.slots (+ object.first-section j)))]
@@ -485,7 +485,7 @@
                 object
                 (+ j 1)
                 (& sec.bytes)
-                (le.read-u32 (& object.raw) (+ 20 (* 40 j) 20)))
+                (array-ref object.coff.sections.slots j).offset)
                 [(Ok) unit]
                 [(Err why) (return (Err (msf.failed why)))]))))
         (set! (array-ref types.maps i) map)))

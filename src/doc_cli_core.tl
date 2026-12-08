@@ -59,10 +59,12 @@
   (Package String bool cli_option.CliCompileOptions))
 
 (defenum ResultDocTestBatchPaths
+  (:must-use)
   (Ok doc_svec.Vec)
   (Err String))
 
 (defenum ResultDocTestCliConfig
+  (:must-use)
   (Ok DocTestCliConfig)
   (Err String)
   (ReadError String))
@@ -82,6 +84,7 @@
     cli_option.CliCompileOptions))
 
 (defenum ResultDocDefaultCliConfig
+  (:must-use)
   (Ok DocDefaultCliConfig)
   (Err String))
 
@@ -148,6 +151,7 @@
         "")]))
 
 (defenum ResultDocModules
+  (:must-use)
   (Ok doc_module_vec.Vec)
   (Err String))
 
@@ -177,6 +181,7 @@
   (doc_path_map.with-capacity 64))
 
 (defenum ResultDocModulesAdded
+  (:must-use)
   (Ok)
   (Err String))
 
@@ -1304,6 +1309,7 @@
   status)
 
 (defenum ResultDocTestPackageInputs
+  (:must-use)
   (Ok
     build_run_core.SourceToolLinkInputs
     compiler_load.CompilerPkgDeps

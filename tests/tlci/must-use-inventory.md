@@ -377,7 +377,7 @@ Exclusions:
   `package_cache_transaction/Publication`, `BuildPackageTlciEmitted`, and
   `BuildPackageBackupRollback` inside `BuildPackageRollbackDisposition`.
 - Inputs, policies and classifications: `BuildConfig`, `BuildCliConfig`,
-  `BuildPackageLockPolicy`, `BuildPackageSourceProvenance`,
+  `PackagePolicy`, `BuildPackageSourceProvenance`,
   `BuildPackageValidation`, `SourceToolRole`, `SourceToolProgram`,
   `SourceToolLinkDestination`, `SourceToolCancel`, `PackageCachePinKind`,
   `CompletionWrite`, `PackageSourceConfinedPathKind`, `PackageEditLockValidator`,

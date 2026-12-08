@@ -125,7 +125,7 @@
      --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
-    (cli_option.cli-package-profile-options)))
+    (cli_option.cli-package-options)))
 
 (define (selfhost-lint-config-from [start : i64] [count : i64]) : ResultSelfhostLintConfig
   (let
@@ -140,8 +140,7 @@
     [flat-output : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(tli_cli.tli-extra-tli-option!
             (&mut options.paths)
@@ -189,8 +188,8 @@
         (Ok
           (Package manifest-path has-manifest options flags flat-output)
           baseline-options)]
-      [options.has-profile
-        (Err (string.copy (& cli_option.cli-package-profile-mode-error)))]
+      [(cli_option.cli-package-mode-options? (& options))
+        (Err (string.copy (& cli_option.cli-package-mode-error)))]
       [has-manifest
         (Err "selfhost-lint: cannot combine input paths with --manifest-path")]
       [else (Ok (File input-paths options flags flat-output) baseline-options)])))

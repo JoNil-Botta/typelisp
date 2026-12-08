@@ -423,7 +423,11 @@
           (let
             [image : String (probe-object-bytes)]
             (io.write-file (& object) (byte_buf.str-as-bytes (& image))))
-          (discover-with (&mut session) (& context) driver))])))
+          (let
+            [result : ResultLinuxDiscovery (discover-with (&mut session) (& context) driver)]
+            ;; Leave the caller's scratch directory as it was found.
+            (fs.remove-file-status (& object))
+            result))])))
 
 (define (fail [message : (& str)]) : ResultLinuxDiscovery
   (ErrLinuxDiscovery (string.copy message)))

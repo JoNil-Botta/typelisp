@@ -1,0 +1,5 @@
+# Optimizer narrow-cast truncation, constant normalization, and switch narrow/span guards (#10917, #10918, #10938, #10936).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+opt_narrow_cast_ops|all|0,1,2|tests/integration/opt_narrow_cast_ops.tl|42|-|-|-|-
+opt_switch_narrow_span|all|0,1,2|tests/integration/opt_switch_narrow_span.tl|42|-|-|-|-

@@ -97918,3 +97918,431 @@ inl.entry.0.cont:
     (test.assert-true
       (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-store)))))
       "verifier rejects non-var operand in String register-group store")))
+
+(define (opt-test-render-program-at-level [src : String] [level : i64]) : String
+  (let
+    [prog : ir.CompilerIrProgram (irt.program src)]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      level)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (if (> (ir.compiler-ir-function-seq-count (& fns)) 0)
+              (ir.compiler-ir-function-render
+                (cis.InternStructuralSessionHandle 0)
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& (array-ref fns.slots 0)))
+              "")])])))
+
+(define (opt-test-render-func [func : (& ir.CompilerIrFunction)]) : String
+  (ir.compiler-ir-function-render
+    (cis.InternStructuralSessionHandle 0)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    func))
+
+(test
+  opt-narrow-cast-and-const-normalization
+  ;; Narrowing and same-width same-signedness integer casts lower to Mov;
+  ;; widening and same-width sign-changing casts stay Cast.
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U8)))
+    "i64 -> u8 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I8)))
+    "i64 -> i8 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U16)))
+    "i64 -> u16 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I32)))
+    "i64 -> i32 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U64)) (& (ast.AstType.U32)))
+    "u64 -> u32 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I32)) (& (ast.AstType.U8)))
+    "i32 -> u8 narrowing cast lowers to Mov")
+  (test.assert-false
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U8)) (& (ast.AstType.I64)))
+    "u8 -> i64 widening cast must stay Cast")
+  (test.assert-false
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U64)))
+    "i64 -> u64 changes signedness and must stay Cast")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I64)))
+    "i64 -> i64 identity cast may become Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U8)) (& (ast.AstType.U8)))
+    "u8 -> u8 identity cast may become Mov")
+  ;; #10918: O1 must not emit an unnormalized widening cast `cast 65537 : u16 to i64`.
+  (let
+    [o1-ir : String
+      (opt-test-render-program-at-level
+        "global @g : i64 = 0
+         function @double_cast_o1() -> i64 vars 7 {
+         entry:
+           %0 = mov 65537 : i64
+           store @g, %0 : i64
+           %1 = cast @g : i64 to u16
+           %2 = cast %1 : u16 to i64
+           %3 = mov 1 : i64
+           %4 = eq %2, %3 : i64
+           branch %4, yes, no
+         yes:
+           return 1
+         no:
+           return 0
+         }"
+        1)]
+    (test.assert-false
+      (string.contains (& o1-ir) "cast 65537 : u16 to i64")
+      "O1 must not propagate unnormalized 65537 into u16 -> i64 cast")
+    (test.assert-false
+      (string.contains (& o1-ir) "mov 65537 : u16")
+      "O1 must not emit unnormalized 65537 in u16 mov"))
+  ;; Constant folding and SCCP must normalize narrow Mov operands to the target width.
+  (let
+    [sccp-ir : String
+      (opt-test-render-program-at-level
+        "function @narrow_mov_const() -> i64 vars 4 {
+         entry:
+           %0 = mov 65537 : i64
+           %1 = mov %0 : u16
+           %2 = cast %1 : u16 to i64
+           return %2
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& sccp-ir) "return 1")
+      "narrow Mov of wide constant folds to truncated value 1")
+    (test.assert-false
+      (string.contains (& sccp-ir) "65537")
+      "wide untruncated constant does not leak past narrow Mov"))
+  ;; Mixed-width jump threading: `eq %x, 1 : u8` must not prove `eq %x, 257 : i64` false.
+  (let
+    [thread-ir : String
+      (opt-test-render-program-at-level
+        "function @mixed_width_thread(x=%0:i64, flag=%1:bool) -> i64 vars 6 {
+         entry:
+           %2 = eq %0, 1 : u8
+           branch %2, check_wide, other
+         other:
+           branch %1, check_wide, fail
+         check_wide:
+           %3 = eq %0, 257 : i64
+           branch %3, hit, fail
+         hit:
+           return 42
+         fail:
+           return 0
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& thread-ir) "return 42")
+      "narrow u8 eq fact must not eliminate reachable i64 eq 257 branch")))
+
+(test
+  cvp-range-narrow-truncation-and-refiners
+  ;; 1. #10917: narrowing cast in a bounded loop [250, 260) wraps across 256 so
+  ;;    `(= (cast i : u8) 1)` must stay live.
+  (let
+    [loop-ir : String
+      (opt-cvp-range-test-render
+        "function @wrap_u8_loop() -> i64 vars 10 {
+         entry:
+           jump hdr
+         hdr:
+           %0 = phi [250, entry], [%6, cont] : i64
+           %1 = phi [0, entry], [%5, cont] : i64
+           %2 = lt %0, 260 : i64
+           branch %2, body, exit
+         body:
+           %3 = cast %0 : i64 to u8
+           %4 = eq %3, 1 : u8
+           branch %4, hit, miss
+         hit:
+           %7 = add %1, 1 : i64
+           jump cont
+         miss:
+           jump cont
+         cont:
+           %5 = phi [%7, hit], [%1, miss] : i64
+           %6 = add %0, 1 : i64
+           jump hdr
+         exit:
+           return %1
+         }")]
+    (test.assert-false
+      (string.contains (& loop-ir) "return 0")
+      "cvp_range must not fold wrapping u8 loop equality to constant 0"))
+  ;; 2. Direct narrow Mov of a bounded i64 [250, 260] must clamp rather than meet.
+  (let
+    [mov-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_mov_cmp(x=%0:i64) -> i64 vars 8 {
+         entry:
+           %1 = ge %0, 250 : i64
+           branch %1, b1, out
+         b1:
+           %2 = lt %0, 260 : i64
+           branch %2, b2, out
+         b2:
+           %3 = mov %0 : u8
+           %4 = eq %3, 1 : u8
+           branch %4, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& mov-ir) "return 1")
+      "narrow Mov range clamps mod 2^8 and keeps hit reachable"))
+  ;; 3. Narrow compare on a wide var must NOT refine the wide var's 64-bit range.
+  (let
+    [refine-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_cmp_no_wide_refine(x=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = eq %0, 44 : u8
+           branch %1, hit, out
+         hit:
+           %2 = eq %0, 300 : i64
+           branch %2, is300, out
+         is300:
+           return 300
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& refine-ir) "return 300")
+      "narrow u8 equality must not refine i64 var to 44"))
+  ;; 4. Narrow unsigned divisor [256, 260] wraps to include 0, so Div must NOT
+  ;;    become SafeDiv.
+  (let
+    [div-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_div_wrap(x=%0:i64, y=%1:u8) -> u8 vars 8 {
+         entry:
+           %2 = ge %0, 256 : i64
+           branch %2, b1, out
+         b1:
+           %3 = lt %0, 260 : i64
+           branch %3, b2, out
+         b2:
+           %4 = cast %0 : i64 to u8
+           %5 = div %1, %4 : u8
+           return %5
+         out:
+           return 0
+         }")]
+    (test.assert-false
+      (string.contains (& div-ir) "safe_div")
+      "cvp_range must not mark u8 div safe when truncated divisor can be 0")))
+
+(test
+  opt-switch-narrow-and-span-overflow
+  ;; 1. Range admissibility: overflow-safe u64 span + imm32 base check (#10936).
+  (let
+    [i64-max : i64 9223372036854775807]
+    [i64-min : i64 (- (- 0 9223372036854775807) 1)]
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 4 -1 i64-max)
+      "[-1, i64_max] span overflows i64 and must be rejected")
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 5 i64-min i64-max)
+      "[i64_min, i64_max] span must be rejected")
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 4 5000000000 5000000003)
+      "non-imm32 switch base must be rejected")
+    (test.assert-true
+      (opt.opt-switch-range-admissible? 4 -2 1)
+      "small negative-to-positive span [-2, 1] is admissible")
+    (test.assert-true
+      (opt.opt-switch-range-admissible? 4 0 3)
+      "dense [0, 3] span is admissible"))
+  ;; 2. #10938: switch pass over unnormalized narrow (u8) compares widens via
+  ;;    a zero-extending cast before the 64-bit switch; an already-normalized
+  ;;    narrow load dispatches directly with no extra cast.
+  (let
+    [narrow-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_u8(x=%0:i64) -> i64 vars 8 {
+           entry:
+             %1 = cast %0 : i64 to u8
+             %2 = eq %1, 0 : u8
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 1 : u8
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 2 : u8
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 3 : u8
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [narrow-ir : String (opt-test-render-func (& narrow-fn))]
+    (test.assert-true
+      (opt-gm-verified? (& narrow-fn))
+      "widened narrow u8 switch verifies cleanly")
+    (test.assert-true
+      (string.contains (& narrow-ir) "cast %1 : u8 to u64")
+      "switch pass widens unnormalized u8 scrutinee before 64-bit jump table")
+    (test.assert-true
+      (string.contains (& narrow-ir) "switch %8 base 0")
+      "switch pass dispatches on the widened u64 temp"))
+  (let
+    [loaded-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i32_load(p=%0:u64) -> i64 vars 8 {
+           entry:
+             %1 = load %0 : i32
+             %2 = eq %1, 0 : i32
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 1 : i32
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 2 : i32
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 3 : i32
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [loaded-ir : String (opt-test-render-func (& loaded-fn))]
+    (test.assert-true
+      (opt-gm-verified? (& loaded-fn))
+      "normalized i32 load switch verifies cleanly")
+    (test.assert-false
+      (string.contains (& loaded-ir) "cast %1 : i32 to i64")
+      "switch pass elides widening cast when i32 load is already normalized")
+    (test.assert-true
+      (string.contains (& loaded-ir) "switch %1 base 0")
+      "normalized i32 load switches directly"))
+  ;; 3. 64-bit u64 wrap-around chain [-2, -1, 0, 1] still forms a valid switch.
+  (let
+    [u64-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_u64(x=%0:u64) -> i64 vars 8 {
+           entry:
+             %1 = eq %0, -2 : u64
+             branch %1, a0, n1
+           n1:
+             %2 = eq %0, -1 : u64
+             branch %2, a1, n2
+           n2:
+             %3 = eq %0, 0 : u64
+             branch %3, a2, n3
+           n3:
+             %4 = eq %0, 1 : u64
+             branch %4, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [u64-ir : String (opt-test-render-func (& u64-fn))]
+    (test.assert-true
+      (string.contains (& u64-ir) "switch %0 base -2")
+      "u64 wrap-around [-2, 1] forms a valid switch"))
+  ;; 4. #10936: switch pass rejects overflowing i64 span [-1, 0, 1, i64_max]
+  ;;    without crashing.
+  (let
+    [ovf-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_overflow(x=%0:i64) -> i64 vars 8 {
+           entry:
+             %1 = eq %0, -1 : i64
+             branch %1, a0, n1
+           n1:
+             %2 = eq %0, 0 : i64
+             branch %2, a1, n2
+           n2:
+             %3 = eq %0, 1 : i64
+             branch %3, a2, n3
+           n3:
+             %4 = eq %0, 9223372036854775807 : i64
+             branch %4, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [ovf-ir : String (opt-test-render-func (& ovf-fn))]
+    (test.assert-false
+      (string.contains (& ovf-ir) "switch ")
+      "overflowing i64 literal span must not form a switch"))
+  ;; 5. bit_test sibling: equality run adjacent to i64_max must not overflow
+  ;;    span arithmetic in opt-bit-test-run-inside-table-chain?.
+  (let
+    [bt-func : ir.CompilerIrFunction
+      (irt.func
+        "function @bt_huge_span(x=%0:i64) -> i64 vars 8 {
+         entry:
+           %1 = eq %0, 0 : i64
+           branch %1, hit, n1
+         n1:
+           %2 = eq %0, 1 : i64
+           branch %2, hit, n2
+         n2:
+           %3 = eq %0, 2 : i64
+           branch %3, hit, n3
+         n3:
+           %4 = eq %0, -1 : i64
+           branch %4, neg, n4
+         n4:
+           %5 = eq %0, 9223372036854775807 : i64
+           branch %5, big, def
+         hit:
+           return 1
+         neg:
+           return 2
+         big:
+           return 3
+         def:
+           return 0
+         }")]
+    (match (opt.opt-bit-test-function-pass bt-func)
+      [(Result rewritten _)
+        (test.assert-true
+          (opt-gm-verified? (& rewritten))
+          "bit_test inside huge-span chain verifies cleanly")])))

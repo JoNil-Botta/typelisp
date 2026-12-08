@@ -244,9 +244,21 @@ comments are discarded:
   `defstruct`.
 - `;#` and `;:` are the only public documentation comment syntaxes.
 - `;` and `;;` are ordinary comments and are not public documentation.
-- Outer item doc lines must be contiguous. A blank line, ordinary comment,
-  module doc, unsupported top-level form, or unrelated source text clears the
-  pending item doc block. A pending block at EOF is ignored.
+- A documentation line is a line whose first characters after any spaces and
+  tabs are `;#` or `;:`. Lines end at LF or CRLF, and the line break is not
+  part of the line. The text after the marker, minus one leading space, is
+  that line of documentation. A marker after code on the same line is an
+  ordinary trailing comment.
+- Successive `;:` lines collect into one pending item doc block, one
+  documentation line per `;:` line. A line containing only spaces and tabs
+  is skipped: it neither adds text to nor clears the pending block, whether it
+  falls between two `;:` lines or between the block and its item. An empty
+  `;:` line adds an empty documentation line, such as a paragraph break.
+  `typelisp fmt` deletes blank lines inside a comment run before a form, so
+  formatting never changes which item a block attaches to or its text.
+- An ordinary comment line, a `;#` line, an unsupported top-level form, or
+  other source text clears the pending block without attaching it. A pending
+  block at EOF is ignored.
 
 Documentation tests are fenced examples inside public documentation comments.
 `typelisp doc --test <file.tl>` recognizes Markdown code fences whose info

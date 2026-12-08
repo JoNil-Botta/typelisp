@@ -2,47 +2,59 @@ test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
 test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
 test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
 test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
 test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
 test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
 ok batch-entry-leaf
 TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
-test batch-entry-leaf tests/inline/test_batch_retention_leaf.tl:4
-ok batch-entry-leaf
-TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total
+test process-borrowed-imported-layout tests/inline/process_borrowed_imported_layout.tl:47
+ok process-borrowed-imported-layout
+test process-borrowed-imported-dense-layout tests/inline/process_borrowed_imported_layout.tl:54
+ok process-borrowed-imported-dense-layout
+TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total
 TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run

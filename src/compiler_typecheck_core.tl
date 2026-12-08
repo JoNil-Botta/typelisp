@@ -84379,6 +84379,29 @@
 (define tc-bare-variant-index-names : (__tl_dyn-array bool)
   (tc-selected-no-bools))
 
+;; Retire the bare-variant index and its arena. Batch test entries call this
+;; before their owner is destroyed, so one entry's index is not kept live until
+;; the next entry's first lookup replaces it. The empty carriers live in a small
+;; replacement arena that the next rebuild retires in turn.
+(define (tc-bare-variant-index-release!) : unit
+  (let
+    [retired : i64 tc-bare-variant-index-arena]
+    [owner : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.tl_arena_make_small)))]
+    (set! tc-bare-variant-index-ready false)
+    (set!
+      tc-bare-variant-index-entries
+      (in-arena owner (csym.compiler-symbol-map-with-capacity 16)))
+    (set! tc-bare-variant-index-names (in-arena owner (tc-selected-no-bools)))
+    (set! tc-bare-variant-index-arena (arena.raw-handle owner))
+    (unless
+      (= retired 0)
+      (unsafe
+        ;; Only the replaced index referenced the retired arena.
+        ;; lint-allow: raw-arena-op
+        (arena.tl_arena_destroy retired)))))
+
 ;; A parsed, unqualified, non-hygienic source name such as `Ok`.
 (define (tc-bare-variant-name-id? [name-id : i64]) : bool
   (and

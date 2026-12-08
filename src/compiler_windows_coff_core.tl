@@ -17,6 +17,7 @@
 (import sym_i64_env)
 
 (defenum ResultCompilerWindowsBatchArtifact
+  (:must-use)
   (CoffObject String compiler_diagnostic.CompilerAdvisoryList)
   (Assembly text_buf.TextBuf String compiler_diagnostic.CompilerAdvisoryList)
   (Err

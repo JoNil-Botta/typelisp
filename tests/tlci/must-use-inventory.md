@@ -107,11 +107,11 @@ Exclusions:
 
 ## Object, unwind and machine-check serializers (#7605)
 
-Mark 19 declarations at `dc553b0d6b`. Each carries an `Err` from object
-serialization, unwind-table encoding or decoding, or instruction encoding
-checks, so a discard could pass on an incomplete or invalid artifact. A
-serializer `Err` stays fatal and is never read as permission to fall back to
-assembly. The assembly serializer `ResultCompilerObjectAsm` and the COFF
+Mark 20 declarations at `dc553b0d6b`. Each carries an `Err` from object
+serialization, unwind-table encoding or decoding, instruction encoding checks
+or Windows batch artifact selection, so a discard could pass on an incomplete
+or invalid artifact. A serializer `Err` stays fatal and is never read as
+permission to fall back to assembly. The assembly serializer `ResultCompilerObjectAsm` and the COFF
 layout carrier `ResultCompilerObjectCoffLayout` named in #7605 no longer
 exist.
 
@@ -123,6 +123,7 @@ exist.
 | `compiler_eh_frame` | 6 | every `ResultCompilerEhFrame*` declaration | Preserve `.eh_frame` encoding, decoding and header errors. `NoHeader` is a handled outcome, not permission to discard. |
 | `compiler_sframe_v3` | 6 | every `ResultCompilerSframeV3*` declaration | Preserve SFrame encoding, decoding, planning and row lookup errors. |
 | `compiler_machine_x64` | 1 | `MachineCheck` | Preserve an instruction encoding rejection. |
+| `compiler_windows_coff_core` | 1 | `ResultCompilerWindowsBatchArtifact` | `CoffObject` and `Assembly` are selected artifacts; `Err` is fatal and keeps its diagnostic. Assembly is selected before serialization, so a COFF serializer `Err` is never turned into `Assembly`. |
 
 Exclusions:
 

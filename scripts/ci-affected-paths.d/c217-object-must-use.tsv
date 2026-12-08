@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/compiler_sframe_v3.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Must-use SFrame v3 encoding, decoding, planning and lookup results.
+src/compiler_machine_x64.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Must-use x64 MachineCheck instruction encoding rejection.

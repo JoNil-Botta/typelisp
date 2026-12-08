@@ -413,6 +413,19 @@
         (close-unlock-result result)
         (Rejected why)])))
 
+;: Unlock with the default key limits and a fresh cancellation source, under
+;: the caller's absolute deadline in ms and work budget.
+(define (unlock-within
+  [armor : (& bytes)]
+  [ask : (-> Passphrase)]
+  [attempts : (&mut Attempts)]
+  [deadline-ms : i64]
+  [work : i64]) : UnlockResult
+  (let
+    [cancel (credentials.cancellation)]
+    [control (credentials.call-control (& cancel) deadline-ms work)]
+    (unlock armor (& (format.default-limits)) ask (&mut control) attempts)))
+
 ;: Exclusive registration borrow. The provider close hook retires this key.
 (defstruct Context
   (:lifetimes key-life)

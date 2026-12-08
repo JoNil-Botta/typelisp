@@ -10,7 +10,6 @@
 (import stdlib.net.resolver_policy as family)
 (import stdlib.net.resolver_linux as native)
 (import stdlib.ssh_client as ssh)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_session as sess)
 (import stdlib.str_cat)
@@ -61,11 +60,12 @@
         [(OkIoBytes data) data]
         [_ (io.panic "Git SSH fixture client key file unreadable")])]
     [unlock
-      (keys.unlock-key
+      (private_key.unlock-within
         (buf.as-bytes (& armor))
         reject-passphrase-prompt
         (&mut attempts)
-        conf)]
+        conf.deadline
+        conf.work)]
     (random.wipe! (buf.as-mut-bytes (&mut armor)))
     (match unlock
       [(Unlocked key) key]

@@ -12,7 +12,6 @@
 (import stdlib.net)
 (import stdlib.net.ip)
 (import stdlib.ssh_client as ssh)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_private_key as private_key)
 (cfg linux (import stdlib.net_linux as sockets))
 (cfg windows (import stdlib.net_windows as sockets))
@@ -859,11 +858,12 @@
       [sources (array (buf.from-bytes (buf.str-as-bytes "")))]
       [conf (ssh.config (+ (ssh.now) 300) st-never)]
       [attempts (private_key.attempts 0)]
-      (match (keys.unlock-key
+      (match (private_key.unlock-within
         (buf.str-as-bytes (& st-clear-key))
         private_key.no-passphrase
         (&mut attempts)
-        (& conf))
+        conf.deadline
+        conf.work)
         [(Rejected _) (gh.gh-require false "clear key fixture")]
         [(UnlockedRsa other)
           (private_key.close-rsa-key other)

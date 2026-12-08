@@ -10,9 +10,23 @@
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)
 (import stdlib.ssh_exec as ex)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
+(import stdlib.ssh_key_login as key_login)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  ssh_openssh_loopback.ed25519_login) as ed25519_keys)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.RsaContext r)
+  adapter.rsa-enumerate!
+  adapter.rsa-sign!
+  adapter.rsa-close!
+  ssh_openssh_loopback.rsa_login) as rsa_keys)
 (import stdlib.ssh_session as sess)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.string)
@@ -40,8 +54,8 @@
 (define (reject-passphrase-prompt) : private_key.Passphrase
   (io.panic "SSH fixture clear client key requested a passphrase"))
 
-;: Unlock the fixture's clear client key file.
-(define (client-key [path : (& str)] [conf : (& ssh.Config)]) : private_key.Key
+;: Unlock the fixture's clear Ed25519 or RSA client key file.
+(define (client-key [path : (& str)] [conf : (& ssh.Config)]) : private_key.UnlockResult
   (let
     [attempts (private_key.attempts 0)]
     [armor
@@ -49,47 +63,59 @@
         [(OkIoBytes data) data]
         [_ (io.panic "SSH fixture client key file unreadable")])]
     [unlock
-      (keys.unlock-key
+      (private_key.unlock-within
         (buf.as-bytes (& armor))
         reject-passphrase-prompt
         (&mut attempts)
-        conf)]
+        conf.deadline
+        conf.work)]
     (random.wipe! (buf.as-mut-bytes (&mut armor)))
-    (match unlock
-      [(Unlocked key) key]
-      [(UnlockedRsa other)
-        (private_key.close-rsa-key other)
-        (io.panic "SSH fixture expects an Ed25519 key")]
-      [(Rejected _) (io.panic "SSH fixture credential provider failed")])))
+    unlock))
 
-;: Dial, pin the host and authenticate with the fixture key.
+;: Dial the fixture's validated loopback endpoint.
+(define (dial [identity : (& ssh.Endpoint)] [conf : (& ssh.Config)]) : ssh.Socket
+  (let
+    [state (open-resolver)]
+    (match (ssh.connect-port identity)
+      [(NoPort) (io.panic "invalid SSH fixture port")]
+      [(TcpPort port)
+        (match (native.resolve-and-connect!
+          (&mut state)
+          (& identity.host)
+          port
+          (connect.Request (family.V6ThenV4) conf.deadline conf.work 16)
+          conf.canceled)
+          [(Stopped _ _) (io.panic "SSH fixture TCP connect failed")]
+          [(Connected stream _) (ssh.socket stream conf)])])))
+
+;: Dial, pin the host and authenticate with the fixture's Ed25519 or RSA key.
 (define (login
   [identity : (& ssh.Endpoint)]
   [line : (& str)]
   [key-file : (& str)]
   [conf : (& ssh.Config)]) : ssh.Connected
   (let
-    [state (open-resolver)]
     [sources (array (buf.from-bytes (buf.str-as-bytes line)))]
-    (with
-      ([key (client-key key-file conf) private_key.close-key])
-      (match (ssh.connect-port identity)
-        [(NoPort) (ssh.NotConnected (ssh.InvalidRequest))]
-        [(TcpPort port)
-          (match (native.resolve-and-connect!
-            (&mut state)
-            (& identity.host)
-            port
-            (connect.Request (family.V6ThenV4) conf.deadline conf.work 16)
-            conf.canceled)
-            [(Stopped _ _) (io.panic "SSH fixture TCP connect failed")]
-            [(Connected stream _)
-              (keys.login
-                (ssh.socket stream conf)
-                identity
-                (& sources)
-                (&mut key)
-                conf)])]))))
+    (match (client-key key-file conf)
+      [(Rejected _) (io.panic "SSH fixture credential provider failed")]
+      [(Unlocked key)
+        (with
+          ([owned key private_key.close-key])
+          (ed25519_keys.login
+            (dial identity conf)
+            identity
+            (& sources)
+            (private_key.context (&mut owned))
+            conf))]
+      [(UnlockedRsa key)
+        (with
+          ([owned key private_key.close-rsa-key])
+          (rsa_keys.login
+            (dial identity conf)
+            identity
+            (& sources)
+            (private_key.rsa-context (&mut owned))
+            conf))])))
 
 ;: Whether the drained stream equals `expected` exactly.
 (define (stream-equals!

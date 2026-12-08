@@ -10,9 +10,16 @@
 (import stdlib.net.resolver_policy as family)
 (import stdlib.net.resolver_config as config)
 (import stdlib.ssh_client as ssh)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
+(import stdlib.ssh_key_login as key_login)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  ssh_client_api.key_login) as keys)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.test)
 (cfg linux (import stdlib.net.resolver_linux as native))
@@ -118,11 +125,12 @@
     [attempts (private_key.attempts 0)]
     [row (pin)]
     [sources (array (buf.from-bytes (buf.str-as-bytes (& row))))]
-    (match (keys.unlock-key
+    (match (private_key.unlock-within
       (buf.str-as-bytes (& clear-key))
       private_key.no-passphrase
       (&mut attempts)
-      conf)
+      conf.deadline
+      conf.work)
       [(Rejected _) (io.panic "clear key fixture rejected")]
       [(UnlockedRsa other)
         (private_key.close-rsa-key other)
@@ -134,7 +142,7 @@
             s
             (& (endpoint port))
             (& sources)
-            (&mut owned)
+            (private_key.context (&mut owned))
             conf)
             [(Connected session)
               (ssh.close-session session)

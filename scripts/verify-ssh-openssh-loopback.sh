@@ -68,6 +68,8 @@ trap 'exit 129' HUP
 
 timeout -k 2s 5s ssh-keygen -q -t ed25519 -N '' -f "$run_dir/host"
 timeout -k 2s 5s ssh-keygen -q -t ed25519 -N '' -f "$run_dir/client"
+timeout -k 2s 30s ssh-keygen -q -t rsa -b 3072 -N '' -f "$run_dir/client-rsa"
+cat "$run_dir/client.pub" "$run_dir/client-rsa.pub" > "$run_dir/authorized_keys"
 
 host=127.0.0.1
 port=$(( 49152 + $$ % 15000 ))
@@ -79,7 +81,7 @@ ListenAddress $host
 Port $port
 HostKey "$run_dir/host"
 PidFile "$run_dir/sshd.pid"
-AuthorizedKeysFile "$run_dir/client.pub"
+AuthorizedKeysFile "$run_dir/authorized_keys"
 AllowUsers $user
 PermitRootLogin no
 AuthenticationMethods publickey
@@ -95,7 +97,7 @@ UseDNS no
 LoginGraceTime 15
 KexAlgorithms curve25519-sha256
 HostKeyAlgorithms ssh-ed25519
-PubkeyAcceptedAlgorithms ssh-ed25519
+PubkeyAcceptedAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
 Ciphers aes128-gcm@openssh.com
 Compression no
 LogLevel VERBOSE
@@ -164,7 +166,13 @@ if ! timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519
     fi
     fail_fixture "authenticated SSH exec check failed"
 fi
-printf '[ssh-interop] PASS: wrong host pin rejected, Ed25519 auth and exec verified on loopback\n'
+read -r algorithm rsa_key comment < "$run_dir/client-rsa.pub"
+[ "$algorithm" = ssh-rsa ] && [ -n "$rsa_key" ] || fail_fixture "generated client public key is not an RSA key"
+timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" "$run_dir/client-rsa" exec ||
+    fail_fixture "RSA-authenticated SSH exec check failed"
+grep -Eq "Accepted publickey for $user from .* ssh2: RSA SHA256:" "$run_dir/sshd.log" ||
+    fail_fixture "sshd did not accept the RSA client key"
+printf '[ssh-interop] PASS: wrong host pin rejected, Ed25519 and RSA auth and exec verified on loopback\n'
 
 # Git upload-pack phase (#7080) on its own daemon instances: a daemon that
 # accepts GIT_PROTOCOL serves protocol v2; the default environment policy

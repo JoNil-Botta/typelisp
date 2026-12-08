@@ -7,6 +7,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import source_text_core as source_text)
 (import unified_diff_core as unified_diff)
 
 (define (assert [condition : bool] [message : String]) : unit
@@ -91,18 +92,24 @@
     (byte_buf.to-string buf)))
 
 ;; --- independent patch application -----------------------------------------
+;; Lines end at `\r\n`, a lone `\r` or `\n` (the shared rule); a line keeps
+;; its bytes less a terminating `\n`, matching the renderer's line content.
 (define (split-lines [text : (& t str)]) : svec.Vec
   (let
     [lines : svec.Vec (svec.new)]
+    [n : i64 (string.string-length text)]
     [start : i64 0]
-    [next : i64 (string.index-of-byte text 0 (cast 10 : u8))]
-    (while (>= next 0)
-      (svec.push-ref! (&mut lines) (string.substring text start (- next start)))
-      (set! start (+ next 1))
-      (set! next (string.index-of-byte text start (cast 10 : u8))))
-    (svec.push-ref!
-      (&mut lines)
-      (string.substring text start (- (string.string-length text) start)))
+    (for [index (iterator.range 0 n)]
+      (when
+        (source_text.source-text-line-break-end? text index n)
+        (let
+          [len : i64
+            (if (= (string.string-ref text index) '\n')
+              (- index start)
+              (+ (- index start) 1))]
+          (svec.push-ref! (&mut lines) (string.substring text start len)))
+        (set! start (+ index 1))))
+    (svec.push-ref! (&mut lines) (string.substring text start (- n start)))
     lines))
 
 (defstruct Number
@@ -313,6 +320,16 @@
     "a\r\nb\r\n"
     "a\nb\n"
     "--- a/t.tl\n+++ b/t.tl\n@@ -1,3 +1,3 @@\n-a\r\n-b\r\n+a\n+b\n \n")
+  (expect-diff
+    "cr-only to lf"
+    "a\rb\r"
+    "a\nb\n"
+    "--- a/t.tl\n+++ b/t.tl\n@@ -1,3 +1,3 @@\n-a\r\n-b\r\n+a\n+b\n \n")
+  (expect-diff
+    "cr-only without final terminator"
+    "a\rb"
+    "a\nb"
+    "--- a/t.tl\n+++ b/t.tl\n@@ -1,2 +1,2 @@\n-a\r\n+a\n b\n")
   (expect-diff
     "non-ascii content"
     "(é)\n(日本)\n"

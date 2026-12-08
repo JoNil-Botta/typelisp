@@ -805,7 +805,12 @@
           [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
       (set! data.origins (__tl_make-array parser.CompilerParseSemanticOrigin 0))
       (set! data.origin-used (__tl_make-array bool 0))
-      (match run
+      ;; Only binding events consume origins, and a must-use-only recorder
+      ;; drops them; copying the run there made `check` quadratic in the
+      ;; field count of a struct.
+      (match (if data.must-use-only
+        (parser.CompilerParseMaybeSemanticOriginRun.None)
+        run)
         [(parser.CompilerParseMaybeSemanticOriginRun.None) unit]
         [(parser.CompilerParseMaybeSemanticOriginRun.Some origins)
           (for [i

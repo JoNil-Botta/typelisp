@@ -1,16 +1,16 @@
 ;# Answer ssh_client's public-key userauth steps from one credential backend.
 ;# `login` takes the same arguments as `ssh_credentials.backend` and emits one
 ;# login module over that backend's provider, so an Ed25519 or RSA key file
-;# (ssh_private_key) or an agent drives the same steps. After
-;# `(import stdlib.ssh_key_login as key_login)`, for example:
-;# `(import (key_login.login stdlib.ssh_private_key (adapter.Context r)
-;#     adapter.enumerate! adapter.sign! adapter.close! example.ed25519) as keys)`
-;# The emitted provider module is named after the login module with
-;# `.provider` appended. Each emitted function consumes one backend context,
-;# such as `(private_key.context (&mut key))`, and opens exactly one provider.
+;# (ssh_private_key) or an agent drives the same steps.
 (import stdlib.comptime)
 
 ;: Emit a login module for the backend registered by these arguments.
+;: After `(import stdlib.ssh_key_login as key_login)`, for example:
+;: `(import (key_login.login stdlib.ssh_private_key (adapter.Context r)
+;:     adapter.enumerate! adapter.sign! adapter.close! example.ed25519) as keys)`
+;: The emitted provider module is named after the login module with
+;: `.provider` appended. Each emitted function consumes one backend context,
+;: such as `(private_key.context (&mut key))`, and opens exactly one provider.
 (defmacro (login
   [adapter-module : Expr]
   [context-type : Expr]

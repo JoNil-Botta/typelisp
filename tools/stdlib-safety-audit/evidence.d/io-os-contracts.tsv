@@ -32,10 +32,6 @@ extern:stdlib.fs/fs-win-create-directory	abi-callback	-	-
 extern:stdlib.fs/fs-win-create-directory	memory-validity	-	-
 extern:stdlib.fs/fs-win-create-directory	resource-state	-	-
 extern:stdlib.fs/fs-win-create-directory	untrusted-input	-	-
-extern:stdlib.fs/fs-win-create-file	abi-callback	-	-
-extern:stdlib.fs/fs-win-create-file	lifetime-ownership	-	-
-extern:stdlib.fs/fs-win-create-file	memory-validity	-	-
-extern:stdlib.fs/fs-win-create-file	resource-state	-	-
 extern:stdlib.fs/fs-win-delete-file	abi-callback	-	-
 extern:stdlib.fs/fs-win-delete-file	memory-validity	-	-
 extern:stdlib.fs/fs-win-delete-file	resource-state	-	-

@@ -62,7 +62,7 @@
   0)
 (define source-at : i64
   0)
-(define clock : i64
+(define fake-clock : i64
   0)
 
 (define (checked-url [text : String]) : url.HttpUrl
@@ -129,7 +129,7 @@
 ;; For the EOF deadline case, the response becomes readable only after EOF.
 (define (read-wire [hop : i64] [output : (&mut bytes)]) : exchange.HttpExchangeIo
   (when
-    (and (= scenario (ExpiredEof)) (< clock 10))
+    (and (= scenario (ExpiredEof)) (< fake-clock 10))
     (return (exchange.HttpExchangeWouldBlock)))
   (let
     [length (+ (string-length (wire-head hop)) (string-length (wire-body hop)))]
@@ -258,7 +258,7 @@
     (exchange.HttpExchangeContinue)))
 
 (define (now-ms) : i64
-  clock)
+  fake-clock)
 
 (define (provide [request : (& request (auth.ProviderRequest r c))]) : auth.ProviderResult
   (+= providers 1)
@@ -305,7 +305,7 @@
   (test.assert-i64-eq context (+ source-closes 1) "fresh live attempt")
   (when
     (= source-at 3)
-    (when (= scenario (ExpiredEof)) (set! clock 10))
+    (when (= scenario (ExpiredEof)) (set! fake-clock 10))
     (return (source.HttpBodyEndReady)))
   (+= produces 1)
   (let
@@ -376,7 +376,9 @@
     "intermediate connection closed before next creation")
   (+= create-calls 1)
   (set! source-at 0)
-  (when (and (= scenario (ExpiredCreate)) (= create-calls 2)) (set! clock 10))
+  (when
+    (and (= scenario (ExpiredCreate)) (= create-calls 2))
+    (set! fake-clock 10))
   (when
     (= scenario (WrongDescriptor))
     (set! descriptor.limits.max-fill-bytes 1))
@@ -471,7 +473,7 @@
   (set! source-closes 0)
   (set! factory-closes 0)
   (set! source-at 0)
-  (set! clock 0))
+  (set! fake-clock 0))
 
 (define (exercise [mode : Case]) : chain.ChainStep
   (reset-fixture mode)
@@ -815,7 +817,7 @@
   (rejects (CreateLimit) (FactoryBudget) 1 0 0 1 1)
   (rejects (ExpiredCreate) (Deadline) 1 0 0 2 2)
   (rejects (ExpiredEof) (Deadline) 1 0 0 1 1)
-  (test.assert-i64-eq clock 10 "EOF callback crosses the shared deadline")
+  (test.assert-i64-eq fake-clock 10 "EOF callback crosses the shared deadline")
   (rejects (Fuel) (OperationBudget) 0 0 0 1 1)
   (check-factory-binding)
   42)

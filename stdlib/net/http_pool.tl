@@ -1,9 +1,12 @@
 ;# Target-neutral bounded HTTP/1.1 connection pool and phase-deadline exchange
-;# driver, ready for future verified TLS policies without a second pool.
+;# driver over plain TCP and, with `pool-new-with-tls`, verified TLS.
 ;#
 ;# Connections are partitioned by `connector.HttpTransportIdentity` (canonical
-;# origin + transport policy key + wire transport) and connector address-family
-;# policy. Idle `HttpExchangeConnection` owners are stored in an owned slot
+;# origin + policy key including the TLS trust source, validation time and
+;# reference identity + wire transport) and connector address-family
+;# policy, so a stream never crosses origins or TLS configurations. Exchanges
+;# started for a URL or redirect plan record its method and URL identity, so
+;# a response can be matched to the request that produced it. Idle `HttpExchangeConnection` owners are stored in an owned slot
 ;# table with deterministic `:cleanup` and arena-stable keys allocated in the
 ;# pool's creating arena.
 ;#
@@ -17,9 +20,12 @@
 ;# `#7342` `HttpBodyReplay` via `body-factory-create`).
 ;#
 ;# Responses with status `407` or a `Proxy-Authenticate` header fail closed as
-;# `ProxyUnsupported` without pooling. `https` origins under `HttpPlainTcp` fail
-;# closed as `UnsupportedTransport`, and tampered `#7183` redirect plans or
-;# malformed `#7339` origin-auth targets fail closed as `UnapprovedTarget`.
+;# `ProxyUnsupported` without pooling. A TLS stream that ends without
+;# close_notify or with an alert leaves its body incomplete and is closed;
+;# idle TLS connections send close_notify when evicted or when the pool closes.
+;# `https` origins in a pool without TLS fail closed as `UnsupportedTransport`,
+;# and tampered `#7183` redirect plans or malformed `#7339` origin-auth
+;# targets fail closed as `UnapprovedTarget`.
 (import stdlib.arena)
 (import stdlib.atomic)
 (import stdlib.byte_buf)
@@ -80,7 +86,7 @@
         [(V6ThenV4) true]
         [_ false])]))
 
-;: Copy a connector transport policy value.
+;: Copy a transport policy value.
 (define (copy-transport-policy
   [transport-policy : (& connector.HttpTransportPolicy)]) : connector.HttpTransportPolicy
   (match transport-policy
@@ -221,7 +227,7 @@
   (connector connector.HttpConnectorConfig)
   (exchange exchange.HttpExchangeLimits))
 
-;: Conservative bounded defaults for plain-TCP HTTP/1.1 connection pooling.
+;: Conservative bounded defaults for HTTP/1.1 connection pooling.
 (define (default-pool-config) : HttpPoolConfig
   (HttpPoolConfig
     32
@@ -307,6 +313,12 @@
   (PoolSlotEmpty)
   (PoolSlotIdle exchange.HttpExchangeConnection (:owned)))
 
+;: Close an evicted idle slot; a TLS connection sends close_notify first.
+(define (close-pool-slot [slot : PoolSlot]) : unit
+  (match slot
+    [(PoolSlotIdle connection) (exchange.exchange-close-notify connection)]
+    [(PoolSlotEmpty) unit]))
+
 ;: Value-only metadata stored alongside each `PoolSlot`.
 (defstruct PoolSlotMeta
   (origin-index i64)
@@ -349,7 +361,7 @@
       (let
         [taken : (Tuple bool PoolSlot)
           (__tl_array-take! table.slots table.live i)]
-        (when (tuple-ref taken 0) (drop-pool-slot (tuple-ref taken 1)))))))
+        (when (tuple-ref taken 0) (close-pool-slot (tuple-ref taken 1)))))))
 
 ;: Per-partition bookkeeping entry keyed by `HttpTransportIdentity` and address-family policy.
 (defstruct PoolOriginEntry
@@ -367,6 +379,7 @@
   (id i64 (:opaque))
   (home arena.Arena (:opaque))
   (config HttpPoolConfig (:opaque))
+  (tls connector.HttpTlsMode (:opaque))
   (origins (__tl_dyn-array PoolOriginEntry) (:opaque))
   (table PoolSlotTable (:opaque) (:cleanup cleanup-slot-table))
   (next-seq i64 (:opaque))
@@ -379,10 +392,19 @@
   (HttpPoolOk HttpPool (:owned))
   (HttpPoolErr connector.HttpTransportError))
 
-;: Validate `config` and construct an empty `HttpPool` anchored to the active arena.
+;: Validate `config` and construct an empty `HttpPool` anchored to the
+;: active arena. `https` origins fail closed with `UnsupportedTransport`.
 (define (pool-new [config : HttpPoolConfig]) : HttpPoolNewResult
+  (pool-new-with-tls config (connector.HttpTlsOff)))
+
+;: Validate `config` and `mode` and construct an empty `HttpPool`. Under
+;: `HttpTlsVerified`, `https` origins use verified TLS with that profile and
+;: are pooled apart from every other origin and TLS configuration.
+(define (pool-new-with-tls
+  [config : HttpPoolConfig]
+  [mode : connector.HttpTlsMode]) : HttpPoolNewResult
   (unless
-    (pool-config-valid? (& config))
+    (and (pool-config-valid? (& config)) (connector.tls-mode-valid? (& mode)))
     (return
       (HttpPoolErr
         (connector.HttpTransportError
@@ -401,6 +423,7 @@
         (next-pool-id)
         home
         config
+        mode
         origins
         table
         1
@@ -437,7 +460,7 @@
 (define (pool-origin-counts [pool : (& HttpPool)] [origin : (& url.HttpOrigin)]) : HttpPoolOriginCounts
   (let
     [identity : connector.HttpTransportIdentity
-      (connector.transport-identity origin (& pool.config.connector.policy))]
+      (connector.transport-identity origin (& pool.tls))]
     (pool-origin-counts-for-identity
       pool
       (& identity)
@@ -592,7 +615,7 @@
       (let
         [origin-index : i64 (array-ref pool.table.meta index).origin-index]
         [origin-gen : i64 (array-ref pool.table.meta index).origin-gen]
-        (drop-pool-slot (tuple-ref taken 1))
+        (close-pool-slot (tuple-ref taken 1))
         (decrement-origin-idle! pool origin-index origin-gen)
         (set! pool.stats.idle (- pool.stats.idle 1))
         (set! pool.stats.evictions (+ pool.stats.evictions 1))
@@ -632,7 +655,7 @@
           (let
             [origin-index : i64 (array-ref pool.table.meta i).origin-index]
             [origin-gen : i64 (array-ref pool.table.meta i).origin-gen]
-            (drop-pool-slot (tuple-ref taken 1))
+            (close-pool-slot (tuple-ref taken 1))
             (decrement-origin-idle! pool origin-index origin-gen)
             (set! pool.stats.idle (- pool.stats.idle 1))
             (set! pool.stats.closes (+ pool.stats.closes 1))
@@ -768,13 +791,85 @@
 (defenum PoolDialTarget
   (:lifetimes o t)
   (PoolDialOrigin (& o url.HttpOrigin))
+  (PoolDialUrl (& o url.HttpOrigin) (& t url.HttpUrl))
   (PoolDialRedirect (& o redirect.HttpRedirectExchange))
   (PoolDialAuth (& o url.HttpOrigin) (& t bytes)))
+
+;: Check and serialize a request for a dial target. A URL or redirect target
+;: binds its method and URL identity into the exchange, so the response can
+;: later be matched to its request; an origin or auth target sends `target`.
+(define (dial-prepare
+  [dial : (& (PoolDialTarget o t))]
+  [method : (& http.HttpMethod)]
+  [target : (& http.HttpRequestTarget)]
+  [headers : (& http.HttpHeaders)]
+  [limits : (& exchange.HttpExchangeLimits)]
+  [trailers : (& trailer_policy.HttpTrailerPolicy)]
+  [mode : exchange.HttpExchangeRequestMode]) : exchange.HttpExchangePreparation
+  (match dial
+    [(PoolDialUrl _ destination)
+      (exchange.prepare-url-request
+        (copy-method method)
+        destination
+        (http.clone-http-headers headers)
+        (copy-exchange-limits limits)
+        (trailer_policy.clone-http-trailer-policy trailers)
+        mode)]
+    [(PoolDialRedirect plan)
+      (exchange.prepare-url-request
+        (copy-method method)
+        (& plan.request.url)
+        (http.clone-http-headers headers)
+        (copy-exchange-limits limits)
+        (trailer_policy.clone-http-trailer-policy trailers)
+        mode)]
+    [_
+      (exchange.prepare-request
+        (copy-method method)
+        (copy-target target)
+        (http.clone-http-headers headers)
+        (copy-exchange-limits limits)
+        (trailer_policy.clone-http-trailer-policy trailers)
+        mode)]))
+
+;: Start a prepared exchange on a leased connection, or return the
+;: connection untouched with the preflight rejection.
+(define (dial-start
+  [connection : exchange.HttpExchangeConnection]
+  [prepared : exchange.HttpExchangePreparation]) : exchange.HttpExchangeStart
+  (match prepared
+    [(HttpPrepared request)
+      (exchange.HttpExchangeStarted
+        (exchange.begin-prepared connection request))]
+    [(HttpPreparationRejected reason)
+      (exchange.HttpExchangeRejected reason connection)]))
+
+;: Start a prepared source-driven exchange, or retire the attempt with the
+;: preflight rejection.
+(define (dial-start-source
+  [connection : exchange.HttpExchangeConnection]
+  [prepared : exchange.HttpExchangePreparation]
+  [attempt : (source.HttpBodySource input)]) : (exchange.HttpExchangeSourceStart
+    input)
+  (match prepared
+    [(HttpPrepared request)
+      (exchange.begin-prepared-source connection request attempt)]
+    [(HttpPreparationRejected reason)
+      (exchange.reject-source connection attempt reason)]))
+
+;: The exchange mode of a pool upload: an empty fixed body or `intent`.
+(define (upload-mode
+  [intent : (& http.HttpRequestBodyIntent)]
+  [limits : (& encode.HttpRequestBodyLimits)]) : exchange.HttpExchangeRequestMode
+  (exchange.ExchangeUpload
+    (copy-body-intent intent)
+    (copy-upload-limits limits)))
 
 ;: Validate target approval, scheme policy, and connector config before any I/O.
 (define (validate-dial-target
   [target : (& (PoolDialTarget o t))]
-  [config : (& connector.HttpConnectorConfig)]) : (Tuple bool HttpPoolError)
+  [config : (& connector.HttpConnectorConfig)]
+  [mode : (& connector.HttpTlsMode)]) : (Tuple bool HttpPoolError)
   (let
     [ok-placeholder : HttpPoolError (PoolExhausted "")]
     (match target
@@ -806,17 +901,19 @@
                   (url.http-origin-key origin)
                   (connector.HttpRetryNotSafe)
                   (connector.HttpDispositionNotOpened))))))]
-      [(PoolDialOrigin _) unit])
+      [(or (PoolDialOrigin _) (PoolDialUrl _ _)) unit])
     (let
       [origin
         (match target
           [(PoolDialOrigin o) o]
+          [(PoolDialUrl o _) o]
           [(PoolDialRedirect plan) (& plan.origin)]
           [(PoolDialAuth o _) o])]
       [origin-key : String (url.http-origin-key origin)]
       (when
         (or
           (not (connector.connector-config-valid? config))
+          (not (connector.tls-mode-valid? mode))
           (< origin.port 1)
           (> origin.port 65535))
         (return
@@ -831,8 +928,8 @@
                 (connector.HttpDispositionNotOpened))))))
       (match (& origin.scheme)
         [(HttpSchemeHttps)
-          (match (& config.policy)
-            [(HttpPlainTcp)
+          (match mode
+            [(HttpTlsOff)
               (return
                 (tuple
                   false
@@ -842,7 +939,8 @@
                       (connector.UnsupportedTransport)
                       origin-key
                       (connector.HttpRetryNotSafe)
-                      (connector.HttpDispositionNotOpened)))))])]
+                      (connector.HttpDispositionNotOpened)))))]
+            [(HttpTlsVerified _) unit])]
         [(HttpSchemeHttp) unit])
       (tuple true ok-placeholder))))
 
@@ -856,7 +954,7 @@
   [force-fresh? : bool]) : HttpPoolCheckoutResult
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target target (& dial-config))]
+      (validate-dial-target target (& dial-config) (& pool.tls))]
     (unless
       (tuple-ref check 0)
       (return (HttpPoolCheckoutErr (tuple-ref check 1)))))
@@ -864,6 +962,7 @@
     [origin
       (match target
         [(PoolDialOrigin o) o]
+        [(PoolDialUrl o _) o]
         [(PoolDialRedirect plan) (& plan.origin)]
         [(PoolDialAuth o _) o])]
     [origin-key : String (url.http-origin-key origin)]
@@ -908,7 +1007,7 @@
       (pool-prune! pool now-ms)
       (let
         [identity : connector.HttpTransportIdentity
-          (connector.transport-identity origin (& dial-config.policy))]
+          (connector.transport-identity origin (& pool.tls))]
         [origin-idx : i64
           (find-origin-index pool (& identity) (& dial-config.family))]
         (when
@@ -1007,19 +1106,19 @@
         (maybe-compact-slots! pool)
         ;; Dial fresh via stdlib.net.http_connector.
         (let
+          ;; `validate-dial-target` already checked redirect approval and the
+          ;; auth target.
           [dial-result : connector.HttpConnectResult
-            (match target
-              [(PoolDialOrigin o)
-                (connector.connect-origin! state o dial-config cap)]
-              [(PoolDialRedirect plan)
-                (connector.connect-redirect-plan! state plan dial-config cap)]
-              [(PoolDialAuth o req-target)
-                (connector.connect-auth-target!
-                  state
-                  o
-                  req-target
-                  dial-config
-                  cap)])]
+            (connector.connect-origin-tls!
+              state
+              (match target
+                [(PoolDialOrigin o) o]
+                [(PoolDialUrl o _) o]
+                [(PoolDialRedirect plan) (& plan.origin)]
+                [(PoolDialAuth o _) o])
+              dial-config
+              (& pool.tls)
+              cap)]
           (match dial-result
             [(HttpConnectErr err)
               (HttpPoolCheckoutErr (PoolTransportError err))]
@@ -2290,12 +2389,13 @@
   [cap : query.Capabilities]) : HttpPoolRequestResult
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target dial-target (& dial-config))]
+      (validate-dial-target dial-target (& dial-config) (& pool.tls))]
     (unless (tuple-ref check 0) (return (PoolResponseErr (tuple-ref check 1)))))
   (let
     [origin
       (match dial-target
         [(PoolDialOrigin o) o]
+        [(PoolDialUrl o _) o]
         [(PoolDialRedirect plan) (& plan.origin)]
         [(PoolDialAuth o _) o])]
     [origin-key : String (url.http-origin-key origin)]
@@ -2368,25 +2468,18 @@
                   [lease-requests : i64 lease.requests-served]
                   [lease-reused? : bool lease.reused?]
                   [start-result : exchange.HttpExchangeStart
-                    (if has-body?
-                      (exchange.exchange-start-upload
-                        lease.connection
-                        (copy-method method)
-                        (copy-target req-target)
-                        (http.clone-http-headers headers)
-                        (copy-exchange-limits (& pool.config.exchange))
-                        (trailer_policy.clone-http-trailer-policy
-                          trailer-policy)
-                        (copy-body-intent intent)
-                        (copy-upload-limits upload-limits))
-                      (exchange.exchange-start
-                        lease.connection
-                        (copy-method method)
-                        (copy-target req-target)
-                        (http.clone-http-headers headers)
-                        (copy-exchange-limits (& pool.config.exchange))
-                        (trailer_policy.clone-http-trailer-policy
-                          trailer-policy)))]
+                    (dial-start
+                      lease.connection
+                      (dial-prepare
+                        dial-target
+                        method
+                        req-target
+                        headers
+                        (& pool.config.exchange)
+                        trailer-policy
+                        (if has-body?
+                          (upload-mode intent upload-limits)
+                          (exchange.ExchangeBodyless))))]
                   (match start-result
                     [(HttpExchangeRejected reason returned-conn)
                       (let
@@ -2493,7 +2586,7 @@
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
   [method : http.HttpMethod]
-  [destination : (& url.HttpUrl)]
+  [destination : (& d url.HttpUrl)]
   [headers : http.HttpHeaders]
   [trailer-policy : trailer_policy.HttpTrailerPolicy]
   [cap : query.Capabilities]) : HttpPoolRequestResult
@@ -2506,7 +2599,7 @@
     [no-body : http.HttpRequestBodyIntent (http.HttpRequestBodyNone)]
     [upload-limits : encode.HttpRequestBodyLimits
       (encode.default-request-body-limits)]
-    [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+    [dial : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     (execute-simple-request!
       pool
       state
@@ -2527,7 +2620,7 @@
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
   [method : http.HttpMethod]
-  [destination : (& url.HttpUrl)]
+  [destination : (& d url.HttpUrl)]
   [headers : http.HttpHeaders]
   [trailer-policy : trailer_policy.HttpTrailerPolicy]
   [dial-config : connector.HttpConnectorConfig]
@@ -2541,7 +2634,7 @@
     [no-body : http.HttpRequestBodyIntent (http.HttpRequestBodyNone)]
     [upload-limits : encode.HttpRequestBodyLimits
       (encode.default-request-body-limits)]
-    [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+    [dial : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     (execute-simple-request!
       pool
       state
@@ -2563,7 +2656,7 @@
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
   [method : http.HttpMethod]
-  [destination : (& url.HttpUrl)]
+  [destination : (& d url.HttpUrl)]
   [headers : http.HttpHeaders]
   [body-bytes : (& bytes)]
   [chunked? : bool]
@@ -2579,7 +2672,7 @@
       (if chunked?
         (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
         (http.HttpRequestBodyFixed (byte_buf.bytes-length body-bytes)))]
-    [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+    [dial : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     (execute-simple-request!
       pool
       state
@@ -2768,7 +2861,7 @@
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
   [method : http.HttpMethod]
-  [destination : (& url.HttpUrl)]
+  [destination : (& d url.HttpUrl)]
   [headers : http.HttpHeaders]
   [intent : http.HttpRequestBodyIntent]
   [upload-limits : encode.HttpRequestBodyLimits]
@@ -2781,9 +2874,9 @@
     [origin-key : String (url.http-origin-key (& origin))]
     [dial-config : connector.HttpConnectorConfig
       (copy-connector-config (& pool.config.connector))]
-    [dial-init : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+    [dial-init : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target (& dial-init) (& dial-config))]
+      (validate-dial-target (& dial-init) (& dial-config) (& pool.tls))]
     (unless
       (tuple-ref check 0)
       (return
@@ -2864,7 +2957,8 @@
                   [(HttpRequestBodyFixed 0) true]
                   [_ false])]
               [_ false])]
-          [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+          [dial : (PoolDialTarget origin d)
+            (PoolDialUrl (& origin) destination)]
           [checkout : HttpPoolCheckoutResult
             (checkout-internal!
               pool
@@ -2889,16 +2983,16 @@
                 [lease-requests : i64 lease.requests-served]
                 [lease-reused? : bool lease.reused?]
                 [start-res : (exchange.HttpExchangeSourceStart input)
-                  (exchange.exchange-start-source
+                  (dial-start-source
                     lease.connection
-                    (copy-method (& method))
-                    (copy-target (& req-target))
-                    (http.clone-http-headers (& headers))
-                    (copy-exchange-limits (& pool.config.exchange))
-                    (trailer_policy.clone-http-trailer-policy
-                      (& trailer-policy))
-                    (copy-body-intent (& intent))
-                    (copy-upload-limits (& upload-limits))
+                    (dial-prepare
+                      (& dial)
+                      (& method)
+                      (& req-target)
+                      (& headers)
+                      (& pool.config.exchange)
+                      (& trailer-policy)
+                      (upload-mode (& intent) (& upload-limits)))
                     attempt)]
                 (match start-res
                   [(HttpExchangeSourceRejected reason report returned-conn)
@@ -3018,30 +3112,20 @@
                                             [(HttpRequestBodyFixed 0) true]
                                             [_ false])]
                                         [rstart : exchange.HttpExchangeStart
-                                          (if has-fixed-zero?
-                                            (exchange.exchange-start-upload
-                                              rlease.connection
-                                              (copy-method (& method))
-                                              (copy-target (& req-target))
-                                              (http.clone-http-headers
-                                                (& headers))
-                                              (copy-exchange-limits
-                                                (& pool.config.exchange))
-                                              (trailer_policy.clone-http-trailer-policy
-                                                (& trailer-policy))
-                                              (copy-body-intent (& intent))
-                                              (copy-upload-limits
-                                                (& upload-limits)))
-                                            (exchange.exchange-start
-                                              rlease.connection
-                                              (copy-method (& method))
-                                              (copy-target (& req-target))
-                                              (http.clone-http-headers
-                                                (& headers))
-                                              (copy-exchange-limits
-                                                (& pool.config.exchange))
-                                              (trailer_policy.clone-http-trailer-policy
-                                                (& trailer-policy))))]
+                                          (dial-start
+                                            rlease.connection
+                                            (dial-prepare
+                                              (& dial)
+                                              (& method)
+                                              (& req-target)
+                                              (& headers)
+                                              (& pool.config.exchange)
+                                              (& trailer-policy)
+                                              (if has-fixed-zero?
+                                                (upload-mode
+                                                  (& intent)
+                                                  (& upload-limits))
+                                                (exchange.ExchangeBodyless))))]
                                         (match rstart
                                           [(HttpExchangeRejected rreason rconn)
                                             (let
@@ -3145,7 +3229,7 @@
   [cap : query.Capabilities]) : (HttpPoolFactoryResult input)
   (let
     [check : (Tuple bool HttpPoolError)
-      (validate-dial-target dial-target (& dial-config))]
+      (validate-dial-target dial-target (& dial-config) (& pool.tls))]
     (unless
       (tuple-ref check 0)
       (return
@@ -3157,6 +3241,7 @@
     [origin
       (match dial-target
         [(PoolDialOrigin o) o]
+        [(PoolDialUrl o _) o]
         [(PoolDialRedirect plan) (& plan.origin)]
         [(PoolDialAuth o _) o])]
     [origin-key : String (url.http-origin-key origin)]
@@ -3274,16 +3359,16 @@
                           [lease-requests : i64 lease.requests-served]
                           [lease-reused? : bool lease.reused?]
                           [start-res : (exchange.HttpExchangeSourceStart input)
-                            (exchange.exchange-start-source
+                            (dial-start-source
                               lease.connection
-                              (copy-method method)
-                              (copy-target req-target)
-                              (http.clone-http-headers headers)
-                              (copy-exchange-limits (& pool.config.exchange))
-                              (trailer_policy.clone-http-trailer-policy
-                                trailer-policy)
-                              (copy-body-intent intent)
-                              (copy-upload-limits upload-limits)
+                              (dial-prepare
+                                dial-target
+                                method
+                                req-target
+                                headers
+                                (& pool.config.exchange)
+                                trailer-policy
+                                (upload-mode intent upload-limits))
                               body-attempt)]
                           (match start-res
                             [(HttpExchangeSourceRejected reason report rconn)
@@ -3411,7 +3496,7 @@
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
   [method : http.HttpMethod]
-  [destination : (& url.HttpUrl)]
+  [destination : (& d url.HttpUrl)]
   [headers : http.HttpHeaders]
   [intent : http.HttpRequestBodyIntent]
   [upload-limits : encode.HttpRequestBodyLimits]
@@ -3424,7 +3509,7 @@
     [req-target : http.HttpRequestTarget
       (http.HttpRequestTarget
         (byte_buf.from-string (url.http-url-request-target destination)))]
-    [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
+    [dial : (PoolDialTarget origin d) (PoolDialUrl (& origin) destination)]
     (execute-factory-request!
       pool
       state

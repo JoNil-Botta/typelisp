@@ -1,4 +1,4 @@
-;# Public streaming HTTP/1.1 client over plain TCP.
+;# Public streaming HTTP/1.1 client over plain TCP and verified TLS.
 ;#
 ;# A response is a move-only stream. Each `response-read!` consumes the
 ;# response and returns either the next bytes with the same response, the
@@ -17,9 +17,17 @@
 ;# phase has a finite deadline, and `query.Capabilities.canceled` cancels
 ;# work in progress.
 ;#
-;# Only `http` URLs are supported. An `https` origin, initially or after a
-;# redirect, returns `ClientUnsupportedTransport` and is never sent in
-;# plaintext. Errors carry categories and canonical origins only.
+;# `https` URLs use a default-verifying TLS 1.3 connection: the default
+;# configuration trusts the platform store, and `connector.tls-profile-pem`
+;# pins explicit anchors. The certificate chain, validity and the URL host
+;# are always verified; there is no switch that disables verification.
+;# Connections are pooled per origin and TLS configuration, a redirect from
+;# `https` to `http` is rejected as a downgrade, and nothing falls back to
+;# plaintext. A TLS failure names the `tls-handshake` phase; a body cut off
+;# without close_notify is incomplete and never pooled. A client whose `tls`
+;# is `connector.HttpTlsOff` returns `ClientUnsupportedTransport` for `https`
+;# without opening a connection. Errors carry categories and canonical
+;# origins only.
 ;#
 ;# ```typelisp
 ;# (import stdlib.net.http_client as client)
@@ -48,6 +56,7 @@
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_body_source as source)
+(import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_pool as pool)
 (import stdlib.net.http_redirect as redirect)
@@ -58,19 +67,22 @@
 (import stdlib.net.resolver_query as query)
 (import stdlib.net.url)
 
-;: Pool, connector deadlines, redirect policy, upload limits and the
-;: response trailer policy of one client.
+;: Pool, connector deadlines, the TLS mode for `https`, redirect policy,
+;: upload limits and the response trailer policy of one client.
 (defstruct HttpClientConfig
   (pool pool.HttpPoolConfig)
+  (tls connector.HttpTlsMode)
   (redirect redirect.HttpRedirectPolicy)
   (upload encode.HttpRequestBodyLimits)
   (trailers trailer_policy.HttpTrailerPolicy))
 
-;: Bounded pooling over plain TCP, at most 20 safe-method redirects, default
-;: upload limits and no accepted response trailers.
+;: Bounded pooling, verified HTTPS against the platform trust store, at most
+;: 20 safe-method redirects, default upload limits and no accepted response
+;: trailers. The trust store is read when an `https` connection needs it.
 (define (default-client-config) : HttpClientConfig
   (HttpClientConfig
     (pool.default-pool-config)
+    (connector.HttpTlsVerified (connector.tls-profile-system))
     (redirect.default-redirect-policy)
     (encode.default-request-body-limits)
     (trailer_policy.trailer-policy-empty)))
@@ -78,6 +90,7 @@
 ;: The configuration section rejected before any network work.
 (defenum HttpClientConfigError
   (ClientInvalidPool)
+  (ClientInvalidTls)
   (ClientInvalidRedirect)
   (ClientInvalidUpload)
   (ClientInvalidTrailers))
@@ -108,11 +121,13 @@
       (HttpClientRejected (ClientInvalidUpload))]
     [(not (trailer_policy.trailer-policy-valid? (& config.trailers)))
       (HttpClientRejected (ClientInvalidTrailers))]
+    [(not (connector.tls-mode-valid? (& config.tls)))
+      (HttpClientRejected (ClientInvalidTls))]
     [else
       (let
         [limits : exchange.HttpExchangeLimits
           (pool.copy-exchange-limits (& config.pool.exchange))]
-        (match (pool.pool-new config.pool)
+        (match (pool.pool-new-with-tls config.pool config.tls)
           [(HttpPoolOk owned)
             (HttpClientReady
               (HttpClient
@@ -254,6 +269,7 @@
             [(HttpPhasePolicy) "policy"]
             [(HttpPhaseDns) "dns"]
             [(HttpPhaseConnect) "connect"]
+            [(HttpPhaseTlsHandshake) "tls-handshake"]
             [(HttpPhaseRequestWrite) "request-write"]
             [(HttpPhaseResponseHeader) "response-head"]
             [(HttpPhaseResponseBody) "response-body"]
@@ -265,8 +281,8 @@
         [(PoolBodyFactoryError _ _) "body-factory"]
         [(PoolBodyLimitExceeded _ _) "body-limit"])]))
 
-;: Classify a pool failure. Transport selection is the one seam where #7184
-;: adds verified TLS; until then `https` fails closed with its origin only.
+;: Classify a pool failure. `https` without TLS fails closed with its origin
+;: only.
 (define (pool-failure [failure : pool.HttpPoolError]) : HttpClientFailure
   (match failure
     [(PoolTransportError transport)
@@ -533,12 +549,10 @@
   (let
     [progress : HttpClientProgress (add-stale before (& response))]
     [decision : redirect.HttpRedirectResult
-      (chain.plan-owner-follow
+      (chain.plan-follow
         (& owner)
         (& request)
-        (pool.pooled-response-head (& response))
-        (exchange.response-source-origin
-          (pool.pooled-response-body (& response)))
+        (pool.pooled-response-body (& response))
         (& client.redirect)
         (& history))]
     (match decision

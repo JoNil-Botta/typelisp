@@ -3,7 +3,10 @@
 ;# From a checkout, use `--stdlib-root stdlib` to resolve this module and
 ;# its codec dependencies. Installed-compiler packaging is tracked in #10405.
 ;#
-;# Wrap a connected transport with exchange-adapter and move it to exchange-open.
+;# Wrap a connected transport with exchange-adapter, exchange-tcp-adapter or
+;# exchange-tls-adapter and move it to exchange-open. A TLS transport reports
+;# close_notify as the end of the stream and a close without it, or an alert,
+;# as an incomplete close.
 ;# Pass the connection to exchange-start for a bodyless origin-form request, or
 ;# exchange-start-upload with caller-pushed bytes, or exchange-start-source
 ;# to transfer a bounded body source. A source-driven exchange owns its
@@ -54,6 +57,7 @@
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_trailer as trailer)
 (import stdlib.net.http_trailer_policy as policy)
+(import stdlib.net.tls_stream as tls)
 
 ;: A terminal or WouldBlock transfers zero bytes. Progress must be positive
 ;: and no larger than the offered view, for both reads and writes.
@@ -84,11 +88,20 @@
   (stream net.TcpStream (:opaque) (:owned))
   (probe byte_buf.ByteBuf (:opaque)))
 
-;: Move-only transport backing an exchange adapter. Extensible for future TLS streams.
+;: Move-only verified TLS stream and its reusable idle-probe buffer.
+;: Dropping it aborts without an alert; `exchange-close-notify` closes it
+;: gracefully.
+(defstruct HttpExchangeTlsStream
+  (:cleanup close-tls-stream)
+  (stream tls.TlsStream (:opaque) (:owned))
+  (probe byte_buf.ByteBuf (:opaque)))
+
+;: Move-only transport backing an exchange adapter.
 (defenum HttpExchangeStream
   (:cleanup close-exchange-stream)
   (ExchangeCallbackStream HttpExchangeCallbackStream (:owned))
-  (ExchangeTcpStream HttpExchangeTcpStream (:owned)))
+  (ExchangeTcpStream HttpExchangeTcpStream (:owned))
+  (ExchangeTlsStream HttpExchangeTlsStream (:owned)))
 
 ;: Move-only owner of a connected transport.
 (defstruct HttpExchangeAdapter
@@ -121,10 +134,43 @@
     limits
     (body.HttpBodyPlainTransport)))
 
+;: Adopt an authenticated TLS stream with its initial phase I/O limits.
+(define (exchange-tls-adapter [stream : tls.TlsStream] [limits : net.NetLimits]) : HttpExchangeAdapter
+  (HttpExchangeAdapter
+    (ExchangeTlsStream
+      (HttpExchangeTlsStream
+        stream
+        (byte_buf.from-array (__tl_make-array u8 1))))
+    limits
+    (body.HttpBodyTlsTransport)))
+
 ;: Exclusive idle transport, either newly opened or returned by completion.
 (defstruct HttpExchangeConnection
   (:cleanup exchange-close)
   (adapter HttpExchangeAdapter (:opaque) (:owned)))
+
+;: Work budget of the close_notify sent by `exchange-close-notify`.
+(define tls-close-work : i64
+  2)
+
+;: Close an idle connection. A TLS transport first sends close_notify under
+;: a two-unit work budget, so a stalled peer cannot hold the caller; a failed
+;: TLS stream has already closed. Other transports close as on drop.
+(define (exchange-close-notify [connection : HttpExchangeConnection]) : unit
+  (let
+    [adapter connection.adapter]
+    (match adapter.stream
+      [(ExchangeTlsStream secure)
+        (match (tls.close
+          secure.stream
+          (net.NetLimits
+            (net.NoDeadline)
+            adapter.limits.canceled
+            tls-close-work))
+          [(TlsClosed) unit]
+          [(TlsCloseFailed _) unit])]
+      [(ExchangeTcpStream tcp) (close-tcp-stream tcp)]
+      [(ExchangeCallbackStream callback) (close-callback-stream callback)])))
 
 ;: Outcome of a nonblocking idle-socket check before reusing a connection.
 ;: Only Ready returns the live connection; Closed and UnexpectedData close it.
@@ -215,7 +261,29 @@
               (HttpExchangeIdleUnexpectedData)]
             [else
               (close-tcp-stream tcp)
-              (HttpExchangeIdleClosed)]))])))
+              (HttpExchangeIdleClosed)]))]
+      [(ExchangeTlsStream secure)
+        ;; One nonblocking attempt: a single work unit never waits.
+        (match (tls.read
+          secure.stream
+          (byte_buf.as-mut-bytes (&mut secure.probe))
+          (net.NetLimits (net.NoDeadline) limits.canceled 1))
+          [(tls.TlsStreamIo io next)
+            (set! secure.stream next)
+            (match io
+              [(tls.TlsWouldBlock)
+                (HttpExchangeIdleReady
+                  (HttpExchangeConnection
+                    (HttpExchangeAdapter
+                      (ExchangeTlsStream secure)
+                      limits
+                      transport)))]
+              [(tls.TlsProgress _)
+                (close-tls-stream secure)
+                (HttpExchangeIdleUnexpectedData)]
+              [_
+                (close-tls-stream secure)
+                (HttpExchangeIdleClosed)])])])))
 
 ;: Bound each transport operation, the number of informational heads, and each response framing stage.
 (defstruct HttpExchangeLimits
@@ -1183,6 +1251,41 @@
           (HttpExchangeProgress result.count)]
         [else (HttpExchangeTerminal (body.HttpBodyIoFailure))])]))
 
+;: Translate a TLS stream failure into the terminal signal used by the body
+;: decoder. EOF without close_notify is an incomplete close; any alert or
+;: verification failure is an alert.
+(define (tls-error-signal [error : tls.TlsError]) : body.HttpBodyTerminalSignal
+  (match error
+    [(Truncated) (body.HttpBodyTlsIncompleteClose)]
+    [(or (PeerFailure _) (ProtocolFailure _) (VersionRefused)
+         (CertificateRejected _))
+      (body.HttpBodyTlsAlert)]
+    [(TimedOut) (body.HttpBodyTimeout)]
+    [(Canceled) (body.HttpBodyCancelled)]
+    [(TransportFailure kind)
+      (match kind
+        [(or (ConnectionReset) (BrokenPipe) (PeerClosed)) (body.HttpBodyReset)]
+        [_ (body.HttpBodyIoFailure)])]
+    [_ (body.HttpBodyIoFailure)]))
+
+;: Strictly map one TLS transfer outcome for an offered byte view. TLS
+;: close_notify is the authenticated end of the stream. A TLS stream reports
+;: an exhausted work budget as `TlsWouldBlock`: that is a retry only when the
+;: exchange chose the budget (`sliced?`, a probe or duplex slice); under the
+;: caller's phase budget it is a failure, as for TCP.
+(define (exchange-map-tls-io [io : tls.TlsIo] [offered : i64] [sliced? : bool]) : HttpExchangeIo
+  (match io
+    [(TlsProgress count)
+      (if (valid-progress? count offered)
+        (HttpExchangeProgress count)
+        (HttpExchangeTerminal (body.HttpBodyIoFailure)))]
+    [(TlsWouldBlock)
+      (if sliced?
+        (HttpExchangeWouldBlock)
+        (HttpExchangeTerminal (body.HttpBodyIoFailure)))]
+    [(TlsEnd) (HttpExchangeTerminal (body.HttpBodyTlsCloseNotify))]
+    [(TlsFailed error) (HttpExchangeTerminal (tls-error-signal error))]))
+
 ;: Maximum socket work units per duplex upload write slice before yielding to response probing.
 (define duplex-write-work-slice : i64
   3)
@@ -1244,7 +1347,23 @@
                 true))]
           (HttpExchangeAdapterIo
             io
-            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))])))
+            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))]
+      [(ExchangeTlsStream secure)
+        (let
+          [sliced? : bool (and probe? (> limits.work 0))]
+          [step-limits : net.NetLimits
+            (if sliced?
+              (net.NetLimits limits.deadline limits.canceled 1)
+              limits)]
+          (match (tls.read secure.stream buf step-limits)
+            [(tls.TlsStreamIo io next)
+              (set! secure.stream next)
+              (HttpExchangeAdapterIo
+                (exchange-map-tls-io io offered sliced?)
+                (HttpExchangeAdapter
+                  (ExchangeTlsStream secure)
+                  limits
+                  transport))]))])))
 
 ;: Write one bounded segment to the adapter. Upload writes use a short duplex
 ;: slice so full send buffers yield HttpExchangeDuplex and allow early-response probing.
@@ -1293,7 +1412,28 @@
                 false))]
           (HttpExchangeAdapterIo
             io
-            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))])))
+            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))]
+      [(ExchangeTlsStream secure)
+        (let
+          [sliced? : bool (and duplex? (> limits.work 0))]
+          [step-limits : net.NetLimits
+            (if sliced?
+              (net.NetLimits
+                limits.deadline
+                limits.canceled
+                (if (< limits.work duplex-write-work-slice)
+                  limits.work
+                  duplex-write-work-slice))
+              limits)]
+          (match (tls.write secure.stream view step-limits)
+            [(tls.TlsStreamIo io next)
+              (set! secure.stream next)
+              (HttpExchangeAdapterIo
+                (exchange-map-tls-io io offered sliced?)
+                (HttpExchangeAdapter
+                  (ExchangeTlsStream secure)
+                  limits
+                  transport))]))])))
 
 ;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder

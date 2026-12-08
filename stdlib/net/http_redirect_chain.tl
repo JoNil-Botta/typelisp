@@ -302,29 +302,12 @@
         (& request.body-plan)))
     (return
       (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
-  (plan-owner-follow
-    owner
-    request
-    (exchange.exchange-response-head response)
-    (exchange.response-source-origin response)
-    settings
-    history))
-
-;: Plan a response head already bound to `request` by its caller. A factory
-;: replays only when `attempt` was created by that factory's generation.
-(define (plan-owner-follow
-  [owner : (& owner (ChainBodyInput input))]
-  [request : (& r redirect.HttpRedirectRequest)]
-  [head : (& h http.HttpResponseHead)]
-  [attempt-origin : source.HttpBodyAttemptOrigin]
-  [settings : (& redirect.HttpRedirectPolicy)]
-  [history : (& redirect.HttpRedirectHistory)]) : redirect.HttpRedirectResult
   (match owner
     [(ChainFactory factory capability)
       (match (redirect.plan-redirect-with-body
         request
         (& capability)
-        head
+        (exchange.exchange-response-head response)
         settings
         history)
         [(HttpRedirectFreshExchange next)
@@ -336,7 +319,7 @@
                     (& factory)
                     (& capability))
                   (source.body-attempt-origins-eq?
-                    attempt-origin
+                    (exchange.response-source-origin response)
                     (source.HttpBodyFactoryAttempt token)))
                 (return
                   (redirect.HttpRedirectRejected
@@ -349,7 +332,7 @@
       (redirect.plan-redirect-with-body
         request
         (& (redirect.manual-body-capability (& request.body-plan)))
-        head
+        (exchange.exchange-response-head response)
         settings
         history)]))
 

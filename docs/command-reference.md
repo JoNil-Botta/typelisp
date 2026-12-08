@@ -102,6 +102,7 @@ Options:
     --link-lib <name>              Link a named native library for source builds
     --link-search <dir>            Add a native linker library search directory
     --link-arg <arg>               Pass a raw native linker argument
+    --link-explain <file>          Write why the internal linker kept or dropped each input
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Require the selected target bundle in this sysroot

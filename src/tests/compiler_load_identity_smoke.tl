@@ -19,7 +19,7 @@
         [input : ast.AstDeclList (deref box)]
         [decls : ast.AstDeclList
           (compiler_load.compiler-load-contextual-moduleless-decls
-            (owned_view.compiler-owned-shared-view input)
+            input
             (& fallback)
             (ci.intern-generated-name (& fallback)))]
         (test.assert-i64-eq

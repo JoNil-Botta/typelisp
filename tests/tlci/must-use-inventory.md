@@ -82,6 +82,74 @@ here. Generated Result declaration templates belong to #7361.
 Exclude `ResultCompilerSurfaceHydrateTestPayloads` in
 `src/compiler_surface_tests.tl` because only tests use it.
 
+## Frontend parser and symbols (#7363, partial)
+
+Mark 81 declarations. Each carries an `Err` string, a boxed diagnostic or a
+recovered/fatal diagnostic list, so a discard loses a parse or symbol
+construction failure. The reader and lexer carriers in `src/read.tl` and
+`src/lex.tl` and `ResultCompilerTargetCfg` stay with their own rollout.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_parse_core` | 77 | every handwritten `Result*` declaration | Preserve parse errors. The `*Build` unit carriers report list construction errors. `ResultAstMaybeDecl` and `ResultAstMaybeExpr` combine absence with an error. `ResultAstProgramRecovery` carries diagnostics that callers must inspect before treating `Parsed` as success. |
+| `compiler_symbols` | 4 | `ResultCompilerSymbols`, `ResultCompilerSymbolsDiagnostic`, `ResultCompilerRegistries`, `ResultCompilerRegistriesDiagnostic` | Preserve symbol and registry construction failures and their source-facing diagnostics. |
+
+Exclusions:
+
+- `AstSpmdResultClass` is an SPMD ABI classification and
+  `AstExprSpanOracleResult` an observational verifier classification.
+- `AstExprNodePoolPushResult` and `AstTypeNodePoolPushResult` are
+  single-variant destructuring wrappers with no failure.
+- `ParseAstInvalidateMetadata` classifies metadata forms, `ParseModuleLists`
+  is parser state and `ModuleDeclIndex` is an index value.
+- The `AstMaybe*`, `CompilerParseMaybe*` and `compiler_symbols`
+  `Compiler*Maybe*` lookup and state enums report presence.
+
+## Object, unwind and machine-check serializers (#7605)
+
+Mark 21 declarations at `dc553b0d6b`. Each carries an `Err` from object
+serialization, unwind-table encoding or decoding, instruction encoding checks,
+final ELF symbol-table construction or Windows batch artifact selection, so a
+discard could pass on an incomplete or invalid artifact. A serializer `Err`
+stays fatal and is never read as permission to fall back to assembly. The
+assembly serializer `ResultCompilerObjectAsm` and the COFF layout carrier
+`ResultCompilerObjectCoffLayout` named in #7605 no longer exist.
+
+`compiler-object-check-must-use-inventory!` in
+[`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
+parses the eight modules below and holds the marked and excluded names. It
+fails when a listed declaration loses or gains `(:must-use)`, when a listed
+declaration disappears, and when a marked declaration or an enum with an `Err`
+variant has no decision.
+
+Direct consumers are the call sites, tests included, of the functions that
+return each type, in declaration order.
+
+| Module | Count | Declarations | Direct consumers | Rationale |
+| --- | ---: | --- | --- | --- |
+| `compiler_object_elf` | 2 | `ResultCompilerObjectElf`, `ResultElfSectionHeader` | 12, 1 | Preserve ELF serialization and section projection errors. |
+| `compiler_object_coff` | 1 | `ResultCompilerObjectCoff` | 13 | Preserve COFF serialization errors. |
+| `compiler_object_archive` | 3 | `ResultObject`, `ResultMember`, `ResultExport` | 10, 9, 5 | Preserve object assembly, archive member and export inventory limit errors. |
+| `compiler_eh_frame` | 6 | `ResultCompilerEhFrame` `Image`, `Output`, `HeaderBytes`, `Header`, `Rows`, `CieParse` | 5, 15, 2, 5, 2, 1 | Preserve `.eh_frame` encoding, decoding and header errors. `NoHeader` is a handled outcome, not permission to discard. |
+| `compiler_sframe_v3` | 6 | `ResultCompilerSframeV3` `Image`, `Plan`, `Bytes`, `Rule`, `RowIndex`, `RowPlan` | 15, 5, 13, 4, 3, 4 | Preserve SFrame encoding, decoding, planning and row lookup errors. |
+| `compiler_machine_x64` | 1 | `MachineCheck` | 5 | Preserve an instruction encoding rejection. |
+| `compiler_windows_coff_core` | 1 | `ResultCompilerWindowsBatchArtifact` | 6 | `CoffObject` and `Assembly` are selected artifacts; `Err` is fatal and keeps its diagnostic. Assembly is selected before serialization. `compiler-windows-batch-coff-artifact` maps a COFF serializer `Err` to a fatal object-assembly diagnostic, never to `Assembly`, and its inline test checks that. |
+| `compiler_assemble_linux_x64` | 1 | `ResultTables` | 1 | Preserve symbol and string table construction errors; the tables feed ELF serialization, so a discard would serialize without them. |
+
+Exclusions:
+
+- `CompilerSframeV3Rule` is an unwind rule value; `Unavailable` is a rule,
+  not a failure.
+- `MachineWidth` and `MachineInstr` describe instructions. The
+  `CompilerObjectSection*` and `CompilerObjectDataRecord` enums in
+  `compiler_object_layout` describe sections and records.
+- The `compiler_linux_asm_*` reader, layout, symbol and resolver carriers
+  (`Status`, `ResultValue`, `ResultValues`, `ResultExpression`, `Number`,
+  `Text`) are out of scope here; they belong to the assembler front end.
+- The two Windows exclusions named in #7605,
+  `CompilerWindowsCoffLinkability` and `CompilerWindowsBatchSideAssembly`, no
+  longer exist.
+
 ## Verification
 
 The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an

@@ -278,7 +278,7 @@ file.
 | Family | Examples | Code | Owner | Explain |
 | --- | --- | --- | --- | --- |
 | Unbalanced delimiter | `reader: unterminated list`, `reader: unexpected ')'`, `reader: mismatched delimiter`, `reader: unexpected end of input` | E0101 | reader | detailed |
-| Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown or unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
+| Malformed token | every `lexer:` error (unexpected character, malformed integer literal, unterminated string or character literal, unknown escape in a character literal, unterminated escape); `reader:` dotted field access with an empty or numeric field | E0102 | lexer, reader | detailed |
 | Malformed form | `parse: malformed <form>`, `<form> expects ...`, `<form> requires ...`, `... is missing ...`, `expected ':' in ...`, `expected type`, `expected declaration`, a part of the wrong syntactic kind, metadata before the items it must precede | E0103 | parser | detailed |
 | Invalid pattern syntax | `parse: expected pattern`, slice-pattern `&` rest errors, `(or ...)` with fewer than two alternatives, malformed `(fields ...)` entries | E0104 | parser | detailed |
 | Unknown name or keyword | `unknown <form> metadata`, `unknown type constructor`, `unknown extern ABI`, `unsupported <op> operator`, `CFunc mode must be ...`, `:spmd-callable` class keywords | E0100 | parser | detailed (E0100) |
@@ -287,6 +287,11 @@ file.
 | Removed or deferred syntax | `... was removed; use ...`, `... is retired`, `no longer supported`, public SPMD source types, `packed repr is reserved`, source-level generics | E0100 | parser | detailed (E0100) |
 | REPL input | `expected REPL input`, `trailing tokens after REPL input` | E0100 | parser | detailed (E0100) |
 | Compiler-internal shapes | `malformed internal resolved type ...`, `malformed internal binary data` | E0100 | parser | detailed (E0100) |
+
+An unknown escape is E0102 only in a character literal (SPEC §5.1). In a
+string literal any escape other than `\n`, `\t`, `\r`, `\\` and `\"`
+denotes the next character literally (SPEC §2.3), so `"\0"` is the
+character `0`; `typelisp lint` reports it as `unknown-string-escape`.
 
 A parser error handed to other code through legacy text adapters
 (`parse-ast-source`, `parse-ast-expr`, `parse-ast-decl-maybe`) has no tag.

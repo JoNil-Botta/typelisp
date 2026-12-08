@@ -45624,15 +45624,22 @@
         [import-positions : (__tl_dyn-array i64)
           (__tl_make-array i64 (+ count 1))]
         [cur-module-id : i64 empty-module-id]
+        ;; Slot of `cur-module-id`, or -1 until its first declaration: one map
+        ;; lookup per module run instead of one per declaration.
+        [cur-slot : i64 -1]
         [running : i64 0]
         [import-running : i64 0]
         ;; Pass 1: assign a dense slot per module id and count its decls.
         (for [i (iterator.range 0 count)]
           (match (array-ref decl-slots (+ decl-offset i))
-            [(Module next-module) (set! cur-module-id next-module)]
+            [(Module next-module)
+              (set! cur-module-id next-module)
+              (set! cur-slot -1)]
             [_
-              (let
-                [slot : i64
+              (when
+                (< cur-slot 0)
+                (set!
+                  cur-slot
                   (let
                     [found-slot : i64
                       (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)]
@@ -45645,7 +45652,9 @@
                           cur-module-id
                           new-slot)
                         (+= module-count 1)
-                        new-slot)))]
+                        new-slot)))))
+              (let
+                [slot : i64 cur-slot]
                 (set! (array-ref counts slot) (+ (array-ref counts slot) 1))
                 ;; Borrowed import test: the count needs one bit, not a row.
                 (if (ast.ast-decl-list-unwrapped-import-at? (& decls) i)
@@ -45663,13 +45672,20 @@
           (+= import-running (array-ref import-counts i)))
         ;; Pass 2: fill program-order positions per module slot.
         (set! cur-module-id empty-module-id)
+        (set! cur-slot -1)
         (for [i (iterator.range 0 count)]
           (match (array-ref decl-slots (+ decl-offset i))
-            [(Module next-module) (set! cur-module-id next-module)]
+            [(Module next-module)
+              (set! cur-module-id next-module)
+              (set! cur-slot -1)]
             [_
+              (when
+                (< cur-slot 0)
+                (set!
+                  cur-slot
+                  (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)))
               (let
-                [slot : i64
-                  (tc_i64_i64_map.get-value-or (& modules) cur-module-id -1)]
+                [slot : i64 cur-slot]
                 (if (>= slot 0)
                   (let
                     [cursor : i64 (array-ref ends slot)]
@@ -59648,10 +59664,11 @@
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
     [ctfe-env : ctfe_support.CtfeEnv
       (tc-ctfe-env-for-comptime ctx (tc-global-shared-view inner))]
-    (match (ctfe_support.compiler-ctfe-eval
+    (match (ctfe_support.compiler-ctfe-eval-in-context
       (& inner)
       ctfe-env
-      (ctfe_support.ctfe-fuel-limit))
+      (ctfe_support.ctfe-fuel-limit)
+      (& expected))
       [(Ok value _) (tc-infer-comptime-value-type ctx value expected)]
       [(Err diag)
         (if (let
@@ -97593,16 +97610,18 @@
 (define (tc-arena-store-wild-node [indirect : i64]) : i64
   (+ indirect 1))
 
-;; Intern only observed (fixed arity, parameter hash bucket) pairs. A
-;; collision may merge functions within one arity. Unknown calls reach every
-;; pair and every pair reaches the wild candidates, including externs.
+;; Intern only observed (fixed arity, parameter hash) pairs. Keep the whole
+;; hash: a narrowed bucket merged unrelated signatures, so a module's callback
+;; changed other modules' summaries. A hash collision may still merge
+;; functions within one arity. Unknown calls reach every pair and every pair
+;; reaches the wild candidates, including externs.
 (define (tc-arena-store-bucket-node
   [ctx : TcContext]
   [arity : i64]
   [hash : i64]) : i64
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
-    [key : (Tuple i64 i64) (tuple arity (bit-and hash 63))]
+    [key : (Tuple i64 i64) (tuple arity hash)]
     [nodes : arena_store_nodes.Map
       (unsafe
         (deref state).arena-nodes)]

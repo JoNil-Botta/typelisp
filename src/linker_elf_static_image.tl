@@ -226,8 +226,22 @@
         build_id.note-size
         build_id.note-alignment)
       (build_id.write-note! out note))
+    (let
+      [index : (& p plan.Range) (& (array-ref p.ranges input.unwind-index))]
+      (when
+        (> index.alignment 0)
+        (phdr!
+          out
+          (- p.headers 1)
+          plan.gnu-eh-frame
+          4
+          index.start
+          (+ plan.image-base index.start)
+          (- index.end index.start)
+          (- index.end index.start)
+          index.alignment)))
     (when
-      (= p.headers 7)
+      (> tls.alignment 0)
       (phdr!
         out
         6

@@ -32,27 +32,28 @@
         (unsafe
           (arena.tl_arena_set owner))]
       [draft : lvf.LspServerState (lsp.lsp-server-state-copy-in-current state)]
+      [no-root : lvf.LspWorkspaceRootLookup Missing]
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
-        Missing
+        (& no-root)
         shared-path
         shared-text
         true)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
-        Missing
+        (& no-root)
         open-path
         open-text
         true)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
-        Missing
+        (& no-root)
         closed-path
         closed-text
         false)
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
-        Missing
+        (& no-root)
         noise-path
         noise-text
         false)
@@ -89,9 +90,10 @@
         (unsafe
           (arena.tl_arena_set owner))]
       [draft : lvf.LspServerState (lsp.lsp-server-state-copy-in-current state)]
+      [no-root : lvf.LspWorkspaceRootLookup Missing]
       (lsp.lsp-workspace-index-add-text-source!
         (&mut draft.workspace)
-        Missing
+        (& no-root)
         path
         text
         overlay)

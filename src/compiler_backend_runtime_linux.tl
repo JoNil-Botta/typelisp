@@ -1042,13 +1042,17 @@ tl_region_reset:
 ;; the architecture does not promise for overlapping regions.
 ;; Arguments are SysV: %rdi = dst, %rsi = src, %rdx = count (8-byte slots).
 ;;
-;; For tl_memcpy/tl_memcpy_fresh, counts up to 64 avoid the startup cost of
-;; two repeated-string instructions. Each size class loads its entire source
-;; before the first store, so even overlapping head/tail windows preserve
-;; memmove semantics. Every access stays within the requested range; zero
-;; touches neither pointer. The one-byte entry also avoids dispatch overhead
-;; for text-buffer appends. Only SysV caller-saved GPRs and XMM0..3 are used.
-;; The forward-loop helpers retain their separate propagation semantics.
+;; For tl_memcpy/tl_memcpy_fresh, the 1-byte shortcut avoids dispatch overhead
+;; for text-buffer appends, `>64 B` bulk copies use `rep movsq` (`1.00 Ir/8B`,
+;; zero loop branches) plus an overlap-safe 8-byte tail pre-loaded from
+;; `-8(%rsi,%rdx)` before `rep movsq` so `dst <= src` overlap with
+;; `src - dst < 8` never re-reads overwritten bytes and `rep movsb` startup
+;; latency is avoided. `src < dst < src+n` keeps the exact overlap-safe backward
+;; path (`dst == src` returns immediately). Counts `<=64 B` dispatch into size
+;; classes that load their entire source before the first store, preserving
+;; memmove semantics. Zero touches neither pointer. Only SysV caller-saved GPRs
+;; and XMM0..3 are used. The forward-loop helpers retain their separate
+;; propagation semantics.
 (define (compiler-backend-runtime-memcpy-functions) : String
   "    .globl tl_memcpy
     .type tl_memcpy,@function
@@ -1058,25 +1062,25 @@ tl_memcpy:
     movq %rdx, %rcx
     cmpq $64, %rcx
     jbe .Ltl_memcpy_small
-    movq %rsi, %rax
-    addq %rcx, %rax
-    cmpq %rax, %rdi
-    jae .Ltl_memcpy_fwd
-    cmpq %rsi, %rdi
-    jbe .Ltl_memcpy_fwd
+    movq %rdi, %rax
+    subq %rsi, %rax
+    cmpq %rcx, %rax
+    jb .Ltl_memcpy_overlap
+.Ltl_memcpy_fwd_bulk:
+    movq -8(%rsi,%rdx), %r8
+    leaq -8(%rdi,%rdx), %r9
+    shrq $3, %rcx
+    rep movsq
+    movq %r8, (%r9)
+    ret
+.Ltl_memcpy_overlap:
+    testq %rax, %rax
+    je .Ltl_memcpy_small_done
     leaq -1(%rdi,%rcx), %rdi
     leaq -1(%rsi,%rcx), %rsi
     std
     rep movsb
     cld
-    ret
-.Ltl_memcpy_fwd:
-    movq %rcx, %r11
-    shrq $3, %rcx
-    rep movsq
-    movq %r11, %rcx
-    andq $7, %rcx
-    rep movsb
     ret
 .Ltl_memcpy_small:
     cmpq $16, %rcx
@@ -1139,7 +1143,12 @@ tl_memcpy_fresh:
     movq %rdx, %rcx
     cmpq $64, %rcx
     jbe .Ltl_memcpy_small
-    jmp .Ltl_memcpy_fwd
+    jmp .Ltl_memcpy_fwd_bulk
+.Ltl_memcpy_fwd:
+    cmpq $8, %rcx
+    jae .Ltl_memcpy_fwd_bulk
+    rep movsb
+    ret
     .size tl_memcpy_fresh, . - tl_memcpy_fresh
 ")
 
@@ -1321,7 +1330,6 @@ tl_backtrace_stack_set:
       (& (compiler-backend-current-arena-load "%r8"))
       (& (compiler-backend-runtime-usable-end-offset))
       (& "%rdi")
-      false
       false
       profile
       (& ".L_tl_alloc_abort")

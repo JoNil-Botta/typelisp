@@ -1,0 +1,17 @@
+# Table for scripts/check-hosted-runner-syntax.sh (#9388).
+# tool rows: host, tool, the `jq --version` output or the program /bin/sh
+# resolves to on that hosted runner image, and the image manifest it is taken
+# from. On GitHub Actions a different version fails the gate. When a runner
+# image changes a tool, update the row from the new image's manifest
+# (https://github.com/actions/runner-images, "Included Software") in the same
+# PR that makes the tree pass with the new version.
+# wrapper rows: the file defining a shell function that runs jq with its
+# arguments, the function, and how many leading arguments precede the jq
+# options and filter. Its calls are collected like jq calls.
+# bash rows: a tracked shebang-less *.sh file that is Bash, not sh.
+tool	linux	jq	jq-1.7.1	ubuntu-24.04 image 20261012.334: jq 1.7.1-3ubuntu0.24.04.2
+tool	linux	sh	dash	ubuntu-24.04 image 20261012.334: /bin/sh is dash 0.5.12
+tool	windows	jq	jq-1.8.2	windows-2025-vs2026 image 20261021.278.1: jq 1.8.2
+wrapper	scripts/lib-ci-compiler-artifact.sh	cica_jq	0
+wrapper	scripts/verify-cross-static-link.sh	assert_events	1
+bash	scripts/typelisp-cache-completion.sh

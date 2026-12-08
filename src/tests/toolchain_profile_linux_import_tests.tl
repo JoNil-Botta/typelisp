@@ -40,7 +40,6 @@
         (if musl
           20
           21))]
-    [i : i64 0]
     (set!
       (array-ref files 0)
       (file
@@ -253,11 +252,8 @@
       (if musl
         "D:libc-so"
         "D:libc-so D:libc-nonshared")]
-    [modes : (__tl_dyn-array t.LinuxImportMode)
-      (__tl_make-array t.LinuxImportMode 6)]
-    (set! (array-ref modes 0) (supported (t.ModeRelocatable) "" false false))
-    (set!
-      (array-ref modes 1)
+    (__tl_make-array
+      (supported (t.ModeRelocatable) "" false false)
       (supported
         (t.ModeDynNonPie)
         (&
@@ -266,9 +262,7 @@
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtend E:crtn"))
         true
-        true))
-    (set!
-      (array-ref modes 2)
+        true)
       (supported
         (t.ModePie)
         (&
@@ -277,23 +271,17 @@
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtends E:crtn"))
         true
-        true))
-    (set!
-      (array-ref modes 3)
+        true)
       (supported
         (t.ModeStatic)
         "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn"
         false
-        true))
-    (set!
-      (array-ref modes 4)
+        true)
       (supported
         (t.ModeStaticPie)
         "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-eh E:crtends E:crtn"
         false
-        true))
-    (set!
-      (array-ref modes 5)
+        true)
       (supported
         (t.ModeDso)
         (&
@@ -302,8 +290,7 @@
             (string.copy (& dynamic-libc))
             " R:libgcc R:libgcc-s E:crtends E:crtn"))
         false
-        false))
-    modes))
+        false))))
 
 (define (evidence-row
   [kind : t.LinuxEvidenceKind]
@@ -559,8 +546,8 @@
             (& bytes)
             (binary.ProfileDocument)
             (& limits.wire))
-            [(reader.Decoded tree)
-              (match (profile_schema.decode tree)
+            [(reader.Decoded decoded-tree)
+              (match (profile_schema.decode (ann decoded-tree : wire.Value))
                 [(profile_schema.Ok decoded)
                   (match (codec.encode-profile-record
                     (& decoded)

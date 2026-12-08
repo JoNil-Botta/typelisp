@@ -3,6 +3,7 @@
 (import linker_elf_static as linker)
 (import driver as bench)
 (import build_id_fixtures as fixtures)
+(import dynamic_plan)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_image as image)
@@ -169,6 +170,7 @@
 (define (main) : i64
   (match (cond
     [(string.eq (io.arg 1) "--build-id-fixtures") (fixtures.run (io.arg 2))]
+    [(string.eq (io.arg 1) "--dynamic-plan") (dynamic_plan.run-plan)]
     [(string.eq (io.arg 1) "--mutate-semantic-frames")
       (fixtures.check-semantic-bytes
         (io.read-file (string.copy (io.arg 2)))

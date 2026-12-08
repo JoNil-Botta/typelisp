@@ -1,0 +1,21 @@
+/* Dynamic binding oracle executable: copy relocations, PLT calls, symbolic
+   data words, weak undefined references and a definition a DSO references. */
+extern int prov_data;
+extern int prov_arr[8];
+extern int prov_func(void);
+extern int prov_weak(void);
+extern int maybe(void) __attribute__((weak));
+extern int maybe_data __attribute__((weak));
+int *data_ptr = &prov_data;
+int (*fn_ptr)(void) = prov_func;
+static int local_counter;
+__attribute__((visibility("hidden"))) int hidden_helper(void) { return local_counter++; }
+int exec_cb(void) { return 7; }
+int exported_unused(void) { return 8; }
+int main(void) {
+  int (*f)(void) = prov_func;
+  int r = prov_data + prov_arr[3] + prov_func() + prov_weak() + f() + hidden_helper() + *data_ptr + fn_ptr();
+  if (maybe) r += maybe();
+  if (&maybe_data) r += maybe_data;
+  return r;
+}

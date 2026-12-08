@@ -1,0 +1,9 @@
+/* Dynamic binding oracle provider DSO: data for copy relocations, a
+   protected object, a weak definition, and a reference into the executable. */
+int prov_data = 1;
+int prov_arr[8] = {1};
+__attribute__((visibility("protected"))) int prov_prot = 3;
+int prov_func(void) { return 2; }
+__attribute__((weak)) int prov_weak(void) { return 4; }
+extern int exec_cb(void);
+int prov_call(void) { return exec_cb(); }

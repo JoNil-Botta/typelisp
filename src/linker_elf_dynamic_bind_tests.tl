@@ -1,0 +1,858 @@
+;; The dynamic binding plan (#8292): a table over output kind x visibility x
+;; definition site x access form, and the typed refusals. The table's
+;; expectations come from a separate model of GNU ld's x86-64 rules; the GNU
+;; oracle (tools/elf-static-oracle/dynamic-plan.sh) checks real links.
+(import linker_elf_dynamic_bind as bind)
+(import linker_static_graph as graph)
+(import linker_elf_static_input as input)
+(import linker_version_map as version_map)
+(import linker_gc_core as gc)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.test)
+(import stdlib.str_cat_runtime as cat)
+
+(define r-64 : i64
+  1)
+(define r-pc32 : i64
+  2)
+(define r-plt32 : i64
+  4)
+(define r-gotpcrel : i64
+  9)
+(define r-32 : i64
+  10)
+(define r-tpoff32 : i64
+  23)
+(define r-rex-gotpcrelx : i64
+  42)
+
+(define (section! [g : (&mut graph.Graph)] [name : (& str)] [class : i64]) : i64
+  (let
+    [index : i64 g.sections.len]
+    (graph.add-section!
+      g
+      (graph.LinkSection
+        (string.copy name)
+        class
+        8
+        64
+        (__tl_make-array u8 64)
+        -1
+        -1
+        0))
+    index))
+
+;; A global symbol; `kind` is its st_type (1 object, 2 function).
+(define (symbol!
+  [g : (&mut graph.Graph)]
+  [name : (& str)]
+  [section : i64]
+  [weak : bool]
+  [kind : i64]
+  [other : i64]) : i64
+  (let
+    [index : i64 g.symbols.len]
+    [binding : i64
+      (if weak
+        2
+        1)]
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        section
+        0
+        true
+        weak
+        false
+        false
+        (bit-or (shl binding 4) kind)
+        other
+        8))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add symbol")])
+    index))
+
+(define (ref!
+  [g : (&mut graph.Graph)]
+  [section : i64]
+  [symbol : i64]
+  [kind : i64]) : unit
+  (graph.add-edge! g section (graph.LinkEdge symbol 0 kind 0 -1)))
+
+(define (provider [name : (& str)] [kind : i64] [size : i64] [protected : bool]) : bind.Provider
+  (bind.Provider (string.copy name) 0 true kind size false protected))
+
+(define (output-of [o : i64]) : bind.Output
+  (match o
+    [0 (bind.Pie)]
+    [1 (bind.DynamicExec)]
+    [_ (bind.Dso)]))
+
+(define (policy [o : i64]) : bind.Policy
+  (bind.Policy
+    (output-of o)
+    false
+    true
+    (if (= o 2)
+      (bind.ExportAll)
+      (bind.ExportReferenced))))
+
+(define (plan-of
+  [g : (& l graph.Graph)]
+  [p : (& l bind.Policy)]
+  [providers : (& l (__tl_dyn-array bind.Provider))]) : bind.PlanResult
+  (bind.plan g p (slice-view providers 0 (array-length providers)) false))
+
+(define (assert-rejected
+  [result : bind.PlanResult]
+  [needle : (& str)]
+  [label : String]) : unit
+  (match result
+    [(Ok _) (test.assert-owned-string-eq "accepted" (string.copy needle) label)]
+    [(Err why)
+      (unless
+        (string.contains (& why) needle)
+        (test.assert-owned-string-eq why (string.copy needle) label))]))
+
+;; Columns: output (0 PIE, 1 dynamic ET_EXEC, 2 DSO), st_other visibility,
+;; site (0 this object, 1 a DSO, 2 undefined weak, 3 undefined strong),
+;; access (0 PC32 to data, 1 REX_GOTPCRELX, 2 R_X86_64_64 data word, 3 PLT32
+;; call, 4 PC32 function address), then class, .dynsym and edge form, with
+;; form -1 for a rejection.
+(define (matrix-cell [row : (& r (Array i64 7))]) : unit
+  (let
+    [o : i64 (array-ref row 0)]
+    [v : i64 (array-ref row 1)]
+    [s : i64 (array-ref row 2)]
+    [a : i64 (array-ref row 3)]
+    [form : i64 (array-ref row 6)]
+    [func : bool (>= a 3)]
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [data : i64 (section! (&mut g) ".data" input.data)]
+    [site : i64 (cond [(!= s 0) graph.undefined] [func text] [else data])]
+    [symbol : i64
+      (symbol!
+        (&mut g)
+        "x"
+        site
+        (= s 2)
+        (if func
+          2
+          1)
+        v)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array
+        bind.Provider
+        (if (= s 1)
+          1
+          0))]
+    [label : String
+      (cat.str-cat
+        "cell output="
+        (string.int->string o)
+        " visibility="
+        (string.int->string v)
+        " site="
+        (string.int->string s)
+        " access="
+        (string.int->string a))]
+    (when
+      (= s 1)
+      (set!
+        (array-ref providers 0)
+        (provider
+          "x"
+          (if func
+            bind.provider-function
+            bind.provider-object)
+          8
+          false)))
+    (ref!
+      (&mut g)
+      (if (= a 2)
+        data
+        text)
+      symbol
+      (match a
+        [1 r-rex-gotpcrelx]
+        [2 r-64]
+        [3 r-plt32]
+        [_ r-pc32]))
+    (graph.resolve-winners! (&mut g))
+    (let
+      [pol : bind.Policy (policy o)]
+      (match (plan-of (& g) (& pol) (& providers))
+        [(Ok p)
+          (test.assert-true
+            (!= form -1)
+            (cat.str-cat (string.copy (& label)) ": accepted"))
+          (test.assert-i64-eq
+            (bind.class-of (& p) symbol)
+            (array-ref row 4)
+            (cat.str-cat (string.copy (& label)) ": class"))
+          (test.assert-bool-eq
+            (bind.dynsym? (& p) symbol)
+            (= (array-ref row 5) 1)
+            (cat.str-cat (string.copy (& label)) ": dynsym"))
+          (test.assert-i64-eq
+            (bind.edge-form (& p) 0)
+            form
+            (cat.str-cat (string.copy (& label)) ": form"))]
+        [(Err why) (test.assert-i64-eq form -1 (cat.str-cat label ": " why))]))))
+
+(test
+  dynamic-binding-matrix
+  (let
+    [rows : (Array (Array i64 7) 240)
+      (array
+        (array 0 0 0 0 0 0 1)
+        (array 0 0 0 1 0 0 1)
+        (array 0 0 0 2 0 0 5)
+        (array 0 0 0 3 0 0 1)
+        (array 0 0 0 4 0 0 1)
+        (array 0 0 1 0 4 1 4)
+        (array 0 0 1 1 4 1 2)
+        (array 0 0 1 2 4 1 6)
+        (array 0 0 1 3 4 1 3)
+        (array 0 0 1 4 4 1 3)
+        (array 0 0 2 0 0 0 -1)
+        (array 0 0 2 1 5 1 2)
+        (array 0 0 2 2 5 1 6)
+        (array 0 0 2 3 5 1 3)
+        (array 0 0 2 4 0 0 -1)
+        (array 0 0 3 0 0 0 -1)
+        (array 0 0 3 1 0 0 -1)
+        (array 0 0 3 2 0 0 -1)
+        (array 0 0 3 3 0 0 -1)
+        (array 0 0 3 4 0 0 -1)
+        (array 0 1 0 0 3 0 1)
+        (array 0 1 0 1 3 0 1)
+        (array 0 1 0 2 3 0 5)
+        (array 0 1 0 3 3 0 1)
+        (array 0 1 0 4 3 0 1)
+        (array 0 1 1 0 0 0 -1)
+        (array 0 1 1 1 0 0 -1)
+        (array 0 1 1 2 0 0 -1)
+        (array 0 1 1 3 0 0 -1)
+        (array 0 1 1 4 0 0 -1)
+        (array 0 1 2 0 0 0 -1)
+        (array 0 1 2 1 6 0 2)
+        (array 0 1 2 2 6 0 1)
+        (array 0 1 2 3 6 0 1)
+        (array 0 1 2 4 0 0 -1)
+        (array 0 1 3 0 0 0 -1)
+        (array 0 1 3 1 0 0 -1)
+        (array 0 1 3 2 0 0 -1)
+        (array 0 1 3 3 0 0 -1)
+        (array 0 1 3 4 0 0 -1)
+        (array 0 2 0 0 3 0 1)
+        (array 0 2 0 1 3 0 1)
+        (array 0 2 0 2 3 0 5)
+        (array 0 2 0 3 3 0 1)
+        (array 0 2 0 4 3 0 1)
+        (array 0 2 1 0 0 0 -1)
+        (array 0 2 1 1 0 0 -1)
+        (array 0 2 1 2 0 0 -1)
+        (array 0 2 1 3 0 0 -1)
+        (array 0 2 1 4 0 0 -1)
+        (array 0 2 2 0 0 0 -1)
+        (array 0 2 2 1 6 0 2)
+        (array 0 2 2 2 6 0 1)
+        (array 0 2 2 3 6 0 1)
+        (array 0 2 2 4 0 0 -1)
+        (array 0 2 3 0 0 0 -1)
+        (array 0 2 3 1 0 0 -1)
+        (array 0 2 3 2 0 0 -1)
+        (array 0 2 3 3 0 0 -1)
+        (array 0 2 3 4 0 0 -1)
+        (array 0 3 0 0 0 0 1)
+        (array 0 3 0 1 0 0 1)
+        (array 0 3 0 2 0 0 5)
+        (array 0 3 0 3 0 0 1)
+        (array 0 3 0 4 0 0 1)
+        (array 0 3 1 0 0 0 -1)
+        (array 0 3 1 1 0 0 -1)
+        (array 0 3 1 2 0 0 -1)
+        (array 0 3 1 3 0 0 -1)
+        (array 0 3 1 4 0 0 -1)
+        (array 0 3 2 0 0 0 -1)
+        (array 0 3 2 1 6 0 2)
+        (array 0 3 2 2 6 0 1)
+        (array 0 3 2 3 6 0 1)
+        (array 0 3 2 4 0 0 -1)
+        (array 0 3 3 0 0 0 -1)
+        (array 0 3 3 1 0 0 -1)
+        (array 0 3 3 2 0 0 -1)
+        (array 0 3 3 3 0 0 -1)
+        (array 0 3 3 4 0 0 -1)
+        (array 1 0 0 0 0 0 1)
+        (array 1 0 0 1 0 0 1)
+        (array 1 0 0 2 0 0 1)
+        (array 1 0 0 3 0 0 1)
+        (array 1 0 0 4 0 0 1)
+        (array 1 0 1 0 4 1 4)
+        (array 1 0 1 1 4 1 2)
+        (array 1 0 1 2 4 1 6)
+        (array 1 0 1 3 4 1 3)
+        (array 1 0 1 4 4 1 3)
+        (array 1 0 2 0 6 0 1)
+        (array 1 0 2 1 6 0 2)
+        (array 1 0 2 2 6 0 1)
+        (array 1 0 2 3 6 0 1)
+        (array 1 0 2 4 6 0 1)
+        (array 1 0 3 0 0 0 -1)
+        (array 1 0 3 1 0 0 -1)
+        (array 1 0 3 2 0 0 -1)
+        (array 1 0 3 3 0 0 -1)
+        (array 1 0 3 4 0 0 -1)
+        (array 1 1 0 0 3 0 1)
+        (array 1 1 0 1 3 0 1)
+        (array 1 1 0 2 3 0 1)
+        (array 1 1 0 3 3 0 1)
+        (array 1 1 0 4 3 0 1)
+        (array 1 1 1 0 0 0 -1)
+        (array 1 1 1 1 0 0 -1)
+        (array 1 1 1 2 0 0 -1)
+        (array 1 1 1 3 0 0 -1)
+        (array 1 1 1 4 0 0 -1)
+        (array 1 1 2 0 6 0 1)
+        (array 1 1 2 1 6 0 2)
+        (array 1 1 2 2 6 0 1)
+        (array 1 1 2 3 6 0 1)
+        (array 1 1 2 4 6 0 1)
+        (array 1 1 3 0 0 0 -1)
+        (array 1 1 3 1 0 0 -1)
+        (array 1 1 3 2 0 0 -1)
+        (array 1 1 3 3 0 0 -1)
+        (array 1 1 3 4 0 0 -1)
+        (array 1 2 0 0 3 0 1)
+        (array 1 2 0 1 3 0 1)
+        (array 1 2 0 2 3 0 1)
+        (array 1 2 0 3 3 0 1)
+        (array 1 2 0 4 3 0 1)
+        (array 1 2 1 0 0 0 -1)
+        (array 1 2 1 1 0 0 -1)
+        (array 1 2 1 2 0 0 -1)
+        (array 1 2 1 3 0 0 -1)
+        (array 1 2 1 4 0 0 -1)
+        (array 1 2 2 0 6 0 1)
+        (array 1 2 2 1 6 0 2)
+        (array 1 2 2 2 6 0 1)
+        (array 1 2 2 3 6 0 1)
+        (array 1 2 2 4 6 0 1)
+        (array 1 2 3 0 0 0 -1)
+        (array 1 2 3 1 0 0 -1)
+        (array 1 2 3 2 0 0 -1)
+        (array 1 2 3 3 0 0 -1)
+        (array 1 2 3 4 0 0 -1)
+        (array 1 3 0 0 0 0 1)
+        (array 1 3 0 1 0 0 1)
+        (array 1 3 0 2 0 0 1)
+        (array 1 3 0 3 0 0 1)
+        (array 1 3 0 4 0 0 1)
+        (array 1 3 1 0 0 0 -1)
+        (array 1 3 1 1 0 0 -1)
+        (array 1 3 1 2 0 0 -1)
+        (array 1 3 1 3 0 0 -1)
+        (array 1 3 1 4 0 0 -1)
+        (array 1 3 2 0 6 0 1)
+        (array 1 3 2 1 6 0 2)
+        (array 1 3 2 2 6 0 1)
+        (array 1 3 2 3 6 0 1)
+        (array 1 3 2 4 6 0 1)
+        (array 1 3 3 0 0 0 -1)
+        (array 1 3 3 1 0 0 -1)
+        (array 1 3 3 2 0 0 -1)
+        (array 1 3 3 3 0 0 -1)
+        (array 1 3 3 4 0 0 -1)
+        (array 2 0 0 0 0 0 -1)
+        (array 2 0 0 1 1 1 2)
+        (array 2 0 0 2 1 1 6)
+        (array 2 0 0 3 1 1 3)
+        (array 2 0 0 4 0 0 -1)
+        (array 2 0 1 0 0 0 -1)
+        (array 2 0 1 1 4 1 2)
+        (array 2 0 1 2 4 1 6)
+        (array 2 0 1 3 4 1 3)
+        (array 2 0 1 4 0 0 -1)
+        (array 2 0 2 0 0 0 -1)
+        (array 2 0 2 1 5 1 2)
+        (array 2 0 2 2 5 1 6)
+        (array 2 0 2 3 5 1 3)
+        (array 2 0 2 4 0 0 -1)
+        (array 2 0 3 0 0 0 -1)
+        (array 2 0 3 1 4 1 2)
+        (array 2 0 3 2 4 1 6)
+        (array 2 0 3 3 4 1 3)
+        (array 2 0 3 4 0 0 -1)
+        (array 2 1 0 0 3 0 1)
+        (array 2 1 0 1 3 0 1)
+        (array 2 1 0 2 3 0 5)
+        (array 2 1 0 3 3 0 1)
+        (array 2 1 0 4 3 0 1)
+        (array 2 1 1 0 0 0 -1)
+        (array 2 1 1 1 0 0 -1)
+        (array 2 1 1 2 0 0 -1)
+        (array 2 1 1 3 0 0 -1)
+        (array 2 1 1 4 0 0 -1)
+        (array 2 1 2 0 0 0 -1)
+        (array 2 1 2 1 6 0 2)
+        (array 2 1 2 2 6 0 1)
+        (array 2 1 2 3 6 0 1)
+        (array 2 1 2 4 0 0 -1)
+        (array 2 1 3 0 0 0 -1)
+        (array 2 1 3 1 0 0 -1)
+        (array 2 1 3 2 0 0 -1)
+        (array 2 1 3 3 0 0 -1)
+        (array 2 1 3 4 0 0 -1)
+        (array 2 2 0 0 3 0 1)
+        (array 2 2 0 1 3 0 1)
+        (array 2 2 0 2 3 0 5)
+        (array 2 2 0 3 3 0 1)
+        (array 2 2 0 4 3 0 1)
+        (array 2 2 1 0 0 0 -1)
+        (array 2 2 1 1 0 0 -1)
+        (array 2 2 1 2 0 0 -1)
+        (array 2 2 1 3 0 0 -1)
+        (array 2 2 1 4 0 0 -1)
+        (array 2 2 2 0 0 0 -1)
+        (array 2 2 2 1 6 0 2)
+        (array 2 2 2 2 6 0 1)
+        (array 2 2 2 3 6 0 1)
+        (array 2 2 2 4 0 0 -1)
+        (array 2 2 3 0 0 0 -1)
+        (array 2 2 3 1 0 0 -1)
+        (array 2 2 3 2 0 0 -1)
+        (array 2 2 3 3 0 0 -1)
+        (array 2 2 3 4 0 0 -1)
+        (array 2 3 0 0 2 1 1)
+        (array 2 3 0 1 2 1 1)
+        (array 2 3 0 2 2 1 5)
+        (array 2 3 0 3 2 1 1)
+        (array 2 3 0 4 2 1 1)
+        (array 2 3 1 0 0 0 -1)
+        (array 2 3 1 1 0 0 -1)
+        (array 2 3 1 2 0 0 -1)
+        (array 2 3 1 3 0 0 -1)
+        (array 2 3 1 4 0 0 -1)
+        (array 2 3 2 0 0 0 -1)
+        (array 2 3 2 1 6 0 2)
+        (array 2 3 2 2 6 0 1)
+        (array 2 3 2 3 6 0 1)
+        (array 2 3 2 4 0 0 -1)
+        (array 2 3 3 0 0 0 -1)
+        (array 2 3 3 1 0 0 -1)
+        (array 2 3 3 2 0 0 -1)
+        (array 2 3 3 3 0 0 -1)
+        (array 2 3 3 4 0 0 -1))]
+    (for [i (iterator.range 0 240)]
+      (matrix-cell (& (array-ref rows i))))))
+
+;; One executable data reference to `x` from .text by PC32, against a DSO
+;; provider row.
+(define (copy-case [p : bind.Provider] [pol : bind.Policy]) : bind.PlanResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [x : i64 (symbol! (&mut g) "x" graph.undefined false 1 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 1)]
+    (set! (array-ref providers 0) p)
+    (ref! (&mut g) text x r-pc32)
+    (graph.resolve-winners! (&mut g))
+    (plan-of (& g) (& pol) (& providers))))
+
+(test
+  dynamic-binding-copy-relocation-eligibility
+  (match (copy-case (provider "x" bind.provider-object 16 false) (policy 0))
+    [(Ok p)
+      (test.assert-true (bind.copied? (& p) 0) "copied")
+      (test.assert-true (bind.exported? (& p) 0) "copy is a definition")
+      (test.assert-i64-eq (bind.edge-form (& p) 0) bind.form-copy "copy form")]
+    [(Err why) (test.assert-owned-string-eq why "" "eligible copy")])
+  (assert-rejected
+    (copy-case (provider "x" bind.provider-object 16 true) (policy 0))
+    "copy relocation against a protected DSO symbol"
+    "protected")
+  (assert-rejected
+    (copy-case (provider "x" bind.provider-object 0 false) (policy 1))
+    "DSO data object of known size"
+    "unsized")
+  (assert-rejected
+    (copy-case
+      (provider "x" bind.provider-object 16 false)
+      (bind.Policy (bind.Pie) false false (bind.ExportReferenced)))
+    "copy relocations are forbidden by the profile"
+    "forbidden")
+  (assert-rejected
+    (copy-case (provider "x" bind.provider-object 16 false) (policy 2))
+    "recompile with -fPIC"
+    "shared object")
+  (assert-rejected
+    (copy-case (provider "x" bind.provider-tls 16 false) (policy 0))
+    "dynamic TLS access"
+    "TLS data"))
+
+;; A forbidden copy falls back to the GOT when the input already uses one.
+(test
+  dynamic-binding-forbidden-copy-uses-got
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [x : i64 (symbol! (&mut g) "x" graph.undefined false 1 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 1)]
+    [pol : bind.Policy
+      (bind.Policy (bind.Pie) false false (bind.ExportReferenced))]
+    (set! (array-ref providers 0) (provider "x" bind.provider-object 16 false))
+    (ref! (&mut g) text x r-rex-gotpcrelx)
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok p)
+        (test.assert-false (bind.copied? (& p) x) "no copy")
+        (test.assert-i64-eq (bind.edge-form (& p) 0) bind.form-got "GOT")]
+      [(Err why) (test.assert-owned-string-eq why "" "GOT access")])))
+
+;; -Bsymbolic keeps default definitions exported but binds them locally; a
+;; plain GOTPCREL keeps its GOT slot, GOTPCRELX relaxes.
+(test
+  dynamic-binding-symbolic-dso
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [data : i64 (section! (&mut g) ".data" input.data)]
+    [f : i64 (symbol! (&mut g) "f" text false 2 0)]
+    [x : i64 (symbol! (&mut g) "x" data false 1 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 0)]
+    [pol : bind.Policy (bind.Policy (bind.Dso) true true (bind.ExportAll))]
+    (ref! (&mut g) text f r-plt32)
+    (ref! (&mut g) text x r-rex-gotpcrelx)
+    (ref! (&mut g) text x r-gotpcrel)
+    (ref! (&mut g) data x r-64)
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok p)
+        (test.assert-i64-eq
+          (bind.class-of (& p) f)
+          bind.local-final
+          "symbolic class")
+        (test.assert-true (bind.exported? (& p) f) "still exported")
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 0)
+          bind.form-direct
+          "PLT32 direct")
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 1)
+          bind.form-direct
+          "GOTPCRELX relaxed")
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 2)
+          bind.form-got
+          "GOTPCREL kept")
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 3)
+          bind.form-relative
+          "RELATIVE word")]
+      [(Err why) (test.assert-owned-string-eq why "" "symbolic")])))
+
+(define (export-case [records : (__tl_dyn-array String)]) : bind.PlanResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [x : i64 (symbol! (&mut g) "x" text false 2 0)]
+    [y : i64 (symbol! (&mut g) "y" text false 2 0)]
+    [h : i64 (symbol! (&mut g) "h" text false 2 2)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 0)]
+    [pol : bind.Policy
+      (bind.Policy (bind.Dso) false true (bind.ExportNames records))]
+    (ref! (&mut g) text x r-plt32)
+    (ref! (&mut g) text y r-plt32)
+    (ref! (&mut g) text h r-plt32)
+    (graph.resolve-winners! (&mut g))
+    (plan-of (& g) (& pol) (& providers))))
+
+(define (names-of [a : (& str)] [b : (& str)]) : (__tl_dyn-array String)
+  (let
+    [out : (__tl_dyn-array String)
+      (__tl_make-array
+        String
+        (if (= (string.string-length b) 0)
+          1
+          2))]
+    (set! (array-ref out 0) (string.copy a))
+    (when
+      (> (string.string-length b) 0)
+      (set! (array-ref out 1) (string.copy b)))
+    out))
+
+;; The DSO's exported definitions are exactly its export records.
+(test
+  dynamic-binding-export-records
+  (match (export-case (names-of "x" ""))
+    [(Ok p)
+      (test.assert-i64-eq (array-length p.dynsym) 1 "one export")
+      (test.assert-i64-eq
+        (bind.class-of (& p) 0)
+        bind.preemptible
+        "x preemptible")
+      (test.assert-i64-eq (bind.class-of (& p) 1) bind.local-final "y demoted")
+      (test.assert-i64-eq (bind.edge-form (& p) 1) bind.form-direct "y direct")
+      (test.assert-i64-eq (bind.class-of (& p) 2) bind.hidden "h hidden")
+      (test.assert-false (bind.dynsym? (& p) 2) "h never in .dynsym")
+      (let
+        [g : graph.Graph (graph.new)]
+        [text : i64 (section! (&mut g) ".text" input.code)]
+        [_x : i64 (symbol! (&mut g) "x" text false 2 0)]
+        [_y : i64 (symbol! (&mut g) "y" text false 2 0)]
+        [rows : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [dynsym : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [records : (__tl_dyn-array String) (names-of "x" "")]
+        (set! (array-ref rows 0) (array-ref p.rows 0))
+        (set! (array-ref rows 1) (array-ref p.rows 0))
+        (set! (array-ref dynsym 0) 0)
+        (set! (array-ref dynsym 1) 1)
+        (let
+          [injected : bind.Plan
+            (bind.Plan (bind.Dso) rows (__tl_make-array u8 0) dynsym)]
+          (match (bind.check-exports (& injected) (& g) (& records))
+            [(Ok) (test.assert-true false "injected export accepted")]
+            [(Err why)
+              (test.assert-true
+                (string.contains (& why) "absent from the export records")
+                why)])))]
+    [(Err why) (test.assert-owned-string-eq why "" "export records")])
+  (assert-rejected
+    (export-case (names-of "x" "h"))
+    "cannot be exported"
+    "hidden export")
+  (assert-rejected
+    (export-case (names-of "x" "missing"))
+    "export record has no exported definition"
+    "missing export"))
+
+(test
+  dynamic-binding-version-map-exports
+  (let
+    [text : String "{ global: x; local: *; };"]
+    [bytes : (__tl_dyn-array u8)
+      (__tl_make-array u8 (string.string-length (& text)))]
+    (for [i (iterator.range 0 (array-length bytes))]
+      (set! (array-ref bytes i) (cast (string.char-at (& text) i) : u8)))
+    (let
+      [parsed : version_map.VersionMapResult
+        (version_map.parse "map" (& bytes) (& (version_map.default-limits)))]
+      (match (bind.exports-from-version-map (& parsed))
+        [(Ok (ExportNames names))
+          (test.assert-i64-eq (array-length names) 1 "one global")
+          (test.assert-string-eq (& (array-ref names 0)) "x" "global name")
+          (match (export-case names)
+            [(Ok p)
+              (test.assert-i64-eq (array-length p.dynsym) 1 "map exports")]
+            [(Err why) (test.assert-owned-string-eq why "" "map plan")])]
+        [_ (test.assert-true false "version map exports")]))))
+
+;; A position-independent output never plans a text relocation, a 32-bit
+;; absolute address or a dynamic TLS access.
+(test
+  dynamic-binding-unsupported-accesses
+  (let
+    [check : (-> i64 i64 i64 bool bind.PlanResult)
+      (lambda ([o : i64] [class : i64] [kind : i64] [import? : bool]) : bind.PlanResult
+        (let
+          [g : graph.Graph (graph.new)]
+          [from : i64 (section! (&mut g) ".from" class)]
+          [data : i64 (section! (&mut g) ".data" input.data)]
+          [x : i64
+            (symbol!
+              (&mut g)
+              "x"
+              (if import?
+                graph.undefined
+                data)
+              false
+              1
+              0)]
+          [providers : (__tl_dyn-array bind.Provider)
+            (__tl_make-array
+              bind.Provider
+              (if import?
+                1
+                0))]
+          [pol : bind.Policy (policy o)]
+          (when
+            import?
+            (set!
+              (array-ref providers 0)
+              (provider "x" bind.provider-object 8 false)))
+          (ref! (&mut g) from x kind)
+          (graph.resolve-winners! (&mut g))
+          (plan-of (& g) (& pol) (& providers))))]
+    (assert-rejected
+      (check 0 input.rodata r-64 false)
+      "text relocation"
+      "rodata word")
+    (assert-rejected
+      (check 2 input.code r-64 true)
+      "text relocation"
+      "text word")
+    (assert-rejected
+      (check 0 input.code r-32 false)
+      "32-bit absolute"
+      "abs32 PIE")
+    (assert-rejected
+      (check 2 input.code r-tpoff32 true)
+      "dynamic TLS"
+      "TLS import")
+    (match (check 1 input.code r-32 false)
+      [(Ok p)
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 0)
+          bind.form-direct
+          "abs32 exec")]
+      [(Err why) (test.assert-owned-string-eq why "" "abs32 exec")])
+    (match (check 1 input.rodata r-64 false)
+      [(Ok p)
+        (test.assert-i64-eq
+          (bind.edge-form (& p) 0)
+          bind.form-direct
+          "exec rodata word")]
+      [(Err why) (test.assert-owned-string-eq why "" "exec rodata word")])))
+
+;; Imports precede definitions in .dynsym; an executable exports exactly the
+;; definitions a DSO references; unreferenced imports stay out; the same
+;; inputs give the same plan.
+(test
+  dynamic-binding-dynsym-order-and-determinism
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [cb : i64 (symbol! (&mut g) "cb" text false 2 0)]
+    [other : i64 (symbol! (&mut g) "other" text false 2 0)]
+    [f : i64 (symbol! (&mut g) "f" graph.undefined false 2 0)]
+    [unused : i64 (symbol! (&mut g) "unused" graph.undefined false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 3)]
+    [pol : bind.Policy (policy 0)]
+    (set! (array-ref providers 0) (provider "f" bind.provider-function 0 false))
+    (set!
+      (array-ref providers 1)
+      (provider "unused" bind.provider-function 0 false))
+    (set!
+      (array-ref providers 2)
+      (bind.Provider "cb" 0 false bind.provider-other 0 false false))
+    (ref! (&mut g) text f r-plt32)
+    (ref! (&mut g) text other r-plt32)
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok first)
+        (test.assert-i64-eq
+          (array-length first.dynsym)
+          2
+          "import plus DSO-referenced definition")
+        (test.assert-i64-eq (array-ref first.dynsym 0) f "import first")
+        (test.assert-i64-eq (array-ref first.dynsym 1) cb "definition second")
+        (test.assert-true (bind.exported? (& first) cb) "cb exported")
+        (test.assert-false (bind.dynsym? (& first) other) "other stays local")
+        (test.assert-false
+          (bind.dynsym? (& first) unused)
+          "unused import dropped")
+        (test.assert-i64-eq (bind.provider-of (& first) f) 0 "provider row")
+        (test.assert-i64-eq
+          (bind.edge-form (& first) 0)
+          bind.form-plt
+          "PLT call")
+        (match (plan-of (& g) (& pol) (& providers))
+          [(Ok second)
+            (for [i (iterator.range 0 (array-length first.rows))]
+              (test.assert-i64-eq
+                (array-ref second.rows i)
+                (array-ref first.rows i)
+                "deterministic rows"))]
+          [(Err why) (test.assert-owned-string-eq why "" "second plan")])]
+      [(Err why) (test.assert-owned-string-eq why "" "dynsym plan")])))
+
+;; A definition in a discarded section never reaches .dynsym, and its row says
+;; so.
+(test
+  dynamic-binding-discarded-definition
+  (let
+    [g : graph.Graph (graph.new)]
+    [kept : i64 (section! (&mut g) ".text.kept" input.code)]
+    [dropped : i64 (section! (&mut g) ".text.dropped" input.code)]
+    [x : i64 (symbol! (&mut g) "x" kept false 2 0)]
+    [y : i64 (symbol! (&mut g) "y" dropped false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 0)]
+    [pol : bind.Policy (policy 2)]
+    (graph.discard! (&mut g) dropped (gc.ComdatLoser))
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok p)
+        (test.assert-i64-eq (array-length p.dynsym) 1 "one export")
+        (test.assert-i64-eq (array-ref p.dynsym 0) x "kept definition")
+        (test.assert-false (bind.dynsym? (& p) y) "dropped row")
+        (test.assert-false (bind.exported? (& p) y) "dropped not exported")]
+      [(Err why) (test.assert-owned-string-eq why "" "discarded plan")])))
+
+;; Two objects reference `foo`, default and hidden in either order, and a
+;; third defines it or a DSO provides it.
+(define (merged-case [first : i64] [second : i64] [defined : bool]) : bind.PlanResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [a : i64 (symbol! (&mut g) "foo" graph.undefined false 2 first)]
+    [b : i64 (symbol! (&mut g) "foo" graph.undefined false 2 second)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 1)]
+    [pol : bind.Policy (policy 2)]
+    (set!
+      (array-ref providers 0)
+      (provider "foo" bind.provider-function 0 false))
+    (when
+      defined
+      (let
+        [_def : i64 (symbol! (&mut g) "foo" text false 2 0)]
+        unit))
+    (ref! (&mut g) text a r-plt32)
+    (ref! (&mut g) text b r-plt32)
+    (graph.resolve-winners! (&mut g))
+    (plan-of (& g) (& pol) (& providers))))
+
+;; gABI: the most constraining visibility of the definition and every
+;; reference applies, whichever object comes first.
+(test
+  dynamic-binding-merged-visibility
+  (for [order (iterator.range 0 2)]
+    (let
+      [first : i64
+        (if (= order 0)
+          0
+          2)]
+      [second : i64 (- 2 first)]
+      (match (merged-case first second true)
+        [(Ok p)
+          (test.assert-i64-eq (bind.class-of (& p) 0) bind.hidden "hidden wins")
+          (test.assert-i64-eq
+            (bind.class-of (& p) 2)
+            bind.hidden
+            "definition row")
+          (test.assert-false (bind.dynsym? (& p) 2) "not exported")
+          (test.assert-i64-eq (array-length p.dynsym) 0 "empty .dynsym")
+          (test.assert-i64-eq
+            (bind.edge-form (& p) 0)
+            bind.form-direct
+            "direct call")
+          (test.assert-i64-eq
+            (bind.edge-form (& p) 1)
+            bind.form-direct
+            "direct call")]
+        [(Err why) (test.assert-owned-string-eq why "" "merged definition")])
+      (assert-rejected
+        (merged-case first second false)
+        "non-default visibility needs a definition"
+        "hidden reference to a DSO symbol"))))

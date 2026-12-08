@@ -1,0 +1,6 @@
+# #11045: a comptime `while` that never ends stops with the CTFE fuel
+# diagnostic (E0507) instead of hanging, in a fold and in a macro transformer.
+# Native TLCI loops charge the same fuel per iteration (producer unit test).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+ctfe_while_fuel_fold_reject|check-fail|tests/safety/ctfe_while_fuel_fold_reject.tl|tests/safety/ctfe_while_fuel_fold_reject.tl:4:3|compile-time evaluation limit exceeded
+ctfe_while_fuel_macro_reject|check-fail|tests/safety/ctfe_while_fuel_macro_reject.tl|tests/safety/ctfe_while_fuel_macro_reject.tl:9:13|compile-time evaluation limit exceeded

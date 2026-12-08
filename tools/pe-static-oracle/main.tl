@@ -304,7 +304,7 @@
           (linker.DebugDirectory.CodeView
             (try (rsds.reserve! (&mut g) (io.arg 4))))
           linker.DebugDirectory.NoDirectory)]
-      [image (try (linker.image! g (& state) true))]
+      [image (try (linker.image! (&mut g) (& state) true))]
       (unless
         make-pdb
         (match (& image.selection)

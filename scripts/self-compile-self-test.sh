@@ -1569,6 +1569,8 @@ st_e2e_ledger() {
             [ "$TYPELISP_SELF_COMPILE_TOOLS_READY" = true ] || return 1
             echo "$4" >> "$_sel_dir/events"
             printf '%s %s %s %s\n' "$1" "$2" "$4" "${5:-}" >> "$_sel_dir/fallback-args"
+            # The real fallback prints its stage0 fetch and build log on stdout.
+            echo "[stub] fallback build log for $1"
             if [ -n "${ST_FAIL_FALLBACK_COMMIT:-}" ] && [ "$1" = "$ST_FAIL_FALLBACK_COMMIT" ]; then
                 return 1
             fi
@@ -2411,6 +2413,11 @@ st_e2e_dropped_push() {
     rm "$ST_ART/id-9022/entry-inputs/parent.tsv"
     st_eq "a missing child record can be remeasured at the exact shared boundary" \
         "$(ST_FALLBACK_PARENT_IR=116000060000 st_e2e_ledger remeasure "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
+    st_eq "a remeasured boundary that disagrees fails closed" \
+        "$(ST_FALLBACK_PARENT_IR=116000060001 st_e2e_ledger remeasure-off "$_sdp_next" 903 dropped)" \
+        "1 continuity-failure no pending none"
+    st_eq "the backfill reason carries no measurement log" \
+        "$(sc_record_get "$(_sdp_out remeasure-off)/outcome.tsv" chain | awk '/\[stub\]/ { print "leaked" }')" ""
     cp "$ST_E2E/dropped-parent.tsv" "$ST_ART/id-9022/entry-inputs/parent.tsv"
     st_eq "an older gap reuses its child's run-bound input" "$(st_e2e_ledger older "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
 }
@@ -2482,6 +2489,9 @@ st_e2e_listed_gap() {
     st_eq "listed: a run stops at its measurement budget and stays pending" \
         "$(SC_LISTED_MEASURE_LIMIT=1 _selg_run first "$_selg_c5" 905)" "0 pending no pending none"
     st_eq "listed: the budget measured one merge" "$(_selg_measured first)" "$_selg_c2"
+    st_eq "listed: the pending reason carries no measurement log" \
+        "$(sc_record_get "$(_selg_out first)/outcome.tsv" chain)" \
+        "pending: listed gap: 4 listed merges; the measurement budget of this run stopped at $_selg_c3"
     st_eq "listed: a listed merge with its own reference is not measured" \
         "$(sc_record_get "$(_selg_out first)/listed/$ST_SET_C1/entry.tsv" pair_source)" \
         "listed gap: M(m) reference (run 901); M(p) reference (run 900)"

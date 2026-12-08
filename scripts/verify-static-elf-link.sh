@@ -158,17 +158,24 @@ if grep -Fq 'Build ID:' "$RUN/direct-object.notes"; then exit 1; fi
 TYPELISP_SYSROOT=none capture "$RUN/run" denied "$TL" run "$RUN/argv.tl" --stdlib-root stdlib -- hello
 test "$(cat "$RUN/run.status")" = 37
 test "$(cat "$RUN/run.out")" = 'argument hello'
-# Exercise the ordinary, hydrated single-stdlib archive row as shipped.
-scripts/build-stdlib-sysroot.sh "$TL" "$RUN/sysroot" --target linux-x86_64 --jobs 1
+# Exercise the ordinary, hydrated single-stdlib archive row as shipped. The
+# bootstrap installs the compiler's sysroot beside it; a bare compiler builds
+# its own.
+sysroot=${TL%/*}
+if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
+    [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" ]; then
+    sysroot="$RUN/sysroot"
+    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64 --jobs 1
+fi
 # Inspect the generated ELF objects with readelf, including members whose
 # names use the GNU archive's long-name table.
 mkdir "$RUN/archive-objects"
-(cd "$RUN/archive-objects" && ar x "$RUN/sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a")
+(cd "$RUN/archive-objects" && ar x "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a")
 readelf -n "$RUN"/archive-objects/*.o > "$RUN/archive.notes"
 if grep -Fq 'Build ID:' "$RUN/archive.notes"; then exit 1; fi
-TYPELISP_SYSROOT="$RUN/sysroot" denied "$TL" build "$RUN/argv.tl" -o "$RUN/hydrated"
+TYPELISP_SYSROOT="$sysroot" denied "$TL" build "$RUN/argv.tl" -o "$RUN/hydrated"
 "$RUN/driver" --compiler-frames \
-    "$RUN/sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" \
+    "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" \
     "$RUN/hydrated.manifest" "$RUN/hydrated.profile"
 verify_note "$RUN/hydrated" "$RUN/hydrated.manifest" "$RUN/hydrated.profile"
 "$RUN/driver" --verify-semantic "$RUN/hydrated" "$RUN/hydrated.manifest" "$RUN/hydrated.profile"

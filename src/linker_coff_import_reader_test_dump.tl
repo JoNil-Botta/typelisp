@@ -28,8 +28,6 @@
 
 (define (dump [result : (& r coff.CoffImportReadResult)] [complete : bool]) : String
   (match result
-    [(OrdinaryCoff) "COFF\n"]
-    [(BigObj) "BIGOBJ\n"]
     [(ReadFailed error)
       (format.format
         "E\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"

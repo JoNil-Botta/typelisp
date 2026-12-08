@@ -592,7 +592,10 @@ Inline stdlib coverage:
 - `ffi.tl` owns inline tests for C string buffers: required byte counts,
   exact-capacity caller-owned copies, trailing NUL writes, too-small buffers,
   interior NUL rejection, and active-arena pointer allocation through
-  `ffi.c-string-alloc` / `ffi.cstr`.
+  `ffi.c-string-alloc` / `ffi.cstr`. Its `ffi-hardening` test covers null
+  destinations counted as zero capacity, in-range `c-bytes-copy-bytes!`
+  counts, full-range `test-write-u8!` values, non-null `cbytes` / `cstr`
+  results, and the null `c-bytes-alloc` result for interior NUL input.
 - `fs.tl` owns inline tests for variadic path joins.
 - The Windows COFF batch verifier links `tests/fixtures/fs_rooted_windows.tl`
   through direct objects and forced assembly. Two independent callers contend

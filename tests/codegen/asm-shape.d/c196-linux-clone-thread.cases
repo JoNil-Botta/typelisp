@@ -1,0 +1,35 @@
+# Linux thread spawn routes through the register-only `tl_linux_clone`
+# trampoline and `linux-child-entry`, with no raw `clone` syscall 56 and no
+# parent-frame child branch inside `linux-spawn-protected` (#10908, #9178).
+args --no-prebuilt-stdlib --stdlib-root {{root}}/stdlib
+
+file linux_clone_thread_shape.tl
+(import stdlib.thread)
+
+(define (worker [x : i64]) : i64
+  (+ x 1))
+
+(define (main) : i64
+  (match (unsafe
+    (thread.spawn worker 41))
+    [(thread.ThreadSpawnErr _) 1]
+    [(thread.ThreadSpawnOk handle)
+      (thread.join-result-value-or
+        (unsafe
+          (thread.join handle))
+        2)]))
+end-file
+
+case c196-linux-clone-thread-spawn-shape
+source {{work}}/linux_clone_thread_shape.tl
+target linux-x86_64
+opt 0 1 2
+in asm
+contains tl_linux_clone:
+in fn _tl_stdlib_thread_stdlib_thread_linux_spawn_protected
+contains call tl_linux_clone
+not-match ^[[:space:]]+mov[lq][[:space:]]+\$56,[[:space:]]+%[er]ax$
+not-contains linux_child_main
+in fn _tl_stdlib_thread_stdlib_thread_linux_child_entry
+contains linux_child_main
+not-contains tl_linux_clone

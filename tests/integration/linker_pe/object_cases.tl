@@ -37,7 +37,7 @@
 (include-bin member-bytes "fixtures/static-tls-member.bin")
 
 ;; Real llvm-ar and llvm-dlltool libraries and their primaries; see
-;; src/tests/fixtures/coff_library_amd64/README.md.
+;; fixtures/coff_library_amd64/README.md.
 (include-bin lazy-start "fixtures/coff_library_amd64/lazy-start.bin")
 
 (include-bin descriptor-user "fixtures/coff_library_amd64/descriptor-user.bin")

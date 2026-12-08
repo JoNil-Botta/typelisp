@@ -1,7 +1,8 @@
 ;; Microsoft AMD64 libraries from llvm-ar, llvm-dlltool and the Windows SDK's
 ;; lib.exe output, plus the long-format import members of MSVC and LLVM import
-;; libraries. Provenance is in tests/fixtures/coff_library_amd64/README.md and
-;; tests/fixtures/coff_object_amd64/README.md.
+;; libraries. The libraries are the PE integration case's fixtures; provenance
+;; is in ../tests/integration/linker_pe/fixtures/coff_library_amd64/README.md
+;; and tests/fixtures/coff_object_amd64/README.md.
 (import linker_archive_core as ar)
 (import linker_coff_library_reader as mslib)
 (import linker_coff_object_reader as cor)
@@ -14,15 +15,17 @@
 (import stdlib.text_buf as text)
 (import stdlib.test)
 
-(include-bin llvm-lib "tests/fixtures/coff_library_amd64/lazy.lib.in")
+(include-bin
+  llvm-lib
+  "../tests/integration/linker_pe/fixtures/coff_library_amd64/lazy.lib.in")
 
 (include-bin
   dlltool-lib
-  "tests/fixtures/coff_library_amd64/kernel32-imports.lib.in")
+  "../tests/integration/linker_pe/fixtures/coff_library_amd64/kernel32-imports.lib.in")
 
 (include-bin
   msvc-lib
-  "tests/fixtures/coff_library_amd64/msvc-volatileaccessu.lib.in")
+  "../tests/integration/linker_pe/fixtures/coff_library_amd64/msvc-volatileaccessu.lib.in")
 
 (include-bin
   msvc-descriptor

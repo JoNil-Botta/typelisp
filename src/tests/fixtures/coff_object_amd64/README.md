@@ -51,7 +51,7 @@ unzip -p microsoft.windows.sdk.cpp.x64.10.0.28000.2705.nupkg c/um/x64/kernel32.L
 
 `llvm-import-descriptor.bin`, `llvm-null-import-descriptor.bin` and
 `llvm-null-thunk.bin` are members 2, 3 and 4 of
-`../coff_library_amd64/kernel32-imports.lib.in` (see that README).
+`tests/integration/linker_pe/fixtures/coff_library_amd64/kernel32-imports.lib.in` (see that README).
 
 ## Relocation overflow
 

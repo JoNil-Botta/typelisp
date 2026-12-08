@@ -2,4 +2,4 @@ path	required	advisory	reason
 src/linker_coff_*.tl	coff-object-dump-oracle	-	COFF object reader records compared with llvm-readobj.
 src/tests/fixtures/coff_object_amd64/*	coff-object-dump-oracle	-	Checked-in COFF object fixtures and their source.
 scripts/verify-coff-object-dump.sh	coff-object-dump-oracle	-	COFF object dump oracle gate, including its llvm-readobj projection.
-src/tests/fixtures/coff_library_amd64/*	coff-object-dump-oracle	-	Library fixtures whose members the COFF dump oracle compares with llvm-readobj.
+tests/integration/linker_pe/fixtures/coff_library_amd64/*	coff-object-dump-oracle	-	Library fixtures whose members the COFF dump oracle compares with llvm-readobj.

@@ -163,7 +163,7 @@ clang-cl /nologo /c /O2 /Gy /Gw /GS /guard:cf /Z7 --target=x86_64-pc-windows-msv
 clang --target=x86_64-pc-windows-msvc -c "$RUN/overflow.s" -o "$RUN/overflow.obj"
 
 checked=0
-for object in src/tests/fixtures/coff_object_amd64/*.bin src/tests/fixtures/coff_library_amd64/*.bin \
+for object in src/tests/fixtures/coff_object_amd64/*.bin tests/integration/linker_pe/fixtures/coff_library_amd64/*.bin \
     "$RUN/fresh-od.obj" "$RUN/fresh-o2.obj" "$RUN/overflow.obj"; do
     "$RUN/oracle" --coff-dump "$object" > "$RUN/dump"
     [ "$(head -n 1 "$RUN/dump")" = ok ] || { echo "$object: $(cat "$RUN/dump")" >&2; exit 1; }

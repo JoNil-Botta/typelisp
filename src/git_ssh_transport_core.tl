@@ -24,7 +24,12 @@
 ;; exit-signal name, stderr) is sanitized and bounded.
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
+(import stdlib.ssh_client as ssh)
+(import stdlib.ssh_client_transport as client)
+(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_exec as ex)
+(import stdlib.ssh_known_hosts_parse as parse)
+(import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_session as sess)
 (import stdlib.ssh_transport as tr)
 (import stdlib.ssh_userauth_client as ua)
@@ -672,3 +677,127 @@
     (match stage
       [(GitSshLive x) (git-ssh-live state x now)]
       [(GitSshDone result) (git-ssh-done state result)])))
+
+;; --- remote dispatch -----------------------------------------------------------
+;: The SSH endpoint of a parsed remote. A remote without a user logs in as
+;: `login`. Its host, kind and port are the known_hosts lookup identity.
+(define (git-ssh-endpoint [r : (& remote.GitSshRemote)] [login : (& str)]) : ssh.Endpoint
+  (ssh.Endpoint
+    (if r.endpoint.has-user
+      (string.copy (& r.endpoint.user))
+      (string.copy login))
+    (string.copy (& r.endpoint.host))
+    (match (& r.endpoint.host-kind)
+      [(Name) (parse.KnownHostsHostName)]
+      [(Ipv6Literal) (parse.KnownHostsHostIpv6)])
+    r.endpoint.port))
+
+;: The fetch's own socket and the exchange driver its rekeys need.
+(defstruct GitSshLink
+  (:cleanup git-ssh-close-link)
+  (socket ssh.Socket (:owned))
+  (exchanger client.Exchanger (:owned)))
+
+;: A link with the next step that needs the caller.
+(defstruct GitSshPumped
+  (:cleanup git-ssh-close-pumped)
+  (link GitSshLink (:owned))
+  (step GitSshStep (:owned)))
+
+;: A started remote fetch, or why connecting stopped before the exec.
+(defenum GitSshRemoteStart
+  (:cleanup git-ssh-close-remote-start)
+  (:must-use)
+  (GitSshRemoteStarted GitSshPumped (:owned))
+  (GitSshRemoteRefused ssh.Failure))
+
+;: Whether the link answers this step itself.
+(define (git-ssh-serviced? [step : (& GitSshStep)]) : bool
+  (match step
+    [(GitSshAdvance _) true]
+    [(GitSshWait _ _ _) true]
+    [(GitSshNeedKexInit _) true]
+    [(GitSshNeedKexReply _) true]
+    [_ false]))
+
+;: Answer one readiness wait, advance or key re-exchange step over the link
+;: and take the next step. Caller steps pass through unchanged.
+(define (git-ssh-service [p : GitSshPumped]) : GitSshPumped
+  (let
+    [link p.link]
+    (match p.step
+      [(GitSshAdvance t)
+        (GitSshPumped link (git-ssh-step t (GitSshContinue) (ssh.now)))]
+      [(GitSshWait readable blocked t)
+        (ssh.wait! (&mut link.socket) readable blocked)
+        (GitSshPumped link (git-ssh-step t (GitSshContinue) (ssh.now)))]
+      [(GitSshNeedKexInit t)
+        (let
+          [answer
+            (client.init link.exchanger (git-ssh-exchange-transport (& t)))]
+          [next
+            (match answer.step
+              [(Init bytes) (git-ssh-kex-init t (buf.as-bytes (& bytes)))]
+              [(Keys keys)
+                (tr.close-kex-keys keys)
+                (git-ssh-kex-reject t)]
+              [(Refuse) (git-ssh-kex-reject t)])]
+          (set! link.exchanger answer.exchanger)
+          (GitSshPumped link (git-ssh-step next (GitSshContinue) (ssh.now))))]
+      [(GitSshNeedKexReply t)
+        (let
+          [answer
+            (client.reply link.exchanger (git-ssh-exchange-transport (& t)))]
+          [next
+            (match answer.step
+              [(Keys keys) (git-ssh-kex-keys t keys)]
+              [_ (git-ssh-kex-reject t)])]
+          (set! link.exchanger answer.exchanger)
+          (GitSshPumped link (git-ssh-step next (GitSshContinue) (ssh.now))))]
+      [(GitSshPack bytes t) (GitSshPumped link (GitSshPack bytes t))]
+      [(GitSshProgress text t) (GitSshPumped link (GitSshProgress text t))]
+      [(GitSshShallow id t) (GitSshPumped link (GitSshShallow id t))]
+      [(GitSshRefs refs t) (GitSshPumped link (GitSshRefs refs t))]
+      [(GitSshNeedWants t) (GitSshPumped link (GitSshNeedWants t))]
+      [(GitSshComplete facts) (GitSshPumped link (GitSshComplete facts))]
+      [(GitSshFailed error text) (GitSshPumped link (GitSshFailed error text))])))
+
+;: Answer readiness waits, advances and key re-exchange steps over the link
+;: in one loop; return the first step that needs the caller.
+(define (git-ssh-pump [link : GitSshLink] [step : GitSshStep]) : GitSshPumped
+  (let
+    [p (GitSshPumped link step)]
+    (while (git-ssh-serviced? (& p.step))
+      (set! p (git-ssh-service p)))
+    p))
+
+;: Log in over a socket dialed to the remote's endpoint host and port, admit
+;: the host only through the known_hosts sources, authenticate `key` and start
+;: `request`'s upload-pack exec. A failure has closed the socket.
+(define (git-ssh-remote-start
+  [s : ssh.Socket]
+  [request : remote.GitSshUploadPackRequest]
+  [login : (& str)]
+  [sources : (& (Slice buf.ByteBuf))]
+  [key : (&mut key-life private_key.Key)]
+  [conf : (& ssh.Config)]
+  [session : proto.GitSession]
+  [limits : GitSshLimits]) : GitSshRemoteStart
+  (let
+    [endpoint (git-ssh-endpoint (& request.remote) login)]
+    (match (keys.login s (& endpoint) sources key conf)
+      [(NotConnected why) (GitSshRemoteRefused why)]
+      [(Connected live)
+        (GitSshRemoteStarted
+          (git-ssh-session-start live request session limits))])))
+
+;: Start `request`'s upload-pack exec on a session logged in with any
+;: credential provider. Log in for `git-ssh-endpoint` of the same remote.
+(define (git-ssh-session-start
+  [live : ssh.Session]
+  [request : remote.GitSshUploadPackRequest]
+  [session : proto.GitSession]
+  [limits : GitSshLimits]) : GitSshPumped
+  (git-ssh-pump
+    (GitSshLink live.socket live.exchanger)
+    (git-ssh-start live.connection request session limits (ssh.now))))

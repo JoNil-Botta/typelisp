@@ -33,7 +33,8 @@
     (dfb-sink (- a 1) (+ b 1))))
 
 ;; Recursive on purpose so the leaf inliner cannot delete the call.
-(define (dfb-probe [x : i64]) : i64
+(define (dfb-probe [x : i64])
+  (:export-symbol "_tl_dead_frame_boundary_dfb_probe") : i64
   (if (<= x 0)
     0
     (+ 1 (dfb-probe (- x 1)))))

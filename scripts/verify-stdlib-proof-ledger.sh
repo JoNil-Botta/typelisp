@@ -14,7 +14,8 @@ case "$mode:$#" in
 esac
 mkdir -p target/exp/stdlib-proof-ledger
 w=$(mktemp -d target/exp/stdlib-proof-ledger/run.XXXXXXXX)
-trap 'rm -rf "$w"' EXIT
+# A background observer build (start_observer) must finish writing first.
+trap '[ -z "${observer_pid:-}" ] || wait "$observer_pid" 2>/dev/null || :; rm -rf "$w"' EXIT
 tab=$(printf '\t')
 die() { echo "proof-ledger: $*" >&2; exit 1; }
 jobs=${TYPELISP_PROOF_LEDGER_JOBS:-4}
@@ -35,7 +36,9 @@ claim_task() {
     return "$_ct_rc"
 }
 
-# Run a worker function across up to $jobs parallel subshells.
+# Run a worker function across up to $jobs parallel subshells. Each worker
+# sees its own worker_slot, so it can reuse one scratch file per slot for
+# intermediates instead of removing a file per task.
 # Usage: run_parallel_workers WORKER_FN TASK_COUNT [ARGS...]
 run_parallel_workers() {
     _rpw_fn=$1
@@ -43,6 +46,7 @@ run_parallel_workers() {
     shift 2
     [ "$_rpw_count" -gt 0 ] || return 0
     if [ "$jobs" -le 1 ] || [ "$_rpw_count" -le 1 ]; then
+        worker_slot=0
         ( trap - EXIT; "$_rpw_fn" "$@" )
         return $?
     fi
@@ -53,6 +57,7 @@ run_parallel_workers() {
     _rpw_pids=
     _rpw_i=0
     while [ "$_rpw_i" -lt "$_rpw_workers" ]; do
+        worker_slot=$_rpw_i
         ( trap - EXIT; "$_rpw_fn" "$@" ) &
         _rpw_pids="$_rpw_pids $!"
         _rpw_i=$((_rpw_i + 1))
@@ -181,14 +186,20 @@ build_tools_worker() {
     while IFS= read -r _btw_name; do
         _btw_idx=$((_btw_idx + 1))
         claim_task "$_btw_work/claim.$_btw_idx" || continue
+        # The observer runs the compiler's checker once per configuration
+        # and coverage group; optimizing it halves those runs for about 10 s
+        # more build. The other tools gain nothing from it. The ledger,
+        # census and coverage comparisons still check every observed fact.
+        _btw_opt=0
+        [ "$_btw_name" != observe ] || _btw_opt=2
         _btw_rc=0
-        "$COMPILER" build "$tool/$_btw_name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$_btw_name$suffix" </dev/null >"$_btw_work/out.$_btw_idx" 2>&1 || _btw_rc=$?
+        "$COMPILER" build "$tool/$_btw_name.tl" --stdlib-root stdlib --stdlib-root src --opt-level "$_btw_opt" -o "$w/$_btw_name$suffix" </dev/null >"$_btw_work/out.$_btw_idx" 2>&1 || _btw_rc=$?
         printf '%s\n' "$_btw_rc" > "$_btw_work/rc.$_btw_idx" || return 1
     done < "$_btw_work/tasks"
 }
 
 build_tools() {
-    _bt_work=$w/build-work
+    _bt_work=$w/build-work.$1
     rm -rf "$_bt_work"
     mkdir "$_bt_work"
     _bt_count=0
@@ -209,6 +220,28 @@ build_tools() {
         [ "$_bt_rc" -eq 0 ] || die "failed to build $tool/$_bt_name.tl"
     done
     rm -rf "$_bt_work"
+}
+
+# The optimized observer is the slowest build. With more than one job it
+# builds in the background while the census and evidence checks run, and
+# wait_observer joins it before the first observation.
+observer_pid=
+start_observer() {
+    if [ "$jobs" -le 1 ]; then
+        build_tools observe
+        return
+    fi
+    ( trap - EXIT; build_tools observe ) > "$w/observer-build" 2>&1 &
+    observer_pid=$!
+}
+
+wait_observer() {
+    [ -n "$observer_pid" ] || return 0
+    _wo_rc=0
+    wait "$observer_pid" || _wo_rc=$?
+    observer_pid=
+    cat "$w/observer-build" >&2
+    [ "$_wo_rc" -eq 0 ] || die "failed to build $tool/observe.tl"
 }
 
 # Use the same recursive production source universe for checking and updating.
@@ -233,18 +266,11 @@ census_worker() {
         claim_task "$_cw_work/claim.$_cw_idx" || continue
         _cw_tag=$((100000 + _cw_idx))
         _cw_rc=0
-        "$w/configs$suffix" "$_cw_path" "$tool/configuration.tsv" </dev/null > "$_cw_work/raw.$_cw_tag" 2> "$_cw_work/sample.$_cw_tag" || _cw_rc=$?
+        "$w/configs$suffix" "$_cw_path" "$tool/configuration.tsv" </dev/null > "$_cw_work/raw.$worker_slot" 2> "$_cw_work/sample.$_cw_tag" || _cw_rc=$?
         if [ "$_cw_rc" -eq 0 ]; then
             # A predicate may occur multiple times in one source. The census records
             # each distinct atom and its disposition once.
-            sort -u "$_cw_work/raw.$_cw_tag" > "$_cw_work/sorted.$_cw_tag" || return 1
-            rm -f "$_cw_work/raw.$_cw_tag" || return 1
-            _cw_shard=$census/${_cw_path#stdlib/}.tsv
-            if [ -f "$_cw_shard" ] && [ ! -L "$_cw_shard" ]; then
-                _cw_diff_rc=0
-                diff -u --strip-trailing-cr "$_cw_shard" "$_cw_work/sorted.$_cw_tag" > "$_cw_work/diff.$_cw_tag" 2>&1 || _cw_diff_rc=$?
-                printf '%s\n' "$_cw_diff_rc" > "$_cw_work/diff-rc.$_cw_tag" || return 1
-            fi
+            sort -u "$_cw_work/raw.$worker_slot" > "$_cw_work/tree/${_cw_path#stdlib/}.tsv" || return 1
         fi
         printf '%s\n' "$_cw_rc" > "$_cw_work/rc.$_cw_tag" || return 1
     done < "$w/source-paths"
@@ -261,29 +287,39 @@ check_census() {
     _cc_work=$w/census-work
     rm -rf "$_cc_work"
     mkdir "$_cc_work"
+    # Workers write each census at its shard path below tree, so one recursive
+    # diff compares them all; a mismatch diffs each file again for its message.
     _cc_count=0
+    set --
     while IFS= read -r _cc_path; do
         _cc_shard=$census/${_cc_path#stdlib/}.tsv
         [ -f "$_cc_shard" ] && [ ! -L "$_cc_shard" ] || die "expected regular census shard: $_cc_shard"
+        _cc_dir=$_cc_work/tree/${_cc_path#stdlib/}
+        set -- "$@" "${_cc_dir%/*}"
         _cc_count=$((_cc_count + 1))
     done < "$w/source-paths"
+    mkdir -p -- "$@" || die 'cannot create census work tree'
     run_parallel_workers census_worker "$_cc_count" "$_cc_work" || die 'census worker failed'
+    _cc_same=
+    if diff -r -q --strip-trailing-cr -- "$census" "$_cc_work/tree" > /dev/null 2>&1; then _cc_same=same; fi
     _cc_idx=0
+    set --
     while IFS= read -r _cc_path; do
         _cc_idx=$((_cc_idx + 1))
         _cc_tag=$((100000 + _cc_idx))
         _cc_shard=$census/${_cc_path#stdlib/}.tsv
+        _cc_generated=$_cc_work/tree/${_cc_path#stdlib/}.tsv
         [ -f "$_cc_work/rc.$_cc_tag" ] || die "cannot read census source: $_cc_path"
         read -r _cc_rc < "$_cc_work/rc.$_cc_tag"
         record_measure configs "$_cc_work/sample.$_cc_tag" "$_cc_rc"
-        [ -f "$_cc_work/diff-rc.$_cc_tag" ] || die "census drift: $_cc_shard"
-        read -r _cc_diff_rc < "$_cc_work/diff-rc.$_cc_tag"
-        if [ "$_cc_diff_rc" -ne 0 ]; then
-            cat "$_cc_work/diff.$_cc_tag"
-            die "census drift: $_cc_shard"
+        [ -f "$_cc_generated" ] || die "census drift: $_cc_shard"
+        if [ -z "$_cc_same" ]; then
+            diff -u --strip-trailing-cr "$_cc_shard" "$_cc_generated" 2>&1 || die "census drift: $_cc_shard"
         fi
+        set -- "$@" "$_cc_generated"
     done < "$w/source-paths"
-    (cd "$_cc_work" && cat sorted.*) > "$w/census-rows"
+    [ -n "$_cc_same" ] || die "census drift: $census"
+    cat -- "$@" > "$w/census-rows" || die 'cannot read census rows'
     rm -rf "$_cc_work"
     sort "$w/census-rows" > "$w/census"
 }
@@ -309,15 +345,16 @@ if [ "$mode" != --refresh-gaps ]; then
         mv -T "$w/source-census" "$shard"
         exit 0
     fi
+    start_observer
     case "$mode" in
         --verify-coverage|--regenerate-coverage|--emit-coverage)
-            build_tools observe configs graph policy coverage
+            build_tools configs graph policy coverage
             ;;
         --verify)
-            build_tools observe configs anchors graph verify policy coverage
+            build_tools configs anchors graph verify policy coverage
             ;;
         *)
-            build_tools observe configs anchors graph verify policy
+            build_tools configs anchors graph verify policy
             ;;
     esac
     check_census
@@ -326,6 +363,7 @@ fi
 . "$ROOT/scripts/lib-stdlib-proof-coverage.sh"
 case "$mode" in
     --verify-coverage|--regenerate-coverage|--emit-coverage)
+        wait_observer
         check_production_coverage "$mode"
         exit 0
         ;;
@@ -700,10 +738,9 @@ observe_worker() {
             [ "$_ow_arg" = --cfg ] || set -- "$@" "$_ow_arg"
         done
         _ow_rc=0
-        "$w/observe$suffix" "$tool/roots.tl" "$_ow_target" "$@" </dev/null > "$_ow_work/$_ow_key.raw" 2> "$_ow_work/$_ow_key.sample" || _ow_rc=$?
+        "$w/observe$suffix" "$tool/roots.tl" "$_ow_target" "$@" </dev/null > "$_ow_work/raw.$worker_slot" 2> "$_ow_work/$_ow_key.sample" || _ow_rc=$?
         if [ "$_ow_rc" -eq 0 ]; then
-            sort -u "$_ow_work/$_ow_key.raw" > "$_ow_work/$_ow_key.events" || return 1
-            rm -f "$_ow_work/$_ow_key.raw" || return 1
+            sort -u "$_ow_work/raw.$worker_slot" > "$_ow_work/$_ow_key.events" || return 1
         fi
         printf '%s\n' "$_ow_rc" > "$_ow_work/$_ow_key.rc" || return 1
     done < "$_ow_work/tasks"
@@ -716,10 +753,9 @@ graph_worker() {
         _gw_idx=$((_gw_idx + 1))
         claim_task "$_gw_work/claim.$_gw_idx" || continue
         _gw_rc=0
-        "$w/graph$suffix" "$w/profiles/$_gw_group.events" </dev/null > "$_gw_work/$_gw_group.reach" 2> "$_gw_work/$_gw_group.sample" || _gw_rc=$?
+        "$w/graph$suffix" "$w/profiles/$_gw_group.events" </dev/null > "$_gw_work/reach.$worker_slot" 2> "$_gw_work/$_gw_group.sample" || _gw_rc=$?
         if [ "$_gw_rc" -eq 0 ]; then
-            sort -u "$w/profiles/$_gw_group.events" "$_gw_work/$_gw_group.reach" > "$_gw_work/$_gw_group.graph" || return 1
-            rm -f "$_gw_work/$_gw_group.reach" || return 1
+            sort -u "$w/profiles/$_gw_group.events" "$_gw_work/reach.$worker_slot" > "$_gw_work/$_gw_group.graph" || return 1
         fi
         printf '%s\n' "$_gw_rc" > "$_gw_work/$_gw_group.rc" || return 1
     done < "$w/unique-groups"
@@ -732,10 +768,9 @@ policy_worker() {
         _pw_idx=$((_pw_idx + 1))
         claim_task "$_pw_work/claim.$_pw_idx" || continue
         _pw_rc=0
-        "$w/policy$suffix" "$w/profiles/$_pw_group.graph" "$policy" </dev/null > "$_pw_work/$_pw_group.join" 2> "$_pw_work/$_pw_group.sample" || _pw_rc=$?
+        "$w/policy$suffix" "$w/profiles/$_pw_group.graph" "$policy" </dev/null > "$_pw_work/join.$worker_slot" 2> "$_pw_work/$_pw_group.sample" || _pw_rc=$?
         if [ "$_pw_rc" -eq 0 ]; then
-            sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows" || return 1
-            rm -f "$_pw_work/$_pw_group.join" || return 1
+            sort -u "$_pw_work/join.$worker_slot" > "$_pw_work/$_pw_group.rows" || return 1
             if [ "$mode" != --policy ]; then
                 write_policy_slices "$w/owners" "$_pw_work/$_pw_group.rows" \
                     "$_pw_group" "$_pw_work/$_pw_group.split" > "$_pw_work/$_pw_group.shard-rows" || return 1
@@ -746,6 +781,7 @@ policy_worker() {
     done < "$_pw_work/tasks"
 }
 
+wait_observer
 mkdir "$w/profiles"
 : > "$w/matrix"
 policy=${2:-tools/public-language-surface/policy.tsv}

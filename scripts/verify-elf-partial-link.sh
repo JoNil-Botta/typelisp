@@ -5,7 +5,7 @@
 # directly: mixed TypeLisp + GCC/Clang objects, constructor-array priorities,
 # and COMDAT groups that survive a second partial link with one winner.
 set -eu
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 TL=${TYPELISP_BIN:?compiler required}
 case "$TL" in */*) ;; *) TL=$(command -v "$TL");; esac

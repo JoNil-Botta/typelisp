@@ -1,3 +1,4 @@
 path	required	advisory	reason
 src/linker_elf_partial*.tl	stage2-elf-partial-link,stage2-inline-typelisp-tests	-	Partial-link writer, its inline tests and the two-stage oracle.
 tests/fixtures/elf-partial/*	stage2-inline-typelisp-tests	-	GNU as inputs of the partial-link inline tests.
+scripts/verify-elf-partial-link.sh	stage2-elf-partial-link	-	Two-stage partial-link oracle script.

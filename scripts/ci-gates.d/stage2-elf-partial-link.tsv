@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-elf-partial-link	30	linux	ELF partial-link two-stage oracle	bootstrap-compiler	stage2	2048	-	tools/elf-static-oracle/verify-partial-link.sh	linux-2	-	compiler,stdlib,corpus	Partial links of TypeLisp, GCC and Clang objects are final-linked by the internal linker and GNU ld.
+stage2-elf-partial-link	30	linux	ELF partial-link two-stage oracle	bootstrap-compiler	stage2	2048	-	scripts/verify-elf-partial-link.sh	linux-2	-	compiler,stdlib,corpus	Partial links of TypeLisp, GCC and Clang objects are final-linked by the internal linker and GNU ld.

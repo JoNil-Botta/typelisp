@@ -55,6 +55,18 @@ file masked_f32_bool.tl
         (or (< i 2) (> i 12))
         (set! (array-ref out i) (> (array-ref xs i) (array-ref ys i)))))))
 
+(define (fill-mixed-cond
+  [xs : (& xs (__tl_dyn-array f32))]
+  [ys : (& ys (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array bool))]
+  [n : i64]
+  [k : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (and (< i k) (< (array-ref xs i) (array-ref ys i)))
+      (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i))))))
+
 (define (main) : i64
   (let
     [xs : (__tl_dyn-array f32) (__tl_make-array f32 19)]
@@ -140,6 +152,19 @@ file masked_f32_bool.tl
                     true))
                 true)]
             (when (!= (array-ref out i) want) (return 4)))
+          (+= i 1))
+        ;; 5. mixed i64 + f32 condition
+        (set! i 0)
+        (while (< i 19)
+          (set! (array-ref out i) false)
+          (+= i 1))
+        (fill-mixed-cond (& xs) (& ys) (&mut out) n k)
+        (set! i 0)
+        (while (< i 19)
+          (let
+            [want : bool
+              (and (< i n) (< i k) (< (array-ref xs i) (array-ref ys i)))]
+            (when (!= (array-ref out i) want) (return 5)))
           (+= i 1)))
       (+= sidx 1))
     42))
@@ -246,6 +271,131 @@ file copy_sign_inline.tl
     42))
 end-file
 
+file scalar_early_return.tl
+(import stdlib.math)
+
+(define (clamp [x : i64]) : i64
+  (when (< x 0) (return 0))
+  x)
+
+(define (clamp-bits [x : f64]) : u64
+  (when (< x 0.0) (return (cast 0 : u64)))
+  (math.f64-to-bits x))
+
+(define (run-clamps
+  [k : i64]
+  [fs : (& fs (__tl_dyn-array f64))]
+  [out-i : (&mut out-i (__tl_dyn-array i64))]
+  [out-u : (&mut out-u (__tl_dyn-array u64))]
+  [n : i64]) : i64
+  (foreach
+    ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-i i) (+ (clamp k) i))
+      (set!
+        (array-ref out-u i)
+        (bit-or (clamp-bits (cast k : f64)) (math.f64-to-bits (array-ref fs i))))))
+  42)
+
+(define (main) : i64
+  (let
+    [fs : (__tl_dyn-array f64) (__tl_make-array f64 6)]
+    [out-i : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    [out-u : (__tl_dyn-array u64) (__tl_make-array u64 6)]
+    [i : i64 0]
+    (while (< i 6)
+      (set! (array-ref fs i) (cast (- i 3) : f64))
+      (+= i 1))
+    (let
+      [ret : i64 (run-clamps -5 (& fs) (&mut out-i) (&mut out-u) 6)]
+      (when (!= ret 42) (return 1)))
+    (set! i 0)
+    (while (< i 6)
+      (let
+        [want-u : u64 (math.f64-to-bits (cast (- i 3) : f64))]
+        (when (!= (array-ref out-i i) i) (return 2))
+        (when (!= (array-ref out-u i) want-u) (return 3)))
+      (+= i 1))
+    42))
+end-file
+
+file bitcast_helper_mod.tl
+(import stdlib.math as m)
+
+(define SIGN-MASK : u64 0x8000000000000000)
+
+(define (aliased-copy-sign [a : f64] [b : f64]) : f64
+  (m.f64-from-bits
+    (bit-or
+      (bit-and (m.f64-to-bits a) 0x7fffffffffffffff)
+      (bit-and (m.f64-to-bits b) 0x8000000000000000))))
+
+(define (const-sign-bit [x : f64]) : u64
+  (bit-and (m.f64-to-bits x) SIGN-MASK))
+
+(define (mut-param-bits [x : f64]) : u64
+  (set! x (- 0.0 x))
+  (m.f64-to-bits x))
+end-file
+
+file cross_module_bitcast.tl
+(import bitcast_helper_mod as bh)
+(import stdlib.math as math_ref)
+
+(define (fill-aliased
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (bh.aliased-copy-sign 3.0 (array-ref xs i)))))
+
+(define (fill-const-and-mut
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out-c : (&mut out-c (__tl_dyn-array u64))]
+  [out-m : (&mut out-m (__tl_dyn-array u64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-c i) (bh.const-sign-bit (array-ref xs i)))
+      (set! (array-ref out-m i) (bh.mut-param-bits (array-ref xs i))))))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 6)]
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 6)]
+    [out-c : (__tl_dyn-array u64) (__tl_make-array u64 6)]
+    [out-m : (__tl_dyn-array u64) (__tl_make-array u64 6)]
+    [i : i64 0]
+    (while (< i 6)
+      (set!
+        (array-ref xs i)
+        (if (= (bit-and i 1) 0) -2.5 2.5))
+      (+= i 1))
+    (fill-aliased (& xs) (&mut out) 6)
+    (fill-const-and-mut (& xs) (&mut out-c) (&mut out-m) 6)
+    (set! i 0)
+    (while (< i 6)
+      (when
+        (!=
+          (math_ref.f64-to-bits (array-ref out i))
+          (math_ref.f64-to-bits (math_ref.f64-copy-sign 3.0 (array-ref xs i))))
+        (return 1))
+      (when
+        (!=
+          (array-ref out-c i)
+          (bit-and (math_ref.f64-to-bits (array-ref xs i)) 0x8000000000000000))
+        (return 2))
+      (when
+        (!=
+          (array-ref out-m i)
+          (math_ref.f64-to-bits (- 0.0 (array-ref xs i))))
+        (return 3))
+      (+= i 1))
+    42))
+end-file
+
 case c215-masked-f32-bool-run
 source {{work}}/masked_f32_bool.tl
 do link-run
@@ -266,3 +416,20 @@ in fn _tl_copy_sign_inline_fill64_varying
 not-contains call _tl_stdlib_math_stdlib_math_f64_copy_sign
 in fn _tl_copy_sign_inline_fill32_uniform
 not-contains call _tl_stdlib_math_stdlib_math_f32_copy_sign
+
+case c215-scalar-early-return-run
+source {{work}}/scalar_early_return.tl
+do link-run
+exit 42
+
+case c215-cross-module-bitcast-run
+source {{work}}/cross_module_bitcast.tl
+do link-run
+exit 42
+
+case c215-cross-module-bitcast-avx2-shape
+source {{work}}/cross_module_bitcast.tl
+mode avx2
+opt 1 2
+in fn _tl_cross_module_bitcast_fill_aliased
+not-contains call _tl_bitcast_helper_mod_aliased_copy_sign

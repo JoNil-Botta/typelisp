@@ -20784,3 +20784,69 @@
         (test.assert-true
           false
           "foreach f64-copy-sign fixture should lower cleanly in AVX2")])))
+
+(test
+  compiler-lower-c215-scalar-bitcast-inline-guards
+  (let
+    [src : String
+      "(module stdlib.math)
+(define SIGN-MASK : u64 0x8000000000000000)
+(define (f64-to-bits [value : f64]) : u64 (__tl_float_to_bits value))
+(define (f64-from-bits [bits : u64]) : f64 (__tl_float_from_bits bits))
+(define (clamp [x : i64]) : i64
+  (if (< x 0) (return 0) unit)
+  x)
+(define (clamp-bits [x : f64]) : u64
+  (if (< x 0.0) (return (cast 0 : u64)) unit)
+  (f64-to-bits x))
+(define (add1 [x : i64]) : i64 (+ x 1))
+(define (const-bits [x : f64]) : u64
+  (bit-and (f64-to-bits x) SIGN-MASK))
+(define (copy-sign [a : f64] [b : f64]) : f64
+  (f64-from-bits
+    (bit-or
+      (bit-and (f64-to-bits a) 0x7fffffffffffffff)
+      (bit-and (f64-to-bits b) 0x8000000000000000))))
+(define (run
+  [k : i64]
+  [fs : (& fs (__tl_dyn-array f64))]
+  [out-i : (&mut out-i (__tl_dyn-array i64))]
+  [out-u : (&mut out-u (__tl_dyn-array u64))]
+  [out-f : (&mut out-f (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-i i) (+ (clamp k) (add1 k)))
+      (set! (array-ref out-u i) (bit-or (clamp-bits (cast k : f64)) (const-bits (array-ref fs i))))
+      (set! (array-ref out-f i) (copy-sign 3.0 (array-ref fs i))))))
+(define (main) : i64 0)"]
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode
+        src
+        (lower.CompilerLowerMode.Scalar)))
+      [(Some functions)
+        (test.assert-true
+          (> (lower-test-functions-call-count functions "stdlib.math/clamp") 0)
+          "early-return helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (>
+            (lower-test-functions-call-count functions "stdlib.math/clamp-bits")
+            0)
+          "early-return bitcast helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (> (lower-test-functions-call-count functions "stdlib.math/add1") 0)
+          "non-bitcast pure helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (>
+            (lower-test-functions-call-count functions "stdlib.math/const-bits")
+            0)
+          "module-constant bitcast helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count functions "stdlib.math/copy-sign")
+            0)
+          "pure bitcast helper should inline in scalar foreach")]
+      [_
+        (test.assert-true
+          false
+          "scalar bitcast inline guards fixture should lower cleanly")])))

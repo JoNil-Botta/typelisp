@@ -77,22 +77,24 @@
   (let
     [empty : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
     [with-negative : live.CompilerLiveI64Set
-      (live.compiler-live-set-insert (live.compiler-live-shared-view empty) -4)]
+      (live.compiler-live-set-insert
+        (live.clone-compiler-live-i64-set (& empty))
+        -4)]
     [a : live.CompilerLiveI64Set (compiler-live-set4 0 31 32 66)]
     [b : live.CompilerLiveI64Set (compiler-live-set4 66 32 31 0)]
     [removed : live.CompilerLiveI64Set
-      (compiler-live-set-remove (live.compiler-live-shared-view a) 31)]
+      (compiler-live-set-remove (live.clone-compiler-live-i64-set (& a)) 31)]
     [unioned : live.CompilerLiveI64Set
       (live.compiler-live-set-union
-        (live.compiler-live-shared-view removed)
+        (live.clone-compiler-live-i64-set (& removed))
         (compiler-live-set2 31 65))]
     [minus : live.CompilerLiveI64Set
       (live.compiler-live-set-minus
-        (live.compiler-live-shared-view unioned)
+        (live.clone-compiler-live-i64-set (& unioned))
         (compiler-live-set2 0 65))]
     [trimmed : live.CompilerLiveI64Set
       (compiler-live-set-remove
-        (compiler-live-set-remove (live.compiler-live-shared-view a) 66)
+        (compiler-live-set-remove (live.clone-compiler-live-i64-set (& a)) 66)
         32)]
     [deduplicated : live.CompilerLiveI64Set (compiler-live-set4 -1 31 31 66)]
     [ok : bool true]
@@ -109,8 +111,8 @@
       (and
         ok
         (live.compiler-live-set-eq?
-          (live.compiler-live-shared-view a)
-          (live.compiler-live-shared-view b))))
+          (live.clone-compiler-live-i64-set (& a))
+          (live.clone-compiler-live-i64-set (& b)))))
     (set!
       ok
       (and ok (= (compiler-live-set-score a) (compiler-live-set-score b))))

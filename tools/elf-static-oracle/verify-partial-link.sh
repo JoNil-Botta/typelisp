@@ -66,6 +66,20 @@ for cc in gcc clang; do
     done
 done
 test "$mixed" -gt 0 || { echo 'partial link: neither gcc nor clang is installed' >&2; exit 1; }
+# GCC -g3 signs each .debug_macro group with a local symbol defined in the
+# group section itself. The internal final linker takes compiler DWARF only,
+# so GNU ld alone final-links this case.
+if command -v gcc >/dev/null 2>&1; then
+    gcc -g3 -c -O1 -fno-pic -fno-pie -ffreestanding -fno-stack-protector -fcommon \
+        -fcf-protection=none "$RUN/probe.c" -o "$RUN/probe-g3.o"
+    "$RUN/driver" --relocatable "$RUN/g3.r.o" "$RUN/prog.o" "$RUN/probe-g3.o"
+    test "$(readelf -gW "$RUN/probe-g3.o" | grep -c '^COMDAT group section .*\[wm4\.')" = \
+        "$(readelf -gW "$RUN/g3.r.o" | grep -c '^COMDAT group section .*\[wm4\.')"
+    gnu "$RUN/prog.o" "$RUN/probe-g3.o" -o "$RUN/g3.orig.gnu"
+    gnu "$RUN/g3.r.o" -o "$RUN/g3.part.gnu"
+    test "$(behaviour "$RUN/g3.orig.gnu")" = "$(printf 'probe 60\nexit 13')"
+    test "$(behaviour "$RUN/g3.part.gnu")" = "$(printf 'probe 60\nexit 13')"
+fi
 
 # 2. Constructor arrays keep their `.init_array.NNNNN` names and priorities.
 if command -v gcc >/dev/null 2>&1; then

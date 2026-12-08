@@ -13,6 +13,12 @@
 
 (include-bin fixture-b "../tests/fixtures/elf-partial/b.in")
 
+(include-bin fixture-dup-group "../tests/fixtures/elf-partial/dup-group.in")
+
+(include-bin fixture-dup-plain "../tests/fixtures/elf-partial/dup-plain.in")
+
+(include-bin fixture-dup-other "../tests/fixtures/elf-partial/dup-other.in")
+
 (include-bin fixture-groups "../tests/fixtures/elf-object/gnu-as-groups.in")
 
 (include-bin fixture-gcc "../tests/fixtures/elf-object/gcc-O2-g-common.in")
@@ -285,6 +291,19 @@
       (rejected (link-two (& fixture-a) (& fixture-a)))
       "b.o: duplicate symbol: entry_a"
       "duplicate strong definition")
+    ;; Strong definitions are one only as copies of one signature's group.
+    (test.assert-owned-string-eq
+      (rejected (link-two (& fixture-dup-group) (& fixture-dup-plain)))
+      "b.o: duplicate symbol: foo"
+      "grouped and ungrouped strong definitions")
+    (test.assert-owned-string-eq
+      (rejected (link-two (& fixture-dup-group) (& fixture-dup-other)))
+      "b.o: duplicate symbol: foo"
+      "strong definitions in groups of different signatures")
+    (test.assert-owned-string-eq
+      (rejected (link-two (& fixture-dup-group) (& fixture-dup-group)))
+      "accepted"
+      "strong definitions in copies of one group")
     (test.assert-owned-string-eq
       (rejected (link-two (& fixture-b) (& unknown)))
       "b.o: unknown relocation type 200"

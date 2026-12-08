@@ -72,7 +72,8 @@
   (section i64)
   (value i64)
   (size i64)
-  (grouped bool))
+  ;; The signature of the group that defines it, "" outside a group.
+  (signature String))
 
 (import (vector.vector OutSection core) as outs)
 (import (vector.vector OutSymbol core) as syms)
@@ -338,11 +339,13 @@
         [(and (= old-rank 0) (= new-rank 0))
           ;; A strong reference outlives a weak one.
           (when (= (shr incoming.info 4) 1) (set! old.info incoming.info))]
+        ;; Two strong definitions are one only as copies of one COMDAT group.
         [(and
             (= old-rank 3)
             (= new-rank 3)
-            (not old.grouped)
-            (not incoming.grouped))
+            (or
+              (string.eq (& old.signature) "")
+              (not (string.eq (& old.signature) (& incoming.signature)))))
           (return
             (fail
               path
@@ -357,6 +360,20 @@
   [id : (& elf.ElfEntryId)]) : i64
   (+ (array-ref o.sections id.section.index).symbol-start id.index))
 
+;; A group's signature: its symbol's name, or the section a section symbol
+;; names.
+(define (signature [o : (& o (elf.ElfObject input))] [grp : (& elf.ElfGroup)]) : String
+  (let
+    [s : (& o elf.ElfSymbol)
+      (& (array-ref o.symbols (symbol-index o (& grp.signature))))]
+    (match (& s.section)
+      [(DefinedSection id)
+        (match s.symbol-type
+          [(SectionSymbol)
+            (span-text o.bytes (& (array-ref o.sections id.index).name))]
+          [_ (span-text o.bytes (& s.name))])]
+      [_ (span-text o.bytes (& s.name))])))
+
 ;; Copy one checked object into the partial link. Every input is checked in
 ;; full before the caller writes anything.
 (define (add-object!
@@ -366,6 +383,7 @@
   (let
     [count : i64 (array-length o.sections)]
     [smap : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [owners : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [pieces : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [symbols : i64 (array-length o.symbols)]
     [keys : (__tl_dyn-array i64) (__tl_make-array i64 symbols)]
@@ -374,7 +392,8 @@
       (and (= o.header.flags 0) (= o.header.entry (cast 0 : u64)))
       (return (fail path "unsupported ELF object ABI")))
     (for [i (iterator.range 0 count)]
-      (set! (array-ref smap i) -1))
+      (set! (array-ref smap i) -1)
+      (set! (array-ref owners i) -1))
     ;; A group's header precedes its members in the output.
     (for [i (iterator.range 0 (array-length o.groups))]
       (let
@@ -387,7 +406,13 @@
             (out-section (span-text o.bytes (& s.name)) group 17 0 4)))
         (set!
           (array-ref p.sections.slots (array-ref smap grp.section.index)).info
-          grp.flags)))
+          grp.flags)
+        (for [j (iterator.range 0 grp.member-count)]
+          (set!
+            (array-ref
+              owners
+              (array-ref o.members (+ grp.member-start j)).index)
+            i))))
     (for [i (iterator.range 1 count)]
       (let
         [s : (& o elf.ElfSection) (& (array-ref o.sections i))]
@@ -462,11 +487,14 @@
                 (= (array-ref p.sections.slots section).kind content))
               (set! (array-ref keys i) (key section 0))
               (set! (array-ref deltas i) (array-ref pieces defined)))]
+          ;; GNU as defines an otherwise undefined signature in its group section.
           [(and
               (>= defined 0)
               (or
                 (< section 0)
-                (!= (array-ref p.sections.slots section).kind content)))
+                (and
+                  (!= (array-ref p.sections.slots section).kind content)
+                  (!= (array-ref p.sections.slots section).kind group))))
             (return
               (fail
                 path
@@ -485,7 +513,7 @@
                 section
                 value
                 (cast s.size : i64)
-                false))]
+                ""))]
           [else
             (let
               [k : i64 0]
@@ -500,9 +528,11 @@
                     section
                     value
                     (cast s.size : i64)
-                    (and
-                      (>= section 0)
-                      (elf.flag? (array-ref o.sections defined).flags 512)))
+                    (if (and (>= defined 0) (>= (array-ref owners defined) 0))
+                      (signature
+                        o
+                        (& (array-ref o.groups (array-ref owners defined))))
+                      ""))
                   (&mut k)))
               (set! (array-ref keys i) k))])))
     ;; Relocations keep their records; offsets, symbols and section-symbol

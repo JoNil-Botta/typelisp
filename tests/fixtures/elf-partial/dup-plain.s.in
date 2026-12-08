@@ -1,0 +1,5 @@
+# Strong `foo` outside any group.
+	.text
+	.globl	foo
+foo:
+	ret

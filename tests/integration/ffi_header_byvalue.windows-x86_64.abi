@@ -1,0 +1,122 @@
+typelisp-ffi-abi 1
+target windows-x86_64
+module ffi_header_byvalue
+struct Big 24 8
+field a 0 0 i64
+field b 8 0 i64
+field c 16 0 i64
+end
+struct IntFloat 8 4
+field i 0 0 i32
+field f 4 0 f32
+end
+struct Mixed 16 8
+field n 0 0 i64
+field d 8 0 f64
+end
+struct Pair 8 4
+field x 0 0 f32
+field y 4 0 f32
+end
+struct Rgb 3 1
+field r 0 0 u8
+field g 1 0 u8
+field b 2 0 u8
+end
+struct Segment 16 4
+field from 0 0 struct Pair
+field to 8 0 struct Pair
+end
+struct Tagged 16 4
+field tag 0 0 struct Rgb
+field value 4 0 struct IntFloat
+field count 12 0 i32
+end
+struct Vec3 12 4
+field x 0 0 i32
+field y 4 0 i32
+field z 8 0 i32
+end
+export fb_big_shift fb_big_shift$typelisp
+at 112 1 114 42 tests/integration/ffi_header_byvalue.tl
+ret struct Big
+param struct Big
+param i64
+end
+export fb_big_sum fb_big_sum$typelisp
+at 116 1 118 63 tests/integration/ffi_header_byvalue.tl
+ret i64
+param i64
+param struct Big
+param i64
+end
+export fb_bool_count fb_bool_count$typelisp
+at 55 1 89 11 tests/integration/ffi_header_byvalue.tl
+ret i64
+param bool
+param bool
+param bool
+param bool
+param bool
+param bool
+param bool
+param bool
+end
+export fb_bool_xor fb_bool_xor$typelisp
+at 51 1 53 17 tests/integration/ffi_header_byvalue.tl
+ret bool
+param bool
+param bool
+end
+export fb_int_float_step fb_int_float_step$typelisp
+at 95 1 97 36 tests/integration/ffi_header_byvalue.tl
+ret struct IntFloat
+param struct IntFloat
+end
+export fb_mixed_swap fb_mixed_swap$typelisp
+at 120 1 122 45 tests/integration/ffi_header_byvalue.tl
+ret struct Mixed
+param struct Mixed
+end
+export fb_rgb_bright fb_rgb_bright$typelisp
+at 108 1 110 66 tests/integration/ffi_header_byvalue.tl
+ret bool
+param struct Rgb
+end
+export fb_rgb_invert fb_rgb_invert$typelisp
+at 99 1 106 30 tests/integration/ffi_header_byvalue.tl
+ret struct Rgb
+param struct Rgb
+param bool
+end
+export fb_segment_flip fb_segment_flip$typelisp
+at 124 1 126 25 tests/integration/ffi_header_byvalue.tl
+ret struct Segment
+param struct Segment
+end
+export fb_spill fb_spill$typelisp
+at 139 1 165 31 tests/integration/ffi_header_byvalue.tl
+ret f64
+param i32
+param struct Vec3
+param f64
+param struct Mixed
+param struct Big
+param struct Segment
+param struct IntFloat
+param struct Rgb
+param bool
+param struct Pair
+end
+export fb_tagged_bump fb_tagged_bump$typelisp
+at 128 1 135 17 tests/integration/ffi_header_byvalue.tl
+ret struct Tagged
+param struct Tagged
+param bool
+end
+export fb_vec3_scale fb_vec3_scale$typelisp
+at 91 1 93 40 tests/integration/ffi_header_byvalue.tl
+ret struct Vec3
+param struct Vec3
+param i32
+end

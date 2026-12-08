@@ -21349,3 +21349,186 @@
   (test.assert-true
     (compiler-reg-ipra-loop-csr-first-ok? Windows)
     "Win64 high-pressure loop call-spanners prefer CSRs first and fall back to untouched caller-saved regs"))
+
+(cfg
+  test
+  (define (compiler-reg-parallel-phi-header-func) : ir.CompilerIrFunction
+    ;; entry: 2 instrs (0, 2); pred: 2 instrs (4, 6); alt: 2 instrs (8, 10);
+    ;; merge starts at point 12 with two dead phis before one live phi.
+    (irt.func
+      "function @parallel_phi_header(x=%0:i64) -> i64 vars 6 {
+       entry:
+         %5 = eq %0, 0 : i64
+         branch %5, pred, alt
+       pred:
+         %1 = add %0, 41 : i64
+         jump merge
+       alt:
+         %1 = add %0, 99 : i64
+         jump merge
+       merge:
+         %2 = phi [0, pred], [1, alt] : i64
+         %3 = phi [0, pred], [2, alt] : i64
+         %4 = phi [%1, pred], [%1, alt] : i64
+         return %4
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-parallel-phi-backedge-swap-func) : ir.CompilerIrFunction
+    ;; Loop header with a dead zero-init phi before live swap phis.
+    (irt.func
+      "function @parallel_phi_backedge_swap(a=%0:i64, b=%1:i64, n=%2:i64) -> i64 vars 9 {
+       entry:
+         jump header
+       header:
+         %3 = phi [0, entry], [0, body] : i64
+         %4 = phi [%0, entry], [%5, body] : i64
+         %5 = phi [%1, entry], [%4, body] : i64
+         %6 = phi [%2, entry], [%7, body] : i64
+         %8 = eq %6, 0 : i64
+         branch %8, exit, body
+       body:
+         %7 = sub %6, 1 : i64
+         jump header
+       exit:
+         return %4
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-parallel-phi-header-ok?
+    [target-abi : cabi.CompilerRegTargetAbi]) : bool
+    (let
+      [func : ir.CompilerIrFunction (compiler-reg-parallel-phi-header-func)]
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function (& func))]
+      [ep-liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [intervals : reg.CompilerRegIntervalSeq
+        (reg.compiler-reg-live-intervals (& func) (& liveness))]
+      [hull-idx : reg.CompilerRegIntervalIndex
+        (reg.compiler-reg-interval-index-build (& intervals) 6)]
+      [ep-sel : reg.CompilerRegIntervalSelection
+        (reg.compiler-reg-live-interval-selection (& func) (& ep-liveness))]
+      [mask : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+      [_fill : unit
+        (for [v (iterator.range 0 6)]
+          (set! (array-ref mask v) 1))]
+      [ep-pair : reg.CompilerRegEpSegsPair
+        (reg.compiler-reg-live-interval-selection-ep-segments-pair
+          (& func)
+          (& ep-liveness)
+          (& mask))]
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      [merge-entry : i64 12]
+      [hull-ok? : bool
+        (and
+          (= (array-ref hull-idx.starts 2) merge-entry)
+          (= (array-ref hull-idx.ends 2) (+ merge-entry 1))
+          (= (array-ref hull-idx.starts 3) merge-entry)
+          (= (array-ref hull-idx.ends 3) (+ merge-entry 1))
+          (= (array-ref hull-idx.starts 4) merge-entry)
+          (> (array-ref hull-idx.ends 4) (+ merge-entry 1))
+          (reg.compiler-reg-interval-overlap?
+            (reg.CompilerRegInterval
+              2
+              (array-ref hull-idx.starts 2)
+              (array-ref hull-idx.ends 2))
+            (reg.CompilerRegInterval
+              4
+              (array-ref hull-idx.starts 4)
+              (array-ref hull-idx.ends 4))))]
+      [ep-sel-ok? : bool
+        (match ep-sel
+          [(Selection _ idx)
+            (and
+              (= (array-ref idx.starts 2) merge-entry)
+              (= (array-ref idx.ends 2) (+ merge-entry 1))
+              (= (array-ref idx.starts 3) merge-entry)
+              (= (array-ref idx.ends 3) (+ merge-entry 1))
+              (= (array-ref idx.starts 4) merge-entry)
+              (> (array-ref idx.ends 4) (+ merge-entry 1)))])]
+      [ep-pair-ok? : bool
+        (let
+          [co2
+            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.coalesce 2) 0)]
+          [co4
+            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.coalesce 4) 0)]
+          [al2
+            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.alloc 2) 0)]
+          [al4
+            (reg.compiler-reg-interval-seq-ref (array-ref ep-pair.alloc 4) 0)]
+          (and
+            (= co2.start merge-entry)
+            (= co2.end (+ merge-entry 1))
+            (= co4.start merge-entry)
+            (reg.compiler-reg-interval-overlap? co2 co4)
+            (= al2.start merge-entry)
+            (= al2.end (+ merge-entry 1))
+            (= al4.start merge-entry)
+            (reg.compiler-reg-interval-overlap? al2 al4)))]
+      [plan-ok? : bool
+        (match plan
+          [(Plan assignments _ _ _ _)
+            (match (reg.compiler-reg-assignment-lookup assignments 2)
+              [(Some l2)
+                (match (reg.compiler-reg-assignment-lookup assignments 3)
+                  [(Some l3)
+                    (match (reg.compiler-reg-assignment-lookup assignments 4)
+                      [(Some l4)
+                        (and
+                          (not (reg.compiler-reg-location-eq? (& l2) (& l4)))
+                          (not (reg.compiler-reg-location-eq? (& l3) (& l4)))
+                          (not (reg.compiler-reg-location-eq? (& l2) (& l3))))]
+                      [(No) false])]
+                  [(No) false])]
+              [(No) false])])]
+      (and hull-ok? ep-sel-ok? ep-pair-ok? plan-ok?))))
+
+(cfg
+  test
+  (define (compiler-reg-parallel-phi-backedge-swap-ok?
+    [target-abi : cabi.CompilerRegTargetAbi]) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (compiler-reg-parallel-phi-backedge-swap-func)]
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+      (match plan
+        [(Plan assignments _ _ _ _)
+          (match (reg.compiler-reg-assignment-lookup assignments 3)
+            [(Some l3)
+              (match (reg.compiler-reg-assignment-lookup assignments 4)
+                [(Some l4)
+                  (match (reg.compiler-reg-assignment-lookup assignments 5)
+                    [(Some l5)
+                      (match (reg.compiler-reg-assignment-lookup assignments 6)
+                        [(Some l6)
+                          (and
+                            (not (reg.compiler-reg-location-eq? (& l3) (& l4)))
+                            (not (reg.compiler-reg-location-eq? (& l3) (& l5)))
+                            (not (reg.compiler-reg-location-eq? (& l3) (& l6)))
+                            (not (reg.compiler-reg-location-eq? (& l4) (& l5)))
+                            (not (reg.compiler-reg-location-eq? (& l4) (& l6)))
+                            (not (reg.compiler-reg-location-eq? (& l5) (& l6))))]
+                        [(No) false])]
+                    [(No) false])]
+                [(No) false])]
+            [(No) false])]))))
+
+(test
+  regalloc-parallel-phi-header-interference
+  (test.assert-true
+    (compiler-reg-parallel-phi-header-ok? Linux)
+    "Linux: parallel block-header phis share block-entry start and dead phis cannot steal live phi homes")
+  (test.assert-true
+    (compiler-reg-parallel-phi-header-ok? Windows)
+    "Win64: parallel block-header phis share block-entry start and dead phis cannot steal live phi homes")
+  (test.assert-true
+    (compiler-reg-parallel-phi-backedge-swap-ok? Linux)
+    "Linux: dead phi before backedge-swap phis gets a distinct home from all live loop phis")
+  (test.assert-true
+    (compiler-reg-parallel-phi-backedge-swap-ok? Windows)
+    "Win64: dead phi before backedge-swap phis gets a distinct home from all live loop phis"))

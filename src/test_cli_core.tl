@@ -1029,6 +1029,11 @@
     [tests : (__tl_dyn-array InlineTest) (__tl_make-array InlineTest 0)]
     [test-file-indices : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [current-module : i64 (tltest-empty-name-id)]
+    ;; Kept declarations alias their parsed slots, so origin lookups (such as
+    ;; written-type spans) resolve through the runtime list as they do in check.
+    [origins : parser.CompilerParseDeclOriginAliasVec
+      (parser.compiler-parse-decl-origin-alias-vec-with-capacity
+        (ast.ast-decl-list-len decls))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
         [slot : i64 (+ decls.offset index)]
@@ -1086,6 +1091,14 @@
                 (tltest-main-decl? (ast.ast-decl-list-ref-borrowed decls index)))])]
         (when
           keep?
+          (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+            (&mut origins)
+            (ast.ast-decl-list-len (& runtime-decls))
+            1
+            (parser.compiler-parse-decl-list-storage-key decls)
+            slot
+            (ast.ast-decl-list-ref-borrowed decls index)
+            false)
           (ast.ast-decl-list-push-from
             (&mut runtime-decls)
             (& decls.slots)
@@ -1095,6 +1108,9 @@
             path
             owner
             provenance))))
+    (parser.compiler-parse-decl-origin-alias-vec-register!
+      (& runtime-decls)
+      (& origins))
     (CombinedCollect runtime-decls runtime-paths tests test-file-indices)))
 
 (define (tltest-collect-file
@@ -1441,6 +1457,51 @@
               (ast.ast-node-push (Literal (Unit)))
               (& (ast.ast-expr-list-new)))))))))
 
+;; Growing a declaration list in place can move its storage. Alias its first
+;; COUNT slots back to the storage KEY and OFFSET they had before the growth,
+;; so origin lookups (such as written-type spans) still reach the parser.
+(define (tltest-decl-list-origins-follow!
+  [decls : (& decls ast.AstDeclList)]
+  [key : i64]
+  [offset : i64]
+  [count : i64])
+  (:cold) : unit
+  (unless
+    (= (parser.compiler-parse-decl-list-storage-key decls) key)
+    (parser.compiler-parse-decl-origin-register-alias-record!
+      decls
+      0
+      count
+      key
+      offset
+      false)))
+
+;; The harness typechecks inside lowering on the serial job. Give that job the
+;; parser capability its cfgs name, as typecheck requests do, so diagnostics
+;; read the origins the parser recorded (#10699).
+(define (tltest-lower-harness
+  [lower-state : lower.CompilerLowerState]
+  [entry-path : String]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]
+  [mode : lower.CompilerLowerMode]
+  [roots : cli_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [cache-scope : String])
+  (:cold) : lower.ResultCompilerLower
+  (tc_core.tc-job-state-set-parser-control!
+    (tc_core.tc-serial-job-state)
+    (parser.compiler-parse-control-from-cfg cfgs))
+  (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
+    lower-state
+    entry-path
+    program
+    paths
+    mode
+    roots
+    cfgs
+    cache-scope))
+
 (define (tltest-program-with-print-runtime
   [program : ast.AstProgram]
   [target : be_state.CompilerBackendTarget])
@@ -1466,7 +1527,13 @@
           (&mut out)
           (tltest-print-runtime-write-decl target))
         (ast.ast-decl-list-push (&mut out) (tltest-print-runtime-print-decl))
-        (ast.ast-decl-list-append-from (&mut out) decls 0)
+        (let
+          [runtime-count : i64 (ast.ast-decl-list-len (& out))]
+          (ast.ast-decl-list-append-from (&mut out) decls 0)
+          (parser.compiler-parse-decl-origin-register-list-aliases!
+            (& out)
+            runtime-count
+            decls))
         (ast.ast-program out))]))
 
 ;; Generated runtime, main and combined harness declarations are not physically
@@ -1540,6 +1607,10 @@
                 [decls : ast.AstDeclList (deref program-decls)]
                 [out-paths : ast.AstDeclPathList paths]
                 [module-id : i64 (tltest-protocol-module-id)]
+                [program-key : i64
+                  (parser.compiler-parse-decl-list-storage-key (& decls))]
+                [program-offset : i64 decls.offset]
+                [program-count : i64 (ast.ast-decl-list-len (& decls))]
                 (ast.ast-decl-list-push
                   (&mut decls)
                   (ast.ast-decl-module-id module-id))
@@ -1556,6 +1627,11 @@
                     "<generated test protocol>"
                     module-id
                     (tltest-generated-harness-provenance-id)))
+                (tltest-decl-list-origins-follow!
+                  (& decls)
+                  program-key
+                  program-offset
+                  program-count)
                 (Decls decls out-paths))])])]))
 
 (define (tltest-int-expr [value : i64])
@@ -2614,6 +2690,9 @@
     [cur-paths : ast.AstDeclPathList paths]
     [result-decls : ast.AstDeclList out-decls]
     [result-paths : ast.AstDeclPathList out-paths]
+    [origins : parser.CompilerParseDeclOriginAliasVec
+      (parser.compiler-parse-decl-origin-alias-vec-with-capacity
+        (ast.ast-decl-list-len (& cur-decls)))]
     [done : bool false]
     (while (not done)
       (match (ast.ast-decl-list-step cur-decls)
@@ -2655,6 +2734,14 @@
                         (not
                           (tltest-owned-test-path? target-path (& decl-path))))
                       (tltest-generated-comptime-decl? (& decl))))
+                  (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+                    (&mut origins)
+                    (ast.ast-decl-list-len (& result-decls))
+                    1
+                    (parser.compiler-parse-decl-list-storage-key (& cur-decls))
+                    cur-decls.offset
+                    (& decl)
+                    false)
                   (ast.ast-decl-list-push (&mut result-decls) decl)
                   (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                     (&mut result-paths)
@@ -2663,6 +2750,9 @@
                     decl-prov-id))
                 (set! cur-decls rest)
                 (set! cur-paths path-rest))])]))
+    (parser.compiler-parse-decl-origin-alias-vec-register!
+      (& result-decls)
+      (& origins))
     (Decls result-decls result-paths)))
 
 (define (tltest-prune-runtime-decls
@@ -5942,7 +6032,7 @@
         (& roots)
         compile-cfgs)]
     [status : i64
-      (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
+      (match (tltest-lower-harness
         lower-state
         (string.copy (& entry-path))
         program
@@ -7750,12 +7840,25 @@
               file-index)))]
       [else false])))
 
+;; ORIGINS records the pushed block's alias to SRC-DECLS; the caller registers
+;; it once the accumulated list stops growing.
 (define (tltest-combined-push-decls!
   [dst-decls : (&mut ast.AstDeclList)]
   [dst-paths : (&mut ast.AstDeclPathList)]
+  [origins : (&mut parser.CompilerParseDeclOriginAliasVec)]
   [src-decls : ast.AstDeclList]
   [src-paths : ast.AstDeclPathList])
   (:cold) : unit
+  (when
+    (> (ast.ast-decl-list-len (& src-decls)) 0)
+    (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+      origins
+      (ast.ast-decl-list-len dst-decls)
+      (ast.ast-decl-list-len (& src-decls))
+      (parser.compiler-parse-decl-list-storage-key (& src-decls))
+      src-decls.offset
+      (ast.ast-decl-list-ref-borrowed (& src-decls) 0)
+      false))
   (let
     [cur-decls : ast.AstDeclList src-decls]
     [cur-paths : ast.AstDeclPathList src-paths]
@@ -7813,6 +7916,9 @@
       (let
         [acc-decls : ast.AstDeclList (ast.ast-decl-list-new)]
         [acc-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        [origins : parser.CompilerParseDeclOriginAliasVec
+          (parser.compiler-parse-decl-origin-alias-vec-with-capacity
+            (+ (cli_svec.len paths) 1))]
         [seen : sym_i64_env.SymI64Env prelude-seen]
         [count : i64 (cli_svec.len paths)]
         [used-names : tltest_name_map.Map
@@ -7821,6 +7927,7 @@
         (tltest-combined-push-decls!
           (&mut acc-decls)
           (&mut acc-paths)
+          (&mut origins)
           prelude-decls
           prelude-paths)
         ;; Share surface summaries across the chunk. Load the primary source
@@ -7893,6 +8000,7 @@
                       (tltest-combined-push-decls!
                         (&mut acc-decls)
                         (&mut acc-paths)
+                        (&mut origins)
                         file-decls
                         file-paths)
                       (set! seen next-seen)))]
@@ -7900,6 +8008,9 @@
                   (set! err-msg (str_cat.str-cat "load failed for " source))])
               (+= cursor 1))))
         (compiler_load.compiler-load-surface-summary-load-exit!)
+        (parser.compiler-parse-decl-origin-alias-vec-register!
+          (& acc-decls)
+          (& origins))
         (if (string.eq err-msg "")
           (CombinedLoaded acc-decls acc-paths)
           (CombinedLoadErr err-msg)))]))
@@ -8004,6 +8115,10 @@
           (let
             [runner-ids : (__tl_dyn-array i64) (__tl_make-array i64 file-count)]
             [harness-path : String "<combined test harness>"]
+            [pruned-key : i64
+              (parser.compiler-parse-decl-list-storage-key (& harness-decls))]
+            [pruned-offset : i64 harness-decls.offset]
+            [pruned-count : i64 (ast.ast-decl-list-len (& harness-decls))]
             ;; Each collected test is defined in its original module.
             (for [index (iterator.range 0 total-tests)]
               (match (& (array-ref all-tests index))
@@ -8087,6 +8202,11 @@
               (string.copy (& harness-path))
               cbi.compiler-builtin-id-fix-empty
               (tltest-generated-harness-provenance-id))
+            (tltest-decl-list-origins-follow!
+              (& harness-decls)
+              pruned-key
+              pruned-offset
+              pruned-count)
             (let
               [base-program : ast.AstProgram
                 (tltest-program-with-print-runtime
@@ -8099,7 +8219,7 @@
               [status : i64
                 (match (tltest-add-protocol base-program base-paths cfgs)
                   [(Decls compiled-decls compiled-paths)
-                    (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
+                    (match (tltest-lower-harness
                       lower-state
                       (string.copy first-source)
                       (ast.ast-program compiled-decls)

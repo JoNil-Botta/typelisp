@@ -19,12 +19,14 @@
 (import compiler_intern as ci)
 (import read as reader)
 (import package_cache_core)
+(import package_dep_core)
 
 (defstruct PackageLockEntry
   (alias String)
   (url String)
   (pin-kind package_cache_core.PackageCachePinKind)
   (pin-value String)
+  (activation package_dep_core.PackageDepActivation)
   (commit String))
 
 (import (vector.vector PackageLockEntry core) as package_lock_entry_vec)
@@ -46,26 +48,32 @@
   (Some PackageLockEntry))
 
 (defenum ResultPackageLockString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultPackageLockPinKind
+  (:must-use)
   (Ok package_cache_core.PackageCachePinKind)
   (Err String))
 
 (defenum ResultPackageLockPin
+  (:must-use)
   (Ok PackageLockPin)
   (Err String))
 
 (defenum ResultPackageLockEntry
+  (:must-use)
   (Ok PackageLockEntry)
   (Err String))
 
 (defenum ResultPackageLockEntryList
+  (:must-use)
   (Ok package_lock_entry_vec.Vec)
   (Err String))
 
 (defenum ResultPackageLockFile
+  (:must-use)
   (Ok PackageLockFile)
   (Err String))
 
@@ -75,6 +83,7 @@
   (existed bool))
 
 (defenum ResultPackageLockSnapshot
+  (:must-use)
   (Ok PackageLockSnapshot)
   (Err String))
 
@@ -84,11 +93,12 @@
   (Replaced String))
 
 (defenum ResultPackageLockCommit
+  (:must-use)
   (Ok PackageLockCommitOutcome)
   (Err String))
 
 (define package-lock-version : String
-  "v1")
+  "v2")
 
 (define (package-lock-version-shared-view)
   (:cold) : String
@@ -153,7 +163,13 @@
 
 (define (package-lock-entry-list-fallback)
   (:cold) : PackageLockEntry
-  (PackageLockEntry "" "" (Rev) "" ""))
+  (PackageLockEntry
+    ""
+    ""
+    (Rev)
+    ""
+    (package_dep_core.package-dep-activation-default)
+    ""))
 
 (define (package-lock-pin-kind-copy
   [kind : (& kind package_cache_core.PackageCachePinKind)])
@@ -170,6 +186,7 @@
     (string.copy (& entry.url))
     (package-lock-pin-kind-copy (& entry.pin-kind))
     (string.copy (& entry.pin-value))
+    (package_dep_core.clone-package-dep-activation (& entry.activation))
     (string.copy (& entry.commit))))
 
 (define (package-lock-entry-list-lookup-from
@@ -301,129 +318,172 @@
     [(slice pin-form) (package-lock-pin-form pin-form)]
     [_ (Err "package-lock: field `pin` takes one value")]))
 
+;; Fields read so far from one `(dependency ...)` row. Empty strings mark
+;; absent fields only where the value itself may not be empty.
+(defstruct PackageLockEntryDraft
+  (alias String)
+  (has-alias bool)
+  (url String)
+  (has-url bool)
+  (pin PackageLockPin)
+  (has-pin bool)
+  (context String)
+  (targets String)
+  (commit String)
+  (has-commit bool))
+
+(define (package-lock-entry-draft-empty)
+  (:cold) : PackageLockEntryDraft
+  (PackageLockEntryDraft
+    ""
+    false
+    ""
+    false
+    (PackageLockPin (Rev) "")
+    false
+    ""
+    ""
+    ""
+    false))
+
+(define (package-lock-field-symbol-value
+  [ftail : (& program (Slice reader.SpannedSexpr))]
+  [fname : (& str)])
+  (:cold) : ResultPackageLockString
+  (match ftail
+    [(slice (Sym value-id _)) (Ok (package-lock-symbol-text value-id))]
+    [_
+      (Err
+        (str_cat.str-cat
+          "package-lock: field `"
+          (string.copy fname)
+          "` takes a single symbol value"))]))
+
+(define (package-lock-entry-finish [draft : PackageLockEntryDraft])
+  (:cold) : ResultPackageLockEntry
+  (cond
+    [(not draft.has-alias)
+      (Err "package-lock: dependency missing required field `alias`")]
+    [(not draft.has-url)
+      (Err "package-lock: dependency missing required field `url`")]
+    [(not draft.has-pin)
+      (Err "package-lock: dependency missing required field `pin`")]
+    [(string.eq (& draft.context) "")
+      (Err "package-lock: dependency missing required field `context`")]
+    [(string.eq (& draft.targets) "")
+      (Err "package-lock: dependency missing required field `targets`")]
+    [(not draft.has-commit)
+      (Err "package-lock: dependency missing required field `commit`")]
+    [(string.eq (& draft.alias) "")
+      (Err "package-lock: dependency alias must not be empty")]
+    [(not (package-lock-alias-token-valid? (& draft.alias)))
+      (Err
+        "package-lock: dependency alias may only contain ASCII letters, digits, '-' and '_'")]
+    [(string.eq (& draft.url) "")
+      (Err "package-lock: dependency url must not be empty")]
+    [(not (package_cache_core.package-cache-canonical-commit? (& draft.commit)))
+      (Err
+        (str_cat.str-cat
+          "package-lock: dependency `"
+          draft.alias
+          "` commit must be a full lowercase hexadecimal object ID (40 or 64 digits)"))]
+    [else
+      (match (package_dep_core.package-dep-activation-from-names
+        (& draft.context)
+        (& draft.targets))
+        [(Err message) (Err (str_cat.str-cat "package-lock: " message))]
+        [(Ok activation)
+          (Ok
+            (PackageLockEntry
+              draft.alias
+              draft.url
+              draft.pin.kind
+              draft.pin.value
+              activation
+              draft.commit))])]))
+
+(define (package-lock-duplicate-field [fname : (& str)])
+  (:cold) : ResultPackageLockEntry
+  (Err
+    (str_cat.str-cat
+      "package-lock: duplicate dependency field `"
+      (string.copy fname)
+      "`")))
+
 (define (package-lock-entry-fields
   [fields : (& program (Slice reader.SpannedSexpr))]
-  [alias : String]
-  [has-alias : bool]
-  [url : String]
-  [has-url : bool]
-  [pin-kind : package_cache_core.PackageCachePinKind]
-  [pin-value : String]
-  [has-pin : bool]
-  [commit : String]
-  [has-commit : bool])
+  [draft : PackageLockEntryDraft])
   (:cold) : ResultPackageLockEntry
   (match fields
-    [(slice)
-      (cond
-        [(not has-alias)
-          (Err "package-lock: dependency missing required field `alias`")]
-        [(not has-url)
-          (Err "package-lock: dependency missing required field `url`")]
-        [(not has-pin)
-          (Err "package-lock: dependency missing required field `pin`")]
-        [(not has-commit)
-          (Err "package-lock: dependency missing required field `commit`")]
-        [(string.eq alias "")
-          (Err "package-lock: dependency alias must not be empty")]
-        [(not (package-lock-alias-token-valid? alias))
-          (Err
-            "package-lock: dependency alias may only contain ASCII letters, digits, '-' and '_'")]
-        [(string.eq url "")
-          (Err "package-lock: dependency url must not be empty")]
-        [(not (package_cache_core.package-cache-canonical-commit? (& commit)))
-          (Err
-            (str_cat.str-cat
-              "package-lock: dependency `"
-              alias
-              "` commit must be a full lowercase hexadecimal object ID (40 or 64 digits)"))]
-        [else (Ok (PackageLockEntry alias url pin-kind pin-value commit))])]
+    [(slice) (package-lock-entry-finish draft)]
     [(slice field & rest)
       (match (reader.sexpr-view field)
-        [(List (slice (Sym fname _) & ftail))
-          (cond
-            [(string.eq (package-lock-symbol-text fname) "alias")
-              (if has-alias
-                (Err "package-lock: duplicate dependency field `alias`")
-                (let
-                  [value
-                    (try
-                      (package-lock-field-string-value
-                        ftail
-                        (package-lock-symbol-text fname)))]
-                  (package-lock-entry-fields
-                    rest
-                    value
-                    true
-                    url
-                    has-url
-                    pin-kind
-                    pin-value
-                    has-pin
-                    commit
-                    has-commit)))]
-            [(string.eq (package-lock-symbol-text fname) "url")
-              (if has-url
-                (Err "package-lock: duplicate dependency field `url`")
-                (let
-                  [value
-                    (try
-                      (package-lock-field-string-value
-                        ftail
-                        (package-lock-symbol-text fname)))]
-                  (package-lock-entry-fields
-                    rest
-                    alias
-                    has-alias
-                    value
-                    true
-                    pin-kind
-                    pin-value
-                    has-pin
-                    commit
-                    has-commit)))]
-            [(string.eq (package-lock-symbol-text fname) "pin")
-              (if has-pin
-                (Err "package-lock: duplicate dependency field `pin`")
-                (let
-                  [pin (try (package-lock-field-pin-value ftail))]
-                  (package-lock-entry-fields
-                    rest
-                    alias
-                    has-alias
-                    url
-                    has-url
-                    pin.kind
-                    pin.value
-                    true
-                    commit
-                    has-commit)))]
-            [(string.eq (package-lock-symbol-text fname) "commit")
-              (if has-commit
-                (Err "package-lock: duplicate dependency field `commit`")
-                (let
-                  [value
-                    (try
-                      (package-lock-field-string-value
-                        ftail
-                        (package-lock-symbol-text fname)))]
-                  (package-lock-entry-fields
-                    rest
-                    alias
-                    has-alias
-                    url
-                    has-url
-                    pin-kind
-                    pin-value
-                    has-pin
-                    value
-                    true)))]
-            [else
-              (Err
-                (str_cat.str-cat
-                  "package-lock: unknown dependency field `"
-                  (package-lock-symbol-text fname)
-                  "`"))])]
+        [(List (slice (Sym fname-id _) & ftail))
+          (let
+            [fname : String (package-lock-symbol-text fname-id)]
+            [next : PackageLockEntryDraft draft]
+            (cond
+              [(string.eq (& fname) "alias")
+                (when
+                  next.has-alias
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.alias
+                  (try
+                    (package-lock-field-string-value
+                      ftail
+                      (string.copy (& fname)))))
+                (set! next.has-alias true)]
+              [(string.eq (& fname) "url")
+                (when
+                  next.has-url
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.url
+                  (try
+                    (package-lock-field-string-value
+                      ftail
+                      (string.copy (& fname)))))
+                (set! next.has-url true)]
+              [(string.eq (& fname) "pin")
+                (when
+                  next.has-pin
+                  (return (package-lock-duplicate-field (& fname))))
+                (set! next.pin (try (package-lock-field-pin-value ftail)))
+                (set! next.has-pin true)]
+              [(string.eq (& fname) "context")
+                (unless
+                  (string.eq (& next.context) "")
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.context
+                  (try (package-lock-field-symbol-value ftail (& fname))))]
+              [(string.eq (& fname) "targets")
+                (unless
+                  (string.eq (& next.targets) "")
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.targets
+                  (try (package-lock-field-symbol-value ftail (& fname))))]
+              [(string.eq (& fname) "commit")
+                (when
+                  next.has-commit
+                  (return (package-lock-duplicate-field (& fname))))
+                (set!
+                  next.commit
+                  (try
+                    (package-lock-field-string-value
+                      ftail
+                      (string.copy (& fname)))))
+                (set! next.has-commit true)]
+              [else
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "package-lock: unknown dependency field `"
+                      fname
+                      "`")))])
+            (package-lock-entry-fields rest next))]
         [(List (slice _ & _))
           (Err "package-lock: dependency fields must start with a field name")]
         [_ (Err "package-lock: dependency fields must be lists")])]))
@@ -442,17 +502,7 @@
       (match (reader.sexpr-view head)
         [(Sym name)
           (if (string.eq (package-lock-symbol-text name) "dependency")
-            (package-lock-entry-fields
-              rest
-              ""
-              false
-              ""
-              false
-              (Rev)
-              ""
-              false
-              ""
-              false)
+            (package-lock-entry-fields rest (package-lock-entry-draft-empty))
             (Err
               "package-lock: dependency entries must start with `dependency`"))]
         [_
@@ -485,7 +535,10 @@
           (Err "package-lock: missing required field `version`")]
         [(not (string.eq version package-lock-version))
           (Err
-            (str_cat.str-cat "package-lock: unsupported version `" version "`"))]
+            (str_cat.str-cat
+              "package-lock: unsupported version `"
+              version
+              "`; run with --update-lock to regenerate typelisp.lock"))]
         [(not has-deps)
           (Err "package-lock: missing required field `dependencies`")]
         [else (Ok (PackageLockFile version entries))])]
@@ -559,6 +612,55 @@
         [(Ok form) (package-lock-from-form form)])]
     (reader.sp-node-pool-truncate! mark)
     result))
+
+;: The commit a `git ls-remote` listing reports for exactly `ref`. Patterns
+;: match ref-name tails, so only exact names count. The peeled `<ref>^{}`
+;: line of an annotated tag wins over the tag object's own line.
+(define (package-lock-ls-remote-commit [output : (& str)] [ref : (& str)])
+  (:cold) : ResultPackageLockString
+  (let
+    [peeled : String (str_cat.str-cat (string.copy ref) "^{}")]
+    [direct : String ""]
+    [found : String ""]
+    [n : i64 (string.string-length output)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [newline : i64 (string.index-of-byte output start (cast '\n' : u8))]
+        [end : i64
+          (if (< newline 0)
+            n
+            newline)]
+        [line : String (string.substring output start (- end start))]
+        [tab : i64 (string.index-of-byte (& line) 0 (cast '\t' : u8))]
+        (when
+          (> tab 0)
+          (let
+            [name : String
+              (string.trim-right
+                (&
+                  (string.substring
+                    (& line)
+                    (+ tab 1)
+                    (- (string.string-length (& line)) (+ tab 1)))))]
+            [oid : String (string.substring (& line) 0 tab)]
+            (cond
+              [(string.eq (& name) (& peeled)) (set! found oid)]
+              [(string.eq (& name) ref) (set! direct oid)]
+              [else unit])))
+        (set! start (+ end 1))))
+    (when (string.eq (& found) "") (set! found direct))
+    (cond
+      [(string.eq (& found) "")
+        (Err
+          (str_cat.str-cat "git ls-remote reported no `" (string.copy ref) "`"))]
+      [(not (package_cache_core.package-cache-canonical-commit? (& found)))
+        (Err
+          (str_cat.str-cat
+            "git ls-remote reported non-canonical commit for `"
+            (string.copy ref)
+            "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))]
+      [else (Ok found)])))
 
 (define (package-lock-quote-text)
   (:cold) : String
@@ -639,6 +741,10 @@
   (:cold) : String
   (str_cat.str-cat "      (" field " " (package-lock-quote-string value) "))\n"))
 
+(define (package-lock-emit-symbol-field [field : String] [value : String])
+  (:cold) : String
+  (str_cat.str-cat "      (" field " " value ")\n"))
+
 (define (package-lock-emit-pin-field [kind-name : String] [value : (& str)])
   (:cold) : String
   (str_cat.str-cat
@@ -659,6 +765,15 @@
       (package-lock-emit-string-field "alias" (& entry.alias))
       (package-lock-emit-string-field "url" (& entry.url))
       (package-lock-emit-pin-field kind-name (& entry.pin-value))
+      (package-lock-emit-symbol-field
+        "context"
+        (package_dep_core.package-dep-context-name
+          (if entry.activation.test-only
+            (package_dep_core.PackageDepContext.TestContext)
+            (package_dep_core.PackageDepContext.NormalContext))))
+      (package-lock-emit-symbol-field
+        "targets"
+        (package_dep_core.package-dep-targets-name (& entry.activation.targets)))
       (package-lock-emit-final-string-field "commit" (& entry.commit)))))
 
 (define (package-lock-emit-entries-from
@@ -682,7 +797,7 @@
   (:cold) : String
   (str_cat.str-cat
     "(typelisp-lock\n"
-    "  (version \"v1\")\n"
+    "  (version \"v2\")\n"
     "  (dependencies\n"
     (package-lock-emit-entries (& lock.entries))
     "  ))\n"))
@@ -858,6 +973,17 @@
       (Err
         (package-lock-transaction-error "cleanup" path (io.error-message error)))]))
 
+(define (package-lock-stage-failed
+  [path : String]
+  [phase : String]
+  [detail : String])
+  (:cold) : ResultPackageLockString
+  ;; First error wins: the stage write already failed, and a failed removal
+  ;; only leaves an unreferenced stage file, so it must not replace that error.
+  (let
+    [_cleanup (package-lock-remove-stage (string.copy path))]
+    (Err (package-lock-transaction-error phase path detail))))
+
 (define (package-lock-stage-write-opened
   [controls : (& lock_controls.PackageLockTestControls)]
   [path : String]
@@ -867,40 +993,26 @@
   (if (string.eq (& controls.fault) "during-stage")
     (begin
       (io.file-close handle)
-      (package-lock-remove-stage (string.copy path))
-      (Err
-        (package-lock-transaction-error
-          "during-stage"
-          path
-          "injected test failure")))
+      (package-lock-stage-failed path "during-stage" "injected test failure"))
     (match (io.file-write handle (byte_buf.str-as-bytes source))
       [(ErrIoUnit error)
         (io.file-close handle)
-        (package-lock-remove-stage (string.copy path))
-        (Err
-          (package-lock-transaction-error
-            "stage-write"
-            path
-            (io.error-message error)))]
+        (package-lock-stage-failed path "stage-write" (io.error-message error))]
       [(OkIoUnit)
         (match (io.file-flush handle)
           [(ErrIoUnit error)
             (io.file-close handle)
-            (package-lock-remove-stage (string.copy path))
-            (Err
-              (package-lock-transaction-error
-                "stage-flush"
-                path
-                (io.error-message error)))]
+            (package-lock-stage-failed
+              path
+              "stage-flush"
+              (io.error-message error))]
           [(OkIoUnit)
             (match (io.file-close handle)
               [(ErrIoUnit error)
-                (package-lock-remove-stage (string.copy path))
-                (Err
-                  (package-lock-transaction-error
-                    "stage-close"
-                    path
-                    (io.error-message error)))]
+                (package-lock-stage-failed
+                  path
+                  "stage-close"
+                  (io.error-message error))]
               [(OkIoUnit) (Ok path)])])])))
 
 (define (package-lock-transaction-ensure-dir [path : String])
@@ -976,6 +1088,7 @@
   (lock PackageLockSnapshot))
 
 (defenum ResultPackageEditSnapshot
+  (:must-use)
   (Ok PackageEditSnapshot)
   (Err String))
 
@@ -1366,6 +1479,7 @@
         (package-edit-rmdir (package-edit-claim guard)))]))
 
 (defenum ResultPackageEditGuard
+  (:must-use)
   (Ok fs.FsFileLock)
   (Err String))
 

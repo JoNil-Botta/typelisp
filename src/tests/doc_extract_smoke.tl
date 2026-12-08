@@ -4,6 +4,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector doc_extract.DocItem core) as doc_item_vec)
+(import format_rules)
 
 (define (main) : i64
   (doc-extract-smoke))
@@ -105,6 +106,134 @@
             (doc_extract.doc-item-list-ref items 0))
           2))]))
 
+;; Extract `src` and check its module doc, its item count, and the doc text and
+;; one-based source line of its first item.
+(define (doc-extract-case-ok?
+  [src : String]
+  [module-doc : (& str)]
+  [count : i64]
+  [doc-text : (& str)]
+  [source-line : i64]) : bool
+  (match (doc_extract.doc-extract-source src)
+    [(Extraction got-module items)
+      (and
+        (string.eq got-module module-doc)
+        (= (doc_extract.doc-item-list-count items) count)
+        (or
+          (= count 0)
+          (match (doc_extract.doc-item-list-ref items 0)
+            [(Item _ _ got-doc _ got-line)
+              (and (string.eq got-doc doc-text) (= got-line source-line))])))]))
+
+(define (doc-format [src : String]) : String
+  (match (format_rules.format-rules-render-source-width-result src 80)
+    [(Ok formatted) formatted]
+    [(Err _) (io.panic "doc-extract: format round-trip source rejected")]))
+
+;; The same extraction before and after `typelisp fmt`; only the item's source
+;; line moves, to `formatted-line`.
+(define (doc-round-trip-ok?
+  [src : String]
+  [module-doc : (& str)]
+  [count : i64]
+  [doc-text : (& str)]
+  [source-line : i64]
+  [formatted-line : i64]) : bool
+  (let
+    [formatted : String (doc-format (string.copy (& src)))]
+    (and
+      (doc-extract-case-ok? src module-doc count doc-text source-line)
+      (doc-extract-case-ok? formatted module-doc count doc-text formatted-line))))
+
+;; Whitespace-only lines neither add doc text nor clear pending item docs.
+(define (doc-extract-blank-line-smoke-ok?) : bool
+  (let
+    [doc : String "first\n```tl\n(define q : i64 1)\n```"]
+    (and
+      (doc-round-trip-ok?
+        ";: first\n\n;: ```tl\n \t\n;: (define q : i64 1)\n;: ```\n\n\n(define answer : i64 42)\n"
+        ""
+        1
+        doc
+        9
+        5)
+      (doc-round-trip-ok?
+        ";: first\r\n\r\n;: ```tl\r\n \t\r\n;: (define q : i64 1)\r\n;: ```\r\n\r\n\r\n(define answer : i64 42)\r\n"
+        ""
+        1
+        doc
+        9
+        5))))
+
+;; Comments, module docs, unsupported forms, other text, and EOF drop pending
+;; item docs even across whitespace-only lines; trailing markers are comments.
+(define (doc-extract-interruption-smoke-ok?) : bool
+  (and
+    (doc-round-trip-ok?
+      ";: lost\n\n;; note\n\n(define x : i64 1)\n"
+      ""
+      0
+      ""
+      0
+      0)
+    (doc-round-trip-ok?
+      ";: lost\r\n\r\n;# mod\r\n\r\n(define x : i64 1)\r\n"
+      "mod"
+      0
+      ""
+      0
+      0)
+    (doc-round-trip-ok?
+      ";: lost\n\n(import stdlib.io)\n\n(define x : i64 1)\n;: lost\n(test t 1)\n(define y : i64 2)\n;: lost\n42\n(define z : i64 3)\n"
+      ""
+      0
+      ""
+      0
+      0)
+    (doc-round-trip-ok? ";: a\n\n;: b\n \t\n" "" 0 "" 0 0)
+    (doc-round-trip-ok? ";: a\r\n\r\n" "" 0 "" 0 0)
+    (doc-round-trip-ok?
+      "(define a : i64 1) ;: not a doc\n(define b : i64 2) ;# not a module doc\n;: c doc\n(define c : i64 3)\n"
+      ""
+      1
+      "c doc"
+      4
+      7)))
+
+(define (doc-member-lines-from?
+  [members : (__tl_dyn-array doc_extract.DocPublicMember)]
+  [count : i64]
+  [first : i64]) : bool
+  (let
+    [expected : i64 first]
+    [ok : bool (= (array-length members) count)]
+    (for [member (& members)]
+      (unless (= member.source-line expected) (set! ok false))
+      (+= expected 1))
+    ok))
+
+;; A lone `\r` ends a line as `\n` and `\r\n` do, so item and member source
+;; lines of a CR-only file match the same file with LF endings.
+(define (doc-extract-cr-only-source-lines-ok?) : bool
+  (match (doc_extract.doc-extract-source
+    ";: docs\r\r(define answer : i64 42)\r;: point\r(defstruct Point\r  (x i64)\r  (y i64))\r")
+    [(Extraction _ items)
+      (and
+        (= (doc_extract.doc-item-list-count items) 2)
+        (=
+          (doc_extract.doc-item-source-line
+            (doc_extract.doc-item-list-ref items 0))
+          3)
+        (=
+          (doc_extract.doc-item-source-line
+            (doc_extract.doc-item-list-ref items 1))
+          5)
+        (doc-member-lines-from?
+          (doc_extract.doc-item-public-members
+            (& (doc_extract.doc-item-list-ref items 1)))
+          2
+          6))]))
+
 (define (doc-extract-smoke) : i64
   (match (doc_extract.doc-extract-source
     ";# Module title
@@ -152,6 +281,15 @@
       (unless
         (doc-extract-source-line-smoke-ok?)
         (return (io.panic "doc-extract: declaration source line mismatch")))
+      (unless
+        (doc-extract-blank-line-smoke-ok?)
+        (return (io.panic "doc-extract: blank-line attachment mismatch")))
+      (unless
+        (doc-extract-interruption-smoke-ok?)
+        (return (io.panic "doc-extract: pending doc interruption mismatch")))
+      (unless
+        (doc-extract-cr-only-source-lines-ok?)
+        (return (io.panic "doc-extract: CR-only source line mismatch")))
       (match (doc_extract.doc-extract-source
         ";# Legacy module
 ;: legacy item

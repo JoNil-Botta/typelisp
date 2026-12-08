@@ -1,0 +1,2 @@
+# Regression for #10949: C-ABI export bool narrowing and repr(C) struct by-value ABI.
+c_export_bool_and_struct_abi|all|0,1,2|tests/integration/c_export_bool_and_struct_abi.tl|42|-|-|-|-

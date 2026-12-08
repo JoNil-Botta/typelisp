@@ -4,6 +4,8 @@
 (import linker_elf_static_input as input)
 (import compiler_object_layout as layout)
 (import stdlib.iterator)
+(import stdlib.sort)
+(import (sort.vec i64) as array_sort)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
 
@@ -29,6 +31,8 @@
 
 (defstruct Plan
   (ranges (Array Range 11))
+  ;; The preinit, init and fini arrays inside the `.data` range.
+  (arrays (Array Range 3))
   (headers i64)
   (entry i64)
   (debug (__tl_dyn-array DebugSection)))
@@ -53,9 +57,22 @@
       input.backtrace-map]
     [(or (= section input.first-string) (= section input.past-string))
       input.backtrace-strings]
+    [(and (<= section input.first-array) (>= section input.last-array))
+      input.data]
     [else 0]))
 
 (define (boundary-address [p : (& Plan)] [section : i64]) : i64
+  (when
+    (= (boundary-class section) input.data)
+    (let
+      [offset : i64 (- input.first-array section)]
+      [r : Range (array-ref p.arrays (/ offset 2))]
+      (return
+        (+
+          image-base
+          (if (= (% offset 2) 0)
+            r.start
+            r.end)))))
   (let
     [r : Range (array-ref p.ranges (boundary-class section))]
     (+
@@ -74,24 +91,85 @@
   (Ok i64)
   (Err String))
 
-(define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
+(define (place! [g : (&mut graph.Graph)] [i : i64] [start : i64]) : Placement
+  (let
+    [cursor : i64 (align start (array-ref g.sections.slots i).alignment)]
+    (set! (array-ref g.sections.slots i).offset cursor)
+    (+= cursor (array-ref g.sections.slots i).size)
+    (if (> cursor max-image)
+      (Err (graph.capacity! g "static ELF image exceeds layout limit"))
+      (Ok cursor))))
+
+;; The static profile emits no SHT_*_ARRAY output sections: its start code
+;; walks each array through `__<kind>_array_start/end`, so the arrays are runs
+;; at the start of `.data` and the class and section-header tables stay as
+;; they are. `placed` marks the sections the runs took.
+(define (place-arrays!
+  [g : (&mut graph.Graph)]
+  [p : (&mut Plan)]
+  [placed : (&mut (__tl_dyn-array bool))]
+  [start : i64]) : Placement
+  ;; Numeric priorities ascend whatever their digit count, unprioritized
+  ;; entries follow, and input order breaks ties; see `graph.add-init-array!`.
+  (array_sort.sort! (&mut g.init-arrays))
+  (let
+    [cursor : i64 start]
+    (for [kind (iterator.range 0 3)]
+      (let
+        [empty : bool true]
+        (for [i (iterator.range 0 g.init-arrays.len)]
+          (let
+            [key : i64 (array-ref g.init-arrays.slots i)]
+            [section : i64 (graph.array-key-section key)]
+            (when
+              (and (= (graph.array-key-kind key) kind) (graph.live? g section))
+              (set! cursor (try (place! g section cursor)))
+              (when
+                empty
+                (set!
+                  (array-ref p.arrays kind).start
+                  (array-ref g.sections.slots section).offset)
+                (set! empty false))
+              (set! (array-ref placed section) true))))
+        (when empty (set! (array-ref p.arrays kind).start cursor))
+        (set! (array-ref p.arrays kind).end cursor)))
+    (Ok cursor)))
+
+(define (place-sections!
+  [g : (&mut graph.Graph)]
+  [class : i64]
+  [placed : (& (__tl_dyn-array bool))]
+  [start : i64]) : Placement
   (let
     [cursor : i64 start]
     (for [i (iterator.range 0 g.sections.len)]
       (when
-        (and (graph.live? g i) (= (array-ref g.sections.slots i).class class))
-        (set! cursor (align cursor (array-ref g.sections.slots i).alignment))
-        (set! (array-ref g.sections.slots i).offset cursor)
-        (+= cursor (array-ref g.sections.slots i).size)
-        (when
-          (> cursor max-image)
-          (return
-            (Err (graph.capacity! g "static ELF image exceeds layout limit"))))))
+        (and
+          (graph.live? g i)
+          (= (array-ref g.sections.slots i).class class)
+          (not (and (< i (array-length placed)) (array-ref placed i))))
+        (set! cursor (try (place! g i cursor)))))
     (Ok cursor)))
+
+(define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
+  (place-sections! g class (& (__tl_make-array bool 0)) start))
+
+;; `.data` starts with the constructor array runs.
+(define (place-data! [g : (&mut graph.Graph)] [p : (&mut Plan)] [start : i64]) : Placement
+  (let
+    [placed : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
+    [cursor : i64 (try (place-arrays! g p (&mut placed) start))]
+    (place-sections! g input.data (& placed) cursor)))
 
 (define (plan! [g : (&mut g graph.Graph)] [entry : i64]) : ResultPlan
   (let
-    [p : Plan (Plan (make-array Range 11) 6 0 (__tl_make-array DebugSection 0))]
+    [p : Plan
+      (Plan
+        (make-array Range 11)
+        (make-array Range 3)
+        6
+        0
+        (__tl_make-array DebugSection 0))]
     [order : (Array i64 10)
       (array
         input.rodata
@@ -134,7 +212,19 @@
             (set! cursor (align cursor page)))
           (set! cursor (align cursor a))
           (set! (array-ref p.ranges class).start cursor)
-          (when (> a 0) (set! cursor (try (place-class! g class cursor))))
+          ;; Empty arrays still have equal start and end boundaries.
+          (when
+            (= class input.data)
+            (for [kind (iterator.range 0 3)]
+              (set! (array-ref p.arrays kind) (Range cursor cursor 0))))
+          (when
+            (> a 0)
+            (set!
+              cursor
+              (try
+                (if (= class input.data)
+                  (place-data! g (&mut p) cursor)
+                  (place-class! g class cursor)))))
           (set! (array-ref p.ranges class).end cursor))))
     (let
       [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots entry))]
@@ -151,3 +241,44 @@
           (> (align (- tls.end tls.start) tls.alignment) 4080))
         (return (Err "TLS exceeds freestanding thread block"))))
     (Ok p)))
+
+(cfg test (import stdlib.test))
+(cfg test (import stdlib.vector))
+(cfg test (import (vector.vector i64) as keys))
+(cfg test (import stdlib.test))
+
+;; Priorities compare as numbers, so `.init_array.5` (5) precedes
+;; `.init_array.00010` (10) and the largest accepted priority still precedes
+;; unprioritized entries; equal keys keep input order within each kind.
+(cfg
+  test
+  (test
+    init-array-order
+    (let
+      [entries : keys.Vec (keys.new)]
+      [rows : (Array (Array i64 2) 12)
+        (array
+          (array 1 -1)
+          (array 1 10)
+          (array 1 5)
+          (array 1 200)
+          (array 1 -1)
+          (array 1 200)
+          (array 1 65535)
+          (array 0 -1)
+          (array 2 101)
+          (array 2 -1)
+          (array 2 101)
+          (array 1 (- graph.array-priority-limit 1)))]
+      (for [row rows]
+        (keys.push-ref!
+          (&mut entries)
+          (graph.array-key entries.len (array-ref row 0) (array-ref row 1))))
+      (array_sort.sort! (&mut entries))
+      (let
+        [want : (Array i64 12) (array 7 2 1 3 5 6 11 0 4 8 10 9)]
+        (for [i (iterator.range 0 12)]
+          (test.assert-i64-eq
+            (graph.array-key-section (array-ref entries.slots i))
+            (array-ref want i)
+            "constructor array order"))))))

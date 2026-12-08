@@ -3024,7 +3024,7 @@
 ;; `next` in every number.
 (define (opt-dense-test-global-fact [kind : i64] [next : i64]) : opt.OptGlobalFact
   (cond
-    [(= kind 0) (Copy next (I64 next) 0 next)]
+    [(= kind 0) (Copy next (I64 next) 0 0 next)]
     [(= kind 1) (Expr (MovKey (I64 next) (I64)) next 0 next)]
     [else (PackWord next next (I64 next) 0 next)]))
 
@@ -3057,7 +3057,7 @@
   (let
     [items : opt_global_fact_vec.Vec facts.items]
     (match (& (array-ref items.slots index))
-      [(Copy dst src _ _)
+      [(Copy dst src _ _ _)
         (and
           (= dst expected)
           (match src
@@ -3417,8 +3417,8 @@
           (opt-global-facts-push
             (opt-global-facts-push
               (opt.opt-global-facts-new)
-              (Copy 7 (I64 2) 0 2))
-            (Copy 7 (I64 1) 0 1))))]
+              (Copy 7 (I64 2) 0 0 2))
+            (Copy 7 (I64 1) 0 0 1))))]
     [expr-key : opt.OptGlobalExprKey (MovKey (I64 9) (I64))]
     [expr-precedence : opt.OptGlobalFactTable
       (opt.opt-global-fact-table
@@ -3475,7 +3475,7 @@
       [(match (opt.opt-global-fact-lookup
           0
           copy-precedence
-          (& (Copy 7 (Unit) 0 0))
+          (& (Copy 7 (Unit) 0 0 0))
           doms
           0
           3)
@@ -8370,8 +8370,7 @@
       [(not (= (ir.compiler-ir-instr-seq-count again) 2)) 7]
       [(not unused-word-dead) 8]
       [(not (= alloc-tests 42)) 9]
-      [(not (= (ir.compiler-ir-block-list-instruction-count (& cross-once)) 3))
-        10]
+      [(!= (ir.compiler-ir-block-list-instruction-count (& cross-once)) 2) 10]
       [(not (= (ir.compiler-ir-block-list-instruction-count (& cross-fixed)) 2))
         11]
       [(not (= (compiler-optimize-dce-rewrite-self-test) 42)) 12]
@@ -59843,13 +59842,13 @@ done:
           (opt-verify-error-ok?
             (opt.opt-verify-function
               (& (opt-ssa-out-of-range-def-function -1 1)))
-            "optimizer verify: duplicate var definition"))
+            "optimizer verify: var out of frame bounds"))
         58]
       [(not
           (opt-verify-error-ok?
             (opt.opt-verify-function
               (& (opt-ssa-out-of-range-def-function 1 1)))
-            "optimizer verify: duplicate var definition"))
+            "optimizer verify: var out of frame bounds"))
         59]
       [else 42])))
 
@@ -92398,7 +92397,7 @@ return
         "optimizer verify: sret argument must address inline output storage"
         "optimizer verify: sret argument must be a pointer variable"
         "optimizer verify: duplicate var definition"
-        "optimizer verify: duplicate var definition"
+        "optimizer verify: var out of frame bounds"
         "Ok"
         "function @branch: block entry instruction 0: optimizer verify: return-storage definition returns a different address"
         "function @branch: block entry instruction 0: optimizer verify: return-storage definition omits its result"
@@ -92417,12 +92416,12 @@ return
           (string.eq actual (array-ref expected i))
           (str_cat.str-cat "full-verifier branch " (string.int->string i)))))))
 
-;; Base final/backend verifier goldens. Non-SSA definition failures deliberately
-;; admit structurally valid bodies; SSA-shaped bodies retain located use errors.
+;; Base final/backend verifier goldens. Non-SSA bodies skip only SSA dominance
+;; while retaining frame bounds, defined-use, and structural CFG checks.
 (test
   final-verifier-boundary-contract
   (let
-    [cases : (Array String 8)
+    [cases : (Array String 9)
       (array
         "function @final() -> unit vars 1 {\nentry:\n%0 = mov 0 : i64\n%0 = mov %1 : i64\nreturn\n}"
         "function @final() -> unit vars 1 {\nentry:\n%1 = mov %1 : i64\nreturn\n}"
@@ -92431,17 +92430,19 @@ return
         "function @final() -> unit vars 1 {\nentry:\njump missing\nentry:\n%0 = mov %1 : i64\nreturn\n}"
         "function @final() -> unit vars 0 {\nentry:\nreturn\n}"
         "function @final(p=%0:i64) -> unit vars 1 {\nentry:\n%0 = mov %1 : i64\nreturn\n}"
-        "function @final() -> unit vars 4 {\nentry:\n%0 = mov %1 : i64\n%2 = mov %3 : i64\nreturn\n}")]
-    [expected : (Array String 8)
+        "function @final() -> unit vars 4 {\nentry:\n%0 = mov %1 : i64\n%2 = mov %3 : i64\nreturn\n}"
+        "function @final() -> i64 vars 2 {\nentry:\n%0 = mov 0 : i64\n%1 = mov 1 : i64\n%0 = mov %1 : i64\nreturn %0\n}")]
+    [expected : (Array String 9)
       (array
-        "Ok"
-        "Ok"
+        "block entry instruction 1: optimizer verify: use before definition"
+        "optimizer verify: var out of frame bounds"
         "block entry instruction 0: optimizer verify: use before definition"
         "optimizer verify: unknown successor label"
         "optimizer verify: duplicate block label"
         "Ok"
-        "Ok"
-        "block entry instruction 0: optimizer verify: use before definition")]
+        "block entry instruction 0: optimizer verify: use before definition"
+        "block entry instruction 0: optimizer verify: use before definition"
+        "Ok")]
     (for [i (iterator.range 0 (array-length cases))]
       (let
         [func (irt.func (string.copy (array-ref cases i)))]
@@ -95271,7 +95272,14 @@ inl.entry.0.cont:
     [bad : ir.CompilerIrInstr
       (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var -1) (ast.AstType.I64))]
     (test.assert-true
-      (match (opt.opt-verify-uses (&mut uses) (& defs) (& ctx.doms) 0 1 (& bad))
+      (match (opt.opt-verify-uses
+        (&mut uses)
+        (& defs)
+        (& ctx.doms)
+        0
+        1
+        (& bad)
+        true)
         [(Err reason)
           (string.eq reason "optimizer verify: use before definition")]
         [(Ok) false])
@@ -97918,3 +97926,1300 @@ inl.entry.0.cont:
     (test.assert-true
       (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-str-store)))))
       "verifier rejects non-var operand in String register-group store")))
+
+(define (opt-test-count-phis [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Phi _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(test
+  c215-c193-dead-phi-pruning-and-reverse-dce
+  ;; 1. Reverse-order block sweep collapses a forward dead-phi chain in 1 pass.
+  (let
+    [chain-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %0 = mov 1 : i64
+           branch true, a, b
+         a:
+           %1 = mov 10 : i64
+           jump m0
+         b:
+           %2 = mov 20 : i64
+           jump m0
+         m0:
+           %3 = phi [%1, a], [%2, b] : i64
+           jump m1
+         m1:
+           %4 = phi [%3, m0] : i64
+           jump m2
+         m2:
+           %5 = phi [%4, m1] : i64
+           jump m3
+         m3:
+           %6 = phi [%5, m2] : i64
+           return %0")]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-fixpoint 7 (& chain-blocks) 1)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& swept))
+      0
+      "single reverse-order DCE pass removes entire forward dead-phi chain"))
+  ;; 2. Live-phi mark-sweep removes both acyclic dead phis and cyclic loop-carried
+  ;;    dead phis while preserving live phis.
+  (let
+    [cyclic-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump hdr
+         hdr:
+           %0 = phi [0, entry], [%2, body] : i64
+           %1 = phi [0, entry], [%1, body] : i64
+           %3 = lt %0, 4 : i64
+           branch %3, body, exit
+         body:
+           %2 = add %0, 1 : i64
+           jump hdr
+         exit:
+           %4 = phi [%0, hdr] : i64
+           %5 = phi [%1, hdr] : i64
+           return %4")]
+    (match (opt.opt-prune-dead-phis-blocks 6 cyclic-blocks)
+      [(Result pruned changed?)
+        (test.assert-true changed? "dead phi pruner reports change")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "live header and exit phis survive; cyclic and acyclic dead phis drop")]))
+  ;; 3. Late DCE sweep+prune removes dead phis (including cycles) and their dead
+  ;;    producers so the final IR satisfies the verifier.
+  (let
+    [late-in : ir.CompilerIrFunction
+      (irt.func
+        "function @dead_late(c=%0:bool) -> i64 vars 6 {
+         entry:
+           jump hdr
+         hdr:
+           %1 = phi [0, entry], [%2, body] : i64
+           %3 = phi [0, entry], [%3, body] : i64
+           %4 = lt %1, 4 : i64
+           branch %4, body, exit
+         body:
+           %2 = add %1, 1 : i64
+           jump hdr
+         exit:
+           %5 = phi [%3, hdr] : i64
+           return %1
+         }")]
+    (match (opt.opt-dce-late-final-pass
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& late-in))
+      [(Result late-out changed?)
+        (test.assert-true changed? "late DCE sweep+prune reports change")
+        (match (& late-out)
+          [(Function _ _ _ _ blocks _ _)
+            (test.assert-i64-eq
+              (opt-test-count-phis (& blocks))
+              1
+              "late DCE sweep+prune drops cyclic and acyclic dead phis")
+            (test.assert-true
+              (opt.opt-verify-ok?
+                (& (opt.opt-verify-final-function (& late-out))))
+              "pruned late DCE output passes final verifier")])])))
+
+(test
+  c215-c193-verify-ir-hardening
+  (let
+    ;; 1. Non-SSA final IR: reject OOB def, OOB use, RuntimeGlobal, bad phi pred,
+    ;;    and dead phi; accept valid non-SSA.
+    [non-ssa-oob-def : ir.CompilerIrFunction
+      (irt.func
+        "function @f() -> unit vars 1 {
+         entry:
+           %0 = mov 0 : i64
+           %0 = mov 1 : i64
+           %2 = mov 2 : i64
+           return
+         }")]
+    [non-ssa-rt-global : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "f_rt")
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq4
+              (Mov 0 (I64 0) (I64))
+              (Mov 0 (I64 1) (I64))
+              (StorePtr (RuntimeGlobal 2) (Var 0) (I64))
+              (Return (No)))))
+        (Ordinary)
+        false)]
+    [non-ssa-bad-phi-pred : ir.CompilerIrFunction
+      (irt.func
+        "function @f() -> i64 vars 2 {
+         entry:
+           %0 = mov 0 : i64
+           %0 = mov 1 : i64
+           jump join
+         join:
+           %1 = phi [%0, entry], [%0, join] : i64
+           return %1
+         }")]
+    [dead-phi-final : ir.CompilerIrFunction
+      (irt.func
+        "function @f(c=%0:bool) -> i64 vars 4 {
+         entry:
+           branch %0, a, b
+         a:
+           %1 = mov 1 : i64
+           jump m
+         b:
+           %2 = mov 2 : i64
+           jump m
+         m:
+           %3 = phi [%1, a], [%2, b] : i64
+           return 0
+         }")]
+    ;; 2. Switch contiguity & empty cases.
+    [empty-switch : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "sw_empty")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (Switch
+                (Var 0)
+                0
+                (ir.CompilerIrSwitchCaseSeq
+                  (__tl_make-array ir.CompilerIrSwitchCase 0)
+                  0)
+                (ir.compiler-ir-label "def"))))
+          (Block
+            (ir.compiler-ir-label "def")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 0))))))
+        (Ordinary)
+        false)]
+    [noncontig-switch : ir.CompilerIrFunction
+      (irt.func
+        "function @sw_gap(x=%0:i64) -> i64 vars 1 {
+         entry:
+           switch %0 base 0 [0:a, 2:b] default d
+         a:
+           return 1
+         b:
+           return 2
+         d:
+           return 0
+         }")]
+    [bad-order-switch : ir.CompilerIrFunction
+      (irt.func
+        "function @sw_order(x=%0:i64) -> i64 vars 1 {
+         entry:
+           switch %0 base 0 [1:a, 0:b] default d
+         a:
+           return 1
+         b:
+           return 2
+         d:
+           return 0
+         }")]
+    ;; 3. TotalEnumSwitch: dangling trap block, non-zero base with trap, bad trap
+    ;;    body, valid direct trap, and valid jump-forwarded trap.
+    [dangling-trap-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_dangle")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "a")
+                (ir.compiler-ir-label "missing_trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2))))))
+        (Ordinary)
+        false)]
+    [nonzero-base-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_base")
+        (irt.params "x=%0:i64")
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                1
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 1 (ir.compiler-ir-label "a"))
+                  (Case 2 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "trap")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq2
+              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (Jump (ir.compiler-ir-label "trap")))))
+        (Ordinary)
+        false)]
+    [bad-trap-body-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_bad_trap")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "trap")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 9))))))
+        (Ordinary)
+        false)]
+    [valid-fwd-trap-tsw : ir.CompilerIrFunction
+      (Function
+        (ir.compiler-ir-symbol "tsw_fwd_ok")
+        (irt.params "x=%0:i64")
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq1
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq2
+                  (Case 0 (ir.compiler-ir-label "a"))
+                  (Case 1 (ir.compiler-ir-label "b")))
+                (ir.compiler-ir-label "fwd")
+                (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "a")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 1)))))
+          (Block
+            (ir.compiler-ir-label "b")
+            (ir.compiler-ir-instr-seq1 (Return (Some (I64 2)))))
+          (Block
+            (ir.compiler-ir-label "fwd")
+            (ir.compiler-ir-instr-seq1 (Jump (ir.compiler-ir-label "trap"))))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (ir.compiler-ir-instr-seq2
+              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (Jump (ir.compiler-ir-label "trap")))))
+        (Ordinary)
+        false)]
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& non-ssa-oob-def))
+        "optimizer verify: var out of frame bounds")
+      "final verifier rejects out-of-frame def even in non-SSA function")
+    (test.assert-true
+      (not
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function (& non-ssa-rt-global)))))
+      "final verifier rejects RuntimeGlobal value in non-SSA function")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& non-ssa-bad-phi-pred))
+        "optimizer verify: phi predecessor mismatch")
+      "final verifier rejects phi predecessor mismatch in non-SSA function")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-final-function (& dead-phi-final))
+        "optimizer verify: dead phi in final IR")
+      "final verifier rejects zero-use dead phi")
+    (let
+      [empty-globals : return_storage.GlobalCells
+        (return_storage.global-cells-none)]
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (&
+            (opt.opt-verify-final-function-with-globals-mode
+              bases
+              (& dead-phi-final)
+              (& empty-globals)
+              false)))
+        "unoptimized O0 final verifier admits lowered zero-use dead phi")
+      (test.assert-true
+        (opt-verify-error-ok?
+          (opt.opt-verify-final-function-with-globals-mode
+            bases
+            (& non-ssa-oob-def)
+            (& empty-globals)
+            false)
+          "optimizer verify: var out of frame bounds")
+        "unoptimized O0 final verifier still rejects out-of-frame def")
+      (test.assert-true
+        (opt-verify-error-ok?
+          (opt.opt-verify-final-function-with-globals-mode
+            bases
+            (& non-ssa-bad-phi-pred)
+            (& empty-globals)
+            false)
+          "optimizer verify: phi predecessor mismatch")
+        "unoptimized O0 final verifier still rejects phi predecessor mismatch"))
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& empty-switch))
+        "optimizer verify: switch has no cases")
+      "verifier rejects switch with no cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& noncontig-switch))
+        "optimizer verify: switch cases are not contiguous from base")
+      "verifier rejects non-contiguous switch cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& bad-order-switch))
+        "optimizer verify: switch cases are not contiguous from base")
+      "verifier rejects out-of-order switch cases")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& dangling-trap-tsw))
+        "optimizer verify: unknown successor label")
+      "structure verifier rejects dangling TotalEnumSwitch trap label")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& nonzero-base-tsw))
+        "optimizer verify: materialized total switch requires base 0")
+      "verifier rejects materialized TotalEnumSwitch with non-zero base")
+    (test.assert-true
+      (opt-verify-error-ok?
+        (opt.opt-verify-function (& bad-trap-body-tsw))
+        "optimizer verify: invalid total switch trap target")
+      "verifier rejects TotalEnumSwitch with non-abort trap block")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-final-function (& valid-fwd-trap-tsw))))
+      "final verifier accepts valid jump-forwarded TotalEnumSwitch trap")))
+
+(test
+  c215-c193-review-regressions
+  ;; 1. Poisoned non-SSA phi (both when non-Phi def follows Phi and when it
+  ;;    precedes Phi) retains its upstream single-def Phi input %3.
+  (let
+    [non-ssa-after : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           jump e
+         e:
+           %5 = mov 99 : i64
+           return %5")]
+    [non-ssa-before : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %5 = mov 99 : i64
+           branch %0, a, b
+         a:
+           jump m1
+         b:
+           jump m1
+         m1:
+           %3 = phi [1, a], [2, b] : i64
+           branch %0, c, d
+         c:
+           jump m2
+         d:
+           jump m2
+         m2:
+           %5 = phi [%3, c], [0, d] : i64
+           return %5")]
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-after)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov after phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def follows Phi")])
+    (match (opt.opt-prune-dead-phis-blocks 6 non-ssa-before)
+      [(Result pruned changed?)
+        (test.assert-true
+          (not changed?)
+          "poisoned non-SSA phi (mov before phi) keeps upstream phi %3")
+        (test.assert-i64-eq
+          (opt-test-count-phis (& pruned))
+          2
+          "both %3 and %5 phis survive when non-Phi def precedes Phi")]))
+  ;; 2. Mid-pipeline unroll_simd gates admit non-SSA SIMD loops that still
+  ;;    contain a zero-use dead phi before late DCE.
+  (let
+    [simd-with-dead-phi : ir.CompilerIrFunction
+      (irt.func
+        "function @simd_dead_phi(n=%0:i64, left=%1:i64, right=%2:i64, out=%3:i64) -> unit vars 12 {
+         entry:
+           %11 = gt %0, 0 : i64
+           branch %11, a, b
+         a:
+           jump pre
+         b:
+           jump pre
+         pre:
+           %10 = phi [0, a], [1, b] : i64
+           %4 = mov 0 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = vector_load %1, %4 lanes 2 : i64
+           %8 = vector_load %2, %4 lanes 2 : i64
+           %9 = vector_add %7, %8 lanes 2 : i64
+           vector_store %3, %4, %9 lanes 2 : i64
+           %4 = mov %5 : i64
+           %5 = add %4, 2 : i64
+           %6 = le %5, %0 : i64
+           branch %6, body, exit
+         exit:
+           return
+         }")]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-final-function-allowing-dead-phis
+            bases
+            (& simd-with-dead-phi))))
+      "allowing-dead-phis verifier accepts non-SSA SIMD function with dead phi")
+    (match (opt.opt-unroll-function-with-context-result
+      bases
+      (opt.opt-cfg-context-build
+        (opt.opt-function-blocks (& simd-with-dead-phi)))
+      false
+      simd-with-dead-phi)
+      [(Result unrolled _)
+        (let
+          [out : ir.CompilerIrBlockList (opt.opt-function-blocks (& unrolled))]
+          (test.assert-true
+            (>=
+              (opt-unroll-test-first-vector-store-index
+                (& out)
+                (ir.compiler-ir-label "body__unroll_body"))
+              0)
+            "unroll_simd unrolls non-SSA SIMD loop despite mid-pipeline dead phi"))]))
+  ;; 3. DCE-before-prune ordering retires dead non-Phi instructions feeding
+  ;;    dead phi cycles (post-O2 tailrec) and cross-block dead phi chains (-O1).
+  (let
+    [dead-nonphi-cycle : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump hdr
+         hdr:
+           %1 = phi [0, entry], [%2, body] : i64
+           %3 = phi [0, entry], [%3, body] : i64
+           %4 = lt %1, 4 : i64
+           branch %4, body, exit
+         body:
+           %2 = add %1, 1 : i64
+           %5 = add %3, 1 : i64
+           jump hdr
+         exit:
+           return %1")]
+    [cleaned : ir.CompilerIrBlockList
+      (opt.opt-dce-and-prune-dead-phis-fixpoint 6 dead-nonphi-cycle 8)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& cleaned))
+      1
+      "DCE-before-prune retires dead non-Phi %5 and then dead phi cycle %3"))
+  (let
+    [o1-cross-block : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %4 = add %3, 1 : i64
+           branch %0, t, f
+         t:
+           jump m
+         f:
+           jump m
+         m:
+           %2 = phi [1, t], [2, f] : i64
+           jump tail
+         tail:
+           %3 = add %2, 1 : i64
+           return 7")]
+    [used : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
+    (test.assert-i64-eq
+      (opt-test-count-phis (& swept))
+      0
+      "-O1 post-DCE guard retires dead non-Phi chain and exposed dead phi")))
+
+(define (opt-test-render-program-at-level [src : String] [level : i64]) : String
+  (let
+    [prog : ir.CompilerIrProgram (irt.program src)]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      level)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (if (> (ir.compiler-ir-function-seq-count (& fns)) 0)
+              (ir.compiler-ir-function-render
+                (cis.InternStructuralSessionHandle 0)
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& (array-ref fns.slots 0)))
+              "")])])))
+
+(define (opt-test-render-func [func : (& ir.CompilerIrFunction)]) : String
+  (ir.compiler-ir-function-render
+    (cis.InternStructuralSessionHandle 0)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    func))
+
+(test
+  opt-narrow-cast-and-const-normalization
+  ;; Narrowing and same-width same-signedness integer casts lower to Mov;
+  ;; widening and same-width sign-changing casts stay Cast.
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U8)))
+    "i64 -> u8 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I8)))
+    "i64 -> i8 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U16)))
+    "i64 -> u16 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I32)))
+    "i64 -> i32 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U64)) (& (ast.AstType.U32)))
+    "u64 -> u32 narrowing cast lowers to Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I32)) (& (ast.AstType.U8)))
+    "i32 -> u8 narrowing cast lowers to Mov")
+  (test.assert-false
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U8)) (& (ast.AstType.I64)))
+    "u8 -> i64 widening cast must stay Cast")
+  (test.assert-false
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.U64)))
+    "i64 -> u64 changes signedness and must stay Cast")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.I64)) (& (ast.AstType.I64)))
+    "i64 -> i64 identity cast may become Mov")
+  (test.assert-true
+    (opt.opt-int-cast-as-mov? (& (ast.AstType.U8)) (& (ast.AstType.U8)))
+    "u8 -> u8 identity cast may become Mov")
+  ;; #10918: O1 must not emit an unnormalized widening cast `cast 65537 : u16 to i64`.
+  (let
+    [o1-ir : String
+      (opt-test-render-program-at-level
+        "global @g : i64 = 0
+         function @double_cast_o1() -> i64 vars 7 {
+         entry:
+           %0 = mov 65537 : i64
+           store @g, %0 : i64
+           %1 = cast @g : i64 to u16
+           %2 = cast %1 : u16 to i64
+           %3 = mov 1 : i64
+           %4 = eq %2, %3 : i64
+           branch %4, yes, no
+         yes:
+           return 1
+         no:
+           return 0
+         }"
+        1)]
+    (test.assert-false
+      (string.contains (& o1-ir) "cast 65537 : u16 to i64")
+      "O1 must not propagate unnormalized 65537 into u16 -> i64 cast")
+    (test.assert-false
+      (string.contains (& o1-ir) "mov 65537 : u16")
+      "O1 must not emit unnormalized 65537 in u16 mov"))
+  ;; Constant folding and SCCP must normalize narrow Mov operands to the target width.
+  (let
+    [sccp-ir : String
+      (opt-test-render-program-at-level
+        "function @narrow_mov_const() -> i64 vars 4 {
+         entry:
+           %0 = mov 65537 : i64
+           %1 = mov %0 : u16
+           %2 = cast %1 : u16 to i64
+           return %2
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& sccp-ir) "return 1")
+      "narrow Mov of wide constant folds to truncated value 1")
+    (test.assert-false
+      (string.contains (& sccp-ir) "65537")
+      "wide untruncated constant does not leak past narrow Mov"))
+  ;; Mixed-width jump threading: `eq %x, 1 : u8` must not prove `eq %x, 257 : i64` false.
+  (let
+    [thread-ir : String
+      (opt-test-render-program-at-level
+        "function @mixed_width_thread(x=%0:i64, flag=%1:bool) -> i64 vars 6 {
+         entry:
+           %2 = eq %0, 1 : u8
+           branch %2, check_wide, other
+         other:
+           branch %1, check_wide, fail
+         check_wide:
+           %3 = eq %0, 257 : i64
+           branch %3, hit, fail
+         hit:
+           return 42
+         fail:
+           return 0
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& thread-ir) "return 42")
+      "narrow u8 eq fact must not eliminate reachable i64 eq 257 branch"))
+  ;; Transitive narrow Mov in opt-global-copy: `%0 = mov 65537 : i64; %1 = mov %0 : u16`
+  ;; must normalize across `%1` before substituting into BinOp/Phi/Call/Return.
+  (let
+    [gc-func : ir.CompilerIrFunction
+      (irt.func
+        "function @gc_narrow_mov(flag=%0:bool) -> u16 vars 8 {
+         entry:
+           %1 = mov 65537 : i64
+           %2 = mov %1 : u16
+           %3 = add %2, 1 : u16
+           %4 = call @ext_u16(%2) : i64
+           branch %0, t, f
+         t:
+           jump join
+         f:
+           jump join
+         join:
+           %5 = phi [%2, t], [2, f] : u16
+           return %5
+         }")]
+    [gc-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& gc-func))]
+    [gc-doms : opt.OptDomInfo
+      (opt-cfg-dominators (opt.opt-function-blocks (& gc-func)))]
+    [gc-addr : (__tl_dyn-array bool) (__tl_make-array bool 8)]
+    [gc-facts : opt.OptGlobalFactTable
+      (opt.opt-global-fact-table
+        0
+        (& (opt.opt-global-facts-from-blocks (Copy) (& gc-addr) (& gc-blocks))))]
+    [gc-packs : opt.OptGlobalFactTable
+      (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
+    [gc-uses : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 8 (& gc-blocks))]
+    [gc-out : ir.CompilerIrBlockList
+      (opt.opt-global-copy-blocks
+        (& gc-facts)
+        (& gc-packs)
+        (& gc-doms)
+        (& gc-uses)
+        (& gc-blocks))]
+    [gc-out-fn : ir.CompilerIrFunction
+      (match gc-func
+        [(Function name params ret-ty frame _ kind inline?)
+          (Function name params ret-ty frame gc-out kind inline?)])]
+    [gc-ir : String (opt-test-render-func (& gc-out-fn))]
+    (test.assert-false
+      (string.contains (& gc-ir) "add 65537")
+      "opt-global-copy must normalize transitive narrow Mov in BinOp")
+    (test.assert-false
+      (string.contains (& gc-ir) "ext_u16(65537)")
+      "opt-global-copy must normalize transitive narrow Mov in Call")
+    (test.assert-false
+      (string.contains (& gc-ir) "[65537, t]")
+      "opt-global-copy must normalize transitive narrow Mov in Phi")
+    (test.assert-true
+      (string.contains (& gc-ir) "ext_u16(1)")
+      "opt-global-copy substitutes truncated u16 literal 1 in Call")
+    (test.assert-true
+      (string.contains (& gc-ir) "add 1, 1 : u16")
+      "opt-global-copy substitutes truncated u16 literal 1 in BinOp")))
+
+(test
+  cvp-range-narrow-truncation-and-refiners
+  ;; 1. #10917: narrowing cast in a bounded loop [250, 260) wraps across 256 so
+  ;;    `(= (cast i : u8) 1)` must stay live.
+  (let
+    [loop-ir : String
+      (opt-cvp-range-test-render
+        "function @wrap_u8_loop() -> i64 vars 10 {
+         entry:
+           jump hdr
+         hdr:
+           %0 = phi [250, entry], [%6, cont] : i64
+           %1 = phi [0, entry], [%5, cont] : i64
+           %2 = lt %0, 260 : i64
+           branch %2, body, exit
+         body:
+           %3 = cast %0 : i64 to u8
+           %4 = eq %3, 1 : u8
+           branch %4, hit, miss
+         hit:
+           %7 = add %1, 1 : i64
+           jump cont
+         miss:
+           jump cont
+         cont:
+           %5 = phi [%7, hit], [%1, miss] : i64
+           %6 = add %0, 1 : i64
+           jump hdr
+         exit:
+           return %1
+         }")]
+    (test.assert-false
+      (string.contains (& loop-ir) "return 0")
+      "cvp_range must not fold wrapping u8 loop equality to constant 0"))
+  ;; 2. Direct narrow Mov of a bounded i64 [250, 260] must clamp rather than meet.
+  (let
+    [mov-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_mov_cmp(x=%0:i64) -> i64 vars 8 {
+         entry:
+           %1 = ge %0, 250 : i64
+           branch %1, b1, out
+         b1:
+           %2 = lt %0, 260 : i64
+           branch %2, b2, out
+         b2:
+           %3 = mov %0 : u8
+           %4 = eq %3, 1 : u8
+           branch %4, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& mov-ir) "return 1")
+      "narrow Mov range clamps mod 2^8 and keeps hit reachable"))
+  ;; 3. Narrow compare on a wide var must NOT refine the wide var's 64-bit range.
+  (let
+    [refine-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_cmp_no_wide_refine(x=%0:i64) -> i64 vars 6 {
+         entry:
+           %1 = eq %0, 44 : u8
+           branch %1, hit, out
+         hit:
+           %2 = eq %0, 300 : i64
+           branch %2, is300, out
+         is300:
+           return 300
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& refine-ir) "return 300")
+      "narrow u8 equality must not refine i64 var to 44"))
+  ;; 4. Narrow unsigned divisor [256, 260] wraps to include 0, so Div must NOT
+  ;;    become SafeDiv.
+  (let
+    [div-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_div_wrap(x=%0:i64, y=%1:u8) -> u8 vars 8 {
+         entry:
+           %2 = ge %0, 256 : i64
+           branch %2, b1, out
+         b1:
+           %3 = lt %0, 260 : i64
+           branch %3, b2, out
+         b2:
+           %4 = cast %0 : i64 to u8
+           %5 = div %1, %4 : u8
+           return %5
+         out:
+           return 0
+         }")]
+    (test.assert-false
+      (string.contains (& div-ir) "safe_div")
+      "cvp_range must not mark u8 div safe when truncated divisor can be 0"))
+  ;; 5. Narrow Select must clamp its result range to payload.ty so wide inputs
+  ;;    [256, 260] / [257, 261] wrap to [0, 5] rather than staying [256, 261].
+  (let
+    [sel-ir : String
+      (opt-cvp-range-test-render
+        "function @narrow_select_clamp(x=%0:i64, y=%1:i64, flag=%2:bool) -> i64 vars 12 {
+         entry:
+           %3 = ge %0, 256 : i64
+           branch %3, b1, out
+         b1:
+           %4 = le %0, 260 : i64
+           branch %4, b2, out
+         b2:
+           %5 = ge %1, 257 : i64
+           branch %5, b3, out
+         b3:
+           %6 = le %1, 261 : i64
+           branch %6, b4, out
+         b4:
+           %7 = select %2, %0, %1 lanes 0 : u8
+           %8 = eq %7, 1 : u8
+           branch %8, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& sel-ir) "return 1")
+      "cvp_range must clamp narrow Select result to u8 and keep hit reachable"))
+  ;; 6. Signedness guard on min/max select idiom: `Select (BinOp Lt x y I16) x y : u16`
+  ;;    with x in [-1, 0] and y in [0, 1] must NOT treat the u16 select as signed min
+  ;;    [0, 1]; x = -1 wraps to 65535 in u16 so `eq sel, 65535 : u16` stays reachable.
+  (let
+    [mixed-sel-ir : String
+      (opt-cvp-range-test-render
+        "function @select_signed_cmp_unsigned_ty(x=%0:i16, y=%1:i16) -> i64 vars 12 {
+         entry:
+           %2 = ge %0, -1 : i16
+           branch %2, b1, out
+         b1:
+           %3 = le %0, 0 : i16
+           branch %3, b2, out
+         b2:
+           %4 = ge %1, 0 : i16
+           branch %4, b3, out
+         b3:
+           %5 = le %1, 1 : i16
+           branch %5, b4, out
+         b4:
+           %6 = lt %0, %1 : i16
+           %7 = select %6, %0, %1 lanes 0 : u16
+           %8 = eq %7, 65535 : u16
+           branch %8, hit, out
+         hit:
+           return 1
+         out:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& mixed-sel-ir) "return 1")
+      "cvp_range min/max select idiom must require signed result ty matching cty")))
+
+(test
+  opt-switch-narrow-and-span-overflow
+  ;; 1. Range admissibility: overflow-safe u64 span + imm32 base check (#10936).
+  (let
+    [i64-max : i64 9223372036854775807]
+    [i64-min : i64 (- (- 0 9223372036854775807) 1)]
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 4 -1 i64-max)
+      "[-1, i64_max] span overflows i64 and must be rejected")
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 5 i64-min i64-max)
+      "[i64_min, i64_max] span must be rejected")
+    (test.assert-false
+      (opt.opt-switch-range-admissible? 4 5000000000 5000000003)
+      "non-imm32 switch base must be rejected")
+    (test.assert-true
+      (opt.opt-switch-range-admissible? 4 -2 1)
+      "small negative-to-positive span [-2, 1] is admissible")
+    (test.assert-true
+      (opt.opt-switch-range-admissible? 4 0 3)
+      "dense [0, 3] span is admissible"))
+  ;; 2. #10938: switch pass over unnormalized narrow (u8) compares widens via
+  ;;    a zero-extending cast before the 64-bit switch; an already-normalized
+  ;;    narrow load dispatches directly with no extra cast.
+  (let
+    [narrow-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_u8(x=%0:i64) -> i64 vars 8 {
+           entry:
+             %1 = cast %0 : i64 to u8
+             %2 = eq %1, 0 : u8
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 1 : u8
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 2 : u8
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 3 : u8
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [narrow-ir : String (opt-test-render-func (& narrow-fn))]
+    (test.assert-true
+      (opt-gm-verified? (& narrow-fn))
+      "widened narrow u8 switch verifies cleanly")
+    (test.assert-true
+      (string.contains (& narrow-ir) "cast %1 : u8 to u64")
+      "switch pass widens unnormalized u8 scrutinee before 64-bit jump table")
+    (test.assert-true
+      (string.contains (& narrow-ir) "switch %8 base 0")
+      "switch pass dispatches on the widened u64 temp"))
+  (let
+    [loaded-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i32_load(p=%0:u64) -> i64 vars 8 {
+           entry:
+             %1 = load %0 : i32
+             %2 = eq %1, 0 : i32
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 1 : i32
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 2 : i32
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 3 : i32
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [loaded-ir : String (opt-test-render-func (& loaded-fn))]
+    (test.assert-true
+      (opt-gm-verified? (& loaded-fn))
+      "fixpoint narrow i32 load switch verifies cleanly")
+    (test.assert-true
+      (string.contains (& loaded-ir) "cast %1 : i32 to i64")
+      "fixpoint switch pass always emits widening cast for narrow loads")
+    (match (opt.opt-switch-strip-redundant-casts-final-pass loaded-fn)
+      [(Result stripped changed?)
+        (let
+          [stripped-ir : String (opt-test-render-func (& stripped))]
+          (test.assert-true
+            changed?
+            "post-fixpoint pass strips redundant widening cast on surviving i32 load")
+          (test.assert-true
+            (opt-gm-verified? (& stripped))
+            "stripped i32 load switch verifies cleanly")
+          (test.assert-false
+            (string.contains (& stripped-ir) "cast %1 : i32 to i64")
+            "post-fixpoint pass removes redundant cast on surviving i32 load")
+          (test.assert-true
+            (string.contains (& stripped-ir) "switch %1 base 0")
+            "surviving i32 load switches directly after post-fixpoint strip"))]))
+  ;; 3. 64-bit u64 wrap-around chain [-2, -1, 0, 1] still forms a valid switch.
+  (let
+    [u64-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_u64(x=%0:u64) -> i64 vars 8 {
+           entry:
+             %1 = eq %0, -2 : u64
+             branch %1, a0, n1
+           n1:
+             %2 = eq %0, -1 : u64
+             branch %2, a1, n2
+           n2:
+             %3 = eq %0, 0 : u64
+             branch %3, a2, n3
+           n3:
+             %4 = eq %0, 1 : u64
+             branch %4, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [u64-ir : String (opt-test-render-func (& u64-fn))]
+    (test.assert-true
+      (string.contains (& u64-ir) "switch %0 base -2")
+      "u64 wrap-around [-2, 1] forms a valid switch"))
+  ;; 4. #10936: switch pass rejects overflowing i64 span [-1, 0, 1, i64_max]
+  ;;    without crashing.
+  (let
+    [ovf-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_overflow(x=%0:i64) -> i64 vars 8 {
+           entry:
+             %1 = eq %0, -1 : i64
+             branch %1, a0, n1
+           n1:
+             %2 = eq %0, 0 : i64
+             branch %2, a1, n2
+           n2:
+             %3 = eq %0, 1 : i64
+             branch %3, a2, n3
+           n3:
+             %4 = eq %0, 9223372036854775807 : i64
+             branch %4, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    [ovf-ir : String (opt-test-render-func (& ovf-fn))]
+    (test.assert-false
+      (string.contains (& ovf-ir) "switch ")
+      "overflowing i64 literal span must not form a switch"))
+  ;; 5. bit_test sibling: equality run adjacent to i64_max must not overflow
+  ;;    span arithmetic in opt-bit-test-run-inside-table-chain?.
+  (let
+    [bt-func : ir.CompilerIrFunction
+      (irt.func
+        "function @bt_huge_span(x=%0:i64) -> i64 vars 8 {
+         entry:
+           %1 = eq %0, 0 : i64
+           branch %1, hit, n1
+         n1:
+           %2 = eq %0, 1 : i64
+           branch %2, hit, n2
+         n2:
+           %3 = eq %0, 2 : i64
+           branch %3, hit, n3
+         n3:
+           %4 = eq %0, -1 : i64
+           branch %4, neg, n4
+         n4:
+           %5 = eq %0, 9223372036854775807 : i64
+           branch %5, big, def
+         hit:
+           return 1
+         neg:
+           return 2
+         big:
+           return 3
+         def:
+           return 0
+         }")]
+    (match (opt.opt-bit-test-function-pass bt-func)
+      [(Result rewritten _)
+        (test.assert-true
+          (opt-gm-verified? (& rewritten))
+          "bit_test inside huge-span chain verifies cleanly")]))
+  ;; 6. Signed->unsigned widening Cast (`i8 -> u16`), narrow `Select` (`i32`),
+  ;;    and SROA-promoted local `Load` (`alloc`/`addr_of`/`store_ptr`/`load`)
+  ;;    must KEEP the widening cast even after the post-fixpoint strip pass.
+  (let
+    [sroa-o2-ir : String
+      (opt-test-render-program-at-level
+        "function @sw_local_sroa(x=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = alloc i64
+           %2 = addr_of %1
+           store_ptr %2, %0 : u8
+           %3 = load %2 : u8
+           %4 = eq %3, 0 : u8
+           branch %4, a0, n1
+         n1:
+           %5 = eq %3, 1 : u8
+           branch %5, a1, n2
+         n2:
+           %6 = eq %3, 2 : u8
+           branch %6, a2, n3
+         n3:
+           %7 = eq %3, 3 : u8
+           branch %7, a3, def
+         a0:
+           return 1
+         a1:
+           return 2
+         a2:
+           return 3
+         a3:
+           return 4
+         def:
+           return 0
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& sroa-o2-ir) " : u8 to u64")
+      "SROA-promoted local Load keeps widening cast across full O2 pipeline"))
+  (let
+    [s2u-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i8_to_u16(x=%0:i8) -> i64 vars 8 {
+           entry:
+             %1 = cast %0 : i8 to u16
+             %2 = eq %1, 65532 : u16
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, 65533 : u16
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 65534 : u16
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 65535 : u16
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    (match (opt.opt-switch-strip-redundant-casts-final-pass s2u-fn)
+      [(Result after-strip changed?)
+        (let
+          [s2u-ir : String (opt-test-render-func (& after-strip))]
+          (test.assert-false
+            changed?
+            "post-fixpoint strip must not drop widening cast after i8->u16")
+          (test.assert-true
+            (string.contains (& s2u-ir) "cast %1 : u16 to u64")
+            "signed-to-unsigned widening cast i8->u16 must keep widening cast"))]))
+  (let
+    [sel-sw-fn : ir.CompilerIrFunction
+      (opt-switch-form-function
+        (irt.func
+          "function @sw_i32_select(flag=%0:bool) -> i64 vars 8 {
+           entry:
+             %1 = select %0, -1, 0 lanes 0 : i32
+             %2 = eq %1, -2 : i32
+             branch %2, a0, n1
+           n1:
+             %3 = eq %1, -1 : i32
+             branch %3, a1, n2
+           n2:
+             %4 = eq %1, 0 : i32
+             branch %4, a2, n3
+           n3:
+             %5 = eq %1, 1 : i32
+             branch %5, a3, def
+           a0:
+             return 1
+           a1:
+             return 2
+           a2:
+             return 3
+           a3:
+             return 4
+           def:
+             return 0
+           }"))]
+    (match (opt.opt-switch-strip-redundant-casts-final-pass sel-sw-fn)
+      [(Result after-strip changed?)
+        (let
+          [sel-sw-ir : String (opt-test-render-func (& after-strip))]
+          (test.assert-false
+            changed?
+            "post-fixpoint strip must not drop widening cast after narrow Select")
+          (test.assert-true
+            (string.contains (& sel-sw-ir) "cast %1 : i32 to i64")
+            "narrow i32 Select must keep widening cast before 64-bit switch"))])))
+
+(test
+  opt-bounds-dom-narrow-guard-keeps-check
+  ;; A loop counter guarded by `(< (cast i : u8) (cast len : u8))` must NOT
+  ;; drop the 64-bit bounds check on `i`.
+  (let
+    [bd-ir : String
+      (opt-test-render-program-at-level
+        "function @narrow_lt_loop(len=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = lt 0, %0 : i64
+           branch %1, loop, done
+         loop:
+           %2 = phi [0, entry], [%7, body] : i64
+           %3 = phi [0, entry], [%6, body] : i64
+           jump body
+         body:
+           bounds_check %2, %0 message \"oob\"
+           %6 = add %3, %2 : i64
+           %7 = add %2, 256 : i64
+           %8 = mov %7 : u8
+           %9 = mov %0 : u8
+           %10 = lt %8, %9 : u8
+           branch %10, loop, done
+         done:
+           %11 = phi [0, entry], [%6, body] : i64
+           return %11
+         }"
+        2)]
+    (test.assert-true
+      (string.contains (& bd-ir) "bounds_check")
+      "bounds_dom must not drop OOB bounds_check under narrow u8 < guard")))

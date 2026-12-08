@@ -7,6 +7,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
+(import linker_pe_icf as icf)
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
@@ -125,11 +126,10 @@
         (Ok (Tls symbol idx start? true))))))
 
 (define (image!
-  [selected-graph : graph.Graph]
+  [g : (&mut g graph.Graph)]
   [s : (& imp.State)]
   [inspect? : bool]) : ResultImage
   (let
-    [g (&mut selected-graph)]
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
     [p (try (layout.plan! g))]
@@ -223,7 +223,8 @@
             claim
             thunk
             (if inspect?
-              (Selected (box (SelectedLayout selected-graph p)))
+              (Selected
+                (box (SelectedLayout (replace! (deref g) (graph.new)) p)))
               (Omitted))))))))
 
 (defenum ResultGraph
@@ -241,6 +242,9 @@
     (graph.add-section!
       g
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    ;; Section 0 only reserves the index; like an ELF non-allocated section
+    ;; it can never enter the image, with or without GC.
+    (graph.discard! g 0 (gc.NotAllocated))
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
@@ -269,7 +273,12 @@
             inspect
             (input.primary)
             (buf.to-array contents)))])
-    (resolve.select! g (&mut libs) s inspect)))
+    (try (resolve.select! g (&mut libs) s inspect))
+    ;; Fold before the ledger renders, so an explanation names each fold. A
+    ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.
+    (if inspect.enabled
+      (Ok)
+      (icf.fold! g))))
 
 (define (resolve-graph
   [object : (& str)]
@@ -286,7 +295,9 @@
   [libraries : (& process.ProcessStringList)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultImage
-  (image! (try (resolve-graph object libraries s inspect)) s inspect.enabled))
+  (let
+    [g (try (resolve-graph object libraries s inspect))]
+    (image! (&mut g) s inspect.enabled)))
 
 (defenum ResultLink
   (Linked VerifiedImage)
@@ -337,22 +348,30 @@
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved
       (resolve-graph! object libraries (&mut s) (&mut inspect) (&mut g))]
-    [text : String
-      (if explain?
-        (explanation (& g) (& resolved))
-        "")]
-    (match resolved
+    (match (& resolved)
       [(Err message)
         (return
           (Explained
-            (link-failure (& s) natives (graph.failed (& g) message))
-            text))]
+            (link-failure
+              (& s)
+              natives
+              (graph.failed (& g) (string.copy message)))
+            (if explain?
+              (explanation (& g) (& resolved))
+              "")))]
       [(Ok) unit])
-    (Explained
-      (match (image! g (& s) inspect.enabled)
-        [(Ok image) (Linked image)]
-        [(Err message) (link-failure (& s) natives (unclassified message))])
-      text)))
+    ;; The ledger renders after layout, so the import, TLS and debug
+    ;; directory roots the image adds keep their reasons in it, as in ELF.
+    (let
+      [result : ResultLink
+        (match (image! (&mut g) (& s) inspect.enabled)
+          [(Ok image) (Linked image)]
+          [(Err message) (link-failure (& s) natives (unclassified message))])]
+      (Explained
+        result
+        (if explain?
+          (explanation (& g) (& resolved))
+          "")))))
 
 (defenum DebugDirectory
   (NoDirectory)
@@ -425,6 +444,13 @@
       (graph.Invariant))
     failure.message))
 
+(define (render!
+  [rendered : (&mut Rendered)]
+  [explain? : bool]
+  [g : (& graph.Graph)]
+  [resolved : (& graph.Status)]) : unit
+  (when explain? (set! (deref rendered).text (explanation g resolved))))
+
 (define (resolve-debug-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
@@ -437,24 +463,34 @@
     [g (graph.new)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
     [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
-    (when
-      explain?
-      (set! (deref rendered).text (explanation (& g) (& resolved))))
     ;; Public --debug never gains a host fallback from a graph limit, so a
     ;; resolution failure stays a hard internal failure here unless a user's
     ;; native library is on the link (`debug-failure`).
-    (match resolved
-      [(Err message) (return (Err (unclassified message)))]
+    (match (& resolved)
+      [(Err message)
+        (render! rendered explain? (& g) (& resolved))
+        (return (Err (unclassified (string.copy message))))]
       [(Ok) unit])
     (let
       [request
         (match (rsds.reserve! (&mut g) pdb-name)
           [(Ok record) (CodeView record)]
-          [(Err message) (return (Err (unclassified message)))])]
+          [(Err message)
+            (render! rendered explain? (& g) (& resolved))
+            (return (Err (unclassified message)))])]
       [image
-        (match (image! g s true)
+        (match (image! (&mut g) s true)
           [(Ok image) image]
-          [(Err message) (return (Err (unclassified message)))])]
+          [(Err message)
+            (render! rendered explain? (& g) (& resolved))
+            (return (Err (unclassified message)))])]
+      ;; As in `link`, the ledger renders after layout, from the graph the
+      ;; selection now owns, so it keeps the import and TLS roots.
+      [_
+        (match (& image.selection)
+          [(Selected selected)
+            (render! rendered explain? (& (deref selected).graph) (& resolved))]
+          [(Omitted) unit])]
       [info
         (match (debug-info! (&mut image) (& inspect) (& request))
           [(Ok info) info]

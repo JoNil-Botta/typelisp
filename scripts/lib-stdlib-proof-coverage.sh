@@ -196,10 +196,12 @@ write_shard_files() {
 # Usage: check_snapshot_shards TRACKED GENERATED ENTRY-MESSAGE DRIFT-MESSAGE
 check_snapshot_shards() {
     compare_snapshot_entries "$1" "$2" "$3"
+    _ccs_same=
+    if snapshot_trees_match "$1" "$2"; then _ccs_same=same; fi
     while IFS= read -r _ccs_name; do
         _ccs_name=${_ccs_name#./}
         [ -d "$2/$_ccs_name" ] && continue
-        compare_snapshot "$1/$_ccs_name" "$2/$_ccs_name" "$4"
+        compare_snapshot "$1/$_ccs_name" "$2/$_ccs_name" "$4" $_ccs_same
     done < "$w/generated-shards"
 }
 
@@ -244,6 +246,40 @@ test_coverage_shards() (
         write_coverage_slices "$graph" "$coverage/unowned.policy" unowned "$coverage/unowned-policy" "$tool/coverage-templates.tl"
 )
 
+# Concatenate the group outputs in plan order, one process per output
+# instead of one per group. The first pass makes the checks in plan order.
+merge_coverage_pool() {
+    set --
+    while IFS='|' read -r group platform input flag; do
+        [ -f "$pool/$group.rc" ] || die "missing production coverage result for $group"
+        if [ "$flag" = --eager ]; then
+            [ -s "$pool/$group.generated" ] || die "no checked template specialization for $platform"
+            sort -u "$pool/$group.generated" > "$pool/$group.generated-rows"
+        fi
+        set -- "$@" "$pool/$group.costs"
+    done < "$pool/tasks"
+    cat -- "$@" > "$cost_log"
+    set --
+    while IFS='|' read -r group platform input flag; do
+        set -- "$@" "$pool/$group.declarations"
+    done < "$pool/tasks"
+    cat -- "$@" > "$coverage/declarations"
+    set --
+    while IFS='|' read -r group platform input flag; do
+        [ -n "$flag" ] || continue
+        set -- "$@" "$pool/$group.shard-rows"
+        [ "$flag" != --eager ] || set -- "$@" "$pool/$group.generated-rows"
+    done < "$pool/tasks"
+    : > "$coverage/rows"
+    [ "$#" -eq 0 ] || cat -- "$@" > "$coverage/rows"
+    set --
+    while IFS='|' read -r group platform input flag; do
+        [ -n "$flag" ] || continue
+        set -- "$@" "$pool/$group.graph"
+    done < "$pool/tasks"
+    [ "$#" -eq 0 ] || mv -- "$@" "$coverage/"
+}
+
 check_production_coverage() (
     ci_timing_set_now_ms
     coverage_started_ms=$CI_TIMING_NOW_MS
@@ -268,21 +304,7 @@ check_production_coverage() (
     done
     groups=$(($(wc -l < "$pool/tasks")))
     run_parallel_workers coverage_worker "$groups" "$pool" || die 'production coverage worker failed'
-    : > "$cost_log"
-    : > "$coverage/declarations"
-    : > "$coverage/rows"
-    while IFS='|' read -r group platform input flag; do
-        [ -f "$pool/$group.rc" ] || die "missing production coverage result for $group"
-        cat "$pool/$group.costs" >> "$cost_log"
-        cat "$pool/$group.declarations" >> "$coverage/declarations"
-        [ -n "$flag" ] || continue
-        cat "$pool/$group.shard-rows" >> "$coverage/rows"
-        mv "$pool/$group.graph" "$coverage/$group.graph"
-        if [ "$flag" = --eager ]; then
-            [ -s "$pool/$group.generated" ] || die "no checked template specialization for $platform"
-            sort -u "$pool/$group.generated" >> "$coverage/rows"
-        fi
-    done < "$pool/tasks"
+    merge_coverage_pool
     check_coverage_allocation "$cost_log" "$groups"
     # A declaration can be reached from multiple checks on the same target.
     sort -u -t "$tab" -k1,1 -k5,5 -k3,3 -k9,9 "$coverage/declarations" > "$coverage/distinct"

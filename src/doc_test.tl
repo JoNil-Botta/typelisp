@@ -1,10 +1,11 @@
 ;; doc_test.tl - Self-hosted TypeLisp doctest extraction + runner.
 ;;
-;; Extraction pulls TypeLisp fenced examples from public doc comments, mirroring
-;; the public doc scanning policy: module docs (`;#`) are scanned as standalone
-;; doc blocks, item docs (`;:`) attach only to the next supported top-level
-;; declaration, blank physical lines are tolerated between doc comment lines,
-;; ordinary comments are ignored, and unattached item docs are dropped.
+;; Extraction pulls TypeLisp fenced examples from public doc comments, walking
+;; the source with `doc_extract`'s scan so it attaches exactly the docs `doc`
+;; publishes: module docs (`;#`) are scanned as standalone doc blocks, item docs
+;; (`;:`) attach only to the next supported top-level declaration, blank
+;; physical lines are tolerated between doc comment lines, unattached item docs
+;; are dropped, and `;#`/`;:` lines inside a form are ordinary comments.
 ;;
 ;; The runner checks extracted examples through the in-memory
 ;; virtual-source loader/typechecker (`compiler-check-source`), and runs
@@ -21,6 +22,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as doc_svec)
 (import cli_event_core as events)
+(import doc_extract)
 (import compiler_check_core)
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as cdiag)
@@ -453,53 +455,6 @@
         (set! keep false)))
     i))
 
-(define (doc-test-doc-comment-body-with-prefix
-  [line : (& str)]
-  [prefix : (& str)]) : DocTestMaybeString
-  (let
-    [trimmed : String (doc-test-trim-left line)]
-    (if (source_text.starts-with? trimmed prefix)
-      (let
-        [prefix-len : i64 (string.string-length prefix)]
-        [trimmed-len : i64 (string.string-length trimmed)]
-        [body : String
-          (string.substring trimmed prefix-len (- trimmed-len prefix-len))]
-        (if (> (string.string-length body) 0)
-          (if (= (string.string-ref body 0) ' ')
-            (Some (string.substring body 1 (- (string.string-length body) 1)))
-            (Some body))
-          (Some body)))
-      (No))))
-
-(define (doc-test-starts-with-form-head? [text : (& text str)] [head : String]) : bool
-  (if (source_text.starts-with? text head)
-    (let
-      [head-len : i64 (string.string-length head)]
-      [text-len : i64 (string.string-length text)]
-      (if (= head-len text-len)
-        true
-        (let
-          [c : char (string.string-ref text head-len)]
-          (or (source_text.source-text-space? c) (= c '(') (= c ')')))))
-    false))
-
-(define (doc-test-supported-item-declaration? [line : String]) : bool
-  (let
-    [trimmed : String (doc-test-trim-left line)]
-    (if (> (string.string-length trimmed) 0)
-      (if (= (string.string-ref trimmed 0) '(')
-        (let
-          [rest : String
-            (doc-test-trim-left
-              (string.substring trimmed 1 (- (string.string-length trimmed) 1)))]
-          (or
-            (doc-test-starts-with-form-head? rest "define")
-            (doc-test-starts-with-form-head? rest "extern")
-            (doc-test-starts-with-form-head? rest "defenum")
-            (doc-test-starts-with-form-head? rest "defstruct")))
-        false)
-      false)))
-
 (define (doc-test-parse-fence-options
   [text : String]
   [line-number : i64]
@@ -813,30 +768,33 @@
       (State (doc-test-example-list-empty) (doc-test-error-list-empty) 1)]
     (while (< pos n)
       (let
-        [line-end : i64 (source_text.line-end src pos)]
-        [line : String (string.substring src pos (- line-end pos))]
-        (match (doc-test-doc-comment-body-with-prefix line ";#")
-          [(Some body)
+        [step : doc_extract.DocScanStep (doc_extract.doc-scan-step src pos)]
+        [next : i64 step.next]
+        (unless
+          (match (& step.kind)
+            [(or (Blank) (ModuleDoc _)) true]
+            [_ false])
+          (set! state (doc-test-scan-doc-block module-lines state))
+          (set! module-lines (doc_line_vec.new)))
+        (match step.kind
+          [(Blank) unit]
+          [(ModuleDoc body)
             (set! pending-lines (doc_line_vec.new))
             (doc_line_vec.push-ref! (&mut module-lines) (Line line-number body))]
-          [(No)
-            (unless
-              (doc-test-string-blank? line)
-              (set! state (doc-test-scan-doc-block module-lines state))
-              (set! module-lines (doc_line_vec.new))
-              (match (doc-test-doc-comment-body-with-prefix line ";:")
-                [(Some body)
-                  (doc_line_vec.push-ref!
-                    (&mut pending-lines)
-                    (Line line-number body))]
-                [(No)
-                  (if (doc-test-supported-item-declaration? line)
-                    (begin
-                      (set! state (doc-test-scan-doc-block pending-lines state))
-                      (set! pending-lines (doc_line_vec.new)))
-                    (set! pending-lines (doc_line_vec.new)))]))])
-        (set! pos (source_text.next-line-start src line-end))
-        (+= line-number 1)))
+          [(ItemDoc body)
+            (doc_line_vec.push-ref!
+              (&mut pending-lines)
+              (Line line-number body))]
+          [(Form start end)
+            (match (doc_extract.doc-decl-info
+              (& (string.substring src start (- end start))))
+              [(DocDeclInfo _ _)
+                (set! state (doc-test-scan-doc-block pending-lines state))]
+              [(No) unit])
+            (set! pending-lines (doc_line_vec.new))]
+          [_ (set! pending-lines (doc_line_vec.new))])
+        (+= line-number (doc_extract.doc-newlines-between src pos next))
+        (set! pos next)))
     (set! state (doc-test-scan-doc-block module-lines state))
     (match state
       [(State examples errors _) (Extraction examples errors)])))
@@ -1494,10 +1452,22 @@
                 (doc-test-runnable-exec-message
                   index
                   (process.error-message error)))])])]
-    (build_run_core.source-tool-clean-temp-files files true)
     (match message
-      [(No) (No)]
-      [(Some text) (Some (Failure path source-line index text))])))
+      [(No)
+        (match (build_run_core.source-tool-clean-temp-files files true)
+          [(Ok) (No)]
+          [(Err cleanup)
+            (Some
+              (Failure
+                path
+                source-line
+                index
+                (doc-test-runnable-exec-message index cleanup)))])]
+      [(Some text)
+        (let
+          ;; First error wins: the example failure stands over cleanup.
+          [_cleanup (build_run_core.source-tool-clean-temp-files files true)]
+          (Some (Failure path source-line index text)))])))
 
 (define (doc-test-run-runnable-example-with-roots
   [path : String]

@@ -14,6 +14,7 @@
 (import (vector.vector LinkSection core) as sections)
 (import (vector.vector LinkSymbol core) as symbols)
 (import (vector.vector LinkEdge core) as edges)
+(import (vector.vector i64 core) as ints)
 (import stdlib.iterator)
 
 (defstruct LinkSection
@@ -58,6 +59,9 @@
   (image i64))
 
 (import (vector.vector AssociatedFixups core) as associations)
+
+;; Full mode: the layout sorts the array keys with `(sort.vec i64)`.
+(import (vector.vector i64) as array-keys)
 (import (vector.vector eh.CompilerEhFrameImage core) as unwind-images)
 
 (defstruct Graph
@@ -72,6 +76,10 @@
   ;; Dense winner per symbol, valid while `winners-current` holds.
   (winners (__tl_dyn-array i32))
   (winners-current bool)
+  ;; Selected COMDAT sections an adapter offers to identical-code folding.
+  (foldable ints.Vec)
+  ;; Array contribution keys in input order; the layout sorts them.
+  (init-arrays array-keys.Vec)
   (failure FailureKind))
 
 ;; Why a link stopped. A classified kind names a cause the user can fix;
@@ -116,6 +124,8 @@
     (explain.new)
     (__tl_make-array i32 0)
     false
+    (ints.new)
+    (array-keys.new)
     (Invariant)))
 
 ;; Record why the link stops and return `reason` for the failing status.
@@ -157,6 +167,9 @@
     [id : i64 (push-section! g s gc.section)]
     (gc.add-synthetic! (&mut g.gc) id root)))
 
+(define (foldable! [g : (&mut Graph)] [section : i64]) : unit
+  (ints.push-ref! (&mut g.foldable) section))
+
 (define (node [g : (& Graph)] [section : i64]) : i64
   (array-ref g.sections.slots section).node)
 
@@ -168,6 +181,36 @@
 
 (define (root! [g : (&mut Graph)] [section : i64] [root : gc.Root]) : unit
   (gc.add-root! (&mut g.gc) (node g section) root))
+
+;; GCC emits priorities up to 65535; a larger one has no room in the key.
+(define array-priority-limit : i64
+  536870912)
+
+;; A preinit (0), init (1) or fini (2) array contribution of a selected input
+;; as one sort key: kind, then numeric priority with unprioritized (-1)
+;; entries last, then section index, which follows input order.
+(define (array-key [section : i64] [kind : i64] [priority : i64]) : i64
+  (bit-or
+    (shl kind 61)
+    (bit-or
+      (if (< priority 0)
+        (shl 1 60)
+        (shl priority 31))
+      section)))
+
+(define (add-init-array!
+  [g : (&mut Graph)]
+  [section : i64]
+  [kind : i64]
+  [priority : i64]) : unit
+  (root! g section (gc.InitArray))
+  (array-keys.push-ref! (&mut g.init-arrays) (array-key section kind priority)))
+
+(define (array-key-kind [key : i64]) : i64
+  (shr key 61))
+
+(define (array-key-section [key : i64]) : i64
+  (bit-and key 0x7fffffff))
 
 (define (discard! [g : (&mut Graph)] [section : i64] [why : gc.Discard]) : unit
   (gc.discard! (&mut g.gc) (node g section) why))

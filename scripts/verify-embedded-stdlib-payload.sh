@@ -47,8 +47,8 @@ if [ ! -s "$NORMALIZED_MANIFEST" ]; then
     echo "embedded stdlib payload has no build inputs" >&2
     exit 1
 fi
-if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 132 ]; then
-    echo "embedded stdlib payload must declare exactly 132 build inputs" >&2
+if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 151 ]; then
+    echo "embedded stdlib payload must declare exactly 151 build inputs" >&2
     exit 1
 fi
 if grep -n -v '^[A-Za-z0-9_][A-Za-z0-9_/]*\.tl$' "$NORMALIZED_MANIFEST" \
@@ -69,6 +69,29 @@ while IFS= read -r suffix; do
         exit 1
     fi
 done < "$NORMALIZED_MANIFEST"
+
+# Each query group of compiler-embedded-stdlib-payload-define-query is one
+# function body; more than 16 arms in one body exceeds the ownership graph's
+# limits and stage0's memory. Count the string arms of every `(match suffix`.
+if ! awk '
+/^      \(match suffix$/ { group++; arms = 0; inside = 1; next }
+inside && /^        \["/ { arms++ }
+inside && /^        \[_ / {
+    if (arms > 16) {
+        printf "embedded stdlib payload query group %d has %d arms (max 16)\n", group, arms
+        bad = 1
+    }
+    if (arms == 0) {
+        printf "embedded stdlib payload query group %d has no arms\n", group
+        bad = 1
+    }
+    inside = 0
+}
+END { if (group == 0) { print "embedded stdlib payload defines no query groups"; bad = 1 }; exit bad }
+' src/compiler_embedded_stdlib_payload.tl > "$WORKDIR/query-groups.txt"; then
+    sed 's/^/  /' "$WORKDIR/query-groups.txt" >&2
+    exit 1
+fi
 
 SORTED_MANIFEST="$WORKDIR/modules-sorted.txt"
 IMPORTED_MODULES="$WORKDIR/imported-modules.txt"

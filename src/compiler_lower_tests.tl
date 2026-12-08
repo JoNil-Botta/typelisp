@@ -28,6 +28,8 @@
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_owned_view as owned_view)
+(import compiler_pointer_proof_input as proof)
+(import (vector.vector proof.PointerProofRef core) as proof_refs)
 (import compiler_tli_types as tli)
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as tli_hydrate)
@@ -19494,6 +19496,7 @@
       effect-flags
       0
       (__tl_make-array i64 0)
+      -1
       (__tl_make-array tli.TliGlobalWrite 0)
       -1
       (cast 0 : u8)
@@ -19782,6 +19785,8 @@
         vals
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -19821,6 +19826,8 @@
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
+        (__tl_make-array tli.TliType 0)
+        (__tl_make-array (__tl_dyn-array i64) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20661,3 +20668,1049 @@
                           mixed-id)
                         "dense fallback on journal overflow matches sparse walk"))
                     (set! (array-ref filled 0) orig-count)))])]))]))
+
+(define (lower-test-source-mode-ok?
+  [src : String]
+  [mode : lower.CompilerLowerMode]) : bool
+  (match (lower.lower-compiler-source-with-mode src mode)
+    [(Err _) false]
+    [(Ok _ _ lower-owner)
+      (lower.compiler-lower-arena-state-release!
+        (lower.compiler-lower-state-arenas lower-owner))
+      true]))
+
+(test
+  compiler-lower-c215-box-and-unit-captures
+  (let
+    [capture-src : String
+      "(defstruct BoxPair (left i64) (right i64))
+(define (take-i64 [b : (Box i64)]) : i64 (deref b))
+(define (take-pair [b : (Box BoxPair)]) : i64
+  (let [p : BoxPair (deref b)] (+ p.left p.right)))
+(define (with-ref [r : (& (Box i64))]) : i64
+  (let [f (lambda () : i64 (deref (deref r)))] (f)))
+(define (with-mut [r : (&mut (Box i64))]) : i64
+  (let [f (lambda () : i64
+            (set! (deref r) (box (+ (deref (deref r)) 1)))
+            (deref (deref r)))]
+    (f)))
+(define (main) : i64
+  (let [b1 : (Box i64) (box 10)]
+    [f1 (lambda () : i64 (take-i64 b1))]
+    [b2 : (Box BoxPair) (box (BoxPair 3 4))]
+    [f2 (lambda () : i64 (take-pair b2))]
+    [b3 : (Box i64) (box 5)]
+    [u : unit unit]
+    [f3 (lambda () : i64 (begin u 7))]
+    (+ (f1) (+ (f2) (+ (with-ref (& b3)) (+ (with-mut (&mut b3)) (f3)))))))"]
+    [use-after-move-src : String
+      "(define (take [b : (Box i64)]) : i64 (deref b))
+(define (main) : i64
+  (let [o : (Box i64) (box 42)]
+    [f (lambda () : i64 (take o))]
+    (+ (f) (deref o))))"]
+    (test.assert-true
+      (lower-test-source-mode-ok? capture-src (lower.CompilerLowerMode.Scalar))
+      "Box, Box-struct, &/&mut Box, and Unit lambda captures should lower")
+    (test.assert-true
+      (not
+        (lower-test-source-mode-ok?
+          use-after-move-src
+          (lower.CompilerLowerMode.Scalar)))
+      "use-after-move of a captured Box must still be rejected")))
+
+(test
+  compiler-lower-c215-masked-f32-bool-i64-conditions
+  (let
+    [src : String
+      "(define (fill [xs : (& xs (__tl_dyn-array f32))] [ys : (& ys (__tl_dyn-array f32))] [out : (&mut out (__tl_dyn-array bool))] [n : i64] [k : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (= (bit-and i 1) 0)
+      (set! (array-ref out i) (!= (array-ref xs i) (array-ref xs i)))
+      (if (< i k)
+        (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i)))
+        (if (let [t : f32 (array-ref xs i)]
+              (if (= (bit-and i 1) 0) (< t 1.0) false))
+          (set! (array-ref out i) (< (array-ref xs i) (array-ref ys i)))
+          (if (if (> i 2) (not (= (bit-and i 3) 0)) false)
+            (set! (array-ref out i) (<= (array-ref xs i) (array-ref ys i)))
+            unit))))))
+(define (main) : i64 0)"]
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& src))
+        (lower.CompilerLowerMode.Sse2))
+      "masked f32 compare under i64 conditions lowers in SSE2")
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& src))
+        (lower.CompilerLowerMode.Avx2))
+      "masked f32 compare under i64 conditions lowers in AVX2")
+    (test.assert-true
+      (lower-test-source-mode-ok? src (lower.CompilerLowerMode.Avx512))
+      "masked f32 compare under i64 conditions lowers in AVX-512")))
+
+(test
+  compiler-lower-c215-float-bitcast-inline-cost-and-copy-sign
+  (let
+    [src : String
+      "(module stdlib.math)
+(define (f64-to-bits [value : f64]) : u64 (__tl_float_to_bits value))
+(define (f64-from-bits [bits : u64]) : f64 (__tl_float_from_bits bits))
+(define (f64-copy-sign [magnitude : f64] [sign : f64]) : f64
+  (stdlib.math.f64-from-bits
+    (bit-or
+      (bit-and (stdlib.math.f64-to-bits magnitude) 0x7fffffffffffffff)
+      (bit-and (stdlib.math.f64-to-bits sign) 0x8000000000000000))))
+(define (fill [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i) (stdlib.math.f64-copy-sign 3.0 (array-ref xs i)))))
+(define (main) : i64 0)"]
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+      [(Some functions)
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-copy-sign")
+            0)
+          "foreach with uniform/varying f64-copy-sign should inline without out-of-line call")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-to-bits")
+            0)
+          "inlined f64-to-bits should lower directly to Bitcast/Mov")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/f64-from-bits")
+            0)
+          "inlined f64-from-bits should lower directly to Bitcast")]
+      [_
+        (test.assert-true
+          false
+          "foreach f64-copy-sign fixture should lower cleanly in AVX2")])))
+
+(test
+  compiler-lower-c215-scalar-bitcast-inline-guards
+  (let
+    [src : String
+      "(module stdlib.math)
+(define SIGN-MASK : u64 0x8000000000000000)
+(define (f64-to-bits [value : f64]) : u64 (__tl_float_to_bits value))
+(define (f64-from-bits [bits : u64]) : f64 (__tl_float_from_bits bits))
+(define (clamp [x : i64]) : i64
+  (if (< x 0) (return 0) unit)
+  x)
+(define (clamp-bits [x : f64]) : u64
+  (if (< x 0.0) (return (cast 0 : u64)) unit)
+  (f64-to-bits x))
+(define (add1 [x : i64]) : i64 (+ x 1))
+(define (const-bits [x : f64]) : u64
+  (bit-and (f64-to-bits x) SIGN-MASK))
+(define (copy-sign [a : f64] [b : f64]) : f64
+  (f64-from-bits
+    (bit-or
+      (bit-and (f64-to-bits a) 0x7fffffffffffffff)
+      (bit-and (f64-to-bits b) 0x8000000000000000))))
+(define (bits32 [x : f32]) : u32 (__tl_float_to_bits x))
+(define (from32 [b : u32]) : f32 (__tl_float_from_bits b))
+(define (shadow-zero-param) : u64
+  (let [__tl_float_to_bits : u64 1]
+    (bit-or __tl_float_to_bits (f64-to-bits 1.0))))
+(define (run
+  [k : i64]
+  [fs : (& fs (__tl_dyn-array f64))]
+  [out-i : (&mut out-i (__tl_dyn-array i64))]
+  [out-u : (&mut out-u (__tl_dyn-array u64))]
+  [out-f : (&mut out-f (__tl_dyn-array f64))]
+  [out-u32 : (&mut out-u32 (__tl_dyn-array u32))]
+  [out-f32 : (&mut out-f32 (__tl_dyn-array f32))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref out-i i) (+ (clamp k) (add1 k)))
+      (set! (array-ref out-u i) (bit-or (bit-or (clamp-bits (cast k : f64)) (const-bits (array-ref fs i))) (shadow-zero-param)))
+      (set! (array-ref out-f i) (copy-sign 3.0 (array-ref fs i)))
+      (set! (array-ref out-u32 i) (bits32 1.0))
+      (set! (array-ref out-f32 i) (from32 1065353216)))))
+(define (main) : i64 0)"]
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode
+        src
+        (lower.CompilerLowerMode.Scalar)))
+      [(Some functions)
+        (test.assert-true
+          (> (lower-test-functions-call-count functions "stdlib.math/clamp") 0)
+          "early-return helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (>
+            (lower-test-functions-call-count functions "stdlib.math/clamp-bits")
+            0)
+          "early-return bitcast helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (> (lower-test-functions-call-count functions "stdlib.math/add1") 0)
+          "non-bitcast pure helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (>
+            (lower-test-functions-call-count functions "stdlib.math/const-bits")
+            0)
+          "module-constant bitcast helper must not be inlined in scalar foreach")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count functions "stdlib.math/copy-sign")
+            0)
+          "pure bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (= (lower-test-functions-call-count functions "stdlib.math/bits32") 0)
+          "f32 literal bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (= (lower-test-functions-call-count functions "stdlib.math/from32") 0)
+          "u32 literal bitcast helper should inline in scalar foreach")
+        (test.assert-true
+          (=
+            (lower-test-functions-call-count
+              functions
+              "stdlib.math/shadow-zero-param")
+            0)
+          "0-param bitcast helper with shadowing let should inline cleanly")]
+      [_
+        (test.assert-true
+          false
+          "scalar bitcast inline guards fixture should lower cleanly")])))
+
+(define (lower-test-find-provided-c-export-fn
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
+  [link-symbol : (& str)]) : i64
+  (for [ei (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs ei)
+      [(ir.CompilerIrExtern.Extern ename _ _ _ abi elink _ provided _ _ _ _)
+        (when
+          (and
+            provided
+            (ast.ast-extern-abi-c? abi)
+            (string.eq (& (ir.compiler-ir-symbol-text elink)) link-symbol))
+          (for [fi (iterator.range 0 functions.len)]
+            (match (ir.compiler-ir-function-seq-borrow functions fi)
+              [(ir.CompilerIrFunction.Function fname _ _ _ _ _ _)
+                (when (= fname ename) (return fi))])))]))
+  -1)
+
+(define (lower-test-ir-type-text [ty : (& ast.AstType)]) : String
+  (match ty
+    [(Struct name) (ir.compiler-ir-symbol-text name)]
+    [(StructArgs name _) (ir.compiler-ir-symbol-text name)]
+    [_ (tc_core.tc-type-render (ast.clone-ast-type ty))]))
+
+(define (lower-test-fn-param-type-text
+  [func : (& ir.CompilerIrFunction)]
+  [param-index : i64]) : String
+  (match func
+    [(ir.CompilerIrFunction.Function _ params _ _ _ _ _)
+      (if (or (< param-index 0) (>= param-index params.len))
+        ""
+        (match (ir.compiler-ir-param-seq-borrow params param-index)
+          [(ir.CompilerIrParam.Param _ ty _) (lower-test-ir-type-text ty)]))]))
+
+(define (lower-test-fn-ret-type-text [func : (& ir.CompilerIrFunction)]) : String
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ ret _ _ _ _)
+      (lower-test-ir-type-text ret)]))
+
+(define (lower-test-fn-param-count [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(ir.CompilerIrFunction.Function _ params _ _ _ _ _) params.len]))
+
+(test
+  compiler-lower-c-export-bool-and-struct-wrappers
+  (let
+    [src : String
+      "(defstruct S3 (:repr c) (a u8) (b u8) (c u8))
+(defstruct S7 (:repr c) (bytes (Array u8 7)))
+(defstruct Arr4 (:repr c) (bytes (Array u8 4)))
+(defstruct F1 (:repr c) (a f32))
+(defstruct F2 (:repr c) (a f32) (b f32))
+(defstruct F3 (:repr c) (a f32) (b f32) (c f32))
+(defstruct Mix (:repr c) (a i32) (b f32))
+(defstruct Vec3 (:repr c) (x i32) (y i32) (z i32))
+(defstruct Mix16d (:repr c) (a i32) (b i32) (c f32))
+(defstruct S16 (:repr c) (a i64) (b i64))
+(defstruct D2 (:repr c) (a f64) (b f64))
+(defstruct Big24 (:repr c) (a i64) (b i64) (c i64))
+(define (flag [x : bool]) (:export-symbol \"ce_bool\") : i64 (if x 1 0))
+(define (s3-id [v : S3]) (:export-symbol \"ce_s3\") : S3 v)
+(define (s7-id [v : S7]) (:export-symbol \"ce_s7\") : S7 v)
+(define (arr4-id [v : Arr4]) (:export-symbol \"ce_arr4\") : Arr4 v)
+(define (f1-id [v : F1]) (:export-symbol \"ce_f1\") : F1 v)
+(define (f2-id [v : F2]) (:export-symbol \"ce_f2\") : F2 v)
+(define (f3-id [v : F3]) (:export-symbol \"ce_f3\") : F3 v)
+(define (mix-id [v : Mix]) (:export-symbol \"ce_mix\") : Mix v)
+(define (vec3-id [v : Vec3]) (:export-symbol \"ce_vec3\") : Vec3 v)
+(define (mix16d-id [v : Mix16d]) (:export-symbol \"ce_mix16d\") : Mix16d v)
+(define (s16-id [v : S16]) (:export-symbol \"ce_s16\") : S16 v)
+(define (d2-id [v : D2]) (:export-symbol \"ce_d2\") : D2 v)
+(define (big24-id [v : Big24]) (:export-symbol \"ce_big24\") : Big24 v)
+(extern (ext_s3) : S3)
+(extern (ext_arr4) : Arr4)
+(define (main) : i64 (let [_a (ext_s3)] [_b (ext_arr4)] 0))"]
+    (match (lower.lower-compiler-source-with-mode
+      (string.copy (& src))
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-bool
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool")]
+              [idx-s3
+                (lower-test-find-provided-c-export-fn functions externs "ce_s3")]
+              [idx-s7
+                (lower-test-find-provided-c-export-fn functions externs "ce_s7")]
+              [idx-f3
+                (lower-test-find-provided-c-export-fn functions externs "ce_f3")]
+              [idx-mix
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_mix")]
+              [idx-vec3
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_vec3")]
+              [idx-mix16d
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_mix16d")]
+              [idx-big24
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_big24")]
+              (test.assert-true
+                (and
+                  (>= idx-bool 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-bool)
+                        0))
+                    "u64"))
+                "Linux C-export bool param lowers via u64 wrapper")
+              (test.assert-true
+                (and
+                  (>= idx-s3 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)))
+                    "u32"))
+                "Linux SysV 3B struct uses u32 GPR slot")
+              (test.assert-true
+                (and
+                  (>= idx-s7 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s7)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s7)))
+                    "u64"))
+                "Linux SysV 7B array struct uses u64 GPR slot")
+              (test.assert-true
+                (and
+                  (>= idx-mix 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-mix)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-mix)))
+                    "u64"))
+                "Linux SysV {i32,f32} uses INTEGER u64 slot")
+              (test.assert-true
+                (and
+                  (>= idx-vec3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-vec3)
+                        0))
+                    "__tl_internal_abi_group_m0__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-vec3)))
+                    "__tl_internal_abi_group_m0__"))
+                "Linux SysV 12B {i32x3} uses m0 INT+INT group")
+              (test.assert-true
+                (and
+                  (>= idx-f3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f3)
+                        0))
+                    "__tl_internal_abi_group_m3__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f3)))
+                    "__tl_internal_abi_group_m3__"))
+                "Linux SysV 12B {f32x3} uses m3 SSE+SSE group")
+              (test.assert-true
+                (and
+                  (>= idx-mix16d 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-mix16d)
+                        0))
+                    "__tl_internal_abi_group_m2__")
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-mix16d)))
+                    "__tl_internal_abi_group_m2__"))
+                "Linux SysV 12B {i32,i32,f32} uses m2 INT+SSE group")
+              (test.assert-true
+                (and
+                  (>= idx-big24 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big24))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)
+                        0))
+                    "u64")
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)
+                        1))
+                    "__tl_internal_abi_mem_s24__")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big24)))
+                    "u64"))
+                "Linux SysV >16B uses leading sret + Memory stack transport"))])]
+      [(Err _)
+        (test.assert-true false "Linux C-export wrapper lowering failed")])
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-f1
+                (lower-test-find-provided-c-export-fn functions externs "ce_f1")]
+              [idx-f2
+                (lower-test-find-provided-c-export-fn functions externs "ce_f2")]
+              [idx-arr4
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_arr4")]
+              [idx-s3
+                (lower-test-find-provided-c-export-fn functions externs "ce_s3")]
+              [idx-s7
+                (lower-test-find-provided-c-export-fn functions externs "ce_s7")]
+              [idx-s16
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s16")]
+              [idx-d2
+                (lower-test-find-provided-c-export-fn functions externs "ce_d2")]
+              (test.assert-true
+                (and
+                  (>= idx-f1 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f1)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f1)))
+                    "u32"))
+                "Win64 4B float struct uses u32 GPR/eax")
+              (test.assert-true
+                (and
+                  (>= idx-f2 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f2)
+                        0))
+                    "u64")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-f2)))
+                    "u64"))
+                "Win64 8B float struct uses u64 GPR/rax")
+              (test.assert-true
+                (and
+                  (>= idx-arr4 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr4)
+                        0))
+                    "u32")
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr4)))
+                    "u32"))
+                "Win64 4B array struct uses u32 GPR/eax")
+              (test.assert-true
+                (and
+                  (>= idx-s3 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s3))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-s3)))
+                    "u64"))
+                "Win64 3B struct uses leading sret + ByRef ptr")
+              (test.assert-true
+                (and
+                  (>= idx-s7 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s7))
+                    2))
+                "Win64 7B struct uses leading sret + ByRef ptr")
+              (test.assert-true
+                (and
+                  (>= idx-s16 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s16))
+                    2)
+                  (>= idx-d2 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-d2))
+                    2))
+                "Win64 16B S16 and D2 structs use leading sret + ByRef ptr"))])]
+      [(Err _)
+        (test.assert-true false "Win64 C-export wrapper lowering failed")])))
+
+(define (lower-test-fn-has-load? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array dense)
+          (for [b (iterator.range 0 dense.len)]
+            (match (& (array-ref dense.slots b))
+              [(ir.CompilerIrBlock.Block _ instructions)
+                (for [i (iterator.range 0 instructions.len)]
+                  (match (& (array-ref instructions.slots i))
+                    [(ir.CompilerIrInstr.Load _ _ _) (return true)]
+                    [_ unit]))]))])
+      false]))
+
+(define (lower-test-fn-has-alloc? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(ir.CompilerIrBlockList.Array dense)
+          (for [b (iterator.range 0 dense.len)]
+            (match (& (array-ref dense.slots b))
+              [(ir.CompilerIrBlock.Block _ instructions)
+                (for [i (iterator.range 0 instructions.len)]
+                  (match (& (array-ref instructions.slots i))
+                    [(ir.CompilerIrInstr.Alloc _ _) (return true)]
+                    [_ unit]))]))])
+      false]))
+
+(define (lower-test-fn-forwards-sret0? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (let
+        [saw-call-sret0? : bool false]
+        [saw-ret-var0? : bool false]
+        (match blocks
+          [(ir.CompilerIrBlockList.Array dense)
+            (for [b (iterator.range 0 dense.len)]
+              (match (& (array-ref dense.slots b))
+                [(ir.CompilerIrBlock.Block _ instructions)
+                  (for [i (iterator.range 0 instructions.len)]
+                    (match (& (array-ref instructions.slots i))
+                      [(ir.CompilerIrInstr.Call _ _ args _)
+                        (match args
+                          [(ir.CompilerIrCallArgs.One
+                              (ir.CompilerIrValue.Var id))
+                            (when (= id 0) (set! saw-call-sret0? true))]
+                          [(ir.CompilerIrCallArgs.Two pair)
+                            (match (& pair.first)
+                              [(ir.CompilerIrValue.Var id)
+                                (when (= id 0) (set! saw-call-sret0? true))]
+                              [_ unit])]
+                          [(ir.CompilerIrCallArgs.Array vals)
+                            (when
+                              (and
+                                (> (array-length vals) 0)
+                                (match (& (array-ref vals 0))
+                                  [(ir.CompilerIrValue.Var id) (= id 0)]
+                                  [_ false]))
+                              (set! saw-call-sret0? true))]
+                          [_ unit])]
+                      [(ir.CompilerIrInstr.Return maybe-val)
+                        (match maybe-val
+                          [(ir.CompilerIrMaybeValue.Some
+                              (ir.CompilerIrValue.Var id))
+                            (when (= id 0) (set! saw-ret-var0? true))]
+                          [_ unit])]
+                      [_ unit]))]))])
+        (and saw-call-sret0? saw-ret-var0?))]))
+
+(define (lower-test-fn-returns-call-var? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+      (let
+        [call-var : i64 -1]
+        [ret-var : i64 -2]
+        (match blocks
+          [(ir.CompilerIrBlockList.Array dense)
+            (for [b (iterator.range 0 dense.len)]
+              (match (& (array-ref dense.slots b))
+                [(ir.CompilerIrBlock.Block _ instructions)
+                  (for [i (iterator.range 0 instructions.len)]
+                    (match (& (array-ref instructions.slots i))
+                      [(ir.CompilerIrInstr.Call dst _ _ _) (set! call-var dst)]
+                      [(ir.CompilerIrInstr.Return maybe-val)
+                        (match maybe-val
+                          [(ir.CompilerIrMaybeValue.Some
+                              (ir.CompilerIrValue.Var id))
+                            (set! ret-var id)]
+                          [_ unit])]
+                      [_ unit]))]))])
+        (and (>= call-var 0) (= call-var ret-var)))]))
+
+(test
+  compiler-lower-c-export-non-c-return-and-structural-params
+  (let
+    [src : String
+      "(defstruct BigNonC (a i64) (b i64) (c i64))
+(defstruct S1 (:repr c) (a u8))
+(define (bool-bignonc [b : bool]) (:export-symbol \"ce_bool_bignonc\") : BigNonC
+  (if b (BigNonC 10 20 30) (BigNonC 1 2 3)))
+(define (bool-tup2 [b : bool]) (:export-symbol \"ce_bool_tup2\") : (Tuple i64 i64)
+  (if b (tuple 11 22) (tuple 33 44)))
+(define (bool-takes-tup2 [b : bool] [t : (Tuple i64 i64)]) (:export-symbol \"ce_bool_takes_tup2\") : i64
+  (match t [(tuple x y) (if b (+ x y) (- x y))]))
+(define (bool-takes-arr2 [b : bool] [a : (Array i64 2)]) (:export-symbol \"ce_bool_takes_arr2\") : i64
+  (if b (+ (array-ref a 0) (array-ref a 1)) (- (array-ref a 0) (array-ref a 1))))
+(define (bool-takes-arr3 [b : bool] [a : (Array i64 3)]) (:export-symbol \"ce_bool_takes_arr3\") : i64
+  (if b (+ (array-ref a 0) (array-ref a 1) (array-ref a 2)) (array-ref a 2)))
+(define (s1-tup2 [s : S1] [t : (Tuple i64 i64)]) (:export-symbol \"ce_s1_tup2\") : (Tuple i64 i64)
+  (match t [(tuple x y) (tuple (+ x (cast s.a : i64)) y)]))
+(define (main) : i64 0)"]
+    (match (lower.lower-compiler-source-with-mode
+      (string.copy (& src))
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-big
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_bignonc")]
+              [idx-tup-ret
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_tup2")]
+              [idx-tup-arg
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_tup2")]
+              [idx-arr2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr2")]
+              [idx-arr3
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr3")]
+              [idx-s1-tup2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s1_tup2")]
+              (test.assert-true
+                (and
+                  (>= idx-big 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                "Linux [bool] -> BigNonC forwards caller sret Var 0 without local alloc")
+              (test.assert-true
+                (and
+                  (>= idx-tup-ret 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret))
+                    1)
+                  (string.contains
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-ret)))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                  (lower-test-fn-returns-call-var?
+                    (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                "Linux [bool] -> (Tuple i64 i64) returns physical register pair directly")
+              (test.assert-true
+                (and
+                  (>= idx-tup-arg 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))
+                    2)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-arg)
+                        1))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))))
+                "Linux [bool, (Tuple i64 i64)] forwards physical param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-arr2 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr2)
+                        1))
+                    "__tl_internal_abi_group_m0__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr2))))
+                "Linux [bool, (Array i64 2)] forwards physical param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-arr3 0)
+                  (string.contains
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr3)
+                        1))
+                    "__tl_internal_abi_mem_s24__")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr3))))
+                "Linux [bool, (Array i64 3)] forwards Memory param without dereference")
+              (test.assert-true
+                (and
+                  (>= idx-s1-tup2 0)
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                  (lower-test-fn-returns-call-var?
+                    (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                "Linux [S1, (Tuple i64 i64)] -> (Tuple i64 i64) preserves structural ABI"))])]
+      [(Err _)
+        (test.assert-true
+          false
+          "Linux non-C return / structural param C-export lowering failed")])
+    (match (lower.lower-compiler-source-with-mode
+      src
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+      [(Ok program _ _)
+        (match (& program)
+          [(ir.CompilerIrProgram.Program _ functions externs _)
+            (let
+              [idx-big
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_bignonc")]
+              [idx-tup-ret
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_tup2")]
+              [idx-tup-arg
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_tup2")]
+              [idx-arr2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_bool_takes_arr2")]
+              [idx-s1-tup2
+                (lower-test-find-provided-c-export-fn
+                  functions
+                  externs
+                  "ce_s1_tup2")]
+              (test.assert-true
+                (and
+                  (>= idx-big 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-big))
+                    2)
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-big)))
+                "Win64 [bool] -> BigNonC forwards caller sret Var 0")
+              (test.assert-true
+                (and
+                  (>= idx-tup-ret 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret))
+                    2)
+                  (string.eq
+                    (&
+                      (lower-test-fn-ret-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-ret)))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-alloc?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-tup-ret)))
+                "Win64 [bool] -> (Tuple i64 i64) forwards caller sret Var 0")
+              (test.assert-true
+                (and
+                  (>= idx-tup-arg 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow
+                          functions
+                          idx-tup-arg)
+                        1))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-tup-arg))))
+                "Win64 [bool, (Tuple i64 i64)] forwards ByRef ptr without extra load")
+              (test.assert-true
+                (and
+                  (>= idx-arr2 0)
+                  (string.eq
+                    (&
+                      (lower-test-fn-param-type-text
+                        (ir.compiler-ir-function-seq-borrow functions idx-arr2)
+                        1))
+                    "u64")
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-arr2))))
+                "Win64 [bool, (Array i64 2)] forwards ByRef ptr without extra load")
+              (test.assert-true
+                (and
+                  (>= idx-s1-tup2 0)
+                  (=
+                    (lower-test-fn-param-count
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2))
+                    3)
+                  (not
+                    (lower-test-fn-has-load?
+                      (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                  (lower-test-fn-forwards-sret0?
+                    (ir.compiler-ir-function-seq-borrow functions idx-s1-tup2)))
+                "Win64 [S1, (Tuple i64 i64)] -> (Tuple i64 i64) forwards sret Var 0"))])]
+      [(Err _)
+        (test.assert-true
+          false
+          "Win64 non-C return / structural param C-export lowering failed")])))
+
+(define (lower-test-c-export-pointer-proof-mode-ok?
+  [mode : lower.CompilerLowerMode]) : bool
+  (let
+    [src : String
+      "(defstruct Pair (:repr c) (a i64) (b f64))
+(define (pick-ptr [p : (Ptr i64)] [flag : bool]) (:export-symbol \"ce_pick_ptr\") : (Ptr i64)
+  (if flag p p))
+(define (pair-id [v : Pair]) (:export-symbol \"ce_pair_id\") : Pair v)
+(define (main) : i64 0)"]
+    [input : proof.PointerProofInput (proof.pointer-proof-input-new)]
+    [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
+    (set! request.pointer-proof (Requested input))
+    (let
+      [lowered : lower.ResultCompilerLower
+        (lower.lower-compiler-source-with-request
+          "c-export-proof.tl"
+          src
+          (& request))]
+      [ok : bool
+        (match (lower.lower-compiler-pointer-proof-result (& request) lowered)
+          [(Err _) false]
+          [(Ok program _ _ _)
+            (match (& program)
+              [(ir.CompilerIrProgram.Program _ functions externs _)
+                (let
+                  [ptr-wrap-idx : i64
+                    (lower-test-find-provided-c-export-fn
+                      functions
+                      externs
+                      "ce_pick_ptr")]
+                  [pair-wrap-idx : i64
+                    (lower-test-find-provided-c-export-fn
+                      functions
+                      externs
+                      "ce_pair_id")]
+                  [ptr-wrap-sym : i64
+                    (if (>= ptr-wrap-idx 0)
+                      (match (ir.compiler-ir-function-seq-borrow
+                        functions
+                        ptr-wrap-idx)
+                        [(Function sym _ _ _ _ _ _) sym])
+                      -1)]
+                  [found-ptr-wrap : bool false]
+                  [found-pair-wrap : bool false]
+                  [pair-wrap-sym : i64
+                    (if (>= pair-wrap-idx 0)
+                      (match (ir.compiler-ir-function-seq-borrow
+                        functions
+                        pair-wrap-idx)
+                        [(Function sym _ _ _ _ _ _) sym])
+                      -1)]
+                  (for [i (iterator.range 0 functions.len)]
+                    (match (proof.pointer-proof-input-function input i)
+                      [(Ok fn-proof)
+                        (let
+                          [sym-val : i64
+                            (ir.compiler-ir-symbol-id-value fn-proof.symbol)]
+                          (when
+                            (= sym-val ptr-wrap-sym)
+                            (let
+                              [result-ok : bool
+                                (match (proof.pointer-proof-input-use
+                                  input
+                                  fn-proof.result)
+                                  [(Ok use)
+                                    (match use.operation
+                                      [(DirectCall _)
+                                        (= (proof_refs.len (& use.operands)) 2)]
+                                      [_ false])]
+                                  [(Err _) false])]
+                              (when
+                                (and
+                                  (= (proof_refs.len (& fn-proof.parameters)) 2)
+                                  (match fn-proof.result-type
+                                    [(Pointer) true]
+                                    [_ false])
+                                  result-ok)
+                                (set! found-ptr-wrap true))))
+                          (when
+                            (= sym-val pair-wrap-sym)
+                            (let
+                              [result-ok : bool
+                                (match (proof.pointer-proof-input-use
+                                  input
+                                  fn-proof.result)
+                                  [(Ok use)
+                                    (match use.operation
+                                      [(DirectCall _)
+                                        (= (proof_refs.len (& use.operands)) 1)]
+                                      [_ false])]
+                                  [(Err _) false])]
+                              (when
+                                (and
+                                  (= (proof_refs.len (& fn-proof.parameters)) 1)
+                                  result-ok)
+                                (set! found-pair-wrap true)))))]
+                      [(Err _) unit]))
+                  (and found-ptr-wrap found-pair-wrap))])])]
+      (proof.pointer-proof-input-release! input)
+      ok)))
+
+(test
+  compiler-lower-c-export-wrapper-pointer-proof
+  (test.assert-true
+    (lower-test-c-export-pointer-proof-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Linux)
+        (lower.LowerModeSimd.Scalar)))
+    "Linux C-export wrappers capture emitted-function pointer-proof metadata")
+  (test.assert-true
+    (lower-test-c-export-pointer-proof-mode-ok?
+      (lower.lower-mode-of
+        (lower.LowerModeAbi.Windows)
+        (lower.LowerModeSimd.Scalar)))
+    "Win64 C-export wrappers capture emitted-function pointer-proof metadata"))

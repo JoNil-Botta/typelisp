@@ -1,16 +1,20 @@
 ;; doc_extract.tl - Self-hosted TypeLisp doc comment extractor.
 ;;
-;; Public docs use explicit semicolon markers:
+;; Public docs use explicit semicolon markers at the start of a line (after
+;; spaces and tabs), following SPEC.md section 2.2:
 ;;   ;#   module/file doc line, collected separately
 ;;   ;:   outer item doc line, attached to the next supported top-level item
-;; `;;` and `;` ordinary comments are ignored.
+;; `;;` and `;` ordinary comments are ignored, and so is any comment that
+;; follows code on the same line.
 ;;
-;; Item doc lines stay pending across blank physical lines because the
-;; self-hosted formatter may separate doc comment lines. Ordinary comments,
-;; module docs, unsupported top-level forms, or other source text clear pending
-;; item docs. Pending item docs at EOF are ignored. Declaration identities are read
-;; from the captured top-level form using lexer symbol boundaries so original
-;; source text remains available as the item signature.
+;; Lines end at LF, CRLF or a lone CR; the break is never part of a doc line.
+;; Lines of only spaces and tabs are skipped: they neither add doc text nor
+;; clear pending item docs, so `typelisp fmt`, which deletes blank lines inside
+;; a comment run, never changes which item a doc attaches to. Ordinary comment
+;; lines, module docs, unsupported top-level forms, and other source text clear
+;; pending item docs. Pending item docs at EOF are ignored. Declaration
+;; identities are read from the captured top-level form using lexer symbol
+;; boundaries so original source text remains available as the item signature.
 (import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
@@ -286,14 +290,24 @@
       [allow-bare? (doc-info-after-name bare-kind src next)]
       [else (No)])))
 
+;; Where the symbol operand of an `import` form whose head ends at `idx`
+;; starts, or -1 when the operand is not a symbol.
+(define (doc-import-operand-start [src : (& src str)] [idx : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [operand : i64 (doc-decl-next-token src idx n)]
+    (if (doc-decl-symbol-start? src operand n)
+      operand
+      -1)))
+
 ;; Publish written aliases of source imports. A bare dotted operand cannot
 ;; distinguish a default module alias from an imported item without resolution.
 (define (doc-info-after-import [src : (& src str)] [idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
     [n : i64 (string.string-length src)]
-    [operand : i64 (doc-decl-next-token src idx n)]
-    (when (not (doc-decl-symbol-start? src operand n)) (return No))
+    [operand : i64 (doc-import-operand-start src idx n)]
+    (when (< operand 0) (return No))
     (let
       [as-start : i64
         (doc-decl-next-token src (lexer.scan-symbol-end src operand n) n)]
@@ -303,6 +317,22 @@
         (string.is-string-prefix-at src "as" as-start))
         (doc-info-after-name ImportAlias src as-end)
         No))))
+
+;; The dotted operand of an `(import operand ...)` form, or "" when the operand
+;; is not a symbol.
+(define (doc-import-operand [src : (& src str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length src)]
+    [head : i64 (doc-decl-next-token src (+ (doc-decl-next-token src 0 n) 1) n)]
+    [operand : i64
+      (doc-import-operand-start src (lexer.scan-symbol-end src head n) n)]
+    (if (< operand 0)
+      ""
+      (string.substring
+        src
+        operand
+        (- (lexer.scan-symbol-end src operand n) operand)))))
 
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo
@@ -562,9 +592,10 @@
 (define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
+    [n : i64 (string.string-length src)]
     [count : i64 0]
     (for [i (iterator.range start end)]
-      (when (= (string.string-ref src i) '\n') (+= count 1)))
+      (when (source_text.source-text-line-break-end? src i n) (+= count 1)))
     count))
 
 (defstruct DocPublicMember
@@ -617,6 +648,55 @@
                 (set! start (doc-decl-next-token signature end n))))))])
     members))
 
+;; One step of the public doc scan (SPEC.md section 2.2). Doc lines carry
+;; their text without the marker and one following space. A top-level form is
+;; skipped whole, so `;#` and `;:` lines inside it are ordinary comments.
+(defenum DocScanKind
+  (Blank)
+  (ModuleDoc String)
+  (ItemDoc String)
+  (Comment)
+  (Form i64 i64)
+  (Other))
+
+;; What the step at a source offset found, and where the next step starts.
+(defstruct DocScanStep
+  (kind DocScanKind)
+  (next i64))
+
+(define (doc-scan-step [src : (& src str)] [start : i64])
+  (:cold) : DocScanStep
+  (let
+    [n : i64 (string.string-length src)]
+    [line-end : i64 (source_text.line-end src start)]
+    [line-start : i64 (doc-first-nonspace src start line-end)]
+    [next-line : i64 (source_text.next-line-start src line-end)]
+    (cond
+      [(= line-start line-end) (DocScanStep Blank next-line)]
+      [(string.is-string-prefix-at src ";#" line-start)
+        (DocScanStep
+          (ModuleDoc (doc-comment-body src line-start line-end 2))
+          next-line)]
+      [(string.is-string-prefix-at src ";:" line-start)
+        (DocScanStep
+          (ItemDoc (doc-comment-body src line-start line-end 2))
+          next-line)]
+      [(= (string.string-ref src line-start) ';')
+        (DocScanStep Comment next-line)]
+      [(= (string.string-ref src line-start) '(')
+        (let
+          [form-end : i64 (doc-scan-form-end src line-start n)]
+          [rest-end : i64 (source_text.line-end src form-end)]
+          [rest : i64 (doc-first-nonspace src form-end rest-end)]
+          ;; A comment after the form on its last line is trailing, never a
+          ;; doc line.
+          (DocScanStep
+            (Form line-start form-end)
+            (if (and (< rest rest-end) (= (string.string-ref src rest) ';'))
+              (source_text.next-line-start src rest-end)
+              form-end)))]
+      [else (DocScanStep Other next-line)])))
+
 (define (doc-extract-source [src : String])
   (:cold) : DocExtraction
   (let
@@ -630,79 +710,57 @@
     [seen-aliases : doc_alias_set.Set (doc_alias_set.new)]
     (while (< i n)
       (let
-        [line-end : i64 (source_text.line-end src i)]
-        [line-start : i64 (doc-first-nonspace src i line-end)]
-        (if (= line-start line-end)
-          (set! i (source_text.next-line-start src line-end))
-          (let
-            [c : char (string.string-ref src line-start)]
-            (if (= c ';')
-              (cond
-                [(string.is-string-prefix-at src ";#" line-start)
-                  (set!
-                    module-doc
-                    (doc-append-line
-                      module-doc
-                      module-has
-                      (doc-comment-body src line-start line-end 2)))
-                  (set! module-has true)
-                  (set! pending-doc "")
-                  (set! pending-has false)
-                  (set! i (source_text.next-line-start src line-end))]
-                [(string.is-string-prefix-at src ";:" line-start)
-                  (set!
-                    pending-doc
-                    (doc-append-line
-                      pending-doc
-                      pending-has
-                      (doc-comment-body src line-start line-end 2)))
-                  (set! pending-has true)
-                  (set! i (source_text.next-line-start src line-end))]
-                [else
-                  (set! pending-doc "")
-                  (set! pending-has false)
-                  (set! i (source_text.next-line-start src line-end))])
-              (if (= c '(')
-                (let
-                  [form-end : i64 (doc-scan-form-end src line-start n)]
-                  [signature : String
-                    (string.substring src line-start (- form-end line-start))]
-                  (if pending-has
-                    (match (doc-decl-info signature)
-                      [(DocDeclInfo kind name)
-                        (unless
-                          (match kind
-                            [(ImportAlias)
-                              ;; Publish the first documented occurrence only.
-                              (let
-                                [count : i64
-                                  (doc_alias_set.len (& seen-aliases))]
-                                (doc_alias_set.insert-ref!
-                                  (&mut seen-aliases)
-                                  (string.copy (& name)))
-                                (= count (doc_alias_set.len (& seen-aliases))))]
-                            [_ false])
-                          (__tl_array-push!
-                            items
-                            (Item
-                              kind
-                              name
-                              (unsafe
-                                (ptr-read (ptr-addr-of pending-doc)))
-                              signature
-                              (doc-source-line-at src line-start))))]
-                      [(No) unit])
-                    unit)
-                  (set! pending-doc "")
-                  (set! pending-has false)
-                  (set! i form-end))
-                (begin
-                  (set! pending-doc "")
-                  (set! pending-has false)
-                  (set! i (source_text.next-line-start src line-end)))))))))
+        [step : DocScanStep (doc-scan-step src i)]
+        [next : i64 step.next]
+        (match step.kind
+          [(Blank) unit]
+          [(ModuleDoc body)
+            (set! module-doc (doc-append-line module-doc module-has body))
+            (set! module-has true)
+            (set! pending-doc "")
+            (set! pending-has false)]
+          [(ItemDoc body)
+            (set! pending-doc (doc-append-line pending-doc pending-has body))
+            (set! pending-has true)]
+          [(Form line-start form-end)
+            (let
+              [signature : String
+                (string.substring src line-start (- form-end line-start))]
+              (if pending-has
+                (match (doc-decl-info signature)
+                  [(DocDeclInfo kind name)
+                    (unless
+                      (match kind
+                        [(ImportAlias)
+                          ;; Publish the first documented occurrence only.
+                          (let
+                            [count : i64 (doc_alias_set.len (& seen-aliases))]
+                            (doc_alias_set.insert-ref!
+                              (&mut seen-aliases)
+                              (string.copy (& name)))
+                            (= count (doc_alias_set.len (& seen-aliases))))]
+                        [_ false])
+                      (__tl_array-push!
+                        items
+                        (Item
+                          kind
+                          name
+                          (unsafe
+                            (ptr-read (ptr-addr-of pending-doc)))
+                          signature
+                          (doc-source-line-at src line-start))))]
+                  [(No) unit])
+                unit)
+              (set! pending-doc "")
+              (set! pending-has false))]
+          [_
+            (set! pending-doc "")
+            (set! pending-has false)])
+        (set! i next)))
     (Extraction module-doc (doc-item-array-to-list items))))
 
 (defenum ResultDocText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -722,6 +780,7 @@
             "\n")))]))
 
 (defenum ResultDocExtraction
+  (:must-use)
   (Ok DocExtraction)
   (Err String))
 

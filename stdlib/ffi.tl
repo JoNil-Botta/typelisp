@@ -3,8 +3,10 @@
 ;# Provides C string marshalling helpers for raw-pointer FFI boundaries. The
 ;# `c-bytes-copy!` family writes borrowed bytes into caller-owned storage
 ;# without allocating. `c-bytes-alloc` and `cbytes` allocate a
-;# NUL-terminated byte buffer in the active arena and return its `(Ptr u8)`.
-;# Compatibility `ffi-c-string-*` wrappers borrow their input text as bytes and
+;# NUL-terminated byte buffer in the active arena and return its `(Ptr u8)`;
+;# `c-bytes-alloc` returns null for an interior NUL byte, while the short
+;# `cbytes`/`cstr` aliases trap so a NULL never reaches C unchecked.
+;# Compatibility `c-string-*` wrappers borrow their input text as bytes and
 ;# delegate to the byte-slice path.
 ;#
 ;# Usage: `(import stdlib.ffi)`
@@ -22,6 +24,7 @@
 ;#       0)))
 ;# ```
 (import stdlib.byte_buf)
+(import stdlib.checked_size)
 (cfg test (import stdlib.test))
 
 ;: Result type for copying TypeLisp bytes into caller-owned C string storage.
@@ -48,13 +51,15 @@
 
 ;: Copy exactly `n` bytes from `view` into `dst`.
 ;:
-;: The caller must ensure `n` is at most `(bytes-length view)` and that `dst`
-;: points to writable storage for at least `n` bytes.
+;: Traps before writing when `n` is negative or exceeds `(bytes-length view)`.
+;: The caller must ensure `dst` points to writable storage for at least `n`
+;: bytes.
 (unsafe
   (define (c-bytes-copy-bytes!
     [view : (& source bytes)]
     [dst : (MutPtr u8)]
     [n : i64]) : unit
+    (byte_buf.check-range (byte_buf.bytes-length view) 0 n)
     (let
       [i : i64 0]
       (while (< i n)
@@ -66,10 +71,10 @@
 ;:
 ;: Returns `FfiCStringInteriorNul` without writing when `view` contains a NUL
 ;: byte. Returns `FfiCStringBufferTooSmall required` without writing when
-;: `capacity` is smaller than `(c-bytes-required-bytes view)`. On success,
-;: returns `FfiCStringCopyOk bytes-written`, where `bytes-written` includes the
-;: trailing NUL. Raw-pointer validity, alignment, and lifetime remain the
-;: caller's responsibility.
+;: `capacity` is smaller than `(c-bytes-required-bytes view)`; a null `dst`
+;: counts as zero capacity. On success, returns `FfiCStringCopyOk
+;: bytes-written`, where `bytes-written` includes the trailing NUL. Raw-pointer
+;: validity, alignment, and lifetime remain the caller's responsibility.
 (unsafe
   (define (c-bytes-copy!
     [view : (& source bytes)]
@@ -79,7 +84,7 @@
       [needed : i64 (c-bytes-required-bytes view)]
       (if (c-bytes-interior-nul? view)
         (FfiCStringInteriorNul)
-        (if (< capacity needed)
+        (if (or (ptr-null? dst) (< capacity needed))
           (FfiCStringBufferTooSmall needed)
           (let
             [n : i64 (byte_buf.bytes-length view)]
@@ -112,9 +117,17 @@
       (unsafe
         (ptr-cast dst : (Ptr u8))))))
 
-;: Short alias for `c-bytes-alloc`.
+;: Allocate a NUL-terminated C string copy of `view`, trapping on interior NUL.
+;:
+;: Like `c-bytes-alloc`, but never returns null: an interior NUL byte aborts
+;: with `ffi: interior NUL byte in C string`. Use `c-bytes-alloc` to handle
+;: that case without trapping.
 (define (cbytes [view : (& source bytes)]) : (Ptr u8)
-  (c-bytes-alloc view))
+  (let
+    [ptr : (Ptr u8) (c-bytes-alloc view)]
+    (if (ptr-null? ptr)
+      (checked_size.size-abort "ffi: interior NUL byte in C string\n")
+      ptr)))
 
 ;: Return the byte count needed for a NUL-terminated copy of `text`.
 (define (c-string-required-bytes [text : (& text str)]) : i64
@@ -126,8 +139,9 @@
 
 ;: Copy exactly `n` bytes from `text` into `dst`.
 ;:
-;: The caller must ensure `n` is at most `(string-length text)` and that `dst`
-;: points to writable storage for at least `n` bytes.
+;: Traps before writing when `n` is negative or exceeds `(string-length text)`.
+;: The caller must ensure `dst` points to writable storage for at least `n`
+;: bytes.
 (unsafe
   (define (c-string-copy-bytes!
     [text : (& text str)]
@@ -153,9 +167,11 @@
 (define (c-string-alloc [text : (& text str)]) : (Ptr u8)
   (c-bytes-alloc (byte_buf.str-as-bytes text)))
 
-;: Short alias for `c-string-alloc`.
+;: Allocate a NUL-terminated C string copy of `text`, trapping on interior NUL.
+;:
+;: Compatibility wrapper over `cbytes`.
 (define (cstr [text : (& text str)]) : (Ptr u8)
-  (c-string-alloc text))
+  (cbytes (byte_buf.str-as-bytes text)))
 
 ;: Inline test helper that reads a mutable byte pointer at `index`.
 (unsafe
@@ -170,8 +186,13 @@
       (ptr-read (ptr-offset ptr index)))))
 
 ;: Inline test helper that writes `value` to a mutable byte pointer.
+;:
+;: Traps when `value` is outside 0..255 instead of truncating it.
 (unsafe
   (define (test-write-u8! [ptr : (MutPtr u8)] [index : i64] [value : i64]) : unit
+    (if (or (< value 0) (> value 255))
+      (checked_size.size-abort "ffi: byte value out of range\n")
+      unit)
     (unsafe
       (ptr-write! (ptr-offset ptr index) (cast value : u8)))))
 
@@ -359,3 +380,41 @@
     (test.assert-true
       (ptr-null? (c-string-alloc with-nul))
       "ffi-c-string-api: (ptr-null? (c-string-alloc with-nul))")))
+
+(test
+  ffi-hardening
+  (let
+    [null-dst : (MutPtr u8) (ptr-null : (MutPtr u8))]
+    (unsafe
+      (test-assert-too-small (c-string-copy! "abc" null-dst 4) 4)
+      (test-assert-too-small (c-string-copy! "" null-dst 1) 1)))
+  (let
+    [text : String "abc"]
+    [view : (& text bytes) (byte_buf.str-as-bytes (& text))]
+    [storage : (__tl_dyn-array u8) (__tl_make-array u8 3)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (__tl_array-data storage))]
+    (unsafe
+      (test-write-u8! dst 0 77)
+      (c-bytes-copy-bytes! view dst 0)
+      (test-assert-u8-eq (test-read-u8 dst 0) 77)
+      (c-bytes-copy-bytes! view dst 3)
+      (test-assert-u8-eq (test-read-u8 dst 0) 97)
+      (test-assert-u8-eq (test-read-u8 dst 2) 99)
+      (test-write-u8! dst 1 0)
+      (test-write-u8! dst 2 255)
+      (test-assert-u8-eq (test-read-u8 dst 1) 0)
+      (test-assert-u8-eq (test-read-u8 dst 2) 255)))
+  (let
+    [bytes-text : String "ok"]
+    [bytes-ptr : (Ptr u8) (cbytes (byte_buf.str-as-bytes (& bytes-text)))]
+    [text-ptr : (Ptr u8) (cstr "")]
+    (unsafe
+      (test-assert-u8-eq (test-read-const-u8 bytes-ptr 2) 0)
+      (test-assert-u8-eq (test-read-const-u8 text-ptr 0) 0)))
+  (let
+    [with-nul : String (test-string-with-nul)]
+    (test.assert-true
+      (ptr-null? (c-bytes-alloc (byte_buf.str-as-bytes (& with-nul))))
+      "ffi-hardening: c-bytes-alloc keeps returning null for interior NUL")))

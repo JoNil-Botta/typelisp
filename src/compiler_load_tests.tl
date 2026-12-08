@@ -92,7 +92,7 @@
 
 (define (compiler-load-embedded-provenance-noted?) : bool
   (load.compiler-load-session-state-embedded-provenance-noted?
-    (& (load.compiler-load-active-session-state-shared-view))))
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-embedded-provenance-observer-ok?) : bool
   (let
@@ -310,7 +310,7 @@
               summary))))]))
 
 (define (compiler-load-session-state-structural-member-demand-with-pools
-  [state : load.CompilerLoadSessionState]
+  [state : (& load.CompilerLoadSessionState)]
   [decls : ast.AstDeclList]
   [alias : i64]
   [pools : ast.AstNodePoolContext]) : CompilerLoadStructuralMemberDemand
@@ -322,7 +322,7 @@
       (let
         [bound-5 (load.compiler-load-lazy-empty-surface-summary)]
         (compiler-load-session-state-structural-decl-list-demand
-          (& state)
+          state
           (& decls)
           alias
           (& bound-5))))))
@@ -334,7 +334,7 @@
   [alias : i64]
   [pools : ast.AstNodePoolContext]) : CompilerLoadStructuralMemberDemand
   (compiler-load-session-state-structural-member-demand-with-pools
-    (load.compiler-load-active-session-state-shared-view)
+    (& load.compiler-load-active-session-state)
     decls
     alias
     pools))
@@ -395,10 +395,10 @@
         importer-path
         importer-module
         importer-module-id
-        importer-source-module
+        (& importer-source-module)
         importer-source-module-id
         seen
-        stdlib-roots
+        (& stdlib-roots)
         import-root
         cfgs
         pools)]
@@ -4398,6 +4398,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -4440,6 +4441,7 @@
               0
               0
               (__tl_make-array i64 0)
+              -1
               (__tl_make-array tli.TliGlobalWrite 0)
               -1
               (cast 0 : u8)
@@ -4514,6 +4516,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -4640,12 +4643,11 @@
     [program : ast.AstProgram (ast.ast-program (ast.ast-decl-list-new))]
     [_store-program : bool
       (load.compiler-load-session-state-program-cache-store
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         program-key
         (& program))]
     [_note-hit : unit
-      (load.compiler-load-session-state-program-cache-note-hit!
-        (owned_view.compiler-owned-shared-view state-a))]
+      (load.compiler-load-session-state-program-cache-note-hit! (& state-a))]
     [_admit : bool
       (load.compiler-load-session-state-program-admission-record
         (&mut state-a)
@@ -4670,7 +4672,7 @@
     [ok : bool
       (and
         (match (load.compiler-load-session-state-program-cache-lookup
-          (owned_view.compiler-owned-shared-view state-a)
+          (& state-a)
           program-key)
           [(CompilerLoadProgramCacheHit _) true]
           [_ false])
@@ -4977,13 +4979,13 @@
         "/roots/a/io.tl")]
     [_note-root : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         io-id
         "io.tl"
         "/roots/a/./io.tl")]
     [_note-identity : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         string-id
         "string.tl"
         "stdlib/string.tl")]
@@ -5000,13 +5002,13 @@
           "/roots/a/main.tl"))]
     [_note-second-io : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
     [_note-second-string : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         string-id
         "string.tl"
         "/roots/a/string.tl")]
@@ -5029,7 +5031,7 @@
         (& load.compiler-load-active-session-state))]
     [_note-after-reset : unit
       (load.compiler-load-session-state-note-stdlib-path!
-        state
+        (& state)
         io-id
         "io.tl"
         "/roots/b/io.tl")]
@@ -5058,7 +5060,7 @@
     [ok-id : i64 (load.compiler-load-source-path-id (string.copy ok-path))]
     [first : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5066,7 +5068,7 @@
         pools)]
     [second : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         (string.copy ok-path)
         ok-id
         "(define value : i64 42)"
@@ -5075,7 +5077,7 @@
     [bad-path : String "explicit-state-a-bad.tl"]
     [bad : parser.ResultAstProgramDiagnostic
       (load.compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         (string.copy bad-path)
         (load.compiler-load-source-path-id (string.copy bad-path))
         "("
@@ -5190,14 +5192,12 @@
     [_record-a : unit
       (begin
         (load.compiler-load-session-state-surface-summary-load-enter!
-          (owned_view.compiler-owned-shared-view state-a))
+          (& state-a))
         (load.compiler-load-session-state-record-surface-summary!
           state-a
           (& summary))
-        (load.compiler-load-session-state-lazy-import-record-skip!
-          (owned_view.compiler-owned-shared-view state-a))
-        (load.compiler-load-session-state-lazy-import-record-skip!
-          (owned_view.compiler-owned-shared-view state-a))
+        (load.compiler-load-session-state-lazy-import-record-skip! (& state-a))
+        (load.compiler-load-session-state-lazy-import-record-skip! (& state-a))
         (compiler-load-session-state-lazy-qualified-observer-begin-pair!
           (&mut state-a)
           alias-a-id
@@ -5208,12 +5208,11 @@
     [_record-b : unit
       (begin
         (load.compiler-load-session-state-surface-summary-load-enter!
-          (owned_view.compiler-owned-shared-view state-b))
+          (& state-b))
         (load.compiler-load-session-state-record-surface-summary!
           state-b
           (& summary))
-        (load.compiler-load-session-state-lazy-import-record-skip!
-          (owned_view.compiler-owned-shared-view state-b))
+        (load.compiler-load-session-state-lazy-import-record-skip! (& state-b))
         (compiler-load-session-state-lazy-qualified-observer-begin-pair!
           (&mut state-b)
           alias-b-id
@@ -5232,9 +5231,9 @@
     [_finish : unit
       (begin
         (load.compiler-load-session-state-surface-summary-load-exit!
-          (owned_view.compiler-owned-shared-view state-a))
+          (& state-a))
         (load.compiler-load-session-state-surface-summary-load-exit!
-          (owned_view.compiler-owned-shared-view state-b)))]
+          (& state-b)))]
     [before-reset : bool
       (and
         a-still-active
@@ -5827,7 +5826,7 @@
             [_ false]))]
       [_remove : unit
         (load.compiler-load-session-state-surface-summary-remove-source!
-          (owned_view.compiler-owned-shared-view state-a)
+          (& state-a)
           source-b)]
       [after-remove-ok : bool
         (and

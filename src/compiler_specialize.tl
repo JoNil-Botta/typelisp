@@ -655,42 +655,52 @@
   (Some ast.AstSourceSpan))
 
 (defenum ResultSpecProgram
+  (:must-use)
   (Ok ast.AstProgram)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecProgramWithPaths
+  (:must-use)
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecDecls
+  (:must-use)
   (Ok ast.AstDeclList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecDeclsWithPaths
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecDecl
+  (:must-use)
   (Ok SpecMaybeDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecArgs
+  (:must-use)
   (Ok SpecValueList ast.AstExprList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecBuild
+  (:must-use)
   (Ok ast.AstParamList SpecValueSubst SpecTypeSubst)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecSubExpr
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecSubLetBindingList
+  (:must-use)
   (Ok ast.AstLetBindingList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultSpecSubMatchArmList
+  (:must-use)
   (Ok ast.AstMatchArmList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -699,22 +709,27 @@
   (Some ast.AstDecl))
 
 (defenum ResultGenKey
+  (:must-use)
   (Ok String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultGenDecl
+  (:must-use)
   (Ok ast.AstDeclList GenRegistry i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultGenProgram
+  (:must-use)
   (Ok ast.AstProgram)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultGenDeclsWithPaths
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList GenRegistry i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultGenProgramWithPaths
+  (:must-use)
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -4283,9 +4298,7 @@
           call-id
           templates
           state
-          (if (< alias 0)
-            -1
-            (spec-template-env-data (SpecTemplateEnv templates.address)).module)
+          (spec-template-env-data (SpecTemplateEnv templates.address)).module
           name)
           [(Ok values runtime-args)
             (let

@@ -5,7 +5,6 @@
 ;; final executable layout.  Callers supply the .sframe section address and
 ;; final function addresses.  The supported dialect is pinned below.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf_core)
 (import stdlib.byte_le)
 
@@ -1128,10 +1127,10 @@
         (= row.cfa-register 0)
         (not row.cfa-deref?)
         (= row.cfa-offset 0)
-        (match (owned_view.compiler-owned-reference-shared-view (& row.ra-rule))
+        (match (& row.ra-rule)
           [(Unavailable) true]
           [_ false])
-        (match (owned_view.compiler-owned-reference-shared-view (& row.fp-rule))
+        (match (& row.fp-rule)
           [(Unavailable) true]
           [_ false]))
         (Ok (CompilerSframeV3RowPlan 0 1 (+ start-width 1)))
@@ -1176,8 +1175,7 @@
                 -1
                 "sframe v3: AMD64 default row requires its fixed RA rule"))]
           [(if fp-data?
-              (match (owned_view.compiler-owned-reference-shared-view
-                (& row.fp-rule))
+              (match (& row.fp-rule)
                 [(Implicit deref? _) (not deref?)]
                 [_ true])
               (not

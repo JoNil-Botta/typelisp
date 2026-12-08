@@ -1,0 +1,4 @@
+# Regression test for #11052: deep-cond dead-phi pruning + --verify-ir hardening.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c215_c193_dead_phi|all|0,1,2|tests/integration/c215_c193_dead_phi.tl|42|-|-|-|-

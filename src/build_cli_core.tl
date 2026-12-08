@@ -91,6 +91,7 @@
   (Package String bool cli_option.CliCompileOptions BuildPackageLockPolicy))
 
 (defenum ResultBuildConfig
+  (:must-use)
   (Ok BuildConfig)
   (Err String))
 
@@ -109,6 +110,7 @@
     cli_option.CompilerInvocationPaths))
 
 (defenum ResultBuildCliConfig
+  (:must-use)
   (Ok BuildCliConfig)
   (Err String))
 
@@ -125,14 +127,17 @@
   (OperationalFailure String))
 
 (defenum ResultBuildPackageString
+  (:must-use)
   (Ok String)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageLockEntry
+  (:must-use)
   (Ok package_lock_core.PackageLockEntry)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildManifest
+  (:must-use)
   (Ok load.CompilerPkgManifest)
   (Err BuildPackageFailure))
 
@@ -190,11 +195,13 @@
   (Retained String String String))
 
 (defstruct BuildPackageRollbackDisposition
+  (:must-use)
   (backups (__tl_dyn-array BuildPackageBackupRollback))
   (len i64)
   (errors String))
 
 (defenum ResultBuildPackageCommit
+  (:must-use)
   (Ok)
   (Err String BuildPackageRollbackDisposition))
 
@@ -208,10 +215,12 @@
   (tlci String))
 
 (defenum ResultBuildPackageStagePaths
+  (:must-use)
   (Ok BuildPackageStagePaths)
   (Err String))
 
 (defenum ResultBuildPackageFileDigest
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -232,14 +241,17 @@
   (order BuildPackageGraphNodeVec))
 
 (defenum ResultBuildPackageGraph
+  (:must-use)
   (Ok BuildPackageGraph)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphState
+  (:must-use)
   (Ok BuildPackageGraphState)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphNode
+  (:must-use)
   (Ok BuildPackageGraphNode)
   (Err BuildPackageFailure))
 
@@ -253,14 +265,17 @@
   (lock-entry package_lock_core.PackageLockEntry))
 
 (defenum ResultBuildGitDependency
+  (:must-use)
   (Ok BuildGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildResolvedGitDependency
+  (:must-use)
   (Ok BuildResolvedGitDependency)
   (Err BuildPackageFailure))
 
 (defenum ResultBuildString
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -275,6 +290,7 @@
   (snapshot package_lock_core.PackageEditSnapshot))
 
 (defenum ResultBuildPackageLockState
+  (:must-use)
   (Ok BuildPackageLockState)
   (Err BuildPackageFailure))
 
@@ -283,6 +299,7 @@
   (lock-entry BuildMaybeLockEntry))
 
 (defenum ResultBuildResolvedPkgDep
+  (:must-use)
   (Ok BuildResolvedPkgDep)
   (Err BuildPackageFailure))
 
@@ -292,6 +309,7 @@
   (has-remote bool))
 
 (defenum ResultBuildResolvedPkgDeps
+  (:must-use)
   (Ok BuildResolvedPkgDeps)
   (Err BuildPackageFailure))
 
@@ -306,6 +324,7 @@
   (dependency-context package_dep_core.PackageDepContext))
 
 (defenum ResultBuildPackageWorkerConfig
+  (:must-use)
   (Ok BuildPackageWorkerConfig)
   (Err String))
 
@@ -317,6 +336,7 @@
 
 (defenum ResultBuildPackageGraphWorker
   (:cleanup cleanup-result-build-package-graph-worker)
+  (:must-use)
   (Ok BuildPackageGraphWorker (:owned))
   (Err BuildPackageFailure))
 
@@ -341,10 +361,12 @@
 
 (defenum ResultBuildPackageSchedulePass
   (:cleanup cleanup-result-build-package-schedule-pass)
+  (:must-use)
   (Ok BuildPackageSchedulePass (:owned))
   (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageWait
+  (:must-use)
   (Ok build_string_i64_map.Map)
   (Err i64))
 
@@ -1604,7 +1626,8 @@
   [controls : (& lock_controls.PackageLockTestControls)]
   [manifest-path : (& str)]
   [manifest-text : (& str)]
-  [input : (& package_lock_core.ResultPackageLockSnapshot)])
+  [input : (& package_lock_core.ResultPackageLockSnapshot)]
+  [replace? : bool])
   (:cold) : ResultBuildPackageLockState
   (let
     [path : String
@@ -1641,7 +1664,9 @@
               (string.copy (& path))
               (string.copy (& file.source))
               file.existed))])]
-    (if snapshot.lock.existed
+    ;; `--update-lock` regenerates every row from the manifest, so it never
+    ;; reads the existing rows; that is also how an older version migrates.
+    (if (and snapshot.lock.existed (not replace?))
       (match (package_lock_core.package-lock-parse (& snapshot.lock.source))
         [(Err message)
           (Err
@@ -1657,7 +1682,11 @@
                   message))))]
         [(Ok lock) (Ok (BuildPackageLockState path lock.entries true snapshot))])
       (Ok
-        (BuildPackageLockState path (package_lock_entry_vec.new) false snapshot)))))
+        (BuildPackageLockState
+          path
+          (package_lock_entry_vec.new)
+          snapshot.lock.existed
+          snapshot)))))
 
 (define (build-write-package-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -1755,6 +1784,7 @@
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : (& dep BuildGitDependency)]
+  [activation : package_dep_core.PackageDepActivation]
   [commit : String])
   (:cold) : ResultBuildPackageLockEntry
   (let
@@ -1774,6 +1804,7 @@
         (string.copy (& dep.remote))
         kind
         (string.copy (& dep.pin-value))
+        activation
         commit))))
 
 (define (build-git-dependency-at-commit
@@ -2012,6 +2043,7 @@
   (listing String))
 
 (defenum ResultBuildPackageCheckoutProof
+  (:must-use)
   (Ok BuildPackageCheckoutProof)
   (Err BuildPackageFailure))
 
@@ -2033,6 +2065,7 @@
       ResultBuildPackageCheckoutProof)))
 
 (defenum ResultBuildPackageCheckpoint
+  (:must-use)
   (Ok unit)
   (Err BuildPackageFailure))
 
@@ -2712,6 +2745,7 @@
   (commit String))
 
 (defenum ResultBuildCachedGitCheckout
+  (:must-use)
   (Ok BuildCachedGitCheckout)
   (Err BuildPackageFailure))
 
@@ -2781,11 +2815,13 @@
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : BuildGitDependency]
+  [activation : (& package_dep_core.PackageDepActivation)]
   [entry : package_lock_core.PackageLockEntry])
   (:cold) : ResultBuildResolvedGitDependency
   (let
+    [row : package_lock_core.PackageLockEntry entry]
     [locked-dep : BuildGitDependency
-      (build-git-dependency-at-commit (& dep) (string.copy (& entry.commit)))]
+      (build-git-dependency-at-commit (& dep) (string.copy (& row.commit)))]
     [checkout : BuildCachedGitCheckout
       (try
         (build-fetch-github-dependency-cached
@@ -2793,19 +2829,23 @@
           manifest-dir
           alias
           (& locked-dep)
-          (& entry.commit)
+          (& row.commit)
           (& (build-package-cache-fetch-git))))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path (string.copy manifest-dir)))
       alias
       "replayed")
-    (Ok (BuildResolvedGitDependency checkout.path entry))))
+    (set!
+      row.activation
+      (package_dep_core.clone-package-dep-activation activation))
+    (Ok (BuildResolvedGitDependency checkout.path row))))
 
 (define (build-resolve-github-dependency-without-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : (& str)]
   [alias : (& str)]
-  [dep : BuildGitDependency])
+  [dep : BuildGitDependency]
+  [activation : (& package_dep_core.PackageDepActivation)])
   (:cold) : ResultBuildResolvedGitDependency
   (let
     [expected : String
@@ -2823,7 +2863,12 @@
           (& (build-package-cache-fetch-git))))]
     [entry
       (try
-        (build-package-lock-entry manifest-dir alias (& dep) checkout.commit))]
+        (build-package-lock-entry
+          manifest-dir
+          alias
+          (& dep)
+          (package_dep_core.clone-package-dep-activation activation)
+          checkout.commit))]
     (Ok (BuildResolvedGitDependency checkout.path entry))))
 
 (define (build-resolve-github-dependency
@@ -2831,6 +2876,7 @@
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : BuildGitDependency]
+  [activation : (& package_dep_core.PackageDepActivation)]
   [lock-entries : (& package_lock_entry_vec.Vec)]
   [lock-policy : BuildPackageLockPolicy])
   (:cold) : ResultBuildResolvedGitDependency
@@ -2839,7 +2885,8 @@
       sources
       manifest-dir
       alias
-      dep)
+      dep
+      activation)
     (if (build-package-lock-policy-locked? lock-policy)
       (let
         [entry
@@ -2854,6 +2901,7 @@
           manifest-dir
           alias
           dep
+          activation
           entry))
       (match (build-package-lock-matching-entry lock-entries alias (& dep))
         [(Some entry)
@@ -2862,13 +2910,15 @@
             manifest-dir
             alias
             dep
+            activation
             entry)]
         [(No)
           (build-resolve-github-dependency-without-lock
             sources
             manifest-dir
             alias
-            dep)]))))
+            dep
+            activation)]))))
 
 (define (build-package-resolve-dep-with-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -2897,6 +2947,7 @@
               manifest-dir
               (& alias)
               git-dep
+              (& activation)
               lock-entries
               lock-policy))]
         (Ok
@@ -2928,19 +2979,16 @@
     context
     (& (target_cfg.compiler-target-name target))))
 
-;; `--locked` validates the lock against every declared remote dependency
-;; before any source or cache work. An active dependency needs its exact row.
-;; An inactive dependency needs no row, but a row it has must still match its
-;; declared source and pin. Any other row is surplus.
-(define (build-package-preflight-lock
-  [policy : BuildPackageLockPolicy]
+;; `--locked` compares the full declared remote contract with the lock before
+;; any source, cache, or Git work. Every declared remote dependency, active or
+;; not, in either context and for every target, needs a row with its exact
+;; alias, URL, pin, and activation; any other row is surplus. It reads only the
+;; manifest declarations and the parsed rows, so it needs no cache root.
+(define (build-package-locked-preflight
   [manifest-dir : (& str)]
   [state : (& BuildPackageLockState)]
-  [deps : (& load.CompilerPkgDepList)]
-  [context : package_dep_core.PackageDepContext]
-  [target : target_cfg.CompilerTargetCfg])
+  [deps : (& load.CompilerPkgDepList)])
   (:cold) : ResultBuildPackageString
-  (unless (build-package-lock-policy-locked? policy) (return (Ok "")))
   (let
     [matched : i64 0]
     (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
@@ -2955,25 +3003,25 @@
                   manifest-dir
                   (string.copy (& dep.alias))
                   (string.copy (& dep.path))))]
-            (if (build-package-dep-active?
-              (& dep)
-              (package_dep_core.clone-package-dep-context (& context))
-              (target_cfg.clone-compiler-target-cfg (& target)))
-              (let
-                [_
-                  (try
-                    (build-package-require-lock-entry
-                      manifest-dir
-                      (& state.entries)
-                      (& dep.alias)
-                      (& git-dep)))]
-                (+= matched 1))
-              (match (build-package-lock-matching-entry
-                (& state.entries)
-                (& dep.alias)
-                (& git-dep))
-                [(Some _) (+= matched 1)]
-                [(No) unit]))))))
+            [entry
+              (try
+                (build-package-require-lock-entry
+                  manifest-dir
+                  (& state.entries)
+                  (& dep.alias)
+                  (& git-dep)))]
+            (unless
+              (package_dep_core.package-dep-activation-eq?
+                (& entry.activation)
+                (& dep.activation))
+              (return
+                (Err
+                  (build-package-failure
+                    LockMismatch
+                    (string.copy (& state.path))
+                    (build-package-lock-stale-message
+                      (string.copy (& dep.alias)))))))
+            (+= matched 1)))))
     ;; Manifest and lock parsing both enforce unique aliases. Once each remote
     ;; matched, any remaining lock row is surplus (including a local alias).
     (if (= matched (package_lock_entry_vec.len (& state.entries)))
@@ -2984,12 +3032,49 @@
           (string.copy (& state.path))
           "build: package lock is stale; run with --update-lock to refresh typelisp.lock")))))
 
-;; Keep the matching lock rows of declared remote dependencies that this
-;; command does not activate. They are never resolved, fetched, or checked
-;; against the cache here; the rewritten lock simply does not drop them.
-(define (build-package-retain-inactive-lock-rows
+;; Resolve a tag or branch pin to its commit with `git ls-remote` only: no
+;; repository, checkout, cache entry, or source input is created.
+(define (build-resolve-git-pin-remote
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [tag? : bool (string.eq (& dep.pin-kind) "tag")]
+    [ref : String
+      (string.concat3-borrowed
+        (if tag?
+          "refs/tags/"
+          "refs/heads/")
+        (& dep.pin-value)
+        "")]
+    [output
+      (try
+        (build-run-git-dependency
+          alias
+          "ls-remote"
+          true
+          (build_run_core.source-tool-git-ls-remote-command
+            (string.copy (& dep.remote))
+            (if tag?
+              (process.args-cons
+                (string.copy (& ref))
+                (process.args-single
+                  (str_cat.str-cat (string.copy (& ref)) "^{}")))
+              (process.args-single (string.copy (& ref)))))))]
+    (match (package_lock_core.package-lock-ls-remote-commit (& output) (& ref))
+      [(Ok commit) (Ok commit)]
+      [(Err message)
+        (Err (OperationalFailure (build-git-dep-error alias message)))])))
+
+;; Record a lock row for every declared remote dependency this command does not
+;; activate, so the lock stays complete for every context and target. A `rev`
+;; pin is its own commit; a tag or branch keeps its matching row, or (when
+;; missing, stale, or refreshing) resolves through `git ls-remote`. Inactive
+;; dependencies are never fetched, checked out, or admitted to the cache.
+(define (build-package-resolve-inactive-lock-rows
   [manifest-dir : (& str)]
   [state : (& BuildPackageLockState)]
+  [lock-policy : BuildPackageLockPolicy]
   [deps : (& load.CompilerPkgDepList)]
   [context : package_dep_core.PackageDepContext]
   [target : target_cfg.CompilerTargetCfg]
@@ -3015,25 +3100,41 @@
                   manifest-dir
                   (string.copy (& dep.alias))
                   (string.copy (& dep.path))))]
-            (match (build-package-lock-matching-entry
-              (& state.entries)
-              (& dep.alias)
-              (& git-dep))
-              [(No) unit]
-              [(Some entry)
-                (match (package_lock_core.package-lock-entry-list-insert
-                  out.lock-entries
-                  entry)
-                  [(Ok entries)
-                    (set! out.lock-entries entries)
-                    (set! out.has-remote true)]
-                  [(Err message)
-                    (return
-                      (Err
-                        (build-package-failure
-                          DependencyGraph
-                          (build-package-lock-path (string.copy manifest-dir))
-                          message)))])])))))
+            [commit : String
+              (if (build-git-dep-rev? (& git-dep))
+                (string.copy (& git-dep.pin-value))
+                (match (if (build-package-lock-policy-update? lock-policy)
+                  (No)
+                  (build-package-lock-matching-entry
+                    (& state.entries)
+                    (& dep.alias)
+                    (& git-dep)))
+                  [(Some entry) entry.commit]
+                  [(No)
+                    (try
+                      (build-resolve-git-pin-remote (& dep.alias) (& git-dep)))]))]
+            [entry
+              (try
+                (build-package-lock-entry
+                  manifest-dir
+                  (& dep.alias)
+                  (& git-dep)
+                  (package_dep_core.clone-package-dep-activation
+                    (& dep.activation))
+                  commit))]
+            (match (package_lock_core.package-lock-entry-list-insert
+              out.lock-entries
+              entry)
+              [(Ok entries)
+                (set! out.lock-entries entries)
+                (set! out.has-remote true)]
+              [(Err message)
+                (return
+                  (Err
+                    (build-package-failure
+                      DependencyGraph
+                      (string.copy (& state.path))
+                      message)))])))))
     (Ok out)))
 
 (define (build-package-maybe-write-lock
@@ -3130,6 +3231,8 @@
 
 ;; Select the root's active direct dependencies for one context and requested
 ;; target before any path, lock, cache, or Git work, then resolve only those.
+;; `--locked` first checks the whole declared remote contract without I/O; the
+;; maintained lock also records inactive declarations without fetching them.
 ;; The returned manifest carries the resolved active view in manifest order.
 (define (build-package-resolve-manifest-deps
   [paths : (&mut cli_option.CompilerInvocationPaths)]
@@ -3164,14 +3267,6 @@
                   (string.copy (& manifest.name))
                   dep.alias)))))]
       [(NoDependency) unit])
-    ;; A library outside its own test validation selects nothing and has no
-    ;; lock contract to load.
-    (when
-      (and
-        (build-package-kind-lib?
-          (load.clone-compiler-pkg-kind (& manifest.kind)))
-        (= (load.compiler-pkg-deps-count (& active)) 0))
-      (return (Ok (build-package-manifest-with-deps manifest active))))
     (let
       [manifest-dir : String
         (load.compiler-load-dirname (string.copy (& manifest-path)))]
@@ -3181,21 +3276,22 @@
             (& paths.lock-controls)
             (& manifest-path)
             (& manifest.source-text)
-            (& manifest.lock-input)))]
+            (& manifest.lock-input)
+            (build-package-lock-policy-update? lock-policy)))]
       [_
-        (try
-          (build-package-preflight-lock
-            lock-policy
-            (& manifest-dir)
-            (& lock-state)
-            (& manifest.deps.ordered)
-            (package_dep_core.clone-package-dep-context (& context))
-            (target_cfg.clone-compiler-target-cfg (& target))))]
+        (if (build-package-lock-policy-locked? lock-policy)
+          (try
+            (build-package-locked-preflight
+              (& manifest-dir)
+              (& lock-state)
+              (& manifest.deps.ordered)))
+          "")]
       [resolved
         (try
-          (build-package-retain-inactive-lock-rows
+          (build-package-resolve-inactive-lock-rows
             (& manifest-dir)
             (& lock-state)
+            lock-policy
             (& manifest.deps.ordered)
             (package_dep_core.clone-package-dep-context (& context))
             (target_cfg.clone-compiler-target-cfg (& target))
@@ -3805,6 +3901,76 @@
           "windows-"
           (& link.windows))])))
 
+;; Package lowering names declarations by owned `<package>/...` paths and the
+;; entry `main` by none. Report the declaring file as `check` does.
+(define (build-package-diagnostic-physical-path
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [path : String])
+  (:cold) : String
+  ;; An empty label path names the primary file; keep it empty.
+  (if (string.eq (& path) "")
+    path
+    (compiler_driver_core.compiler-driver-diagnostic-physical-path
+      path
+      (& source.paths))))
+
+(define (build-package-diagnostic-physical
+  [entry-path : String]
+  [source : (& test_cli_core.TlTestDiagnosticSource)]
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : compiler_diagnostic.CompilerDiagnostic
+  (let
+    [fallback : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+        diag
+        entry-path)]
+    [located : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-with-path
+        (& fallback)
+        (&
+          (build-package-diagnostic-physical-path
+            source
+            (compiler_diagnostic.compiler-diagnostic-path (& fallback)))))]
+    [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-secondary-spans (& located))]
+    [count : i64
+      (compiler_diagnostic.compiler-diagnostic-label-list-count (& labels))]
+    [mapped : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-label-list-empty)]
+    ;; Prepend from the last label to keep the established order.
+    (for [index (iterator.range 0 count)]
+      (let
+        [entry : compiler_diagnostic.CompilerDiagnosticLabel
+          (compiler_diagnostic.compiler-diagnostic-label-list-get
+            (& labels)
+            (- count (+ index 1)))]
+        (set!
+          mapped
+          (compiler_diagnostic.compiler-diagnostic-label-list-prepend
+            (compiler_diagnostic.CompilerDiagnosticLabel
+              (compiler_diagnostic.CompilerDiagnosticSpan
+                (build-package-diagnostic-physical-path
+                  source
+                  (compiler_diagnostic.compiler-diagnostic-span-path
+                    (& entry.span)))
+                entry.span.start-line
+                entry.span.start-col
+                entry.span.end-line
+                entry.span.end-col)
+              entry.label
+              entry.macro-name)
+            mapped))))
+    (compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-message (& located))
+      (compiler_diagnostic.compiler-diagnostic-level (& located))
+      (compiler_diagnostic.compiler-diagnostic-code (& located))
+      (compiler_diagnostic.compiler-diagnostic-category (& located))
+      (compiler_diagnostic.compiler-diagnostic-primary-span (& located))
+      (compiler_diagnostic.compiler-diagnostic-help (& located))
+      mapped
+      (compiler_diagnostic.compiler-diagnostic-notes (& located))
+      (compiler_diagnostic.compiler-diagnostic-fixes (& located)))))
+
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
   [debug? : bool]
@@ -3816,7 +3982,8 @@
   [artifact-path : (& str)]
   [link-inputs : build_run_core.SourceToolLinkInputs]
   [pdb-name : String]
-  [external-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)]
+  [cancel : (& build_run_core.SourceToolCancel)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -3829,7 +3996,8 @@
         link-inputs
         debug?
         pdb-name
-        external-fallback)]
+        external-fallback
+        cancel)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -3887,6 +4055,7 @@
 ;; Libraries, search paths and archives merge once; raw arguments stay with
 ;; each package (source-tool-link-inputs-merge-with).
 (defenum ResultBuildPackageLinkInputs
+  (:must-use)
   (Ok build_run_core.SourceToolLinkInputs)
   (Err BuildPackageFailure))
 
@@ -4667,6 +4836,7 @@
     (tlci.tlci-empty-bytes)))
 
 (defenum ResultBuildPackageTlciText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -4693,6 +4863,7 @@
 ;; Only canonical text and owned catalog strings cross runtime lowering. Native
 ;; captures themselves contain AST pool indices and must remain inside capture.
 (defenum ResultBuildPackageTlciExports
+  (:must-use)
   (Ok String (__tl_dyn-array String) String bool)
   (Err String))
 
@@ -5588,6 +5759,7 @@
     debug))
 
 (defenum ResultBuildPackageLibFingerprint
+  (:must-use)
   (Ok String String)
   (Err String))
 
@@ -6890,6 +7062,18 @@
               [(Ok stage)
                 (let
                   [external-fallback : bool false]
+                  ;; Defer SIGINT/SIGTERM (or console events) over the link so
+                  ;; an interrupted build reaps the linker and its stage.
+                  [cancel-mask : i64
+                    (if runtime-dirty
+                      (build-package-publication-cancel-enter)
+                      -1)]
+                  [cancel : build_run_core.SourceToolCancel
+                    (if (< cancel-mask 0)
+                      (build_run_core.SourceToolCancel.NoCancel)
+                      (build_run_core.SourceToolCancel.Cancel
+                        cancel-mask
+                        build-package-publication-cancelled?))]
                   [runtime-status : build_run_core.SourceToolCommandStatus
                     (if runtime-dirty
                       (match (build-package-write-assembly
@@ -6909,8 +7093,33 @@
                             (& stage.artifact)
                             link-inputs
                             (build-package-pdb-name (& artifact-path))
-                            (&mut external-fallback))])
+                            (&mut external-fallback)
+                            (& cancel))])
                       Ok)]
+                  (when
+                    (>= cancel-mask 0)
+                    (let
+                      [interrupted : bool
+                        (build-package-publication-cancelled? cancel-mask)]
+                      (when interrupted (build-package-clean-stage (& stage)))
+                      ;; A deferred Linux signal is delivered here. Removing
+                      ;; the stage first is best-effort: a signal that arrives
+                      ;; after the pending check but before unblocking still
+                      ;; finds it. Windows reports its console event.
+                      (let
+                        [status : i64
+                          (build-package-publication-cancel-leave cancel-mask)]
+                        (when
+                          (!= status 0)
+                          (unless
+                            interrupted
+                            (build-package-clean-stage (& stage))))
+                        (when
+                          (= status 1)
+                          (events.report-error
+                            "build: failed to restore cancellation delivery"))
+                        (when (!= status 0) (return status))
+                        (when interrupted (return 1)))))
                   (match runtime-status
                     [(Err message)
                       (build-package-clean-stage (& stage))
@@ -6999,6 +7208,13 @@
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
       [stdlib-inputs : String
         (build-package-stdlib-transcript (& scope.state.load-session))]
+      ;; Owned paths are virtual and the entry `main` has none. Snapshot
+      ;; their physical provenance before lowering consumes them.
+      [diagnostic-source : test_cli_core.TlTestDiagnosticSource
+        (test_cli_core.tltest-diagnostic-source
+          (string.copy (& entry-path))
+          (& decls)
+          (& owned-paths))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -7037,9 +7253,22 @@
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
-            (Err
-              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                (deref diag)))]
+            (let
+              [located : compiler_diagnostic.CompilerDiagnostic
+                (build-package-diagnostic-physical
+                  (string.copy (& entry-path))
+                  (& diagnostic-source)
+                  (deref diag))]
+              (Err
+                (if (events.machine?)
+                  (begin
+                    (compiler_driver_core.compiler-driver-emit-diagnostic!
+                      (& located))
+                    "")
+                  (test_cli_core.tltest-render-source-diagnostic
+                    (string.copy (& entry-path))
+                    diagnostic-source
+                    located))))]
           [(Ok asm advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
@@ -7495,6 +7724,7 @@
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
 (defenum ResultBuildPackageLibraryPlan
+  (:must-use)
   (Ok BuildPackageCommitPlan String bool)
   (Err String))
 
@@ -7575,6 +7805,7 @@
                   tlci-dirty)])])))))
 
 (defenum ResultBuildPackageLibraryPublication
+  (:must-use)
   (Ok String bool)
   (Err String))
 
@@ -9898,9 +10129,9 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (owned_view.compiler-owned-shared-view source)
             (owned_view.compiler-owned-shared-view stdlib-roots)
-            (compiler_driver_core.compiler-driver-target-cfgs
+            (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
               target
-              (target_cfg.compiler-target-user-cfgs (& cfg-names)))
+              (& cfg-names))
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin
@@ -9964,6 +10195,7 @@
   (path String))
 
 (defenum ResultBuildPackageGraphGuard
+  (:must-use)
   (Ok BuildPackageGraphGuard)
   (Err io.IoError))
 
@@ -10025,6 +10257,7 @@
         (build-package-graph-release-guards (deref rest) result))]))
 
 (defenum ResultBuildPackageGraphLocks
+  (:must-use)
   (Ok BuildPackageGraphLocks)
   (Err i64 io.IoError))
 

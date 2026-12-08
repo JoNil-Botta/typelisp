@@ -740,7 +740,10 @@
   ;; leaves the failing visit's number in POLICY-TYPE-ORDINAL.
   (policy-type-ordinal i64)
   (policy-count-name i64)
-  (policy-count i64))
+  (policy-count i64)
+  ;; Nonzero while a check keeps its global call effects for a module
+  ;; interface: only then are arena-store call signatures recorded.
+  (record-arena-calls i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1056,6 +1059,7 @@
           -1
           -1
           -1
+          0
           0))
       (TcJobState
         (cast
@@ -47845,27 +47849,16 @@
                                   base-id)
                                   [(Some unique-key-id) (Some unique-key-id)]
                                   [(No) None])]))]))]))))))]
-    [source-result : ResultTcString
-      (if (>= current-dotted-id 0)
-        (Ok (tc-nominal-name-id-display current-dotted-id))
-        (match direct-source-key
-          [(Some _) (Ok (tc-global-shared-view name))]
-          [(None)
-            (tc-dotted-type-name-lookup-key-from-id
-              ctx
-              (tc-global-shared-view name)
-              name-id)]))]
-    [source-name : String
-      (match (tc-global-shared-view source-result)
-        [(Ok key) key]
-        [(Err _) (owned_view.compiler-owned-shared-view name)])]
     [source-id : i64
       (if (>= current-dotted-id 0)
         current-dotted-id
         (match direct-source-key
           [(Some key-id) key-id]
           [(None)
-            (match source-result
+            (match (tc-dotted-type-name-lookup-key-from-id
+              ctx
+              (tc-global-shared-view name)
+              name-id)
               [(Ok key)
                 (if (string.eq key name)
                   name-id
@@ -48019,9 +48012,7 @@
                     (tc-resolved-nominal-type-id owner-id handle)))])))]
       [(and
           (tc-name-qualified-id? (tc-context-structural-session ctx) source-id)
-          (match (tc-context-enum-variants-id ctx source-id source-name)
-            [(Ok _) true]
-            [(Err _) false]))
+          (tc-context-enum-known-id? ctx source-id))
         (if has-args
           (ast.ast-ty-enum-args source-id lifetimes)
           (Enum source-id))]
@@ -77307,6 +77298,10 @@
   -1)
 (define tc-program-enum-index-decl-offset : i64
   -1)
+(define tc-program-enum-index-decl-slots : i64
+  0)
+(define tc-program-enum-index-table-id : i64
+  -1)
 (define tc-program-enum-index-generation : i64
   -1)
 (define tc-program-enum-index-arena : i64
@@ -77318,6 +77313,8 @@
   (set! tc-program-enum-index-ready false)
   (set! tc-program-enum-index-decl-count -1)
   (set! tc-program-enum-index-decl-offset -1)
+  (set! tc-program-enum-index-decl-slots 0)
+  (set! tc-program-enum-index-table-id -1)
   (unless
     (= tc-program-enum-index-arena 0)
     (unsafe
@@ -77349,43 +77346,75 @@
     position))
 
 (define (tc-program-enum-index-ensure! [decls : (& decls ast.AstDeclList)]) : unit
-  (unless
-    (and
-      tc-program-enum-index-ready
-      (= tc-program-enum-index-decl-count decls.len)
-      (= tc-program-enum-index-decl-offset decls.offset)
-      (= tc-program-enum-index-generation (ci.intern-generation)))
-    (let
-      [_reset : unit (tc-program-enum-index-reset!)]
-      [count : i64 decls.len]
-      [decl-offset : i64 decls.offset]
-      [prev-arena : i64 (arena.tl_arena_current)]
-      [index-arena : i64 (arena.tl_arena_make)]
-      [_switch : unit
+  (let
+    [decl-slots : i64 (macro-decl-list-slots-data-addr decls)]
+    [table-id : i64 (ci.intern-active-table-id)]
+    (unless
+      (and
+        tc-program-enum-index-ready
+        (= tc-program-enum-index-decl-count decls.len)
+        (= tc-program-enum-index-decl-offset decls.offset)
+        (= tc-program-enum-index-decl-slots decl-slots)
+        (= tc-program-enum-index-table-id table-id)
+        (= tc-program-enum-index-generation (ci.intern-generation)))
+      (let
+        [_reset : unit (tc-program-enum-index-reset!)]
+        [count : i64 decls.len]
+        [decl-offset : i64 decls.offset]
+        [prev-arena : i64 (arena.tl_arena_current)]
+        [index-arena : i64 (arena.tl_arena_make)]
+        [_switch : unit
+          (unsafe
+            (arena.tl_arena_set index-arena))]
+        [positions : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8192)]
+        [module-id : i64 (csym.compiler-symbol-root-module-id)]
+        ;; Tags are read through a borrow: no row is copied to find the few
+        ;; module markers and enum definitions among them.
+        (for [position (iterator.range 0 count)]
+          (match (ast.ast-decl-list-ref-borrowed (deref decls) position)
+            [(Module next-module) (set! module-id next-module)]
+            [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+              (tc-program-enum-index-bind-name!
+                (&mut positions)
+                module-id
+                name
+                position)]
+            [_ unit]))
+        (set! tc-program-enum-index-positions positions)
+        (set! tc-program-enum-index-decl-count count)
+        (set! tc-program-enum-index-decl-offset decl-offset)
+        (set! tc-program-enum-index-decl-slots decl-slots)
+        (set! tc-program-enum-index-table-id table-id)
+        (set! tc-program-enum-index-generation (ci.intern-generation))
+        (set! tc-program-enum-index-arena (arena.tl_arena_current))
         (unsafe
-          (arena.tl_arena_set index-arena))]
-      [positions : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8192)]
-      [module-id : i64 (csym.compiler-symbol-root-module-id)]
-      ;; Tags are read through a borrow: no row is copied to find the few
-      ;; module markers and enum definitions among them.
-      (for [position (iterator.range 0 count)]
-        (match (ast.ast-decl-list-ref-borrowed (deref decls) position)
-          [(Module next-module) (set! module-id next-module)]
-          [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
-            (tc-program-enum-index-bind-name!
-              (&mut positions)
-              module-id
-              name
-              position)]
-          [_ unit]))
-      (set! tc-program-enum-index-positions positions)
-      (set! tc-program-enum-index-decl-count count)
-      (set! tc-program-enum-index-decl-offset decl-offset)
-      (set! tc-program-enum-index-generation (ci.intern-generation))
-      (set! tc-program-enum-index-arena (arena.tl_arena_current))
-      (unsafe
-        (arena.tl_arena_set prev-arena))
-      (set! tc-program-enum-index-ready true))))
+          (arena.tl_arena_set prev-arena))
+        (set! tc-program-enum-index-ready true)))))
+
+(define (tc-context-enum-known-id? [ctx : TcContext] [enum-name-id : i64]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols-ref (& ctx))
+        enum-name-id
+        (csym.compiler-symbols-missing-handle))]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-defenum))
+      (let
+        [program : ast.AstProgram (tc-context-program ctx)]
+        (match (& program)
+          [(Program decls)
+            (tc-program-enum-index-ensure! decls)
+            (match (tc_i64_i64_map.get
+              (& tc-program-enum-index-positions)
+              (csym.compiler-symbol-name-id-key enum-name-id))
+              [(LookupFound position)
+                (match (ast.ast-decl-list-ref-borrowed decls position)
+                  [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _)) true]
+                  [_ false])]
+              [(LookupMissing) false])])))))
 
 (define (tc-context-enum-variants-id
   [ctx : TcContext]
@@ -79376,24 +79405,25 @@
   [name : String]
   [name-id : i64]
   [module : String]) : ctfe_support.CtfeLayoutInfoList
-  (let
-    [with-key : ctfe_support.CtfeLayoutInfoList
-      (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-        layouts
-        (& info)
-        key-id)]
-    (if (= (string.string-length module) 0)
-      with-key
-      (let
-        [layouts : ctfe_support.CtfeLayoutInfoList with-key]
-        [alias : String name]
-        [alias-id : i64 name-id]
-        (match info
-          [(Info _ repr-c? size align fields)
-            (ctfe_support.ctfe-layout-info-list-add-if-missing-id
-              layouts
-              (& (Info alias repr-c? size align fields))
-              alias-id)])))))
+  (if (= (string.string-length module) 0)
+    (match (tc_i64_i64_map.get (& layouts.index) key-id)
+      [(LookupFound slot)
+        (set! (array-ref layouts.slots slot) info)
+        layouts]
+      [(LookupMissing)
+        (ctfe_support.ctfe-layout-info-list-push-id layouts info key-id)])
+    (let
+      [with-key : ctfe_support.CtfeLayoutInfoList
+        (ctfe_support.ctfe-layout-info-list-add-if-missing-id
+          layouts
+          (& info)
+          key-id)]
+      (match info
+        [(Info _ repr-c? size align fields)
+          (ctfe_support.ctfe-layout-info-list-add-if-missing-id
+            with-key
+            (& (Info name repr-c? size align fields))
+            name-id)]))))
 
 (define (tc-ctfe-layouts-from-decls
   [ctx : TcContext]
@@ -82227,15 +82257,7 @@
   [pattern : ast.AstPattern]
   [ty : ast.AstType]) : ResultTcEnv
   (match mode
-    [(Sub)
-      (let
-        [_
-          (try
-            (tc-payload-binder-variant-check
-              ctx
-              (tc-global-shared-view pattern)
-              (& ty)))]
-        (tc-bind-sub-pattern ctx env regions pattern ty))]
+    [(Sub) (tc-bind-sub-pattern ctx env regions pattern ty)]
     [(Element)
       (let
         [elem-ty : ast.AstType ty]
@@ -82290,7 +82312,10 @@
         [field-ty : ast.AstType ty]
         [ty : ast.AstType (tc-resolve-type ctx field-ty)]
         (match pattern
-          [(or (Var name _) (Binding name)) (Ok (tc-bind-id env name ty))]
+          [(or (Var name _) (Binding name))
+            (let
+              [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+              (Ok (tc-bind-id env name ty)))]
           [(Wildcard) (Ok env)]
           [(Tuple patterns-box)
             (tc-bind-tuple-pattern
@@ -82340,24 +82365,19 @@
               (Pattern)
               "typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns")]))]
     [(BorrowedSub lifetime)
-      (let
-        [_
-          (try
-            (tc-payload-binder-variant-check
-              ctx
-              (tc-global-shared-view pattern)
-              (& ty)))]
-        (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty))]
+      (tc-bind-borrowed-sub-pattern ctx env lifetime pattern ty)]
     [(BorrowedElement lifetime)
       (let
         [elem-ty : ast.AstType ty]
         (match pattern
           [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
-            (ResultTcEnv.Ok
-              (tc-bind-id
-                env
-                name
-                (tc-borrowed-binding-type ctx lifetime elem-ty)))]
+            (let
+              [_ (try (tc-payload-binder-variant-check ctx name (& elem-ty)))]
+              (ResultTcEnv.Ok
+                (tc-bind-id
+                  env
+                  name
+                  (tc-borrowed-binding-type ctx lifetime elem-ty))))]
           [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
           [(ast.AstPattern.Tuple patterns-box)
             (tc-bind-tuple-pattern
@@ -83047,13 +83067,17 @@
                 (match pattern
                   [(Wildcard) (ResultTcEnv.Ok env)]
                   [(or (Binding name) (Var name _))
-                    (ResultTcEnv.Ok
-                      (tc-bind-id
-                        env
-                        name
-                        (ast.ast-ty-mut-ref
-                          lifetime
-                          (& (tc-type-without-regions elem-ty)))))]
+                    (let
+                      [_
+                        (try
+                          (tc-payload-binder-variant-check ctx name (& elem-ty)))]
+                      (ResultTcEnv.Ok
+                        (tc-bind-id
+                          env
+                          name
+                          (ast.ast-ty-mut-ref
+                            lifetime
+                            (& (tc-type-without-regions elem-ty))))))]
                   [_
                     (ResultTcEnv.Err
                       (tc-kind-message
@@ -83534,19 +83558,25 @@
     [ty : ast.AstType (tc-resolve-type ctx field-ty)]
     (match pattern
       [(Var name maybe-ty)
-        (match maybe-ty
-          [(No) (Ok (tc-bind-id env name ty))]
-          [(Some annotation)
-            (let
-              [expected : ast.AstType (tc-resolve-type ctx annotation)]
-              [_
-                (try
-                  (tc-expect
-                    (& ty)
-                    (& expected)
-                    "typecheck: pattern binding type mismatch"))]
-              (Ok (tc-bind-id env name (tc-contextual-result-type expected ty))))])]
-      [(Binding name) (Ok (tc-bind-id env name ty))]
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (match maybe-ty
+            [(No) (Ok (tc-bind-id env name ty))]
+            [(Some annotation)
+              (let
+                [expected : ast.AstType (tc-resolve-type ctx annotation)]
+                [_
+                  (try
+                    (tc-expect
+                      (& ty)
+                      (& expected)
+                      "typecheck: pattern binding type mismatch"))]
+                (Ok
+                  (tc-bind-id env name (tc-contextual-result-type expected ty))))]))]
+      [(Binding name)
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (Ok (tc-bind-id env name ty)))]
       [(Wildcard) (Ok env)]
       [(Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(Tuple patterns-box)
@@ -83718,8 +83748,10 @@
     [ty : ast.AstType (tc-resolve-type ctx field-ty)]
     (match pattern
       [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
-        (ResultTcEnv.Ok
-          (tc-bind-id env name (tc-borrowed-binding-type ctx lifetime ty)))]
+        (let
+          [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
+          (ResultTcEnv.Ok
+            (tc-bind-id env name (tc-borrowed-binding-type ctx lifetime ty))))]
       [(ast.AstPattern.Wildcard) (ResultTcEnv.Ok env)]
       [(ast.AstPattern.Literal lit) (tc-bind-literal-pattern env lit ty)]
       [(ast.AstPattern.Tuple patterns-box)
@@ -84890,18 +84922,15 @@
         Ok)]
     [_ Ok]))
 
-;; A bare binder in a variant payload position that spells a variant of the
-;; payload's enum would silently match every value; require `(V)` or another
-;; name (the precedent is Rust's `bindings_with_variant_name` lint).
+;; A bare binder in a sub-pattern position (enum payload, struct/fields, tuple,
+;; array, box or slice element) that spells a variant of that position's enum
+;; would silently match every value; require `(V)` or another name (the
+;; precedent is Rust's `bindings_with_variant_name` lint).
 (define (tc-payload-binder-variant-check
   [ctx : TcContext]
-  [pattern : ast.AstPattern]
+  [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
   (let
-    [name-id : i64
-      (match pattern
-        [(or (Binding name) (Var name _)) name]
-        [_ -1])]
     [enum-id : i64
       (if (or
         (not (tc-bare-variant-declared-name? ctx name-id))
@@ -95097,6 +95126,12 @@
   ;; region-tagged and the call queries it answers then.
   (arena-graph global_effects.Graph)
   (arena-nodes arena_store_nodes.Map)
+  ;; The `(-> params unit)` type of each call signature that reached a
+  ;; bucket -> that bucket node, so a module interface can name the bucket
+  ;; by every signature it was reached through; recorded only for one.
+  (arena-call-types tc_i64_i64_map.Map)
+  ;; Hydrated interface call type index -> the node a call of it reaches.
+  (arena-call-nodes tc_i64_i64_map.Map)
   (arena-collected (__tl_dyn-array i64))
   (tagged tc_i64_i64_map.Map)
   (arena-pending i64)
@@ -95480,16 +95515,47 @@
     out))
 
 ;; The union node a call through a function value of resolved parameter
-;; types `params` may reach: that bucket, or every bucket when unknown.
+;; types `params` may reach: that bucket, or every bucket when unknown. The
+;; signature is kept for module interfaces.
 (define (tc-arena-store-call-node
   [ctx : TcContext]
   [indirect : i64]
   [params : (& params ast.AstTypeList)]) : i64
   (let
     [hash : i64 (tc-arena-store-types-hash params 3)]
-    (if (< hash 0)
-      indirect
-      (tc-arena-store-bucket-node ctx (ast.ast-type-list-len params) hash))))
+    (when (< hash 0) (return indirect))
+    (let
+      [node : i64
+        (tc-arena-store-bucket-node ctx (ast.ast-type-list-len params) hash)]
+      (when
+        (=
+          (tc-job-state-field (tc-context-job-state ctx) record-arena-calls i64)
+          0)
+        (return node))
+      (let
+        [state : (MutPtr TcGlobalCallEffects)
+          (tc-global-call-effects-ensure! ctx)]
+        [enclosing : i64 (arena.tl_arena_current)]
+        (unsafe
+          (arena.tl_arena_set (deref state).arena))
+        (let
+          [signature : i64
+            (ast.ty-node-push
+              (&
+                (ast.AstType.Func
+                  (box (ast.ty-node-persist-type-list params))
+                  (ast.ty-node-push (& (ast.AstType.Unit))))))]
+          [types : tc_i64_i64_map.Map
+            (unsafe
+              (deref state).arena-call-types)]
+          (unless
+            (tc_i64_i64_map.contains? (& types) signature)
+            (tc_i64_i64_map.insert-ref! (&mut types) signature node)
+            (unsafe
+              (set! (deref state).arena-call-types types))))
+        (unsafe
+          (arena.tl_arena_set enclosing))
+        node))))
 
 ;; Whether `ctx` is its program's final check, whose queries are answered.
 (define (tc-arena-store-final? [ctx : TcContext]) : bool
@@ -97423,12 +97489,109 @@
           (let
             [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
               (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+            ;; The arena graph reaches the union only through what the
+            ;; interface names: all of it, or the call buckets by type.
             (when
-              (!= (bit-and row.effect-flags 32) 0)
+              (!=
+                (bit-and
+                  row.effect-flags
+                  (if collector.arena
+                    tli.tli-fn-arena-calls-any
+                    tli.tli-fn-has-indirect-effects))
+                0)
               (tc-global-effect-add-call!
                 collector
                 index
                 collector.graph.indirect))
+            ;; Each interface call type resolves to its bucket once per state.
+            (when
+              (and collector.arena (>= row.arena-call-set 0))
+              (let
+                [state : (MutPtr TcGlobalCallEffects)
+                  (tc-global-call-effects-ensure! owner)]
+                [calls : (& facts (__tl_dyn-array i64))
+                  (tli_hydrate.tli-hydrated-facts-arena-call-set
+                    (& facts)
+                    row.arena-call-set)]
+                (for [entry (iterator.range 0 (array-length (deref calls)))]
+                  (let
+                    [type-index : i64 (array-ref (deref calls) entry)]
+                    [cached : tc_i64_i64_map.Map
+                      (unsafe
+                        (deref state).arena-call-nodes)]
+                    [node : i64
+                      (tc_i64_i64_map.get-value-or (& cached) type-index -1)]
+                    (when
+                      (< node 0)
+                      (set!
+                        node
+                        (match (tc-type-strip-region
+                          (tc-resolve-type
+                            owner
+                            (tli_hydrate.tli-hydrate-type
+                              (tli_hydrate.tli-hydrated-facts-arena-call-type
+                                (& facts)
+                                type-index))))
+                          [(Func args _)
+                            (tc-arena-store-call-node
+                              owner
+                              collector.graph.indirect
+                              (& (deref args)))]
+                          [_ collector.graph.indirect]))
+                      (let
+                        [nodes : tc_i64_i64_map.Map
+                          (unsafe
+                            (deref state).arena-call-nodes)]
+                        [enclosing : i64 (arena.tl_arena_current)]
+                        (unsafe
+                          (arena.tl_arena_set (deref state).arena))
+                        (tc_i64_i64_map.insert-ref!
+                          (&mut nodes)
+                          type-index
+                          node)
+                        (unsafe
+                          (set! (deref state).arena-call-nodes nodes)
+                          (arena.tl_arena_set enclosing))))
+                    (tc-global-effect-add-call! collector index node)))))
+            ;; A function whose value escapes in its module is a callback
+            ;; of its parameter types' bucket, or of the plain union, as its
+            ;; source references make it (#11063).
+            (when
+              (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+              (if collector.arena
+                (match (csym.compiler-symbols-decl-at-index
+                  (tc-context-symbols owner)
+                  index)
+                  [(Ok (Extern _ _ (Function) _ ty))
+                    (match (tc-type-strip-region (tc-resolve-type owner ty))
+                      [(Func args _)
+                        (let
+                          [hash : i64
+                            (tc-arena-store-types-hash (& (deref args)) 3)]
+                          (set! collector.contributes true)
+                          (global_effects.add-call!
+                            (&mut collector.graph)
+                            (if (< hash 0)
+                              (tc-arena-store-wild-node
+                                collector.graph.indirect)
+                              (tc-arena-store-bucket-node
+                                owner
+                                (ast.ast-type-list-len (& (deref args)))
+                                hash))
+                            index))]
+                      [_ unit])]
+                  [_ unit])
+                (begin
+                  (set! collector.contributes true)
+                  (tc-global-effect-record!
+                    collector
+                    collector.graph.indirect
+                    0
+                    index)
+                  (tc-global-effect-insert-call!
+                    collector
+                    collector.graph.indirect
+                    index))))
             (for [wi (iterator.range 0 (array-length row.global-writes))]
               (let
                 [w : tli_hydrate.TliHydratedGlobalWrite
@@ -97704,6 +97867,8 @@
                   (tc-arena-store-wild-node count))
                 graph)
               (arena_store_nodes.with-capacity 0)
+              (tc_i64_i64_map.with-capacity 0)
+              (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array i64 (+ count 1))
               (tc_i64_i64_map.with-capacity 0)
               0
@@ -112959,11 +113124,12 @@
 ;; the intern generation gate additionally covers intern-reset! boundaries.
 (define (macro-alias-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (tc-module-decl-index-reset! state)
+  (tc-program-enum-index-reset!)
   (macro-import-derived-cache-reset-for-state! state))
 
-;; A splice that keeps the context's flat program keeps its module decl index:
-;; the index covers exactly that list, while the import-derived caches below
-;; also read the segmented view the splice changed.
+;; A splice that keeps the context's flat program keeps its module decl index
+;; and program enum index: both cover only that flat list, while the
+;; import-derived caches below also read the segmented view the splice changed.
 (define (macro-alias-index-invalidate! [state : TcMacroState]) : unit
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
@@ -112974,7 +113140,6 @@
   (macro-import-derived-cache-reset-except-alias! state))
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
-  (tc-program-enum-index-reset!)
   (tc-macro-import-index-control-set! state 14 0)
   (tc-macro-import-index-control-set! state 18 0)
   (macro-surface-call-decl-cache-reset! state)
@@ -114771,7 +114936,9 @@
   [ty : ast.AstType]) : ast.AstType
   (let
     [infos : ctfe_support.CtfeReflectInfoList
-      (macro-type-arg-reflections-from-decls decls)]
+      (ctfe_support.ctfe-reflect-info-list-in-scope
+        (macro-type-arg-reflections-from-decls decls)
+        (tc-context-module-id ctx))]
     [reflected : ast.AstType
       (ctfe_support.ctfe-reflect-resolve-type-with-pools
         (tc-context-pools ctx)
@@ -118132,15 +118299,16 @@
         (ctfe_support.ctfe-env-with-type-literals env resolutions)))
     env))
 
-;; Whether `expr` has a `(type T)` literal naming a type through a dotted alias
-;; or module name; composite written types count conservatively.
+;; Whether `expr` has a `(type T)` literal naming a nominal type (`Var` or
+;; `VarArgs`, whether bare or through a dotted alias or module name); composite
+;; written types count conservatively.
 (define (macro-expr-qualified-type-literal?
   [ctx : TcContext]
   [expr : ast.AstExpr]) : bool
   (match expr
     [(TypeLiteral ty-id)
       (match (tc-context-type-get ctx ty-id)
-        [(or (Var name) (VarArgs name _)) (ci.intern-dotted? name)]
+        [(or (Var _) (VarArgs _ _)) true]
         [(or (CFunc _ _) (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _)
              (Box _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Region _ _)
              (Invalidate _ _))
@@ -138508,6 +138676,13 @@
       (tc-job-state-set-tli-facts-ptr!
         job-state
         (cload.compiler-load-session-state-tli-facts-ptr (& load-state)))]
+    [_record-arena-calls : unit
+      (tc-job-state-set-field!
+        job-state
+        record-arena-calls
+        (if retain-global-call-effects
+          1
+          0))]
     [job-source-names : ci.InternSourceNameSessionHandle
       (tc-macro-state-source-names (tc-job-state-macro-state job-state))]
     [body-state : TcBodyState

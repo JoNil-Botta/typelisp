@@ -244,9 +244,23 @@ comments are discarded:
   `defstruct`.
 - `;#` and `;:` are the only public documentation comment syntaxes.
 - `;` and `;;` are ordinary comments and are not public documentation.
-- Outer item doc lines must be contiguous. A blank line, ordinary comment,
-  module doc, unsupported top-level form, or unrelated source text clears the
-  pending item doc block. A pending block at EOF is ignored.
+- A documentation line is a line outside any top-level form whose first
+  characters after any spaces and tabs are `;#` or `;:`. Lines inside a
+  top-level form, including its comments and string literals, belong to that
+  form and are never documentation lines. Lines end at LF, CRLF, or a lone CR,
+  and the line break is not part of the line. The text after the marker, minus one leading space, is
+  that line of documentation. A marker after code on the same line is an
+  ordinary trailing comment.
+- Successive `;:` lines collect into one pending item doc block, one
+  documentation line per `;:` line. A line containing only spaces and tabs
+  is skipped: it neither adds text to nor clears the pending block, whether it
+  falls between two `;:` lines or between the block and its item. An empty
+  `;:` line adds an empty documentation line, such as a paragraph break.
+  `typelisp fmt` deletes blank lines inside a comment run before a form, so
+  formatting never changes which item a block attaches to or its text.
+- An ordinary comment line, a `;#` line, an unsupported top-level form, or
+  other source text clears the pending block without attaching it. A pending
+  block at EOF is ignored.
 
 Documentation tests are fenced examples inside public documentation comments.
 `typelisp doc --test <file.tl>` recognizes Markdown code fences whose info
@@ -273,18 +287,37 @@ passes the generated index as one argument to the platform opener on graphical
 Linux and Windows hosts; a headless, unavailable, or failing opener is
 non-fatal and the command prints the exact generated index path.
 `TYPELISP_DOC_OPEN_PROGRAM` may select a different opener executable without
-changing that one-argument, no-shell boundary. `--no-deps`
-guarantees root-package-only output. Until resolved package-graph documentation
-is available, the default package site is also root-only.
+changing that one-argument, no-shell boundary. The site also documents each
+direct dependency from the same resolved graph and exact path or Git pins that
+`build` uses for the selected target, in `target/doc/deps/<name>-<version>-<hash>/`, where `<hash>`
+is the first 16 hex digits of the SHA-256 of the dependency's exact identity
+`<name>@<version> path:<declared path>` or
+`<name>@<version> git:<url>#<commit>`. Two dependencies with the same
+manifest name therefore never share a site. A documented `import` through a
+dependency alias links to that dependency site at the canonical declaration
+anchor, or at the module anchor when the declaration has none. `--no-deps` guarantees root-package-only output, without
+resolving the graph, and renders such imports as unresolved externals rather
+than linking them. When a dependency directory already holds a site for
+another identity, or a Git checkout's cache metadata does not verify, the
+command fails before publishing anything.
 
 Explicit `-o <out.md>` preserves deterministic single-file Markdown output and
 cannot be combined with `--open`. Rendering
 `typelisp doc input.tl -o output.md` loads the entry file with the normal
 import resolver and emits one deterministic Markdown document for the entry
 plus each reachable imported module once, including module navigation and
-source/module sections. Package documentation uses the package source
-discovery path selected by `--manifest-path <typelisp.pkg>`, or the nearest
-manifest when no explicit input is supplied.
+source/module sections. A generated module instantiated by a concrete macro
+import, in loaded source or in a module-doc example, is documented under its
+generated module identity, and its synthetic generated-import records list
+every distinct concrete import form that contributed declarations to that
+module in first-seen order. A vector import and a sort extension that adds
+declarations to the same generated vector module therefore both appear, and
+two aliases or spellings for one target keep both forms, while an exact
+repeated target/form pair appears once. Each form is paired with its expanded
+target through the module that wrote the import, so an alias reused in another
+module never takes that module's form. Package documentation uses the package
+source discovery path selected by `--manifest-path <typelisp.pkg>`, or the
+nearest manifest when no explicit input is supplied.
 
 The composed static documentation site emits a deterministic
 `typelisp-docs-search-index.js` beside its pages. The index records modules,
@@ -4605,30 +4638,39 @@ Example:
 - Relative dependency paths are resolved relative to the manifest directory;
   absolute dependency paths are used as written. Remote dependencies resolve
   through `typelisp.lock` and the package cache before falling back to `git`;
-  resolved commits are recorded as deterministic lock entries. `--locked`
-  requires matching lock entries and never rewrites `typelisp.lock`; missing,
-  stale, or extra lock entries fail. `--update-lock` refreshes remote pins and
-  rewrites `typelisp.lock`. Only active remote dependencies are resolved. A
-  lock entry of a declared remote dependency that the command does not
-  activate is kept unchanged when it still matches its declaration, and
-  `--locked` accepts it without fetching or checking the cache; it does not
-  require one. A stale entry for an inactive dependency is an extra entry.
-- `typelisp.lock` is a deterministic v1 S-expression lockfile for resolved
+  resolved commits are recorded as deterministic lock entries. The lock is
+  complete: every declared remote dependency has an entry, whether or not the
+  command, dependency context, or target activates it. `--locked` compares the
+  whole declared contract with the lock before any cache, source, or Git work
+  and never rewrites `typelisp.lock`; missing, stale, or extra entries fail,
+  including entries of inactive dependencies. `--update-lock` refreshes every
+  remote pin and rewrites `typelisp.lock` without reading the existing file.
+  Only active remote dependencies are fetched, checked out, or built. An
+  inactive dependency keeps its matching entry; a missing or refreshed one
+  records its `rev` pin directly or resolves its tag or branch with
+  `git ls-remote` alone, never creating a checkout or cache entry.
+- `typelisp.lock` is a deterministic v2 S-expression lockfile for resolved
   remote package pins:
 
   ```lisp test=ignore name=package-lock reason="lockfile data, not TypeLisp source"
   (typelisp-lock
-    (version "v1")
+    (version "v2")
     (dependencies
       (dependency
         (alias "lint")
         (url "https://github.com/JoNil-Botta/typelisp-lint.git")
         (pin (tag "v1.0.0"))
+        (context normal)
+        (targets all)
         (commit "0123456789abcdef0123456789abcdef01234567"))))
   ```
 
   Each dependency records the manifest alias, normalized URL, original pin
-  kind/value (`rev`, `tag`, or `branch`), and exact resolved commit. A lock
+  kind/value (`rev`, `tag`, or `branch`), activation (`context` `normal` or
+  `test`, `targets` `all`, `linux-x86_64`, or `windows-x86_64`; both always
+  spelled), and exact resolved commit. An annotated tag records its peeled
+  commit. Other versions, including v1, are rejected; `--update-lock`
+  regenerates them. A lock
   commit must use the same full lowercase object-ID format; invalid commits
   are rejected before cache lookup or Git execution. Staged checkouts must
   report that exact canonical HEAD before cache metadata or completion is
@@ -4637,11 +4679,13 @@ Example:
   non-string values, and unknown versions are rejected; emitters write stable,
   human-readable entries sorted by alias. Package builds load `typelisp.lock`
   from the declaring package root and replay an entry only when its alias, URL,
-  pin kind, and pin value match the manifest dependency; replay converts the
+  pin kind, and pin value match the manifest dependency (a changed activation
+  is rewritten); replay converts the
   dependency to the recorded exact commit before fetching. Missing or stale
   entries are resolved from the manifest pin and included in the next emitted
-  lockfile; a deterministic lockfile is written whenever the executable root
-  has remote dependencies or a prior lockfile exists. The writer retains the
+  lockfile; a deterministic lockfile is written whenever the command root
+  (`bin` or `staticlib`) declares remote dependencies or a prior lockfile
+  exists. The writer retains the
   exact bytes read for resolution and does nothing when the new canonical bytes
   are identical, preserving both contents and modification time. A changed
   lock is written to an exclusively created, process-unique sibling, flushed,

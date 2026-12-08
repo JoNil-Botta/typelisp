@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/tlci/target-cfg-must-use.cases	stage2-must-use-metadata-and-abi-codegen	@corpus	Target-config lint case file named by the must-use gate.
+src/compiler_target_cfg_core.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Declares the must-use ResultCompilerTargetCfg checked by the must-use gate.

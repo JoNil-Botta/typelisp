@@ -36,10 +36,12 @@
 (clone_gen.gen-clone PackageDepActivation)
 
 (defenum ResultPackageDepActivation
+  (:must-use)
   (Ok PackageDepActivation)
   (Err String))
 
 (defenum ResultPackageDepContext
+  (:must-use)
   (Ok PackageDepContext)
   (Err String))
 
@@ -59,6 +61,7 @@
 (clone_gen.gen-clone PackageDepSource)
 
 (defenum ResultPackageDepSource
+  (:must-use)
   (Ok PackageDepSource)
   (Err String))
 
@@ -96,6 +99,16 @@
     [(AllTargets) true]
     [(LinuxTarget) (string.eq target package-dep-linux-target)]
     [(WindowsTarget) (string.eq target package-dep-windows-target)]))
+
+;: Whether two declarations have the same activation, as a lock row records it.
+(define (package-dep-activation-eq?
+  [left : (& PackageDepActivation)]
+  [right : (& PackageDepActivation)]) : bool
+  (and
+    (= left.test-only right.test-only)
+    (string.eq
+      (& (package-dep-targets-name (& left.targets)))
+      (& (package-dep-targets-name (& right.targets))))))
 
 ;: Pure activation selection. A normal declaration is active in both
 ;: contexts; a test-only declaration only in `TestContext`. Targets compare

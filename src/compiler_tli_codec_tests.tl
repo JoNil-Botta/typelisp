@@ -169,6 +169,7 @@
         440
         -9223372036854775807
         extra
+        0
         writes
         -1
         (cast 0 : u8)
@@ -283,6 +284,7 @@
           4
           3
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)
@@ -304,6 +306,7 @@
           16
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array (tli.TliGlobalWrite "write.a" (cast 1 : u8)))
           -1
           (cast 0 : u8)
@@ -324,6 +327,22 @@
       values
       macros
       dispatches
+      (let
+        [args : (__tl_dyn-array tli.TliType) (__tl_make-array tli.TliType 2)]
+        [calls : (__tl_dyn-array tli.TliType) (__tl_make-array tli.TliType 1)]
+        (set! (array-ref args 0) (tli.TliType.Struct "fixture.Point"))
+        (set! (array-ref args 1) (tli.TliType.Bool))
+        (set!
+          (array-ref calls 0)
+          (tli.TliType.Func args (box (tli.TliType.Unit))))
+        calls)
+      (let
+        [row : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        [sets : (__tl_dyn-array (__tl_dyn-array i64))
+          (__tl_make-array (__tl_dyn-array i64) 1)]
+        (set! (array-ref row 0) 0)
+        (set! (array-ref sets 0) row)
+        sets)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-plain-module [name : String] [ty : tli.TliType]) : tli.TliModuleRecord
@@ -354,6 +373,8 @@
       values
       (__tl_make-array tli.TliMacroHandle 0)
       (__tl_make-array tli.TliDispatchDecl 0)
+      (__tl_make-array tli.TliType 0)
+      (__tl_make-array (__tl_dyn-array i64) 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -515,6 +536,26 @@
         (array-ref fn.summary.arena-arg-store-extra 1)
         65
         "large arena argument")
+      (test.assert-i64-eq fn.summary.arena-call-set 0 "arena call set row")
+      (test.assert-i64-eq
+        (array-length (array-ref module.arena-call-sets 0))
+        1
+        "arena call bucket count")
+      (test.assert-i64-eq
+        (array-ref (array-ref module.arena-call-sets 0) 0)
+        0
+        "arena call set names the record's type")
+      (match (& (array-ref module.arena-call-types 0))
+        [(tli.TliType.Func args _)
+          (test.assert-i64-eq (array-length args) 2 "arena call bucket arity")
+          (match (& (array-ref args 0))
+            [(tli.TliType.Struct name)
+              (test.assert-string-eq
+                name
+                "fixture.Point"
+                "arena call bucket nominal")]
+            [_ (test.assert-true false "arena call bucket struct")])]
+        [_ (test.assert-true false "arena call bucket is a function type")])
       (test.assert-string-eq
         (& (array-ref fn.summary.global-writes 0).symbol)
         "write.a"
@@ -817,7 +858,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v7-wire-tags-and-digests
+  tli-v8-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -826,8 +867,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 411 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 7 "wire schema")
+    (test.assert-i64-eq (array-length wire) 419 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 8 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -840,7 +881,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "557d63dcd25cb041459017753742db6968161c719ca455120944694cf44eda5b"
+            "7dd8d5efc5baa94d85e61318f2768fa8235bfccd245a60da102420aa72a91dc8"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -850,11 +891,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "0ead267b74e8e9ba048e186204df5cd3bcc1e16a56e7347ae6cb318f886eeac8"
+              "22fec17e0ab11a80ef2a27ba2d2df871bfb4408491b3dfa2b2d8ed804eed01b1"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "96fc0aeed04dcf061acd20301f5d5ead15aa9657002d1e1a2112aaa1a787ab01"
+            "6f2e5306f864993ae8d7e6436c72d00b62184bac8ccd9ce972e2a2be00986daa"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -1110,6 +1151,7 @@
           (+ 1 (+ tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           0
           (cast 3 : u8)
@@ -1135,6 +1177,7 @@
           tli.tli-fn-has-inline-ir
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           5
           (cast 0 : u8)
@@ -1160,6 +1203,7 @@
           (+ 1 tli.tli-fn-spmd-inlineable)
           0
           (__tl_make-array i64 0)
+          -1
           (__tl_make-array tli.TliGlobalWrite 0)
           -1
           (cast 0 : u8)

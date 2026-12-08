@@ -2003,6 +2003,7 @@
 
 ;; The declared alignment of the struct with canonical key `key-id`: its own
 ;; value for `field` -1, otherwise that field's. 0 when it declares none.
+;; Later entries for the same `key-id` override earlier ones.
 (define (ctfe-reflect-declared-align
   [items : (& items CtfeReflectInfoList)]
   [key-id : i64]
@@ -2016,9 +2017,12 @@
       (let
         [count : i64 (array-ref words (+ cursor 1))]
         (when
-          (and (= (array-ref words cursor) key-id) (< field count))
-          (set! found (array-ref words (+ (+ cursor 3) field)))
-          (set! cursor len))
+          (= (array-ref words cursor) key-id)
+          (set!
+            found
+            (if (< field count)
+              (array-ref words (+ (+ cursor 3) field))
+              0)))
         (+= cursor (+ 3 count))))
     found))
 
@@ -2928,6 +2932,29 @@
     [(Fn name)
       (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
+;; Whether a root declaration replaces a prior non-root bare alias at `slot`.
+(define (ctfe-reflect-info-root-overwrites-slot?
+  [infos : (& CtfeReflectInfoList)]
+  [module : (& str)]
+  [slot : i64]) : bool
+  (and
+    (= (string.string-length module) 0)
+    (match (& (array-ref infos.slots slot))
+      [(or (Struct _ existing-module _ _ _ _ _)
+           (Enum _ existing-module _ _ _ _ _))
+        (> (string.string-length existing-module) 0)])))
+
+;; Whether `(module, key-id)` should be recorded: either `key-id` is absent or
+;; a root declaration is replacing a prior non-root bare alias.
+(define (ctfe-reflect-info-should-record-key?
+  [infos : (& CtfeReflectInfoList)]
+  [module : (& str)]
+  [key-id : i64]) : bool
+  (match (ctfe_key_map.get (& infos.index) key-id)
+    [(LookupMissing) true]
+    [(LookupFound slot)
+      (ctfe-reflect-info-root-overwrites-slot? infos module slot)]))
+
 (define (ctfe-reflect-info-add-names
   [infos : CtfeReflectInfoList]
   [info : (& CtfeReflectInfo)]
@@ -2937,10 +2964,17 @@
   [module : (& str)]) : CtfeReflectInfoList
   (let
     [with-key : CtfeReflectInfoList
-      (ctfe-reflect-info-list-add-if-missing-id
-        infos
-        (clone-ctfe-reflect-info info)
-        key-id)]
+      (match (ctfe_key_map.get (& infos.index) key-id)
+        [(LookupFound slot)
+          (when
+            (ctfe-reflect-info-root-overwrites-slot? (& infos) module slot)
+            (set! (array-ref infos.slots slot) (clone-ctfe-reflect-info info)))
+          infos]
+        [(LookupMissing)
+          (ctfe-reflect-info-list-push-id
+            infos
+            (clone-ctfe-reflect-info info)
+            key-id)])]
     (if (= (string.string-length module) 0)
       with-key
       (ctfe-reflect-info-add-alias
@@ -2980,7 +3014,7 @@
     [with-aligns : CtfeReflectInfoList
       (if (and
         (ast.ast-struct-repr-declares-align? repr)
-        (not (ctfe_key_map.contains? (& infos.index) key-id)))
+        (ctfe-reflect-info-should-record-key? infos module key-id))
         (ctfe-reflect-info-list-add-aligns
           (owned_view.compiler-owned-reference-shared-view infos)
           key-id
@@ -5895,13 +5929,10 @@
           16
           8)
         8)]
-    [(or (Enum name) (EnumArgs name _))
-      (CtfeTypeLayout (ctfe-layout-or false layouts name -1) 8)]
-    [(or (Struct name) (StructArgs name _))
-      (CtfeTypeLayout
-        (ctfe-layout-or false layouts name 8)
-        (ctfe-layout-or true layouts name 8))]
-    [(or (Var name) (VarArgs name _))
+    ;; A nominal type without a recorded layout is unknown (-1), never a
+    ;; guessed word: every query and enclosing aggregate rejects it (#11045).
+    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _)
+         (Var name) (VarArgs name _))
       (CtfeTypeLayout
         (ctfe-layout-or false layouts name -1)
         (ctfe-layout-or true layouts name -1))]))

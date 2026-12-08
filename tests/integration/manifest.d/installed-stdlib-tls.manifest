@@ -1,0 +1,4 @@
+# TLS client and x509 trust fixtures compiled against the embedded stdlib payload
+# only; tests/cli/public-installed-stdlib.cases runs them from a copied compiler.
+installed_stdlib_tls_client|all|-|tests/integration/installed_stdlib_tls_client.tl|42|-|-|-|-
+installed_stdlib_x509_trust|all|-|tests/integration/installed_stdlib_x509_trust.tl|42|-|-|-|-

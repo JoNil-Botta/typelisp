@@ -1,14 +1,17 @@
 # Installed compiler (#10768, #10405): only the built compiler is copied into an
 # empty directory, with no checkout stdlib, stdlib root or sysroot, so every
 # stdlib import resolves from the embedded payload alone. Each TCP, UDP, DNS,
-# crypto and HTTP fixture checks and builds for both targets; the loopback HTTP
-# GET and the AES-256-CTR SP 800-38A vector also run on the host.
+# crypto, HTTP, TLS-client, x509, Linux trust-store and structure-of-arrays
+# fixture checks and builds for both targets; the loopback HTTP GET, the
+# AES-256-CTR SP 800-38A vector, the offline TLS ClientHello, the x509
+# known-answer chains, the Linux bundle order and the soa table also run on
+# the host.
 do none
 target -
 opt -
 
 case installed-stdlib-check-build
-each tcp udp dns crypto http_loopback
+each tcp udp dns crypto http_loopback tls_client x509_trust x509_trust_linux soa
 sh mkdir -p "{{dir}}/installed" && cp "{{compiler}}" "{{dir}}/installed/typelisp{{exe}}" && cp "{{root}}/tests/integration/installed_stdlib_{{each}}.tl" "{{dir}}/installed/{{each}}.tl"
 sh test ! -e "{{dir}}/installed/stdlib"
 cwd {{dir}}/installed
@@ -26,7 +29,7 @@ exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp
 stderr empty
 
 case installed-stdlib-run
-each http_loopback crypto
+each http_loopback crypto tls_client x509_trust x509_trust_linux soa
 sh mkdir -p "{{dir}}/installed" && cp "{{compiler}}" "{{dir}}/installed/typelisp{{exe}}" && cp "{{root}}/tests/integration/installed_stdlib_{{each}}.tl" "{{dir}}/installed/{{each}}.tl"
 sh test ! -e "{{dir}}/installed/stdlib"
 cwd {{dir}}/installed

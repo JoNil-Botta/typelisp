@@ -46,6 +46,8 @@
 (import (vector.vector tli.TliGlobalWrite core) as writes)
 (import (vector.vector tli.TliCompactBodyEntry core) as compact_bodies)
 (import (vector.vector i64) as indices)
+(import (vector.vector tli.TliType core) as call_types)
+(import (vector.vector (__tl_dyn-array i64) core) as call_sets)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 
 (defstruct TliPackageCompanionBinding
@@ -83,7 +85,13 @@
   (functions functions.Vec)
   (values values.Vec)
   (macros macros.Vec)
-  (dispatches dispatches.Vec))
+  (dispatches dispatches.Vec)
+  ;; The record's `arena-call-types` and `arena-call-sets`, and the slots
+  ;; already given to a signature type id and to an `arena-sets` node.
+  (call-types call_types.Vec)
+  (call-sets call_sets.Vec)
+  (call-type-slots i64_map.Map)
+  (call-set-slots i64_map.Map))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -678,7 +686,19 @@
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
-  (arena-graph effects.Graph))
+  (arena-graph effects.Graph)
+  ;; Per declaration: nonzero when the arena-store graph reaches the whole
+  ;; callable union, else the `arena-sets` node of the buckets it reaches.
+  (arena-any (__tl_dyn-array i64))
+  (arena-set (__tl_dyn-array i64))
+  ;; A trie of bucket sets, buckets in increasing order: node 0 is the empty
+  ;; set, and a node is its parent's set plus its bucket. Declarations that
+  ;; reach the same buckets share a node.
+  (arena-set-parent indices.Vec)
+  (arena-set-bucket indices.Vec)
+  ;; Per arena-store bucket: the distinct `(-> params unit)` type ids of the
+  ;; call signatures that reached it (`tc-arena-store-call-node`).
+  (arena-bucket-calls (__tl_dyn-array indices.Vec)))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -769,21 +789,195 @@
                 (unsafe
                   (tli-extract-locally-impure? ctx env index))))
             (effects.add-write! (&mut graph) index (+ count 1))))
-        (TliExtractEffects
-          global-writes
-          indirect
-          (effects.summary!
-            (&mut arena-graph)
-            (tc.tc-arena-store-global-key count))
-          (effects.summary!
-            (&mut arena-graph)
-            (tc.tc-arena-store-argument-key count))
-          (effects.summary! (&mut graph) (+ count 1))
-          arena-graph)))))
+        ;; Name each arena-store union node by a synthetic negative key, so a
+        ;; summary marks every declaration that calls into it.
+        (let
+          [buckets : i64 (- (tc.tc-arena-store-union-nodes state) 1)]
+          [any : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [sets : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [parent : indices.Vec (indices.new)]
+          [bucket-of : indices.Vec (indices.new)]
+          [children : i64_map.Map (i64_map.with-capacity 0)]
+          [calls : (__tl_dyn-array indices.Vec)
+            (tli-extract-bucket-calls state count buckets)]
+          (indices.push-ref! (&mut parent) -1)
+          (indices.push-ref! (&mut bucket-of) -1)
+          (effects.add-write! (&mut arena-graph) count (- -1 count))
+          (for [bucket (iterator.range 0 buckets)]
+            (let
+              [node : i64 (+ count (+ 2 bucket))]
+              (effects.add-write! (&mut arena-graph) node (- -1 node))))
+          (let
+            [whole : (__tl_dyn-array i64)
+              (effects.summary! (&mut arena-graph) (- -1 count))]
+            (for [index (iterator.range 0 count)]
+              (set! (array-ref any index) (array-ref whole index))))
+          (for [bucket (iterator.range 0 buckets)]
+            (let
+              [node : i64 (+ count (+ 2 bucket))]
+              [named : bool (> (indices.len (& (array-ref calls bucket))) 0)]
+              [reach : (__tl_dyn-array i64)
+                (effects.summary! (&mut arena-graph) (- -1 node))]
+              (for [index (iterator.range 0 count)]
+                (when
+                  (and
+                    (!= (array-ref reach index) 0)
+                    (= (array-ref any index) 0))
+                  ;; A bucket no call site named stays the whole union.
+                  (if named
+                    (let
+                      [from : i64 (array-ref sets index)]
+                      [key : i64 (+ (* from buckets) bucket)]
+                      [next : i64 (i64_map.get-value-or (& children) key 0)]
+                      (when
+                        (= next 0)
+                        (set! next (indices.len (& parent)))
+                        (indices.push-ref! (&mut parent) from)
+                        (indices.push-ref! (&mut bucket-of) bucket)
+                        (i64_map.insert-ref! (&mut children) key next))
+                      (set! (array-ref sets index) next))
+                    (set! (array-ref any index) 1))))))
+          (TliExtractEffects
+            global-writes
+            indirect
+            (effects.summary!
+              (&mut arena-graph)
+              (tc.tc-arena-store-global-key count))
+            (effects.summary!
+              (&mut arena-graph)
+              (tc.tc-arena-store-argument-key count))
+            (effects.summary! (&mut graph) (+ count 1))
+            arena-graph
+            any
+            sets
+            parent
+            bucket-of
+            calls))))))
+
+;; The distinct call signatures recorded for each arena-store bucket, in one
+;; pass over the recorded calls.
+(define (tli-extract-bucket-calls
+  [state : (MutPtr tc.TcGlobalCallEffects)]
+  [count : i64]
+  [buckets : i64])
+  (:cold) : (__tl_dyn-array indices.Vec)
+  (let
+    [recorded : i64_map.Map
+      (unsafe
+        (deref state).arena-call-types)]
+    [calls : (__tl_dyn-array indices.Vec) (__tl_make-array indices.Vec buckets)]
+    (for [slot (iterator.range 0 (i64_map.capacity (& recorded)))]
+      (match (i64_map.entry-at (& recorded) slot)
+        [(EntrySome signature node)
+          (let
+            [bucket : i64 (- node (+ count 2))]
+            [seen : bool false]
+            (when
+              (and (>= bucket 0) (< bucket buckets))
+              (for [k
+                (iterator.range 0 (indices.len (& (array-ref calls bucket))))]
+                (when
+                  (tc.tc-type-eq-id
+                    (indices.get (& (array-ref calls bucket)) k -1)
+                    signature)
+                  (set! seen true)))
+              (unless
+                seen
+                (indices.push-ref! (&mut (array-ref calls bucket)) signature))))]
+        [_ unit]))
+    calls))
+
+;; A new call-set row of the record for the buckets `buckets`: the record's
+;; type slot of every signature of each bucket.
+(define (tli-extract-call-set!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [buckets : (& indices.Vec)])
+  (:cold) : i64
+  (let
+    [row : indices.Vec (indices.new)]
+    [slot : i64 (call_sets.len (& out.call-sets))]
+    (for [k (iterator.range 0 (indices.len buckets))]
+      (let
+        [signatures : (& facts indices.Vec)
+          (& (array-ref facts.arena-bucket-calls (indices.get buckets k -1)))]
+        (for [j (iterator.range 0 (indices.len signatures))]
+          (let
+            [signature : i64 (indices.get signatures j -1)]
+            [type-slot : i64
+              (i64_map.get-value-or (& out.call-type-slots) signature -1)]
+            (when
+              (< type-slot 0)
+              (set! type-slot (call_types.len (& out.call-types)))
+              (call_types.push-ref!
+                (&mut out.call-types)
+                (tli-extract-type-in ctx roots (ast.ty-node-get signature)))
+              (i64_map.insert-ref!
+                (&mut out.call-type-slots)
+                signature
+                type-slot))
+            (indices.push-ref! (&mut row) type-slot)))))
+    (call_sets.push-ref!
+      (&mut out.call-sets)
+      (tli-extract-finish-vector i64 row))
+    slot))
+
+;; The buckets of trie node `node`, appended to `out`.
+(define (tli-extract-set-buckets!
+  [facts : (& facts TliExtractEffects)]
+  [node : i64]
+  [out : (&mut indices.Vec)]) : unit
+  (let
+    [at : i64 node]
+    (while (> at 0)
+      (indices.push-ref! out (indices.get (& facts.arena-set-bucket) at -1))
+      (set! at (indices.get (& facts.arena-set-parent) at 0)))))
+
+;; The record's call-set row of declaration `index`, else -1. Declarations
+;; that reach the same buckets share it.
+(define (tli-extract-fn-call-set!
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)]
+  [index : i64])
+  (:cold) : i64
+  (let
+    [node : i64 (array-ref facts.arena-set index)]
+    (when (or (!= (array-ref facts.arena-any index) 0) (= node 0)) (return -1))
+    (let
+      [found : i64 (i64_map.get-value-or (& out.call-set-slots) node -1)]
+      (when (>= found 0) (return found))
+      (let
+        [buckets : indices.Vec (indices.new)]
+        (tli-extract-set-buckets! facts node (&mut buckets))
+        (let
+          [slot : i64 (tli-extract-call-set! out ctx roots facts (& buckets))]
+          (i64_map.insert-ref! (&mut out.call-set-slots) node slot)
+          slot)))))
+
+;; Whether a union node of the arena-store graph calls declaration `index`:
+;; its value escapes, so a call through a function value may reach it.
+(define (tli-extract-arena-callback?
+  [graph : (& graph effects.Graph)]
+  [index : i64])
+  (:cold) : bool
+  (let
+    [cursor : i64 (array-ref graph.callers index)]
+    [found : bool false]
+    (while (and (not found) (!= cursor 0))
+      (let
+        [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
+        (when (>= edge.node graph.indirect) (set! found true))
+        (set! cursor edge.next)))
+    found))
 
 (define (tli-extract-summary
   [facts : (& facts TliExtractEffects)]
   [index : i64]
+  [call-set : i64]
   [params : i64]
   [ret : (& ast.AstType)]
   [comptime-only : bool]
@@ -836,9 +1030,16 @@
         (tli-extract-flag cold? tli.tli-fn-cold)
         (tli-extract-flag
           (!= (array-ref facts.param-arena index) 0)
-          tli.tli-fn-stores-ambient-arena-arg))
+          tli.tli-fn-stores-ambient-arena-arg)
+        (tli-extract-flag
+          (!= (array-ref facts.arena-any index) 0)
+          tli.tli-fn-arena-calls-any)
+        (tli-extract-flag
+          (tli-extract-arena-callback? (& facts.arena-graph) index)
+          tli.tli-fn-arena-callback))
       mask
       (tli-extract-finish-vector i64 extra)
+      call-set
       (tli-extract-copy-writes (& (array-ref facts.globals index)))
       -1
       (cast 0 : u8)
@@ -868,9 +1069,14 @@
 ;; A dispatch call runs exactly one of its variants, so its summary is their
 ;; join: PURE and NEVER only when every variant has them, every other effect
 ;; and arena-argument store when any variant has it. An unresolved variant
-;; keeps only conservative facts.
+;; keeps only conservative facts. ARENA_CALLBACK is the dispatch's own: its
+;; value escapes when a union node of the arena-store graph calls it.
 (define (tli-extract-dispatch-summary
+  [out : (&mut TliExtractModule)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
   [facts : (& facts TliExtractEffects)]
+  [index : i64]
   [variant-indices : (& (__tl_dyn-array i64))]
   [sig : (& ast.AstType)]
   [unsafe-decl : bool]
@@ -887,22 +1093,36 @@
         [_ (ast.AstType.Unit)])]
     [all-flags : i64 12]
     [any-flags : i64
-      (+ (tli-extract-flag unsafe-decl 1) (tli-extract-flag must-use 128))]
+      (+
+        (tli-extract-flag unsafe-decl 1)
+        (tli-extract-flag must-use 128)
+        (tli-extract-flag
+          (tli-extract-arena-callback? (& facts.arena-graph) index)
+          tli.tli-fn-arena-callback))]
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
     [writes-out : writes.Vec (writes.new)]
+    [reached : indices.Vec (indices.new)]
+    [seen : i64_map.Map (i64_map.with-capacity 0)]
     (for [slot (iterator.range 0 (array-length (deref variant-indices)))]
       (let
         [index : i64 (array-ref (deref variant-indices) slot)]
         (if (< index 0)
           (begin
             (set! all-flags 0)
-            (set! any-flags (bit-or any-flags tli.tli-fn-has-indirect-effects)))
+            (set!
+              any-flags
+              (bit-or
+                any-flags
+                (bit-or
+                  tli.tli-fn-has-indirect-effects
+                  tli.tli-fn-arena-calls-any))))
           (let
             [row : tli.TliFnSummary
               (tli-extract-summary
                 facts
                 index
+                -1
                 params
                 (& ret)
                 false
@@ -912,8 +1132,25 @@
             (set! all-flags (bit-and all-flags row.effect-flags))
             (set!
               any-flags
-              (bit-or any-flags (bit-and row.effect-flags (bit-not 12))))
+              (bit-or
+                any-flags
+                (bit-and
+                  row.effect-flags
+                  (bit-not (bit-or 12 tli.tli-fn-arena-callback)))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
+            (let
+              [buckets : indices.Vec (indices.new)]
+              (tli-extract-set-buckets!
+                facts
+                (array-ref facts.arena-set index)
+                (&mut buckets))
+              (for [k (iterator.range 0 (indices.len (& buckets)))]
+                (let
+                  [bucket : i64 (indices.get (& buckets) k -1)]
+                  (unless
+                    (i64_map.contains? (& seen) bucket)
+                    (i64_map.insert-ref! (&mut seen) bucket bucket)
+                    (indices.push-ref! (&mut reached) bucket)))))
             (for [k (iterator.range 0 (array-length row.arena-arg-store-extra))]
               (indices.push-ref!
                 (&mut extra)
@@ -928,6 +1165,11 @@
       (bit-or any-flags all-flags)
       mask
       (tli-extract-finish-vector i64 extra)
+      (if (or
+        (!= (bit-and any-flags tli.tli-fn-arena-calls-any) 0)
+        (= (indices.len (& reached)) 0))
+        -1
+        (tli-extract-call-set! out ctx roots facts (& reached)))
       (tli-extract-copy-writes (& writes-out))
       -1
       (cast 0 : u8)
@@ -1605,6 +1847,7 @@
       (tli-extract-summary
         facts
         index
+        (tli-extract-fn-call-set! out ctx roots facts index)
         signature.params.len
         (& result)
         (tli-extract-comptime? ctx original)
@@ -1723,6 +1966,8 @@
                         [(C) 1]
                         [(CVarargsOpen) 2]
                         [(CVarargsTyped _) 3])]
+                    [call-set : i64
+                      (tli-extract-fn-call-set! out ctx roots facts index)]
                     (functions.push-ref!
                       (&mut out.functions)
                       (tli.TliFnDecl
@@ -1747,6 +1992,7 @@
                         (tli-extract-summary
                           facts
                           index
+                          call-set
                           0
                           (& result)
                           comptime-only
@@ -1933,7 +2179,11 @@
               [(Err message) (io.panic message)])]
           [summary : tli.TliFnSummary
             (tli-extract-dispatch-summary
+              out
+              ctx
+              roots
               facts
+              index
               (& variant-indices)
               (& sig-ast)
               unsafe-decl
@@ -2133,7 +2383,7 @@
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
-    [(TliExtractModule flags imps tys fns vals macs disps)
+    [(TliExtractModule flags imps tys fns vals macs disps calls sets _ _)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -2157,6 +2407,8 @@
           (tli-extract-finish-vector tli.TliValueDecl vals)
           (tli-extract-finish-vector tli.TliMacroHandle macs)
           (tli-extract-finish-vector tli.TliDispatchDecl disps)
+          (tli-extract-finish-vector tli.TliType calls)
+          (tli-extract-finish-vector (__tl_dyn-array i64) sets)
           (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)])
@@ -2172,7 +2424,11 @@
     (functions.new)
     (values.new)
     (macros.new)
-    (dispatches.new)))
+    (dispatches.new)
+    (call_types.new)
+    (call_sets.new)
+    (i64_map.with-capacity 0)
+    (i64_map.with-capacity 0)))
 
 (define (tli-extract-open-modules
   [request : (& request api.TypecheckRequest)]

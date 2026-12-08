@@ -1336,10 +1336,18 @@ integration_escape_sed_bre() {
     printf '%s' "$1" | sed 's/[][\\.^$*]/\\&/g; s/#/\\#/g'
 }
 
-normalize_windows_stream() {
-    _in=$1
-    _out=$2
-    _root_native=$3
+# The root-derived sed patterns depend only on the checkout root. Derive them
+# once per root value: deriving them on every call cost about 12 helper
+# processes per stream, four streams per assertion, which made the anchored
+# source-location self-test the slowest serial step of Windows preparation.
+WINDOWS_STREAM_ROOT=
+WINDOWS_STREAM_ROOT_READY=0
+WINDOWS_STREAM_DRIVES=
+WINDOWS_STREAM_FORWARD_PATTERN=
+WINDOWS_STREAM_BACKWARD_PATTERN=
+
+windows_stream_root_patterns() {
+    _root_native=$1
     _root_forward=$(printf '%s' "$_root_native" | tr '\\' '/')
     case "$_root_forward" in
         [A-Za-z]:/*) ;;
@@ -1360,6 +1368,19 @@ normalize_windows_stream() {
     _backward_tail=${_root_backward#?}
     _forward_pattern=$(integration_escape_sed_bre "$_forward_tail")
     _backward_pattern=$(integration_escape_sed_bre "$_backward_tail")
+    WINDOWS_STREAM_DRIVES="${_drive_lower}${_drive_upper}"
+    WINDOWS_STREAM_FORWARD_PATTERN=$_forward_pattern
+    WINDOWS_STREAM_BACKWARD_PATTERN=$_backward_pattern
+    WINDOWS_STREAM_ROOT=$_root_native
+    WINDOWS_STREAM_ROOT_READY=1
+}
+
+normalize_windows_stream() {
+    _in=$1
+    _out=$2
+    if [ "$WINDOWS_STREAM_ROOT_READY" -ne 1 ] || [ "$3" != "$WINDOWS_STREAM_ROOT" ]; then
+        windows_stream_root_patterns "$3" || return 1
+    fi
 
     # Runtime source diagnostics begin with `tl: <path>`. Match only that path
     # position and require a separator after the literal checkout root, so a
@@ -1369,8 +1390,8 @@ normalize_windows_stream() {
     # normalized away.
     tr -d '\r' < "$_in" |
         sed \
-            -e "s#^tl: [${_drive_lower}${_drive_upper}]${_forward_pattern}[/\\\\]#tl: #" \
-            -e "s#^tl: [${_drive_lower}${_drive_upper}]${_backward_pattern}[/\\\\]#tl: #" \
+            -e "s#^tl: [${WINDOWS_STREAM_DRIVES}]${WINDOWS_STREAM_FORWARD_PATTERN}[/\\\\]#tl: #" \
+            -e "s#^tl: [${WINDOWS_STREAM_DRIVES}]${WINDOWS_STREAM_BACKWARD_PATTERN}[/\\\\]#tl: #" \
             > "$_out"
 }
 

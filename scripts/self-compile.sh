@@ -279,187 +279,6 @@ sc_cmd_measure() {
     cat "$SC_GATE_RECORD"
 }
 
-# --- GitHub API ----------------------------------------------------------------
-# Every call goes through these two functions; --self-test replaces them with
-# fixture readers.
-
-# sc_json_ok FILE  ->  succeeds when FILE holds one valid JSON document.
-sc_json_ok() {
-    jq -e . "$1" >/dev/null 2>&1
-}
-
-# sc_retry_delay_for ATTEMPT  ->  bounded exponential backoff (in seconds)
-# from SC_RETRY_DELAY: SC_RETRY_DELAY * 2^(ATTEMPT-1), capped at 60s (or
-# SC_RETRY_DELAY when larger). Zero disables sleeping (used in self-tests).
-sc_retry_delay_for() {
-    _srdf_delay=$SC_RETRY_DELAY
-    if [ "$_srdf_delay" -le 0 ]; then
-        printf '0\n'
-        return 0
-    fi
-    _srdf_cap=60
-    [ "$_srdf_delay" -le "$_srdf_cap" ] || _srdf_cap=$_srdf_delay
-    _srdf_i=1
-    while [ "$_srdf_i" -lt "$1" ] && [ "$_srdf_delay" -lt "$_srdf_cap" ]; do
-        _srdf_delay=$((_srdf_delay * 2))
-        _srdf_i=$((_srdf_i + 1))
-    done
-    [ "$_srdf_delay" -le "$_srdf_cap" ] || _srdf_delay=$_srdf_cap
-    printf '%s\n' "$_srdf_delay"
-}
-
-sc_retry_sleep() {
-    _srs_delay=$(sc_retry_delay_for "$1")
-    [ "$_srs_delay" -le 0 ] || sleep "$_srs_delay"
-}
-
-sc_log_stderr_tail() {
-    if [ -s "$2" ]; then
-        sc_log "$1 stderr (tail):"
-        tail -n 20 "$2" | sed 's/^/[self-compile]   /' >&2
-    fi
-}
-
-# sc_api ENDPOINT OUT  ->  the response body in OUT, from the first successful
-# attempt. Each attempt writes its own OUT.attempt-N.
-sc_api() {
-    _sa_try=1
-    while :; do
-        if gh api -H 'Accept: application/vnd.github+json' "$1" > "$2.attempt-$_sa_try" \
-            2> "$2.attempt-$_sa_try.stderr" &&
-            sc_json_ok "$2.attempt-$_sa_try"; then
-            cp "$2.attempt-$_sa_try" "$2"
-            return 0
-        fi
-        sc_log "gh api $1 failed (attempt $_sa_try/$SC_API_ATTEMPTS)"
-        sc_log_stderr_tail "gh api $1" "$2.attempt-$_sa_try.stderr"
-        [ "$_sa_try" -lt "$SC_API_ATTEMPTS" ] || return 1
-        sc_retry_sleep "$_sa_try"
-        _sa_try=$((_sa_try + 1))
-    done
-}
-
-# sc_download_artifact ID DEST  ->  the artifact with that id, unpacked in DEST.
-sc_download_artifact() {
-    [ -n "$2" ] && [ "$2" != / ] || return 1
-    _sda_try=1
-    while :; do
-        rm -rf -- "$2" "$2.zip"
-        mkdir -p "$2" || return 1
-        _sda_err="$2.attempt-$_sda_try.stderr"
-        if gh api -H 'Accept: application/vnd.github+json' \
-            "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2.zip" 2> "$_sda_err" &&
-            unzip -q -o "$2.zip" -d "$2" 2>> "$_sda_err"; then
-            return 0
-        fi
-        sc_log "downloading artifact $1 failed (attempt $_sda_try/$SC_API_ATTEMPTS)"
-        sc_log_stderr_tail "artifact $1" "$_sda_err"
-        if [ "$_sda_try" -ge "$SC_API_ATTEMPTS" ]; then
-            rm -rf -- "$2" "$2.zip"
-            return 1
-        fi
-        sc_retry_sleep "$_sda_try"
-        _sda_try=$((_sda_try + 1))
-    done
-}
-
-# sc_list_reference_runs COMMIT RESPONSE  ->  zero or present, or fails.
-sc_list_reference_runs() {
-    sc_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$1&per_page=50" "$2" &&
-        sc_reference_runs_state "$2"
-}
-
-# sc_fetch_run_artifact KIND COMMIT JOB ARTIFACT DEST
-#   Locate the newest push-to-main run of the reference workflow for COMMIT,
-#   require JOB (in that run's latest attempt) to be completed, and download
-#   ARTIFACT. Sets SC_RUN_STATUS to ok, queued, in_progress, absent, rejected or
-#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_JOB_CONCLUSION, and appends
-#   reasons to DEST/reasons.
-sc_fetch_run_artifact() {
-    _sfra_kind=$1
-    _sfra_commit=$2
-    _sfra_job=$3
-    _sfra_artifact=$4
-    _sfra_dest=$5
-    mkdir -p "$_sfra_dest"
-    : > "$_sfra_dest/reasons"
-    SC_RUN_ID=
-    SC_RUN_ATTEMPT=
-    SC_JOB_CONCLUSION=
-    if ! _sfra_runs=$(sc_list_reference_runs "$_sfra_commit" "$_sfra_dest/runs.json"); then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: listing reference runs for $_sfra_commit failed" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if ! _sfra_sel=$(sc_select_reference_run "$_sfra_dest/runs.json" "$GITHUB_REPOSITORY" "$_sfra_commit"); then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: the reference runs listing for $_sfra_commit is not valid JSON" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if [ -z "$_sfra_sel" ]; then
-        if [ "$_sfra_runs" = zero ]; then
-            SC_RUN_STATUS=absent
-            echo "$_sfra_kind: no push-to-main run of $SC_REFERENCE_WORKFLOW for $_sfra_commit" >> "$_sfra_dest/reasons"
-        else
-            SC_RUN_STATUS=rejected
-            echo "$_sfra_kind: the run listing has no matching push-to-main run for $_sfra_commit" >> "$_sfra_dest/reasons"
-        fi
-        return 0
-    fi
-    SC_RUN_ID=$(printf '%s' "$_sfra_sel" | cut -f1)
-    _sfra_runstatus=$(printf '%s' "$_sfra_sel" | cut -f3)
-    if ! sc_api "repos/$GITHUB_REPOSITORY/actions/runs/$SC_RUN_ID/jobs?filter=all&per_page=100" \
-        "$_sfra_dest/jobs.json"; then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: listing jobs of run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if ! _sfra_jobstate=$(sc_job_latest "$_sfra_dest/jobs.json" "$_sfra_job"); then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: the jobs listing of run $SC_RUN_ID is not valid JSON" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    SC_RUN_ATTEMPT=$(printf '%s' "$_sfra_jobstate" | cut -f1)
-    _sfra_jobstatus=$(printf '%s' "$_sfra_jobstate" | cut -f2)
-    SC_JOB_CONCLUSION=$(printf '%s' "$_sfra_jobstate" | cut -f3)
-    if [ -z "$_sfra_jobstate" ] && [ "$_sfra_runstatus" = completed ]; then
-        SC_RUN_STATUS=rejected
-        echo "$_sfra_kind: completed run $SC_RUN_ID has no job '$_sfra_job'" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if [ -z "$_sfra_jobstate" ] || [ "$_sfra_jobstatus" != completed ]; then
-        case "$_sfra_jobstatus" in
-            in_progress) SC_RUN_STATUS=in_progress ;;
-            *) SC_RUN_STATUS=queued ;;
-        esac
-        echo "$_sfra_kind: job '$_sfra_job' of run $SC_RUN_ID is ${_sfra_jobstatus:-not started}" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if ! sc_api "repos/$GITHUB_REPOSITORY/actions/runs/$SC_RUN_ID/artifacts?name=$_sfra_artifact&per_page=100" \
-        "$_sfra_dest/artifacts.json"; then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: listing artifacts of run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if ! jq -e '.artifacts | type == "array"' "$_sfra_dest/artifacts.json" >/dev/null 2>&1; then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: the artifacts listing of run $SC_RUN_ID is not valid JSON" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    _sfra_id=$(sc_select_artifact "$_sfra_dest/artifacts.json" "$_sfra_artifact" "$SC_RUN_ID")
-    if [ -z "$_sfra_id" ]; then
-        SC_RUN_STATUS=rejected
-        echo "$_sfra_kind: run $SC_RUN_ID has no unexpired $_sfra_artifact artifact" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    if ! sc_download_artifact "$_sfra_id" "$_sfra_dest/artifact"; then
-        SC_RUN_STATUS=api-error
-        echo "$_sfra_kind: downloading $_sfra_artifact from run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
-        return 0
-    fi
-    SC_RUN_STATUS=ok
-}
-
 # sc_resolve_reference COMMIT HEAD_RECORD DEST
 #   SC_REF_STATUS: ok (DEST/record.tsv is a verified comparable reference),
 #   queued, in_progress, absent, rejected or api-error, with DEST/reasons.
@@ -626,8 +445,10 @@ sc_run_fallback() {
     cp "$SC_TOOL_DIR/self-compile.sh" "$SC_TOOL_DIR/lib-self-compile.sh" \
         "$SC_TOOL_DIR/self-compile-self-test.sh" "$SC_TOOL_DIR/fetch-stage0.sh" "$_srf_tool/"
     _srf_rc=0
+    # The measurement log goes to stderr: callers capture stdout as problem
+    # text, and the result is the record file and the exit status.
     TYPELISP_SELF_COMPILE_ROOT=$ROOT sh "$_srf_tool/self-compile.sh" fallback \
-        "$_srf_base" "$_srf_head" "$_srf_record_path" "$_srf_role" "$_srf_seed" || _srf_rc=$?
+        "$_srf_base" "$_srf_head" "$_srf_record_path" "$_srf_role" "$_srf_seed" >&2 || _srf_rc=$?
     rm -rf -- "$_srf_tool"
     return "$_srf_rc"
 }
@@ -1186,7 +1007,7 @@ sc_ledger_measure_pair_here() {
     if [ -f "$3/parent.tsv" ]; then
         cp "$3/parent.tsv" "$3/parent-reference.tsv"
     fi
-    env -u TYPELISP_BIN sh scripts/ci-verify.sh --gates linux-self-compile-measurement ||
+    env -u TYPELISP_BIN sh scripts/ci-verify.sh --gates linux-self-compile-measurement >&2 ||
         { echo "measuring $1 on the ledger runner failed" > "$3/measurement-problem"; return 3; }
     cp "$SC_GATE_RECORD" "$3/landed.tsv"
     sc_run_fallback "$2" "$1" "$3/parent.tsv" parent-fallback ||
@@ -1540,7 +1361,9 @@ sc_ledger_listed_record() {
 }
 
 # sc_ledger_listed_measure COMMIT HEAD DEST WORK  ->  measures COMMIT on this
-#   runner when the run's budget allows; returns 3 when it does not.
+#   runner when the run's budget allows; returns 3 when it does not. Prints
+#   nothing on stdout: the caller's stdout is the ledger's problem text, so
+#   the fallback's stage0 and build log goes to stderr.
 sc_ledger_listed_measure() {
     _sllm_n=$(cat "$4/measured" 2>/dev/null || echo 0)
     if [ "$_sllm_n" -ge "$SC_LISTED_MEASURE_LIMIT" ] ||
@@ -1548,7 +1371,7 @@ sc_ledger_listed_measure() {
         return 3
     fi
     echo $((_sllm_n + 1)) > "$4/measured"
-    sc_run_fallback "$1" "$2" "$3" parent-fallback || return 2
+    sc_run_fallback "$1" "$2" "$3" parent-fallback >&2 || return 2
     echo "measured on the ledger runner" > "$3.source"
 }
 
@@ -1674,7 +1497,7 @@ sc_ledger_listed_entries() (
                 cp "$_slle_d/pr/attribution-problem" "$_slle_in/attribution-problem" 2>/dev/null || true
             fi
             if [ -f "$_slle_in/pr.tsv" ] && ! sc_ledger_pr_comparable "$_slle_in"; then
-                sc_ledger_reproduce "$_slle_m" "$_slle_in" "$_slle_d/reproduce" ||
+                sc_ledger_reproduce "$_slle_m" "$_slle_in" "$_slle_d/reproduce" >&2 ||
                     sc_log "could not reproduce the PR comparison of $_slle_m: $(cat "$_slle_in/reproduction-problem" 2>/dev/null)"
             fi
             sc_ledger_binary_checks "$_slle_in"
@@ -1793,7 +1616,7 @@ sc_ledger_backfill_entry() (
         cp "$_slbe_cp" "$_slbe_in/landed.tsv" || return 2
     else
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
-            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback || {
+            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback >&2 || {
                 echo "could not measure $_slbe_m"
                 return 2
             }
@@ -1852,13 +1675,13 @@ sc_ledger_backfill_entry() (
                 return 2
             }
         if [ ! -f "$_slbe_in/parent.tsv" ]; then
-            sc_run_fallback "$_slbe_p" "$_slbe_head" "$_slbe_in/parent.tsv" parent-fallback || {
+            sc_run_fallback "$_slbe_p" "$_slbe_head" "$_slbe_in/parent.tsv" parent-fallback >&2 || {
                 echo "could not measure the first parent $_slbe_p of $_slbe_m"
                 return 2
             }
         fi
         if ! sc_ledger_pr_comparable "$_slbe_in"; then
-            sc_ledger_reproduce_pr "$_slbe_m" "$_slbe_head" "$_slbe_in" || {
+            sc_ledger_reproduce_pr "$_slbe_m" "$_slbe_head" "$_slbe_in" >&2 || {
                 cat "$_slbe_in/reproduction-problem"
                 return 2
             }

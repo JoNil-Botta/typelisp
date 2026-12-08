@@ -2354,3 +2354,211 @@
         [(Ok _) false]
         [(Err _) true]))
     (io.panic "dependency source or handoff round trip failed")))
+
+(cfg
+  test
+  (define (build-package-locked-preflight-deps) : load.CompilerPkgDepList
+    (load.compiler-pkg-dep-list-push
+      (&
+        (load.compiler-pkg-dep-list-push
+          (&
+            (load.compiler-pkg-dep-list-push
+              (& (load.compiler-pkg-dep-list-empty))
+              (load.CompilerPkgDep
+                "core"
+                "https://github.com/o/core.git#rev=1111111111111111111111111111111111111111"
+                (package_dep_core.package-dep-activation-default))))
+          (load.CompilerPkgDep
+            "kit"
+            "https://github.com/o/kit.git#tag=v1"
+            (package_dep_core.PackageDepActivation
+              true
+              (package_dep_core.PackageDepTargets.AllTargets)))))
+      (load.CompilerPkgDep
+        "winx"
+        "https://github.com/o/winx.git#branch=main"
+        (package_dep_core.PackageDepActivation
+          true
+          (package_dep_core.PackageDepTargets.WindowsTarget))))))
+
+(cfg
+  test
+  (define (build-package-locked-preflight-message [rows : String]) : String
+    (match (package_lock_core.package-lock-parse
+      (&
+        (str_cat.str-cat
+          "(typelisp-lock (version \"v2\") (dependencies "
+          rows
+          "))")))
+      [(Err message) message]
+      [(Ok lock)
+        ;; The manifest directory does not exist: the check never touches it.
+        (match (build.build-package-locked-preflight
+          "missing/preflight-root"
+          (&
+            (build.BuildPackageLockState
+              "missing/preflight-root/typelisp.lock"
+              lock.entries
+              true
+              (package_lock_core.PackageEditSnapshot
+                (package_lock_core.PackageLockSnapshot "" "" true)
+                (package_lock_core.PackageLockSnapshot "" "" true))))
+          (& (build-package-locked-preflight-deps)))
+          [(Ok _) "ok"]
+          [(Err (PackageFailure diag))
+            (compiler_diagnostic.compiler-diagnostic-message (& (deref diag)))]
+          [(Err _) "unexpected failure kind"])])))
+
+(cfg
+  test
+  (define (build-package-locked-preflight-row
+    [alias : String]
+    [pin : String]
+    [activation : String]
+    [commit : String]) : String
+    (str_cat.str-cat
+      "(dependency (alias \""
+      (string.copy (& alias))
+      "\") (url \"https://github.com/o/"
+      alias
+      ".git\") (pin "
+      pin
+      ") "
+      activation
+      " (commit \""
+      commit
+      "\")) ")))
+
+(cfg
+  test
+  (define (build-package-locked-preflight-rows [winx : String] [extra : String]) : String
+    (str_cat.str-cat
+      (build-package-locked-preflight-row
+        "core"
+        "(rev \"1111111111111111111111111111111111111111\")"
+        "(context normal) (targets all)"
+        "1111111111111111111111111111111111111111")
+      (build-package-locked-preflight-row
+        "kit"
+        "(tag \"v1\")"
+        "(context test) (targets all)"
+        "2222222222222222222222222222222222222222")
+      winx
+      extra)))
+
+(cfg
+  test
+  (test
+    build-package-locked-preflight-full-contract
+    (let
+      [winx : String
+        (build-package-locked-preflight-row
+          "winx"
+          "(branch \"main\")"
+          "(context test) (targets windows-x86_64)"
+          "3333333333333333333333333333333333333333")]
+      (unless
+        (and
+          (string.eq
+            (build-package-locked-preflight-message
+              (build-package-locked-preflight-rows (string.copy (& winx)) ""))
+            "ok")
+          ;; An inactive declaration (test-only, Windows-only) still needs its row.
+          (string.eq
+            (build-package-locked-preflight-message
+              (build-package-locked-preflight-rows "" ""))
+            "build: --locked requires typelisp.lock entry for remote dependency `winx`; run with --update-lock to refresh typelisp.lock")
+          (string.eq
+            (build-package-locked-preflight-message
+              (build-package-locked-preflight-rows
+                (build-package-locked-preflight-row
+                  "winx"
+                  "(branch \"main\")"
+                  "(context normal) (targets windows-x86_64)"
+                  "3333333333333333333333333333333333333333")
+                ""))
+            "build: package lock entry for remote dependency `winx` is stale; run with --update-lock to refresh typelisp.lock")
+          (string.eq
+            (build-package-locked-preflight-message
+              (build-package-locked-preflight-rows
+                (string.copy (& winx))
+                (build-package-locked-preflight-row
+                  "gone"
+                  "(tag \"v1\")"
+                  "(context normal) (targets all)"
+                  "4444444444444444444444444444444444444444")))
+            "build: package lock is stale; run with --update-lock to refresh typelisp.lock")
+          ;; A `rev` row must record the pinned commit itself.
+          (string.eq
+            (build-package-locked-preflight-message
+              (str_cat.str-cat
+                (build-package-locked-preflight-row
+                  "core"
+                  "(rev \"1111111111111111111111111111111111111111\")"
+                  "(context normal) (targets all)"
+                  "5555555555555555555555555555555555555555")
+                (build-package-locked-preflight-row
+                  "kit"
+                  "(tag \"v1\")"
+                  "(context test) (targets all)"
+                  "2222222222222222222222222222222222222222")
+                winx))
+            "build: package lock entry for remote dependency `core` is stale; run with --update-lock to refresh typelisp.lock"))
+        (io.panic "build package locked preflight full-contract test failed")))))
+
+;; #8836: a pathless primary names the entry file, and a label in an imported
+;; file reports that file's physical path, not its owned package path.
+(cfg
+  test
+  (test
+    build-package-diagnostic-physical-label-paths
+    (let
+      [owned : String "diag-probe/src/helper.tl"]
+      [source : test_cli_core.TlTestDiagnosticSource
+        (test_cli_core.TlTestDiagnosticSource
+          "src/main.tl"
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-empty)
+            (ci.intern (string.copy (& owned)))
+            (ci.intern "src/helper.tl")))]
+      [diag : compiler_diagnostic.CompilerDiagnostic
+        (compiler_diagnostic.compiler-diagnostic-with-secondary
+          (&
+            (compiler_diagnostic.compiler-diagnostic-with-secondary
+              (&
+                (compiler_diagnostic.compiler-diagnostic-at-start
+                  ""
+                  "typecheck: probe"))
+              (compiler_diagnostic.CompilerDiagnosticSpan owned 4 26 4 26)
+              (compiler_diagnostic.CompilerDiagnosticSomeString "imported")))
+          (compiler_diagnostic.CompilerDiagnosticSpan "" 2 1 2 1)
+          (compiler_diagnostic.CompilerDiagnosticNoString))]
+      [mapped : compiler_diagnostic.CompilerDiagnostic
+        (build.build-package-diagnostic-physical "src/main.tl" (& source) diag)]
+      [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+        (compiler_diagnostic.compiler-diagnostic-secondary-spans (& mapped))]
+      [local : compiler_diagnostic.CompilerDiagnosticLabel
+        (compiler_diagnostic.compiler-diagnostic-label-list-get (& labels) 0)]
+      [imported : compiler_diagnostic.CompilerDiagnosticLabel
+        (compiler_diagnostic.compiler-diagnostic-label-list-get (& labels) 1)]
+      (unless
+        (and
+          (string.eq
+            (& (compiler_diagnostic.compiler-diagnostic-path (& mapped)))
+            "src/main.tl")
+          (=
+            (compiler_diagnostic.compiler-diagnostic-label-list-count
+              (& labels))
+            2)
+          (string.eq
+            (&
+              (compiler_diagnostic.compiler-diagnostic-span-path (& local.span)))
+            "")
+          (string.eq
+            (&
+              (compiler_diagnostic.compiler-diagnostic-span-path
+                (& imported.span)))
+            "src/helper.tl")
+          (= imported.span.start-line 4)
+          (= imported.span.start-col 26))
+        (io.panic "package diagnostic paths were not made physical")))))

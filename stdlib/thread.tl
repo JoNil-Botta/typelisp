@@ -363,6 +363,17 @@
   linux
   (extern (thread-linux-runtime-init) : unit (:symbol "tl_thread_init")))
 
+;: Linux register-only clone(2) trampoline; starts `child-closure` on `child-stack`
+;: with `%rbp = 0` and `control` as its sole argument, never sharing the parent frame.
+(cfg
+  linux
+  (unsafe
+    (extern (thread-linux-clone
+      [flags : i64]
+      [child-stack : i64]
+      [control : i64]
+      [child-closure : (-> i64 i64)]) : i64 (:symbol "tl_linux_clone"))))
+
 ;: Install the raw-clone worker's stack bounds for allocation-free debug-build
 ;: fatal backtraces. The declaration and call disappear outside backtrace
 ;: builds, so ordinary thread startup remains byte-for-byte unchanged.
@@ -647,7 +658,7 @@
     (syscall 60 code))
   (linux-exit-current code))
 
-;: Linux child path entered immediately after raw `clone` returns zero.
+;: Linux child path entered via `linux-child-entry` on the child's fresh stack.
 (unsafe
   (define (linux-child-main
     [entry : (-> i64 i64)]
@@ -675,6 +686,30 @@
           (write-i64! result-addr result))
         (linux-exit-current result)))))
 
+;: Linux child entry invoked on the child's fresh stack with `%rbp = 0` by
+;: `tl_linux_clone`. Reads start parameters from `control+32..+56` and enters
+;: `linux-child-main`.
+(cfg
+  linux
+  (unsafe
+    (define (linux-child-entry [control : i64]) : i64
+      (let
+        [entry : (-> i64 i64)
+          (unsafe
+            (ptr-read
+              (int->ptr (cast (+ control 32) : u64) : (Ptr (-> i64 i64)))))]
+        [arg : i64
+          (unsafe
+            (read-i64 (+ control 40)))]
+        [low : i64
+          (unsafe
+            (read-i64 (+ control 48)))]
+        [top : i64
+          (unsafe
+            (read-i64 (+ control 56)))]
+        (unsafe
+          (linux-child-main entry arg (+ control 8) (+ control 4) low top))))))
+
 ;: Wait until the i32 at `addr` no longer equals `expected`.
 (unsafe
   (define (linux-wait-i32-change [addr : i64] [expected : i32]) : unit
@@ -688,9 +723,10 @@
         unit))))
 
 ;: Linux implementation of `spawn`.
-;: The private control page survives parent arena reset. Its first words are
-;: clear-tid:i32, started:i32, result:i64, stack-base:i64, stack-length:i64.
-;: Only consuming join can release the stack and then this page.
+;: The private control page survives parent arena reset. Its first words are:
+;: +0 clear-tid:i32, +4 started:i32, +8 result:i64, +16 stack-base:i64,
+;: +24 stack-length:i64, +32 entry:(-> i64 i64), +40 arg:i64, +48 stack-low:i64,
+;: +56 stack-high:i64. Only consuming join can release the stack and then this page.
 (unsafe
   (define (linux-stack-unmap [base : i64] [length : i64]) : i64
     (unsafe
@@ -723,10 +759,27 @@
             (write-i64! (+ control 16) stack))
           (unsafe
             (write-i64! (+ control 24) length))
+          (unsafe
+            (write-i64! (+ control 32) (cast entry : i64)))
+          (unsafe
+            (write-i64! (+ control 40) arg))
+          (unsafe
+            (write-i64! (+ control 48) low))
+          (unsafe
+            (write-i64! (+ control 56) top))
           (let
             [tid : i64
-              (unsafe
-                (syscall 56 (linux-clone-flags) top 0 control 0))]
+              (cfg
+                linux
+                (unsafe
+                  (thread-linux-clone
+                    (linux-clone-flags)
+                    top
+                    control
+                    (lambda ([ctrl : i64]) : i64
+                      (unsafe
+                        (linux-child-entry ctrl)))))
+                -1)]
             (if (< tid 0)
               (begin
                 (unsafe
@@ -734,19 +787,10 @@
                 (unsafe
                   (linux-stack-unmap control 4096))
                 (ThreadSpawnErr "thread: spawn failed"))
-              (if (= tid 0)
+              (begin
                 (unsafe
-                  (linux-child-main
-                    entry
-                    arg
-                    (+ control 8)
-                    (+ control 4)
-                    low
-                    top))
-                (begin
-                  (unsafe
-                    (linux-wait-i32-change (+ control 4) (cast 0 : i32)))
-                  (ThreadSpawnOk (Thread tid control (+ control 8) "")))))))))))
+                  (linux-wait-i32-change (+ control 4) (cast 0 : i32)))
+                (ThreadSpawnOk (Thread tid control (+ control 8) ""))))))))))
 
 ;: Reserve the stack and control storage independently of user arenas. Keeping
 ;: the lower 64 KiB mapped PROT_NONE prevents a heap mapping filling the guard.

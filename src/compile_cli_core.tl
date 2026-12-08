@@ -84,6 +84,7 @@
   (import compiler_startup_profile as startup_profile))
 
 (defenum ResultCompileCliBatchEntryList
+  (:must-use)
   ;; Batch entries occupy adjacent input/assembly/object slots in this
   ;; generated vector. An empty object slot denotes a two-field row.
   ;; Reuse the CLI string vector to stay within the stage-0 allocation budget.
@@ -91,12 +92,14 @@
   (Err i64))
 
 (defenum ResultCompileCliWindowsBatchEntryList
+  (:must-use)
   ;; Windows artifact rows occupy input/object/assembly/mode slots. `mode` is
   ;; either `auto` (the normalized three-field default) or `force-assembly`.
   (Ok cli_svec.Vec)
   (Err i64))
 
 (defenum ResultCompileCliWindowsBatchEntry
+  (:must-use)
   (Ok String String String)
   (Err i64))
 
@@ -158,15 +161,18 @@
     String))
 
 (defenum ResultCompileCliConfig
+  (:must-use)
   (Ok CompileCliConfig)
   (EmitTli CompileCliEmitTliConfig)
   (Err String))
 
 (defenum ResultCompileCliBatchConfig
+  (:must-use)
   (Ok CompileCliBatchConfig)
   (Err String))
 
 (defenum CompileCliAction
+  (:must-use)
   (Run CompileCliConfig)
   (EmitTli CompileCliEmitTliConfig)
   (Batch CompileCliBatchConfig)
@@ -606,7 +612,7 @@
   1)
 
 (define (compile-cli-write-result-with-ir-verification
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [result : compiler_driver_core.ResultCompilerDriver]
   [output-path : String]
   [target : be_state.CompilerBackendTarget])
@@ -622,7 +628,7 @@
         output-path))))
 
 (define (compile-cli-write-buffer-result-with-ir-verification
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [result : compiler_driver_core.ResultCompilerDriverBuffer]
   [output-path : String]
   [target : be_state.CompilerBackendTarget])
@@ -640,7 +646,7 @@
         (compiler_driver_core.compiler-driver-state-owned-lower-state state)))))
 
 (define (compile-cli-write-pic-result-with-ir-verification
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [result : compiler_driver_core.ResultCompilerDriverPic]
   [output-path : String]
   [target : be_state.CompilerBackendTarget])
@@ -670,7 +676,7 @@
     [(EnvNoString) false]))
 
 (define (compile-cli-run-compile-file
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [input-path : String]
   [output-path : String]
   [emit-ir : bool]
@@ -698,8 +704,7 @@
       0)
       (let
         [cells : (__tl_dyn-array ci.InternCompatState)
-          (compiler_driver_core.compiler-driver-state-intern-cells
-            (owned_view.compiler-owned-shared-view state))]
+          (compiler_driver_core.compiler-driver-state-intern-cells state)]
         (ci.intern-compat-state-reset! (&mut (array-ref cells 0))))
       unit)
     (compiler_driver_core.compiler-driver-state-install-pools! state)
@@ -727,9 +732,9 @@
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 (owned_view.compiler-owned-shared-view input-path)
                 (owned_view.compiler-owned-shared-view stdlib-roots)
-                (compiler_driver_core.compiler-driver-target-cfgs
+                (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
                   target
-                  (target_cfg.compiler-target-user-cfgs cfgs))
+                  cfgs)
                 "typecheck-prefix-inline-compile")
               0)]
           [_preflight-end : unit
@@ -740,25 +745,25 @@
           (if (= inline-test-status 0)
             (begin
               (compiler_driver_core.compiler-driver-state-reset-file-state!
-                (& (owned_view.compiler-owned-shared-view state)))
+                state)
               (lower.compiler-lower-state-debug-verify-set!
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
-                  (& state))
+                  state)
                 request.verify-ir)
               (be_state.compiler-backend-state-set-shared-object-code-model!
-                (compiler_driver_core.compiler-driver-state-backend (& state))
+                (compiler_driver_core.compiler-driver-state-backend state)
                 request.shared-object)
               (let
                 [previous-debug : opt.CompilerOptDebugScope
                   (opt.compiler-opt-debug-enter!
                     (compiler_driver_core.compiler-driver-state-entry-structural-session
-                      (owned_view.compiler-owned-shared-view state))
+                      state)
                     request.trace-passes
                     (string.copy (& request.dump-ir-pass))
                     request.verify-ir)]
                 [intern-cells : (__tl_dyn-array ci.InternCompatState)
                   (compiler_driver_core.compiler-driver-state-intern-cells
-                    (owned_view.compiler-owned-shared-view state))]
+                    state)]
                 [emit-cfgs : sym_i64_env.SymI64Env
                   (target_cfg.compiler-target-user-cfgs-with-intern-state
                     cfgs
@@ -776,10 +781,10 @@
                       unit)
                     (if emit-ir
                       (compile-cli-write-result-with-ir-verification
-                        (owned_view.compiler-owned-shared-view state)
+                        state
                         (if request.dump-ir
                           (compiler_driver_core.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
-                            (owned_view.compiler-owned-shared-view state)
+                            state
                             input-path
                             target
                             stdlib-roots
@@ -788,7 +793,7 @@
                             emit-cfgs
                             (string.copy (& request.dump-ir-pass)))
                           (compiler_driver_core.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-                            (owned_view.compiler-owned-shared-view state)
+                            state
                             input-path
                             target
                             stdlib-roots
@@ -799,9 +804,9 @@
                         target)
                       (if pic
                         (compile-cli-write-pic-result-with-ir-verification
-                          (owned_view.compiler-owned-shared-view state)
+                          state
                           (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
-                            (owned_view.compiler-owned-shared-view state)
+                            state
                             input-path
                             target
                             true
@@ -812,9 +817,9 @@
                           output-path
                           target)
                         (compile-cli-write-buffer-result-with-ir-verification
-                          (owned_view.compiler-owned-shared-view state)
+                          state
                           (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
-                            (owned_view.compiler-owned-shared-view state)
+                            state
                             input-path
                             target
                             true
@@ -852,7 +857,7 @@
   (Err 1))
 
 (define (compile-cli-write-windows-batch-artifact
-  [_state : compiler_driver_core.CompilerDriverState]
+  [_state : (& compiler_driver_core.CompilerDriverState)]
   [result : compiler_windows_coff_core.ResultCompilerWindowsBatchArtifact]
   [object-path : String]
   [assembly-path : String])
@@ -922,7 +927,7 @@
                 (compiler_driver_core.compiler-driver-profile-start-phase
                   (compiler_driver_core.compiler-driver-state-profile _state)))
               (compiler_driver_core.compiler-driver-write-text-buf
-                (owned_view.compiler-owned-shared-view assembly-path)
+                (& assembly-path)
                 asm))]
           (begin
             (cfg
@@ -963,7 +968,7 @@
           (Err 1))])))
 
 (define (compile-cli-run-windows-batch-file
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [input-path : String]
   [object-path : String]
   [assembly-path : String]
@@ -983,8 +988,7 @@
       0)
       (let
         [cells : (__tl_dyn-array ci.InternCompatState)
-          (compiler_driver_core.compiler-driver-state-intern-cells
-            (owned_view.compiler-owned-shared-view state))]
+          (compiler_driver_core.compiler-driver-state-intern-cells state)]
         (ci.intern-compat-state-reset! (&mut (array-ref cells 0))))
       unit)
     (compiler_driver_core.compiler-driver-state-install-pools! state)
@@ -1006,23 +1010,20 @@
             compile-startup-profile
             (startup_profile.compiler-startup-profile-mark-preflight-end!)
             unit)
-          (compiler_driver_core.compiler-driver-state-reset-file-state!
-            (& (owned_view.compiler-owned-shared-view state)))
+          (compiler_driver_core.compiler-driver-state-reset-file-state! state)
           (lower.compiler-lower-state-debug-verify-set!
-            (compiler_driver_core.compiler-driver-state-owned-lower-state
-              (& state))
+            (compiler_driver_core.compiler-driver-state-owned-lower-state state)
             request.verify-ir)
           (let
             [previous-debug : opt.CompilerOptDebugScope
               (opt.compiler-opt-debug-enter!
                 (compiler_driver_core.compiler-driver-state-entry-structural-session
-                  (owned_view.compiler-owned-shared-view state))
+                  state)
                 request.trace-passes
                 (string.copy (& request.dump-ir-pass))
                 request.verify-ir)]
             [intern-cells : (__tl_dyn-array ci.InternCompatState)
-              (compiler_driver_core.compiler-driver-state-intern-cells
-                (owned_view.compiler-owned-shared-view state))]
+              (compiler_driver_core.compiler-driver-state-intern-cells state)]
             [emit-cfgs : sym_i64_env.SymI64Env
               (target_cfg.compiler-target-user-cfgs-with-intern-state
                 cfgs
@@ -1039,9 +1040,9 @@
                   (startup_profile.compiler-startup-profile-mark-compile-driver-start!)
                   unit)
                 (compile-cli-write-windows-batch-artifact
-                  (owned_view.compiler-owned-shared-view state)
+                  state
                   (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
-                    (owned_view.compiler-owned-shared-view state)
+                    state
                     input-path
                     stdlib-roots
                     opt-level
@@ -1576,7 +1577,7 @@
       1]))
 
 (define (compile-cli-run-batch-entries-from
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [entries : (& entries cli_svec.Vec)]
   [index : i64]
   [emit-ir : bool]
@@ -1626,7 +1627,7 @@
                 0)]
             (if (= remove-status 0)
               (compile-cli-run-compile-file
-                (owned_view.compiler-owned-shared-view state)
+                state
                 (owned_view.compiler-owned-shared-view input-path)
                 output-path
                 emit-ir
@@ -1678,10 +1679,9 @@
         (cfg
           compile-profile
           (compiler_driver_core.compiler-driver-state-release-file-state-profiled!
-            (owned_view.compiler-owned-shared-view state)
+            state
             ordinal)
-          (compiler_driver_core.compiler-driver-state-release-file-state!
-            (& (owned_view.compiler-owned-shared-view state))))
+          (compiler_driver_core.compiler-driver-state-release-file-state! state))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"
@@ -1748,7 +1748,7 @@
 ;; entry so that persistent compiler infrastructure is part of the batch
 ;; baseline instead of being misattributed as leaked entry state.
 (define (compile-cli-batch-persistent-table-storage-ensure!
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [entry-count : i64])
   (:cold) : unit
   (let
@@ -1779,7 +1779,7 @@
     (tc_core.macro-unqualified-import-cache-storage-ensure! macro-state)
     (tc_core.macro-alias-cache-storage-ensure! macro-state)
     (lower.compiler-lower-function-memo-storage-ensure!
-      (compiler_driver_core.compiler-driver-state-owned-lower-state (& state)))
+      (compiler_driver_core.compiler-driver-state-owned-lower-state state))
     ;; The decoded image is fixed batch infrastructure too. Initialize its
     ;; bytes before entry 0; admission and mapping still require each entry's
     ;; fresh source proofs.
@@ -1794,7 +1794,7 @@
         unit))))
 
 (define (compile-cli-run-batch-entries
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [entries : cli_svec.Vec]
   [emit-ir : bool]
   [has-target : bool]
@@ -1806,7 +1806,7 @@
   [request : (& CompileCliRequest)])
   (:cold) : i64
   (compile-cli-batch-persistent-table-storage-ensure!
-    (owned_view.compiler-owned-shared-view state)
+    state
     (/ (cli_svec.len (& entries)) 3))
   (when
     (and (not emit-ir) (not request.shared-object))
@@ -1823,7 +1823,7 @@
         true)))
   (let
     [_image-owner : i64
-      (compiler_driver_core.compiler-driver-state-surface-arena (& state))]
+      (compiler_driver_core.compiler-driver-state-surface-arena state)]
     [status : i64
       (compile-cli-run-batch-entries-from
         state
@@ -1845,7 +1845,7 @@
     status))
 
 (define (compile-cli-run-windows-batch-entries-from
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [entries : (& entries cli_svec.Vec)]
   [index : i64]
   [stdlib-roots : cli_svec.Vec]
@@ -1881,7 +1881,7 @@
           (unsafe
             (arena.set! scratch))
           (compile-cli-run-windows-batch-file
-            (owned_view.compiler-owned-shared-view state)
+            state
             (owned_view.compiler-owned-shared-view input-path)
             object-path
             assembly-path
@@ -1909,7 +1909,7 @@
       ;; libstdlib.a, so its row tells the linker to add that archive.
       [archive : String
         (if (be_state.compiler-backend-state-archive-runtime?
-          (compiler_driver_core.compiler-driver-state-backend (& state)))
+          (compiler_driver_core.compiler-driver-state-backend state))
           "stdlib-archive"
           "none")]
       [status : i64
@@ -1943,10 +1943,9 @@
         (cfg
           compile-profile
           (compiler_driver_core.compiler-driver-state-release-file-state-profiled!
-            (owned_view.compiler-owned-shared-view state)
+            state
             ordinal)
-          (compiler_driver_core.compiler-driver-state-release-file-state!
-            (& (owned_view.compiler-owned-shared-view state))))
+          (compiler_driver_core.compiler-driver-state-release-file-state! state))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"
@@ -2048,7 +2047,7 @@
         1])))
 
 (define (compile-cli-run-windows-batch-entries
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [entries : cli_svec.Vec]
   [result-plan-path : String]
   [stdlib-roots : cli_svec.Vec]
@@ -2061,7 +2060,7 @@
     [results : cli_svec.Vec (cli_svec.new)]
     [_tables : unit
       (compile-cli-batch-persistent-table-storage-ensure!
-        (owned_view.compiler-owned-shared-view state)
+        state
         (/ (cli_svec.len (& entries)) 4))]
     [_warm-tli : unit
       (when
@@ -2078,7 +2077,7 @@
             opt-level
             true)))]
     [_image-owner : i64
-      (compiler_driver_core.compiler-driver-state-surface-arena (& state))]
+      (compiler_driver_core.compiler-driver-state-surface-arena state)]
     [status : i64
       (compile-cli-run-windows-batch-entries-from
         state
@@ -2100,7 +2099,7 @@
       status)))
 
 (define (compile-cli-run-batch-from
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [text : String]
   [manifest : (& str)]
   [start : i64]
@@ -2162,7 +2161,7 @@
     [(Err status) status]))
 
 (define (compile-cli-run-windows-batch-from
-  [state : compiler_driver_core.CompilerDriverState]
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [text : String]
   [start : i64]
   [line : i64]
@@ -2275,7 +2274,7 @@
                     [(OkIoBytes contents)
                       (if has-windows-coff-plan
                         (compile-cli-run-windows-batch-from
-                          (owned_view.compiler-owned-shared-view state)
+                          (& state)
                           (byte_buf.to-string contents)
                           0
                           1
@@ -2287,7 +2286,7 @@
                           opt-level
                           request)
                         (compile-cli-run-batch-from
-                          (owned_view.compiler-owned-shared-view state)
+                          (& state)
                           (byte_buf.to-string contents)
                           (& batch-path)
                           0
@@ -2713,7 +2712,7 @@
                   unit)]
               [status : i64
                 (compile-cli-run-compile-file
-                  state
+                  (& state)
                   input-path
                   output-path
                   emit-ir

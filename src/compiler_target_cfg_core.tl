@@ -20,6 +20,7 @@
 (clone_gen.gen-clone CompilerTargetCfg)
 
 (defenum ResultCompilerTargetCfg
+  (:must-use)
   (Ok CompilerTargetCfg)
   (Err String))
 

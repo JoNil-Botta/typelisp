@@ -227,19 +227,13 @@
       [plain : String
         (proof-smoke-emit
           plain-input
-          (owned_view.compiler-owned-shared-view source)
+          (string.copy (& source))
           mode
           target
           level
           false)]
       [requested : String
-        (proof-smoke-emit
-          input
-          (owned_view.compiler-owned-shared-view source)
-          mode
-          target
-          level
-          true)]
+        (proof-smoke-emit input (string.copy (& source)) mode target level true)]
       (unless
         (and
           (string.eq (& plain) (& requested))
@@ -263,7 +257,7 @@
         "(define (pass [comptime T : type] [p : (Ptr T)]) : (Ptr T) p) (define (main [p : (Ptr i64)]) : (Ptr i64) (pass (type i64) p))")]
     (for [index (iterator.range 0 6)]
       (proof-smoke-parity
-        (owned_view.compiler-owned-array-element-shared-view sources index)
+        (string.copy (& (array-ref sources index)))
         mode
         target))))
 
@@ -463,12 +457,12 @@
     [first-result : lower.ResultCompilerLower
       (lower.lower-compiler-source-with-request
         "first.tl"
-        (owned_view.compiler-owned-shared-view source)
+        (string.copy (& source))
         (& request))]
     [second-result : lower.ResultCompilerLower
       (lower.lower-compiler-source-with-request
         "second.tl"
-        (owned_view.compiler-owned-shared-view source)
+        (string.copy (& source))
         (& (proof-smoke-request second mode)))]
     [reference : proof.PointerProofRef
       (match (proof.pointer-proof-input-function first 0)
@@ -513,7 +507,7 @@
           "pointer-proof smoke: incomplete requested owner was admitted")])
     (match (lower.lower-compiler-source-with-request
       "reuse.tl"
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& source))
       (& request))
       [(Err _) unit]
       [_ (io.panic "pointer-proof smoke: a bound owner was reused")])
@@ -544,7 +538,7 @@
         [failed : lower.ResultCompilerLower
           (lower.lower-compiler-source-with-request
             "failed-source.tl"
-            (owned_view.compiler-owned-array-element-shared-view sources index)
+            (string.copy (& (array-ref sources index)))
             (& request))]
         (match failed
           [(Err _) unit]
@@ -584,21 +578,18 @@
       (ci.intern-compat-state-reset! (&mut interns)))
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state!
-      (& (owned_view.compiler-owned-shared-view state)))
+    (driver.compiler-driver-state-reset-file-state! (& state))
     (fs.try-mkdir-if-missing "target")
     (fs.try-mkdir-if-missing "target/exp")
     (fs.try-mkdir-if-missing "target/exp/compiler-pointer-proof")
-    (io.write-file
-      (owned_view.compiler-owned-shared-view path)
-      (byte_buf.str-as-bytes (& source)))
+    (io.write-file (& path) (byte_buf.str-as-bytes (& source)))
     (svec.push-ref! (&mut roots) "stdlib")
     (lower.compiler-lower-state-use-request!
       (driver.compiler-driver-state-owned-lower-state state)
       (& request))
     (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
       (owned_view.compiler-owned-shared-view state)
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       target
       roots
       Scalar
@@ -628,8 +619,7 @@
       (proof-smoke-has-conversion? input)
       (io.panic
         "pointer-proof smoke: retired source pools invalidated semantic facts"))
-    (driver.compiler-driver-state-release-lower-arenas!
-      (& (owned_view.compiler-owned-shared-view state)))
+    (driver.compiler-driver-state-release-lower-arenas! (& state))
     (driver.compiler-driver-state-release-file-state! (& state))
     (ast.ast-node-pool-reader-clear!)
     (unless

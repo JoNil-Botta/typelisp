@@ -119,9 +119,11 @@ The default `noncanonical-boolean-expression` rule reports exactly `(not (= a b)
 core operators, renders the replacement (`(!= a b)`, `(= a b)`, `c`,
 `(not c)`) and attaches a machine-applicable edit unless the replaced text
 holds a comment. The default `identical-if-branches` rule reports an `if`
-whose two branches
-are structurally identical; it offers no edit because the condition is still
-evaluated. Both rules skip quoted data, macro expansions, and the `if` forms
+whose two branches are structurally identical and labels the condition, which
+is still evaluated. When the condition is a boolean literal or an unqualified
+variable read, the edit keeps the single branch and is machine-applicable;
+any other condition is kept once by a maybe-incorrect `(begin c a)` suggestion
+that `scripts/lint-apply-fixes.sh` does not apply. Both rules skip quoted data, macro expansions, and the `if` forms
 that `cond`, `when`, `unless`, `and` and `or` produce. All three warn by
 default; the repository records its remaining findings in the lint baseline
 described below.

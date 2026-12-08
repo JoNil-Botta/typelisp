@@ -1031,7 +1031,7 @@
     [last-line : i64
       (ast.ast-source-span-start-line
         (array-ref scan.arms (+ candidate.first-arm (- later 1))).span)]
-    (lint_core.LintFinding
+    (lint_core.lint-finding-new
       ""
       (if (= later 1)
         (str_cat.str-cat

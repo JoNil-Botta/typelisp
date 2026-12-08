@@ -111,8 +111,7 @@ so this section only maps the modules by area. Import a module with
   arithmetic), `soa` (`(soa.soa T)` generates structure-of-arrays storage for
   a Copy record of scalar fields: one contiguous vector per field, record
   `get`/`set!`/`push!`, AoS bulk conversion, and per-field borrowed Slice
-  views that `foreach` iterates like any hand-written Slice). `soa` is read
-  from the source stdlib root and is not in the embedded payload.
+  views that `foreach` iterates like any hand-written Slice).
 - Binary encoding: `byte_le` (little-endian integer fields), `byte_reader`
   (bounded cursor with a sticky error and a work limit), `leb128` (LEB128
   variable-length integers), `base64` (strict bounded RFC 4648 standard-alphabet

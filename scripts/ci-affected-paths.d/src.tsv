@@ -71,7 +71,7 @@ src/compiler_tli_extract.tl	stage2-selfhost-compile-manifest,stage2-codegen-targ
 src/compiler_tli_extract_tests.tl	stage2-inline-typelisp-tests	@compiler	Checked interface extraction and wire round trip.
 src/compiler_tli_hydrate_tests.tl	stage2-inline-typelisp-tests,package-native-tlci-dependency-macros	@compiler	Checked interface hydration and multi-bundle package tests; direct input in verify-package-native-tlci.sh.
 src/compiler_tli_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by the compile manifest.
-src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_typed_occurrence_tests.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_typed_occurrence.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/doc_expand.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.

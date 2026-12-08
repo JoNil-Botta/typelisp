@@ -11,6 +11,7 @@
     [base : i64 40]
     (match (thread_unit.spawn
       (lambda () : unit
+        ;; lint-allow: identical-if-branches -- the condition reads the capture
         (if (= (+ base 2) 42)
           unit
           unit)))

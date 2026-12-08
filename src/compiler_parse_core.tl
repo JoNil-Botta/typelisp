@@ -27,13 +27,6 @@
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
 
-;; Parser dispatch environments and AST pool contexts are arena-backed shared
-;; handles. Recursive parser calls borrow their backing storage; this explicit
-;; shallow view keeps those internal handoffs visible under by-value ownership.
-(defmacro (compiler-parse-place-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (unsafe
   (extern (compiler-parse-runtime-copy-bytes!
     [dst : (MutPtr u8)]
@@ -2777,13 +2770,6 @@
 (define compiler-parse-default-state : (__tl_dyn-array CompilerParseState)
   (__tl_make-array (compiler-parse-state-new)))
 
-(define (compiler-parse-default-state-shared-view) : CompilerParseState
-  (unsafe
-    (ptr-read
-      (ptr-cast
-        (__tl_array-data compiler-parse-default-state)
-        : (Ptr CompilerParseState)))))
-
 (define (sexpr-colon? [s : reader.SpannedSexpr]) : bool
   (match (reader.sexpr-view s)
     [(Sym name-id)
@@ -4456,15 +4442,10 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [name : ci.InternSyntaxId]
-  [ty : (& ast.AstType)]
+  [ty : ast.AstType]
   [end : (& program (Slice reader.SpannedSexpr))]) : ResultAstParam
   (match end
-    [(slice)
-      (Ok
-        (ast.ast-param-id
-          (ci.intern-syntax-id-value name)
-          (owned_view.compiler-owned-reference-shared-view ty)
-          false))]
+    [(slice) (Ok (ast.ast-param-id (ci.intern-syntax-id-value name) ty false))]
     [(slice metadata & metadata-rest)
       (match (parse-ast-param-invalidate-metadata metadata)
         [(Lifetime lifetime)
@@ -4473,7 +4454,7 @@
               (Ok
                 (ast.ast-param-id
                   (ci.intern-syntax-id-value name)
-                  (ast.ast-ty-invalidate-with-pools pools lifetime ty)
+                  (ast.ast-ty-invalidate-with-pools pools lifetime (& ty))
                   false))]
             [(slice next & _)
               (match (parse-ast-param-invalidate-metadata next)
@@ -4593,7 +4574,7 @@
                   dispatch
                   pools
                   first-name
-                  (& parsed-ty)
+                  parsed-ty
                   end))
               (Err
                 (parse-kind-message
@@ -4672,7 +4653,7 @@
       (= name-id (cbi.compiler-builtin-ctfe "invalidate")))))
 
 (define (parse-ast-macro-type-kind-error
-  [operand-name : String]
+  [operand-name : (& str)]
   [detail : String]) : String
   (str_cat.str-cat
     "parse: macro type operand "
@@ -4692,7 +4673,7 @@
 
 (define (parse-ast-macro-type-kind-list-count
   [dispatch : sym_i64_env.SymI64Env]
-  [operand-name : String]
+  [operand-name : (& str)]
   [s : (& program (Slice reader.SpannedSexpr))]) : ResultAstMacroTypeKindCount
   (match s
     [(slice) (Ok 0)]
@@ -4701,10 +4682,7 @@
         (let
           [count
             (try
-              (parse-ast-macro-type-kind-list-count
-                dispatch
-                (compiler-parse-place-shared-view operand-name)
-                tail))]
+              (parse-ast-macro-type-kind-list-count dispatch operand-name tail))]
           (if (parse-ast-macro-type-kind-sexpr-contains-id? tail kind-name)
             (Err
               (parse-kind-message
@@ -4749,7 +4727,8 @@
   [operand-name : String]
   [s : (& program (Slice reader.SpannedSexpr))]) : ResultAstMacroTypeKindList
   (let
-    [count (try (parse-ast-macro-type-kind-list-count dispatch operand-name s))]
+    [count
+      (try (parse-ast-macro-type-kind-list-count dispatch (& operand-name) s))]
     [out : ast.AstMacroTypeKindList
       (ast.ast-macro-type-kind-list-with-length count)]
     (parse-ast-macro-type-kind-list-fill! (&mut out) s 0)
@@ -4770,7 +4749,7 @@
               (parse-kind-message
                 (MalformedForm)
                 (parse-ast-macro-type-kind-error
-                  operand-name
+                  (& operand-name)
                   "requires at least one kind")))]
           [(slice _ & _)
             (parse-ast-macro-type-kind-list dispatch operand-name tail)])
@@ -4786,7 +4765,7 @@
       (Err
         (parse-kind-message
           (MalformedForm)
-          (parse-ast-macro-type-kind-error operand-name "is malformed")))]))
+          (parse-ast-macro-type-kind-error (& operand-name) "is malformed")))]))
 
 (define (parse-ast-macro-type-operand? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -4796,7 +4775,7 @@
 (define (parse-ast-macro-param-after-type
   [dispatch : sym_i64_env.SymI64Env]
   [name : ci.InternSyntaxId]
-  [parsed-ty : (& ast.AstType)]
+  [parsed-ty : ast.AstType]
   [rest : (& program (Slice reader.SpannedSexpr))]) : ResultAstMacroParam
   (let
     [name-id : i64 (ci.intern-syntax-id-value name)]
@@ -4821,7 +4800,7 @@
                   (MalformedForm)
                   "parse: malformed macro operand")))]
           [(List (slice _ & _))
-            (if (parse-ast-macro-type-operand? parsed-ty)
+            (if (parse-ast-macro-type-operand? (& parsed-ty))
               (match suffix-rest
                 [(slice)
                   (let
@@ -4834,8 +4813,7 @@
                     (Ok
                       (ast.ast-macro-param-with-type-kinds
                         name-id
-                        (owned_view.compiler-owned-reference-shared-view
-                          parsed-ty)
+                        parsed-ty
                         false
                         type-kinds)))]
                 [(slice (Sym dots-name _) & after-dots)
@@ -4850,20 +4828,20 @@
                       (parse-kind-message
                         (MalformedForm)
                         (parse-ast-macro-type-kind-error
-                          name-text
+                          (& name-text)
                           "is not legal on variadic operands")))
                     (Err
                       (parse-kind-message
                         (MalformedForm)
                         (parse-ast-macro-type-kind-error
-                          name-text
+                          (& name-text)
                           "allows only one constraint form"))))]
                 [_
                   (Err
                     (parse-kind-message
                       (MalformedForm)
                       (parse-ast-macro-type-kind-error
-                        name-text
+                        (& name-text)
                         "allows only one constraint form")))])
               (Err
                 (parse-kind-message
@@ -4896,11 +4874,7 @@
             (if (sexpr-colon? colon)
               (let
                 [parsed-ty (try (parse-ast-type dispatch pools ty))]
-                (parse-ast-macro-param-after-type
-                  dispatch
-                  name
-                  (& parsed-ty)
-                  rest3))
+                (parse-ast-macro-param-after-type dispatch name parsed-ty rest3))
               (Err
                 (parse-kind-message
                   (MalformedForm)
@@ -5148,7 +5122,7 @@
         (parse-ast-field-metadata
           dispatch
           name
-          (& parsed-ty)
+          parsed-ty
           rest
           allow-cleanup
           allow-align
@@ -5165,7 +5139,7 @@
 (define (parse-ast-field-metadata
   [dispatch : sym_i64_env.SymI64Env]
   [name : ci.InternSyntaxId]
-  [ty : (& ast.AstType)]
+  [ty : ast.AstType]
   [items : (& program (Slice reader.SpannedSexpr))]
   [allow-cleanup : bool]
   [allow-align : bool]
@@ -5175,13 +5149,7 @@
   [align : i64]) : ResultAstFieldParts
   (match items
     [(slice)
-      (Ok
-        (ast.ast-field-def-with-opacity-id
-          name
-          (owned_view.compiler-owned-reference-shared-view ty)
-          cleanup
-          opaque?)
-        align)]
+      (Ok (ast.ast-field-def-with-opacity-id name ty cleanup opaque?) align)]
     [(slice meta & rest)
       (cond
         [(parse-ast-field-meta-key? meta (cbi.compiler-builtin-ctfe ":opaque"))
@@ -5411,8 +5379,8 @@
   [pools : ast.AstNodePoolContext]
   [head : reader.SpannedSexpr]
   [tail : (& program (Slice reader.SpannedSexpr))]
-  [lifetimes : (& ast.AstLifetimeList)]
-  [repr : (& ast.AstStructRepr)]
+  [lifetimes : ast.AstLifetimeList]
+  [repr : ast.AstStructRepr]
   [cleanup : ast.AstStructCleanup]
   [markers : i64]
   [align : i64]
@@ -5421,11 +5389,7 @@
   [seen-repr : bool]
   [seen-cleanup : bool]) : ResultAstStructDefParts
   (let
-    [field-repr
-      (try
-        (parse-ast-defstruct-resolve-repr
-          (owned_view.compiler-owned-reference-shared-view repr)
-          align))]
+    [field-repr (try (parse-ast-defstruct-resolve-repr repr align))]
     (match (parse-ast-field-def
       dispatch
       pools
@@ -5455,12 +5419,11 @@
             dispatch
             pools
             tail
-            (owned_view.compiler-owned-reference-shared-view lifetimes)
-            (&
-              (ast.ast-struct-repr-with-field-align
-                field-repr
-                field-index
-                field-align))
+            lifetimes
+            (ast.ast-struct-repr-with-field-align
+              field-repr
+              field-index
+              field-align)
             cleanup
             next-markers
             0
@@ -5507,7 +5470,7 @@
   [pools : ast.AstNodePoolContext]
   [items : (& program (Slice reader.SpannedSexpr))]
   [lifetimes : ast.AstLifetimeList]
-  [repr : (& ast.AstStructRepr)]
+  [repr : ast.AstStructRepr]
   [cleanup : ast.AstStructCleanup]
   [markers : i64]
   [align : i64]
@@ -5519,11 +5482,7 @@
   (match items
     [(slice)
       (let
-        [final-repr
-          (try
-            (parse-ast-defstruct-resolve-repr
-              (owned_view.compiler-owned-reference-shared-view repr)
-              align))]
+        [final-repr (try (parse-ast-defstruct-resolve-repr repr align))]
         (Ok lifetimes final-repr cleanup markers fields))]
     [(slice head & tail)
       (match (reader.sexpr-view head)
@@ -5593,7 +5552,7 @@
                           pools
                           tail
                           lifetimes
-                          (& next-repr)
+                          next-repr
                           cleanup
                           markers
                           align
@@ -5618,7 +5577,7 @@
                     (let
                       [next-cleanup
                         (try (parse-ast-defstruct-cleanup-tail after-key))]
-                      (if (ast.ast-struct-repr-c? repr)
+                      (if (ast.ast-struct-repr-c? (& repr))
                         (Err
                           (parse-kind-message
                             (MalformedForm)
@@ -5743,7 +5702,7 @@
                   pools
                   head
                   tail
-                  (& lifetimes)
+                  lifetimes
                   repr
                   cleanup
                   markers
@@ -5758,7 +5717,7 @@
             pools
             head
             tail
-            (& lifetimes)
+            lifetimes
             repr
             cleanup
             markers
@@ -5976,7 +5935,7 @@
   [pools : ast.AstNodePoolContext]
   [head : reader.SpannedSexpr]
   [tail : (& program (Slice reader.SpannedSexpr))]
-  [lifetimes : (& ast.AstLifetimeList)]
+  [lifetimes : ast.AstLifetimeList]
   [cleanup : ast.AstEnumCleanup]
   [markers : i64]
   [seen-lifetimes : bool]
@@ -6007,7 +5966,7 @@
       dispatch
       pools
       tail
-      (owned_view.compiler-owned-reference-shared-view lifetimes)
+      lifetimes
       cleanup
       markers
       seen-lifetimes
@@ -6045,7 +6004,7 @@
                   pools
                   head
                   tail
-                  (& lifetimes)
+                  lifetimes
                   cleanup
                   markers
                   seen-lifetimes
@@ -6145,7 +6104,7 @@
             pools
             head
             tail
-            (& lifetimes)
+            lifetimes
             cleanup
             markers
             seen-lifetimes
@@ -6203,16 +6162,20 @@
 ;; `&` marker and keeps `rest` as the last item (AstPattern.Slice's flag).
 (define (parse-ast-slice-pattern
   [dispatch : sym_i64_env.SymI64Env]
-  [items : (& ast.AstPatternList)]) : ResultAstPattern
+  [items : ast.AstPatternList]) : ResultAstPattern
   (let
     [intern-state : ci.InternCompatState
       (compiler-parse-dispatch-intern-state dispatch)]
-    [count : i64 (ast.ast-pattern-list-len items)]
+    [count : i64 (ast.ast-pattern-list-len (& items))]
     [marker : i64 -1]
     (for [index (iterator.range 0 count)]
       (when
         (parse-ast-slice-rest-marker?
-          (& (ast.ast-pattern-list-get items index (ast.ast-pattern-fallback))))
+          (&
+            (ast.ast-pattern-list-get
+              (& items)
+              index
+              (ast.ast-pattern-fallback))))
         (if (< marker 0)
           (set! marker index)
           (return
@@ -6223,23 +6186,24 @@
       (when
         (parse-ast-slice-glued-rest?
           (& intern-state)
-          (& (ast.ast-pattern-list-get items index (ast.ast-pattern-fallback))))
+          (&
+            (ast.ast-pattern-list-get
+              (& items)
+              index
+              (ast.ast-pattern-fallback))))
         (return
           (Err
             (parse-kind-message
               (InvalidPattern)
               "parse: slice pattern rest needs a space after `&`, as in `(slice x & rest)`")))))
     (if (< marker 0)
-      (Ok
-        (ast.ast-pat-slice
-          (owned_view.compiler-owned-reference-shared-view items)
-          false))
+      (Ok (ast.ast-pat-slice items false))
       (if (and
         (= marker (- count 2))
         (parse-ast-slice-rest-target?
           (&
             (ast.ast-pattern-list-get
-              items
+              (& items)
               (- count 1)
               (ast.ast-pattern-fallback)))))
         (let
@@ -6250,7 +6214,10 @@
               (= copy marker)
               (ast.ast-pattern-list-push
                 (&mut out)
-                (ast.ast-pattern-list-get items copy (ast.ast-pattern-fallback)))))
+                (ast.ast-pattern-list-get
+                  (& items)
+                  copy
+                  (ast.ast-pattern-fallback)))))
           (Ok (ast.ast-pat-slice out true)))
         (Err
           (parse-kind-message
@@ -6298,7 +6265,7 @@
               [(= tag (compiler-parse-tag-expr-array))
                 (Ok (ast.ast-pat-array parsed-args))]
               [(= name-id (cbi.compiler-builtin-ctfe "slice"))
-                (parse-ast-slice-pattern dispatch (& parsed-args))]
+                (parse-ast-slice-pattern dispatch parsed-args)]
               [(compiler-parse-pattern-head?
                   dispatch
                   name
@@ -6337,15 +6304,13 @@
   [entries : (& program (Slice reader.SpannedSexpr))]) : ResultAstPattern
   (let
     [out : ast.AstPatternList (ast.ast-pattern-list-new)]
-    (match (parse-ast-fields-pattern-into dispatch pools entries (&mut out))
-      [(ResultAstPatternListBuild.Ok)
-        (if (ast.ast-pattern-list-empty? (& out))
-          (ResultAstPattern.Err
-            (parse-kind-message
-              (InvalidPattern)
-              "parse: (fields ...) pattern needs at least one field"))
-          (ResultAstPattern.Ok (ast.ast-pat-fields out)))]
-      [(ResultAstPatternListBuild.Err message) (ResultAstPattern.Err message)])))
+    [_ (try (parse-ast-fields-pattern-into dispatch pools entries (&mut out)))]
+    (if (ast.ast-pattern-list-empty? (& out))
+      (ResultAstPattern.Err
+        (parse-kind-message
+          (InvalidPattern)
+          "parse: (fields ...) pattern needs at least one field"))
+      (ResultAstPattern.Ok (ast.ast-pat-fields out)))))
 
 (define (parse-ast-fields-pattern-into
   [dispatch : sym_i64_env.SymI64Env]
@@ -6355,11 +6320,10 @@
   (match s
     [(slice) (ResultAstPatternListBuild.Ok)]
     [(slice head & tail)
-      (match (parse-ast-fields-pattern-entry dispatch pools head)
-        [(ResultAstPattern.Ok parsed-head)
-          (ast.ast-pattern-list-push out parsed-head)
-          (parse-ast-fields-pattern-into dispatch pools tail out)]
-        [(ResultAstPattern.Err message) (ResultAstPatternListBuild.Err message)])]))
+      (let
+        [parsed-head (try (parse-ast-fields-pattern-entry dispatch pools head))]
+        (ast.ast-pattern-list-push out parsed-head)
+        (parse-ast-fields-pattern-into dispatch pools tail out))]))
 
 (define (parse-ast-fields-pattern-field-name
   [dispatch : sym_i64_env.SymI64Env]
@@ -6398,10 +6362,9 @@
             (parse-kind-message
               (InvalidPattern)
               "parse: (fields ...) entry [pattern field] must end with a field name"))
-          (match (parse-ast-pattern dispatch pools pattern)
-            [(ResultAstPattern.Ok parsed)
-              (ResultAstPattern.Ok (ast.ast-pat-field name-id parsed))]
-            [(ResultAstPattern.Err message) (ResultAstPattern.Err message)])))]
+          (let
+            [parsed (try (parse-ast-pattern dispatch pools pattern))]
+            (ResultAstPattern.Ok (ast.ast-pat-field name-id parsed)))))]
     [(reader.SpannedSexprView.BracketList _ _)
       (ResultAstPattern.Err
         (parse-kind-message
@@ -9353,11 +9316,7 @@
   (for [index (iterator.range 0 (ast.ast-spmd-specialization-list-len items))]
     (when
       (parse-ast-spmd-specialization-eq?
-        (&
-          (ast.ast-spmd-specialization-list-get
-            items
-            index
-            (owned_view.compiler-owned-reference-shared-view wanted)))
+        (& (array-ref items.slots index))
         wanted)
       (return true)))
   false)
@@ -9458,11 +9417,11 @@
 
 (define (parse-ast-define-fn-finish
   [name : i64]
-  [params : (& ast.AstParamList)]
+  [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : i64]
   [export : ast.AstFnExport]
-  [spmd-callable : (& ast.AstSpmdCallable)]
+  [spmd-callable : ast.AstSpmdCallable]
   [cold? : bool]) : ResultAstDecl
   (let
     [export?
@@ -9473,7 +9432,7 @@
       (match spmd-callable
         [(Callable _) true]
         [_ false])]
-    [comptime? (ast-param-list-has-comptime? params)]
+    [comptime? (ast-param-list-has-comptime? (& params))]
     (cond
       [(and export? callable?)
         (Err
@@ -9498,22 +9457,19 @@
                 ast.ast-decl-cold-bit
                 0))
             name
-            (owned_view.compiler-owned-reference-shared-view params)
+            params
             ret
             body
-            (&
-              (ast.ast-fn-metadata-full
-                export
-                (owned_view.compiler-owned-reference-shared-view spmd-callable)))))])))
+            (& (ast.ast-fn-metadata-full export spmd-callable))))])))
 
 (define (parse-ast-define-fn-rest
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [params : (& ast.AstParamList)]
+  [params : ast.AstParamList]
   [export : ast.AstFnExport]
   [seen-export : bool]
-  [spmd-callable : (& ast.AstSpmdCallable)]
+  [spmd-callable : ast.AstSpmdCallable]
   [seen-spmd-callable : bool]
   [cold? : bool]
   [rest : reader.SpannedSexpr]) : ResultAstDecl
@@ -9588,7 +9544,7 @@
                             (parse-ast-define-fn-spmd-callable-tail
                               dispatch
                               after-key
-                              (ast.ast-param-list-len params)))]
+                              (ast.ast-param-list-len (& params))))]
                         (parse-ast-define-fn-rest
                           dispatch
                           pools
@@ -9596,7 +9552,7 @@
                           params
                           export
                           seen-export
-                          (& parsed-callable)
+                          parsed-callable
                           true
                           cold?
                           tail)))]
@@ -9678,10 +9634,10 @@
       dispatch
       pools
       name
-      (& parsed-params)
+      parsed-params
       No
       false
-      (& (No))
+      (No)
       false
       false
       rest)))
@@ -10334,7 +10290,7 @@
           pools
           fields
           (ast.ast-lifetime-list-new)
-          (& (Default))
+          (Default)
           (No)
           0
           0
@@ -11017,7 +10973,7 @@
 (define (parse-ast-test-metadata-forms
   [dispatch : sym_i64_env.SymI64Env]
   [forms : reader.SpannedSexpr]
-  [ignore-reason : (& ast.AstTestIgnoreReason)]
+  [ignore-reason : ast.AstTestIgnoreReason]
   [seen-ignore : bool]
   [slow : bool]
   [seen-slow : bool]
@@ -11027,7 +10983,7 @@
     [(List (slice) _)
       (Ok
         (ast.ast-test-metadata-new
-          (owned_view.compiler-owned-reference-shared-view ignore-reason)
+          ignore-reason
           slow
           timeout-ms
           (string.copy should-fail))
@@ -11062,7 +11018,7 @@
                             (parse-ast-test-metadata-forms
                               dispatch
                               tail
-                              (& (Some reason))
+                              (Some reason)
                               true
                               slow
                               seen-slow
@@ -11181,7 +11137,7 @@
           (if (parse-ast-test-body-metadata-free? dispatch forms)
             (Ok
               (ast.ast-test-metadata-new
-                (owned_view.compiler-owned-reference-shared-view ignore-reason)
+                ignore-reason
                 slow
                 timeout-ms
                 (string.copy should-fail))
@@ -11208,7 +11164,7 @@
         (match (parse-ast-test-metadata-forms
           dispatch
           body-forms
-          (& (No))
+          (No)
           false
           false
           false
@@ -11540,11 +11496,8 @@
 
 (define (parse-ast-decl-vec-push
   [v : (&mut v ParseAstDeclVec)]
-  [value : (& ast.AstDecl)]) : unit
-  (parse-ast-decl-vec-push-with-span
-    v
-    (owned_view.compiler-owned-reference-shared-view value)
-    (ast.ast-decl-span-fallback)))
+  [value : ast.AstDecl]) : unit
+  (parse-ast-decl-vec-push-with-span v value (ast.ast-decl-span-fallback)))
 
 (define (parse-ast-decl-vec-push-list!
   [out : (&mut out ParseAstDeclVec)]
@@ -11552,7 +11505,7 @@
   (match (ast.ast-decl-list-step decls)
     [(Nil) unit]
     [(Cons head rest)
-      (parse-ast-decl-vec-push out (& head))
+      (parse-ast-decl-vec-push out head)
       (parse-ast-decl-vec-push-list! out (& rest))]))
 
 (define (parse-ast-decl-vec-copy-to-list
@@ -11756,7 +11709,7 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
-  [cur : (__tl_dyn-array i64)]
+  [cur : (&mut (__tl_dyn-array i64))]
   [semantic-origins : (MutPtr ParseSemanticOriginVec)]
   [out : (&mut out ParseAstDeclVec)]) : ResultParseAstDeclVec
   (if (= (reader.peek-spanned-tag toks cur) (token.tag-end))
@@ -11769,7 +11722,7 @@
       [mark : i64 (reader.sp-node-pool-len)]
       [origin-mark : CompilerParseOriginCheckpoint
         (compiler-parse-origin-checkpoint out.origin-storage)]
-      (match (reader.form-spanned-result toks (&mut cur))
+      (match (reader.form-spanned-result toks cur)
         [(Ok form)
           (let
             [semantic-start : i64 out.semantic-origins.len]
@@ -11804,7 +11757,7 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
-  [cur : (& (__tl_dyn-array i64))]) : ResultAstDeclList
+  [cur : (&mut (__tl_dyn-array i64))]) : ResultAstDeclList
   (let
     [out : ParseAstDeclVec (parse-ast-decl-vec-new dispatch)]
     [origin-mark : CompilerParseOriginCheckpoint
@@ -11814,7 +11767,7 @@
         dispatch
         pools
         toks
-        (owned_view.compiler-owned-reference-shared-view cur)
+        cur
         (unsafe
           (ptr-addr-of out.semantic-origins))
         (&mut out))]
@@ -11862,7 +11815,7 @@
       invocation-address
       compiler-parse-invocation-control-slot
       base-control)
-    (match (parse-ast-program-forms dispatch pools toks (& cur))
+    (match (parse-ast-program-forms dispatch pools toks (&mut cur))
       [(Ok decls) (Ok (ast.ast-program decls))]
       [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
 
@@ -11901,14 +11854,11 @@
       (parse-ast-canonical-diagnostic
         (& (cdiag.compiler-diagnostic-from-span "" span message))))))
 
-(define (parse-ast-repl-source-error [err : (& token.SourceError)]) : ResultAstReplItem
+(define (parse-ast-repl-source-error [err : token.SourceError]) : ResultAstReplItem
   (Err
     (box
       (parse-ast-canonical-diagnostic
-        (&
-          (cdiag.compiler-diagnostic-from-source-error
-            ""
-            (owned_view.compiler-owned-reference-shared-view err)))))))
+        (& (cdiag.compiler-diagnostic-from-source-error "" err))))))
 
 ;; The REPL dispatch carries no invocation frame to record the failing subform,
 ;; so an expression error is located at the input form.
@@ -11979,10 +11929,10 @@
                           "parse: trailing tokens after REPL input")))))]
               [(Err err)
                 (reader.sp-node-pool-truncate! mark)
-                (parse-ast-repl-source-error (& err))])))]
+                (parse-ast-repl-source-error err)])))]
       [(Err err)
         (reader.sp-node-pool-truncate! mark)
-        (parse-ast-repl-source-error (& err))])))
+        (parse-ast-repl-source-error err)])))
 
 (define (parse-ast-repl-source [src : (& str)] [cfgs : sym_i64_env.SymI64Env]) : ResultAstReplItem
   (let
@@ -12106,7 +12056,7 @@
                     (parse-ast-canonical-diagnostic
                       (&
                         (cdiag.compiler-diagnostic-from-span
-                          (compiler-parse-place-shared-view path)
+                          (string.copy (& path))
                           (parse-ast-error-span-current
                             dispatch
                             (reader.spanned-sexpr-span spanned-form))
@@ -12134,7 +12084,7 @@
               (parse-ast-canonical-diagnostic
                 (&
                   (cdiag.compiler-diagnostic-from-source-error
-                    (compiler-parse-place-shared-view path)
+                    (string.copy (& path))
                     err)))]
             (compiler-parse-origin-rollback! out.origin-storage origin-mark)
             (reader.sp-node-pool-truncate! mark)
@@ -12273,10 +12223,10 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
-  [cur : (__tl_dyn-array i64)]
+  [cur : (&mut (__tl_dyn-array i64))]
   [semantic-origins : (MutPtr ParseSemanticOriginVec)]
   [out : (&mut out ParseAstDeclVec)]) : ResultParseAstDeclVecDiagnostic
-  (if (= (reader.peek-spanned-tag toks (& cur)) (token.tag-end))
+  (if (= (reader.peek-spanned-tag toks cur) (token.tag-end))
     (Ok)
     (let
       ;; Bound the spanned pool to a single top-level form (see
@@ -12285,7 +12235,7 @@
       [mark : i64 (reader.sp-node-pool-len)]
       [origin-mark : CompilerParseOriginCheckpoint
         (compiler-parse-origin-checkpoint out.origin-storage)]
-      (match (reader.form-spanned-result toks (&mut cur))
+      (match (reader.form-spanned-result toks cur)
         [(Ok spanned-form)
           (let
             [semantic-start : i64 out.semantic-origins.len]
@@ -12335,7 +12285,7 @@
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
-  [cur : (& (__tl_dyn-array i64))]
+  [cur : (&mut (__tl_dyn-array i64))]
   [modules : (& modules ParseModuleLists)]) : ResultAstDeclListDiagnostic
   (let
     [out : ParseAstDeclVec (parse-ast-decl-vec-new dispatch)]
@@ -12356,7 +12306,7 @@
         dispatch
         pools
         toks
-        (owned_view.compiler-owned-reference-shared-view cur)
+        cur
         (unsafe
           (ptr-addr-of out.semantic-origins))
         (&mut out))]
@@ -12444,7 +12394,7 @@
             dispatch
             pools
             toks
-            (& cur)
+            (&mut cur)
             (& invocation.modules)))]
       (Ok
         (in-arena

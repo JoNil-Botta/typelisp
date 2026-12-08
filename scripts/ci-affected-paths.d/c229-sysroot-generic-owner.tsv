@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_tli_generated_owner_tests.tl	stage2-inline-typelisp-tests	@compiler	Sysroot archive symbols of generated instances match the owner a program hydrates (#11097).

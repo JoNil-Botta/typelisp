@@ -193,14 +193,17 @@
   (commit String))
 
 (defenum ResultPackageCacheRemoteSpec
+  (:must-use)
   (Ok PackageCacheRemoteSpec)
   (Err String))
 
 (defenum ResultPackageCacheKey
+  (:must-use)
   (Ok PackageCacheKey)
   (Err String))
 
 (defenum PackageCacheEntryState
+  (:must-use)
   (Miss String)
   (CompleteHit PackageVerifiedInventory)
   (PartialOrCorrupt String String)
@@ -250,6 +253,7 @@
         [_ false])]))
 
 (defenum ResultPackageCachePinKind
+  (:must-use)
   (Ok PackageCachePinKind)
   (Err String))
 
@@ -327,10 +331,12 @@
   "typelisp-package-cache-v2 complete\n")
 
 (defenum ResultPackageCacheProof
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultPackageCacheProofRead
+  (:must-use)
   (Ok String)
   (Err inventory.VerificationError))
 
@@ -378,6 +384,7 @@
   (digest String))
 
 (defenum ResultPackageVerifiedInventory
+  (:must-use)
   (Ok PackageVerifiedInventory)
   (Err inventory.VerificationError))
 
@@ -462,6 +469,7 @@
           [(Err message) (Err message)])))))
 
 (defenum PackageCacheMetadataState
+  (:must-use)
   (MetadataComplete)
   (MetadataReadFailure io.IoError)
   (MarkerReadFailure io.IoError)

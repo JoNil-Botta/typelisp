@@ -2968,12 +2968,35 @@
           (if (< index (array-length after-items))
             (owned_view.compiler-owned-element-view after-items index)
             (live.compiler-live-set-empty))]
-        (compiler-reg-extend-instr
-          starts
-          ends
-          (& live-after)
-          out-point
-          (& (array-ref slots index)))
+        [instr (& (array-ref slots index))]
+        [is-phi? : bool
+          (match instr
+            [(Phi _ _ _) true]
+            [_ false])]
+        (if is-phi?
+          (begin
+            ;; All parallel phis at a block header execute simultaneously at
+            ;; block entry `point`, spanning at least `[point, point + 1]` so
+            ;; dead/earlier phis interfere with live phis under the half-open
+            ;; interval rule.
+            (compiler-reg-extend-instr-mentions!
+              starts
+              ends
+              point
+              instr
+              (live.compiler-live-instr-use-ids! instr))
+            (compiler-reg-extend-interval
+              starts
+              ends
+              (ir.compiler-ir-instr-dst instr)
+              (+ point 1))
+            (compiler-reg-extend-set-words
+              starts
+              ends
+              (& live-after)
+              0
+              (+ out-point 1)))
+          (compiler-reg-extend-instr starts ends (& live-after) out-point instr))
         (+= out-point 2)))
     out-point))
 
@@ -3759,12 +3782,6 @@
                           [out-end : i64 (+ last-p 1)]
                           [active-words : i64 0]
                           [active-min : i64 word-count]
-                          [liveness-ep? : bool
-                            (if (>= slot 0)
-                              (live.compiler-live-function-block-edge-precise?
-                                liveness
-                                slot)
-                              false)]
                           ;; Persistent cross-block XOR transition when `seed-live-in?`:
                           ;; vars live-in to `bi + 1` (at `open-point == out-end`) AND
                           ;; live-out of `bi` stay open with ZERO bit extractions or
@@ -3925,8 +3942,16 @@
                                   (match instr
                                     [(Phi _ _ _) true]
                                     [_ false])]
+                                [instr-p : i64
+                                  (if is-phi?
+                                    p-block
+                                    p)]
+                                [use-j : i64
+                                  (if is-phi?
+                                    0
+                                    j)]
                                 [add-uses-to-live? : bool
-                                  (and (> j 0) (not (and is-phi? liveness-ep?)))]
+                                  (and (> j 0) (not is-phi?))]
                                 (when
                                   (compiler-reg-segment-var-selected?
                                     build
@@ -3937,22 +3962,32 @@
                                     [mask : i64 (shl 1 (bit-and def-var 31))]
                                     [bits : i64 (array-ref live-words w)]
                                     (if (!= (bit-and bits mask) 0)
-                                      (begin
+                                      (let
+                                        [re : i64 (array-ref run-end def-var)]
+                                        [def-end : i64
+                                          (if (and is-phi? (<= re p-block))
+                                            (+ p-block 1)
+                                            re)]
                                         (set!
                                           (array-ref live-words w)
                                           (bit-and bits (bit-xor mask -1)))
                                         (compiler-reg-segment-merge-desc!
                                           build
                                           def-var
-                                          p
-                                          (array-ref run-end def-var)
-                                          p))
-                                      (compiler-reg-segment-merge-desc!
-                                        build
-                                        def-var
-                                        p
-                                        p
-                                        p))))
+                                          instr-p
+                                          def-end
+                                          instr-p))
+                                      (let
+                                        [def-end : i64
+                                          (if is-phi?
+                                            (+ p-block 1)
+                                            p)]
+                                        (compiler-reg-segment-merge-desc!
+                                          build
+                                          def-var
+                                          instr-p
+                                          def-end
+                                          instr-p)))))
                                 (let
                                   [id-count : i64
                                     (if build.edge-precise?
@@ -3997,8 +4032,8 @@
                                                   ubase
                                                   (compiler-reg-low-bit-index32-nonzero
                                                     ubits))
-                                                p
-                                                j
+                                                instr-p
+                                                use-j
                                                 add-uses-to-live?))
                                             (set!
                                               ubits
@@ -4025,8 +4060,8 @@
                                             active-words
                                             vars
                                             u
-                                            p
-                                            j
+                                            instr-p
+                                            use-j
                                             add-uses-to-live?)))))))
                               (-= j 1)
                               (-= p 2)))
@@ -4480,12 +4515,6 @@
                                     [out-end : i64 (+ last-p 1)]
                                     [span : CompilerRegWordSpan
                                       (CompilerRegWordSpan word-count 0)]
-                                    [liveness-ep? : bool
-                                      (if (>= slot 0)
-                                        (live.compiler-live-function-block-edge-precise?
-                                          liveness
-                                          slot)
-                                        false)]
                                     (when
                                       (>= slot 0)
                                       (compiler-reg-selection-load-live-out!
@@ -4513,10 +4542,12 @@
                                             (match instr
                                               [(Phi _ _ _) true]
                                               [_ false])]
+                                          [def-p : i64
+                                            (if is-phi?
+                                              p-block
+                                              p)]
                                           [add-uses-to-live? : bool
-                                            (and
-                                              (> j 0)
-                                              (not (and is-phi? liveness-ep?)))]
+                                            (and (> j 0) (not is-phi?))]
                                           (when
                                             (compiler-reg-segment-var-selected?
                                               (& build-al)
@@ -4532,6 +4563,12 @@
                                                 (let
                                                   [re : i64
                                                     (array-ref run-end def-var)]
+                                                  [def-end : i64
+                                                    (if (and
+                                                      is-phi?
+                                                      (<= re p-block))
+                                                      (+ p-block 1)
+                                                      re)]
                                                   (set!
                                                     (array-ref live-words w)
                                                     (bit-and
@@ -4540,28 +4577,32 @@
                                                   (compiler-reg-segment-merge-desc!
                                                     (&mut build-co)
                                                     def-var
-                                                    p
-                                                    re
-                                                    p)
+                                                    def-p
+                                                    def-end
+                                                    def-p)
                                                   (compiler-reg-segment-merge-desc!
                                                     (&mut build-al)
                                                     def-var
-                                                    p
-                                                    re
-                                                    p))
-                                                (begin
+                                                    def-p
+                                                    def-end
+                                                    def-p))
+                                                (let
+                                                  [def-end : i64
+                                                    (if is-phi?
+                                                      (+ p-block 1)
+                                                      p)]
                                                   (compiler-reg-segment-merge-desc!
                                                     (&mut build-co)
                                                     def-var
-                                                    p
-                                                    p
-                                                    p)
+                                                    def-p
+                                                    def-end
+                                                    def-p)
                                                   (compiler-reg-segment-merge-desc!
                                                     (&mut build-al)
                                                     def-var
-                                                    p
-                                                    p
-                                                    p)))))
+                                                    def-p
+                                                    def-end
+                                                    def-p)))))
                                           (unless
                                             is-phi?
                                             (let
@@ -5535,12 +5576,31 @@
     [count : i64 instrs.len]
     [out-point : i64 point]
     (for [index (iterator.range 0 count)]
-      (compiler-reg-extend-instr
-        starts
-        ends
-        (& (live.compiler-live-set-empty))
-        out-point
-        (& (array-ref slots index)))
+      (let
+        [instr (& (array-ref slots index))]
+        [is-phi? : bool
+          (match instr
+            [(Phi _ _ _) true]
+            [_ false])]
+        (if is-phi?
+          (begin
+            (compiler-reg-extend-instr-mentions!
+              starts
+              ends
+              point
+              instr
+              (live.compiler-live-instr-use-ids! instr))
+            (compiler-reg-extend-interval
+              starts
+              ends
+              (ir.compiler-ir-instr-dst instr)
+              (+ point 1)))
+          (compiler-reg-extend-instr
+            starts
+            ends
+            (& (live.compiler-live-set-empty))
+            out-point
+            instr)))
       (+= out-point 2))
     out-point))
 
@@ -5609,17 +5669,31 @@
               [phi-end : i64
                 (live.compiler-live-leading-phi-count
                   (compiler-reg-global-shared-view instrs))]
-              [point : i64 (array-ref bounds block)]
+              [block-start : i64 (array-ref bounds block)]
+              [point : i64 block-start]
               (for [index (iterator.range 0 instrs.len)]
                 (let
                   [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
                   [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
-                  (compiler-reg-extend-instr-mentions!
-                    (&mut starts)
-                    (&mut ends)
-                    point
-                    instr
-                    id-count)
+                  (if (< index phi-end)
+                    (begin
+                      (compiler-reg-extend-instr-mentions!
+                        (&mut starts)
+                        (&mut ends)
+                        block-start
+                        instr
+                        id-count)
+                      (compiler-reg-extend-interval
+                        (&mut starts)
+                        (&mut ends)
+                        (ir.compiler-ir-instr-dst instr)
+                        (+ block-start 1)))
+                    (compiler-reg-extend-instr-mentions!
+                      (&mut starts)
+                      (&mut ends)
+                      point
+                      instr
+                      id-count))
                   (live.compiler-live-instr-use-def-ids!
                     (& instrs)
                     index
@@ -8869,12 +8943,17 @@
     [p : i64 point]
     (for [index (iterator.range 0 count)]
       (let
-        [v : i64 (ir.compiler-ir-instr-dst (& (array-ref slots index)))]
+        [instr (& (array-ref slots index))]
+        [v : i64 (ir.compiler-ir-instr-dst instr)]
+        [def-p : i64
+          (match instr
+            [(Phi _ _ _) point]
+            [_ p])]
         (if (and (>= v 0) (< v cursor-count))
           (let
             [slot : i64 (array-ref cursor v)]
             (if (and (>= slot 0) (< slot pts-count))
-              (set! (array-ref pts slot) p)
+              (set! (array-ref pts slot) def-p)
               unit)
             (set! (array-ref cursor v) (+ slot 1)))
           unit))
@@ -8913,16 +8992,19 @@
       (let
         [interval : CompilerRegInterval
           (compiler-reg-interval-seq-ref segs index)]
-        (if (and (<= interval.start p) (<= p interval.end))
+        (if (and
+          (<= interval.start p)
+          (<= p interval.end)
+          (not (and (> p 0) (= interval.start p) (= interval.end p))))
           (set! found true)
           (+= index 1)))
       unit)
     found))
 
 ;; Is point p inside var v's liveness? Segment-precise when segments exist,
-;; whole-hull fallback otherwise. Inclusive at both ends: a def point can never
-;; equal another instruction's point, so inclusivity only rounds block-boundary
-;; geometry conservatively (toward refusing a merge).
+;; whole-hull fallback otherwise. Inclusive at both ends except for a zero-width
+;; point touch `[p, p]` at `p > 0` (which at a block header is a conservative
+;; phi-input touch read on the incoming edge before parallel phi defs write at p).
 (define (compiler-reg-sv-point-in-var-live?
   [ctx : (& ctx CompilerRegSvMultiCtx)]
   [v : i64]
@@ -8937,10 +9019,10 @@
         (compiler-reg-interval-seq-empty))]
     (if (compiler-reg-interval-seq-empty? segs)
       (if (and (>= v 0) (< v (array-length starts)))
-        (and
-          (>= (array-ref starts v) 0)
-          (<= (array-ref starts v) p)
-          (<= p (array-ref ends v)))
+        (let
+          [s : i64 (array-ref starts v)]
+          [e : i64 (array-ref ends v)]
+          (and (>= s 0) (<= s p) (<= p e) (not (and (> p 0) (= s p) (= e p)))))
         false)
       (compiler-reg-sv-point-in-segments? segs p))))
 
@@ -13990,10 +14072,51 @@
 
 ;; Rewrite `keys` in place from combined spill weights into worklist priority
 ;; keys: weight * band-span + band (see the layout note above).
+(define (compiler-reg-priority-phi-order-points
+  [blocks : (& ir.CompilerIrBlockList)]
+  [points : (& points (__tl_dyn-array i64))]
+  [parents : (& parents (__tl_dyn-array i64))]
+  [n : i64]) : (__tl_dyn-array i64)
+  (let
+    [phi-ord : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [p-len : i64 (array-length parents)]
+    (compiler-reg-fill-i64-array (&mut phi-ord) -1)
+    (match blocks
+      [(Array seq)
+        (let
+          [count : i64 (ir.compiler-ir-block-seq-count seq)]
+          (for [b (iterator.range 0 count)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (let
+                  [p-block : i64 (array-ref points b)]
+                  [m : i64 instrs.len]
+                  [j : i64 0]
+                  (while (< j m)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs j)
+                      [(Phi dst _ _)
+                        (let
+                          [root : i64
+                            (if (and (>= dst 0) (< dst p-len))
+                              (array-ref parents dst)
+                              dst)]
+                          [ord-p : i64 (+ p-block (* 2 j))]
+                          (when
+                            (and (>= root 0) (< root n))
+                            (let
+                              [prev : i64 (array-ref phi-ord root)]
+                              (when
+                                (or (< prev 0) (< ord-p prev))
+                                (set! (array-ref phi-ord root) ord-p)))))
+                        (+= j 1)]
+                      [_ (set! j m)])))])))])
+    phi-ord))
+
 (define (compiler-reg-priority-keys!
   [keys : (&mut keys (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index CompilerRegIntervalIndex)]) : unit
+  [index : (& index CompilerRegIntervalIndex)]
+  [parents : (& parents (__tl_dyn-array i64))]) : unit
   (let
     [points : (__tl_dyn-array i64) (compiler-reg-block-start-points blocks)]
     [block-count : i64 (- (array-length points) 1)]
@@ -14022,30 +14145,44 @@
               global-band)]
           (set! (array-ref keys v) (+ (* (array-ref keys v) span) band)))
         (+= v 1))
-      (while (< v n)
-        (let
-          [band : i64
-            (if (or (< block-count 1) (>= v starts-len))
-              global-band
-              (let
-                [s : i64 (array-ref starts v)]
-                (if (< s 0)
-                  global-band
-                  (let
-                    [b : i64
-                      (compiler-reg-block-index-of-point points block-count s)]
-                    [e : i64 (array-ref ends v)]
-                    (if (or
-                      (= (+ b 1) block-count)
-                      (< e (array-ref points (+ b 1))))
-                      (-
-                        limit
-                        (if (> s limit)
-                          limit
-                          s))
-                      global-band)))))]
-          (set! (array-ref keys v) (+ (* (array-ref keys v) span) band)))
-        (+= v 1)))))
+      (let
+        [phi-ord : (__tl_dyn-array i64)
+          (compiler-reg-priority-phi-order-points blocks (& points) parents n)]
+        (while (< v n)
+          (let
+            [band : i64
+              (if (or (< block-count 1) (>= v starts-len))
+                global-band
+                (let
+                  [s : i64 (array-ref starts v)]
+                  (if (< s 0)
+                    global-band
+                    (let
+                      [b : i64
+                        (compiler-reg-block-index-of-point points block-count s)]
+                      [e : i64 (array-ref ends v)]
+                      (if (or
+                        (= (+ b 1) block-count)
+                        (< e (array-ref points (+ b 1))))
+                        (let
+                          [po : i64 (array-ref phi-ord v)]
+                          [ord-s : i64
+                            (if (and
+                              (= s (array-ref points b))
+                              (>= po s)
+                              (or
+                                (= (+ b 1) block-count)
+                                (< po (array-ref points (+ b 1)))))
+                              po
+                              s)]
+                          (-
+                            limit
+                            (if (> ord-s limit)
+                              limit
+                              ord-s)))
+                        global-band)))))]
+            (set! (array-ref keys v) (+ (* (array-ref keys v) span) band)))
+          (+= v 1))))))
 
 ;; ============================================================================
 ;; MEMORY-OPERAND FOLDABILITY REBATE.
@@ -32320,7 +32457,11 @@
         [weights : (__tl_dyn-array i64) base-eviction-spill-weights.weights]
         (match func
           [(Function _ _ _ _ blocks _ _)
-            (compiler-reg-priority-keys! (&mut weights) (& blocks) eff-index)])
+            (compiler-reg-priority-keys!
+              (&mut weights)
+              (& blocks)
+              eff-index
+              (& coalesce.parents))])
         weights)]
     [base-eviction-raw-counts : (__tl_dyn-array i64)
       (if (> early-scratch-count 0)
@@ -36194,11 +36335,31 @@
                         (let
                           [instr (ir.compiler-ir-instr-seq-borrow instrs j)]
                           [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+                          [is-phi? : bool
+                            (match instr
+                              [(Phi _ _ _) true]
+                              [_ false])]
                           [id-count : i64
                             (live.compiler-live-instr-use-ids-nophi! instr)]
                           (when
                             (and (>= def-var 0) (< def-var vars))
-                            (compiler-reg-extend-interval starts ends def-var p)
+                            (if is-phi?
+                              (begin
+                                (compiler-reg-extend-interval
+                                  starts
+                                  ends
+                                  def-var
+                                  p-block)
+                                (compiler-reg-extend-interval
+                                  starts
+                                  ends
+                                  def-var
+                                  (+ p-block 1)))
+                              (compiler-reg-extend-interval
+                                starts
+                                ends
+                                def-var
+                                p))
                             (let
                               [w : i64
                                 (live.compiler-live-set-word-index def-var)]
@@ -36277,7 +36438,7 @@
                         (-= j 1)
                         (-= p 2)))
                     (let
-                      [entry-after : i64 (+ p-block 1)]
+                      [entry-point : i64 p-block]
                       (for [w (iterator.range 0 active-words)]
                         (let
                           [bits : i64 (array-ref live-words w)]
@@ -36294,7 +36455,7 @@
                                   (+
                                     base
                                     (compiler-reg-low-bit-index32-nonzero bits))
-                                  entry-after)
+                                  entry-point)
                                 (set! bits (bit-and bits (- bits 1))))))))))))]))
         out-point)]))
 

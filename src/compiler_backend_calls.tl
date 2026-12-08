@@ -12198,10 +12198,16 @@
 ;; `jmp *-K(%rbp)` like any other frame reference (delta 0, no rsp motion).
 (define (compiler-backend-switch-index-adjust
   [base : i64]
-  [index-reg : (& str)]) : String
-  (if (= base 0)
-    ""
-    (be_scalar.asm2 "    subq $" (& (string.int->string base)) index-reg)))
+  [index-reg : (& str)]
+  [base-reg : (& str)]) : String
+  (cond
+    [(= base 0) ""]
+    [(be_operand.compiler-backend-imm32? base)
+      (be_scalar.asm2 "    subq $" (& (string.int->string base)) index-reg)]
+    [else
+      (str_cat.str-cat
+        (be_scalar.compiler-backend-emit-load-i64-immediate base base-reg)
+        (be_scalar.asm2 "    subq " base-reg index-reg))]))
 
 (define (compiler-backend-emit-switch-dispatch-emergency
   [function : String]
@@ -12211,6 +12217,7 @@
   [case-count : i64]
   [base : i64]
   [index-reg : String]
+  [base-reg : String]
   [table-reg : String]
   [target-reg : String]
   [absolute : bool]
@@ -12280,7 +12287,7 @@
         (be_operand.compiler-backend-asm-label function default-label))]
     (str_cat.str-cat
       load-index
-      (compiler-backend-switch-index-adjust base index-reg)
+      (compiler-backend-switch-index-adjust base index-reg base-reg)
       (if (or total-switch shares-index)
         ""
         (be_scalar.asm2-rip "    leaq " default-symbol target-reg))
@@ -12453,6 +12460,21 @@
           1
           "%r9"
           backend-state))]
+    ;; When `base` does not fit signed imm32, materialize it in a scratch
+    ;; distinct from `index-reg`. Reuse `table-reg` when already scavenged
+    ;; (it is written later by the table lookup); in absolute mode scavenge a
+    ;; scratch before the emergency-pending check so any borrow is restored.
+    [base-reg : String
+      (if (be_operand.compiler-backend-imm32? base)
+        ""
+        (if (not (string.eq table-reg ""))
+          (string.copy (& table-reg))
+          (be_operand.compiler-backend-scavenge-reg-here
+            (be_operand.compiler-backend-one-exclude
+              (be_scalar.compiler-backend-register-spelling index-reg))
+            1
+            "%r9"
+            backend-state)))]
     ;; The target address is computed in a scratch that is dead at the transfer.
     ;; The index register is that scratch when it is a loaded copy, or the index
     ;; home itself when nothing is carried in it past the dispatch (`index-dies`);
@@ -12495,6 +12517,7 @@
           case-count
           base
           index-reg
+          base-reg
           table-reg
           target-reg
           absolute
@@ -12509,6 +12532,7 @@
           case-count
           base
           index-reg
+          base-reg
           table-reg
           target-reg
           absolute
@@ -12526,6 +12550,7 @@
   [case-count : i64]
   [base : i64]
   [index-reg : String]
+  [base-reg : String]
   [table-reg : String]
   [target-reg : String]
   [absolute : bool]
@@ -12533,7 +12558,7 @@
   [load-index : String]) : String
   (str_cat.str-cat
     load-index
-    (compiler-backend-switch-index-adjust base index-reg)
+    (compiler-backend-switch-index-adjust base index-reg base-reg)
     (if total-switch
       ""
       (str_cat.str-cat

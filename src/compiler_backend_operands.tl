@@ -4946,13 +4946,13 @@
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    [plan-mask : i64
-      (be_state.compiler-backend-function-scratch-i64
+    [empty-plan? : bool
+      (be_state.compiler-backend-function-scratch-bool?
         function-state
-        be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
+        be_state.compiler-backend-scratch-bool-scavenge-empty-plan)]
     (when
       (and
-        (= plan-mask 0)
+        empty-plan?
         (not (and xmm? scalar-compute?))
         (= (compiler-backend-scavenge-phi-edge-mask function-state) 0)
         (not
@@ -4967,7 +4967,7 @@
           function-state
           be_state.compiler-backend-scratch-i64-scavenge-vars)]
       [dst-home : String
-        (if (and (!= plan-mask 0) (>= dst-var 0) (< dst-var vars))
+        (if (and (not empty-plan?) (>= dst-var 0) (< dst-var vars))
           (compiler-backend-var-register-home-index
             (be_state.compiler-backend-function-scratch-assignment-index
               function-state)
@@ -4983,12 +4983,12 @@
           exclude-n
           (+ exclude-n 1))]
       [point : i64
-        (if (= plan-mask 0)
+        (if empty-plan?
           0
           (be_state.compiler-backend-function-state-emission-point
             function-state))]
       [occupied : i64
-        (if (= plan-mask 0)
+        (if empty-plan?
           0
           (compiler-backend-scavenge-occupied-mask-over-range
             function-state
@@ -5021,7 +5021,7 @@
         (let
           [narrow-mask : i64
             (if (and
-              (!= plan-mask 0)
+              (not empty-plan?)
               (compiler-backend-scavenge-narrow-window? function-state))
               (compiler-backend-scavenge-occupied-mask-over-range
                 function-state

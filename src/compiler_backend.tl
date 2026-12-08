@@ -17272,7 +17272,13 @@
           assignment-index
           segments
           plan-mask
-          0)])
+          0)
+        (be_state.compiler-backend-function-scratch-set-bool!
+          function-state
+          be_state.compiler-backend-scratch-bool-scavenge-empty-plan
+          (and
+            (= plan-mask 0)
+            (not (compiler-backend-assignments-have-register-home? assignments))))])
     (match (compiler-backend-scavenge-assignments-build assignments slot-vars)
       [(CompilerBackendScavengeAssignments assignment-index plan-mask)
         (let
@@ -17294,7 +17300,14 @@
               assignment-index
               segments
               slot-vars)
-            slot-vars))])))
+            slot-vars)
+          (be_state.compiler-backend-function-scratch-set-bool!
+            function-state
+            be_state.compiler-backend-scratch-bool-scavenge-empty-plan
+            (and
+              (= plan-mask 0)
+              (not
+                (compiler-backend-assignments-have-register-home? assignments)))))])))
 
 ;; A candidate is usable as scratch iff: free at `point`, not excluded, and
 ;; (caller-saved OR already saved by the prologue).

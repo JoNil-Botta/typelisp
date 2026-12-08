@@ -2986,8 +2986,15 @@
   7)
 (define compiler-backend-scratch-bool-cold-size-opt : i64
   8)
-(define compiler-backend-scratch-bool-count : i64
+
+;; True only when scavenge-install-ctx-from-intervals! proved the installed
+;; assignment table has no register homes and every occupied-masks entry is 0.
+;; Cleared automatically on scratch reset or direct writes to
+;; scavenge-occupied-masks / scavenge-assignment-index.
+(define compiler-backend-scratch-bool-scavenge-empty-plan : i64
   9)
+(define compiler-backend-scratch-bool-count : i64
+  10)
 (define compiler-backend-scratch-i64-array-emergency-regs : i64
   0)
 (define compiler-backend-scratch-i64-array-const-hoist-site-points : i64
@@ -3526,7 +3533,13 @@
   [value : (__tl_dyn-array i64)]) : unit
   (set!
     (array-ref (compiler-backend-function-scratch-i64-arrays state) index)
-    value))
+    value)
+  (when
+    (= index compiler-backend-scratch-i64-array-scavenge-occupied-masks)
+    (compiler-backend-function-scratch-set-bool!
+      state
+      compiler-backend-scratch-bool-scavenge-empty-plan
+      false)))
 
 (define (compiler-backend-function-loop-block?
   [state : CompilerBackendFunctionState]
@@ -3586,7 +3599,11 @@
   [value : compiler_regalloc.CompilerRegAssignmentTable]) : unit
   (set!
     (array-ref (compiler-backend-function-scratch-assignment-indexes state) 0)
-    value))
+    value)
+  (compiler-backend-function-scratch-set-bool!
+    state
+    compiler-backend-scratch-bool-scavenge-empty-plan
+    false))
 
 (define (compiler-backend-function-state-live-sets
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array

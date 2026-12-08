@@ -47767,17 +47767,13 @@
       (begin
         (cfg
           compile-profile
-          (compiler-tc-resolution-profile-note-input
-            (ast.clone-ast-type ty)
-            true))
+          (compiler-tc-resolution-profile-note-input ty true))
         (tc-resolve-type-rebuild ctx (ast.clone-ast-type ty)))]
     [_
       (begin
         (cfg
           compile-profile
-          (compiler-tc-resolution-profile-note-input
-            (ast.clone-ast-type ty)
-            false))
+          (compiler-tc-resolution-profile-note-input ty false))
         (ast.clone-ast-type ty))]))
 
 (define (tc-resolve-type [ctx : TcContext] [ty : ast.AstType]) : ast.AstType

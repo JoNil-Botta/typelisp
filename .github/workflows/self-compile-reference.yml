@@ -15,6 +15,10 @@ name: Self-Compile Reference
 # `scaling-ratchet` fails while main's compiler scaling measurements are
 # outside perf/compiler-scaling-budgets.tsv.
 #
+# `ledger-freshness` bootstraps on its own and runs the stdlib-proof-ledger gate
+# (scripts/check-stdlib-proof-ledger-main.sh), so a merge that leaves the
+# committed proof ledger stale fails on main, not on a later unrelated PR.
+#
 # `ledger` compares the landed merge with its PR's own reported cost, classifies
 # it, and carries the cumulative account forward from the anchor (the merge that
 # introduced this workflow). Its outcome file names pending, warning or the
@@ -47,6 +51,7 @@ on:
       - 'scripts/build-stage0.sh'
       - 'scripts/lib-build-provenance.sh'
       - 'scripts/verify-self-compile-stamp-invariance.sh'
+      - 'scripts/check-stdlib-proof-ledger-main.sh'
 
 permissions:
   contents: read
@@ -225,6 +230,39 @@ jobs:
       - name: Check main's compiler scaling budgets
         shell: bash
         run: scripts/check-compiler-scaling.sh --main-check target/compiler-scaling-reference/record.tsv
+
+  # PR CI runs the stdlib-proof-ledger gate only when a change selects it, so a
+  # squash merge can land proof-ledger rows that are stale on main. This job
+  # runs that gate on every main commit. It bootstraps on its own and nothing
+  # needs it, so it never fails or delays `measure`, `ledger` or
+  # `scaling-ratchet`. A pull_request run is a dry run of the same command.
+  ledger-freshness:
+    name: Stdlib proof ledger freshness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable Linux kernel memory limits
+        shell: bash
+        run: |
+          bounded_uid=$(id -u)
+          sudo systemctl start "user@${bounded_uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/${bounded_uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' \
+            "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          . scripts/lib-linux-memory-limit.sh
+          linux_memory_limit_systemd_available || {
+            echo 'Kernel-enforced, swap-disabled backend memory limits are unavailable' >&2
+            exit 1
+          }
+
+      - name: Verify the committed stdlib proof ledger
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }} # Authenticates the stage0 release lookup.
+        run: scripts/check-stdlib-proof-ledger-main.sh
 
   ledger:
     name: Self-compile ledger

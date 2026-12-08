@@ -1,0 +1,5 @@
+# Native integration cases: parallel phi header interference (#11053) and out-of-imm32 switch bases (#10937).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+switch_out_of_imm32_base|all|-,0,1,2,s|tests/integration/switch_out_of_imm32_base.tl|42|-|-|-|-
+regalloc_parallel_phi_dead_live|all|-,0,1,2,s|tests/integration/regalloc_parallel_phi_dead_live.tl|42|-|-|-|-

@@ -96347,7 +96347,7 @@
   (if (< id 0)
     false
     (match (tc-context-expr-get ctx id)
-      [(or (Spanned inner _) (MacroExpansion inner _ _))
+      [(or (Spanned inner _) (MacroExpansion inner _ _) (Ann inner _))
         (tc-arena-store-fresh? ctx collector bound inner limit)]
       [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
       ;; A new array is allocated here; its elements start zeroed.
@@ -96379,6 +96379,9 @@
             (tc-arena-store-copy?
               ctx
               (tc-global-effect-known-type ctx collector id limit))
+            (tc-global-function-symbol?
+              ctx
+              (tc-global-effect-handle ctx bound name))
             (and
               (>= found collector.inarena)
               (match (ast.ast-let-binding-list-get
@@ -96419,6 +96422,21 @@
           (break))))
     safe))
 
+;; Whether expression `id` produces no active-arena allocation: a literal,
+;; scalar operator (SPEC 5.12), or top-level function symbol (which lowers to a
+;; static code address with no closure environment).
+(define (tc-arena-store-static-value?
+  [ctx : TcContext]
+  [bound : TcNameIdList]
+  [id : i64]) : bool
+  (match (tc-context-expr-get ctx id)
+    [(or (Spanned inner _) (MacroExpansion inner _ _) (Ann inner _))
+      (tc-arena-store-static-value? ctx bound inner)]
+    [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
+    [(Var name)
+      (tc-global-function-symbol? ctx (tc-global-effect-handle ctx bound name))]
+    [_ false]))
+
 ;; `node` may store `value` (-1: a fresh allocation, as container growth
 ;; does) into a slot of type `slot` rooted at `root` (-1: through a pointer
 ;; or a call result). A lexical root is an argument or an alias of one; a
@@ -96442,10 +96460,7 @@
           (let
             [node : i64 (tc-arena-store-node ctx value)]
             (or
-              ;; A cast, unary or binary operator yields a scalar (SPEC 5.12).
-              (match (tc-context-expr-get ctx node)
-                [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
-                [_ false])
+              (tc-arena-store-static-value? ctx bound node)
               (tc_i64_i64_map.contains? (& collector.tagged) node)))
           (tc-arena-store-explicit-result? ctx collector bound value)
           (and

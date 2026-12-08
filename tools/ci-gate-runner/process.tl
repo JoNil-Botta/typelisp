@@ -303,7 +303,9 @@
     (while (< (workers.len (& handles)) (- count 1))
       (match (thread.spawn-string
         (lambda () : String
-          (work)))
+          ;; run-queue publishes queue-*/watchdog before spawning and joins all workers before returning.
+          (unsafe
+            (work))))
         [(thread.ThreadStringSpawnOk handle)
           (workers.push-ref!
             (&mut handles)

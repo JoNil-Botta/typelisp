@@ -31,7 +31,7 @@
   (let
     [line-index : i64 (source_text.source-text-line-index line-starts start)]
     [col : i64 (+ (- start (array-ref line-starts line-index)) 1)]
-    (lint_core.LintFinding
+    (lint_core.lint-finding-new
       (string.substring source start (- end start))
       (lint_core.lint-rule-unknown-string-escape-message)
       (lint_core.lint-rule-unknown-string-escape-id)

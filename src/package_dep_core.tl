@@ -36,10 +36,12 @@
 (clone_gen.gen-clone PackageDepActivation)
 
 (defenum ResultPackageDepActivation
+  (:must-use)
   (Ok PackageDepActivation)
   (Err String))
 
 (defenum ResultPackageDepContext
+  (:must-use)
   (Ok PackageDepContext)
   (Err String))
 
@@ -59,6 +61,7 @@
 (clone_gen.gen-clone PackageDepSource)
 
 (defenum ResultPackageDepSource
+  (:must-use)
   (Ok PackageDepSource)
   (Err String))
 

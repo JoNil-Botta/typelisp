@@ -48,12 +48,14 @@
         (set! prefix-calls (+ prefix-calls 1))
         source]
       [1
+        ;; lint-allow: identical-if-branches -- reference flow through a join
         (if true
           source
           source)]
       [2
         (let
           [flag true]
+          ;; lint-allow: identical-if-branches -- reference flow through a join
           (if flag
             source
             source))]

@@ -42,7 +42,9 @@
     [take : (-> String)
       (lambda () : String
         owned)]
-    [result : String
+    [result
+      : String
+      ;; lint-allow: identical-if-branches -- each exclusive branch consumes the capture
       (if take-left
         (take)
         (take))]

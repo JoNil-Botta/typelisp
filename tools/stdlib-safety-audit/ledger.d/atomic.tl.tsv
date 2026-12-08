@@ -1,0 +1,90 @@
+shared	linux
+decl	extern:stdlib.atomic/atomic-i32-add!	extern	stdlib/atomic.tl	77	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-fetch-add!	extern	stdlib/atomic.tl	83	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-load	extern	stdlib/atomic.tl	68	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-store!	extern	stdlib/atomic.tl	71	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-add!	extern	stdlib/atomic.tl	56	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-fetch-add!	extern	stdlib/atomic.tl	62	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-load	extern	stdlib/atomic.tl	47	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-store!	extern	stdlib/atomic.tl	50	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i32-buffer	function	stdlib/atomic.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i32-buffer-length	function	stdlib/atomic.tl	43	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i64-buffer	function	stdlib/atomic.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i64-buffer-length	function	stdlib/atomic.tl	39	1	ordinary	-	-	-
+decl	struct:stdlib.atomic/AtomicI32Buffer	struct	stdlib/atomic.tl	27	1	ordinary	-	-	-
+decl	struct:stdlib.atomic/AtomicI64Buffer	struct	stdlib/atomic.tl	23	1	ordinary	-	-	-
+extern-link	extern:stdlib.atomic/atomic-i32-add!	tl_atomic_i32_add
+extern-link	extern:stdlib.atomic/atomic-i32-fetch-add!	tl_atomic_i32_fetch_add
+extern-link	extern:stdlib.atomic/atomic-i32-load	tl_atomic_i32_load
+extern-link	extern:stdlib.atomic/atomic-i32-store!	tl_atomic_i32_store
+extern-link	extern:stdlib.atomic/atomic-i64-add!	tl_atomic_i64_add
+extern-link	extern:stdlib.atomic/atomic-i64-fetch-add!	tl_atomic_i64_fetch_add
+extern-link	extern:stdlib.atomic/atomic-i64-load	tl_atomic_i64_load
+extern-link	extern:stdlib.atomic/atomic-i64-store!	tl_atomic_i64_store
+operation	function:stdlib.atomic/i32-buffer	surface:__tl_make-array
+operation	function:stdlib.atomic/i32-buffer-length	surface:array-length
+operation	function:stdlib.atomic/i64-buffer	surface:__tl_make-array
+operation	function:stdlib.atomic/i64-buffer-length	surface:array-length
+reaches-operation	function:stdlib.atomic/i32-buffer	surface:__tl_make-array
+reaches-operation	function:stdlib.atomic/i32-buffer-length	surface:array-length
+reaches-operation	function:stdlib.atomic/i64-buffer	surface:__tl_make-array
+reaches-operation	function:stdlib.atomic/i64-buffer-length	surface:array-length
+scc	extern:stdlib.atomic/atomic-i32-add!	extern:stdlib.atomic/atomic-i32-add!
+scc	extern:stdlib.atomic/atomic-i32-fetch-add!	extern:stdlib.atomic/atomic-i32-fetch-add!
+scc	extern:stdlib.atomic/atomic-i32-load	extern:stdlib.atomic/atomic-i32-load
+scc	extern:stdlib.atomic/atomic-i32-store!	extern:stdlib.atomic/atomic-i32-store!
+scc	extern:stdlib.atomic/atomic-i64-add!	extern:stdlib.atomic/atomic-i64-add!
+scc	extern:stdlib.atomic/atomic-i64-fetch-add!	extern:stdlib.atomic/atomic-i64-fetch-add!
+scc	extern:stdlib.atomic/atomic-i64-load	extern:stdlib.atomic/atomic-i64-load
+scc	extern:stdlib.atomic/atomic-i64-store!	extern:stdlib.atomic/atomic-i64-store!
+scc	function:stdlib.atomic/i32-buffer	function:stdlib.atomic/i32-buffer
+scc	function:stdlib.atomic/i32-buffer-length	function:stdlib.atomic/i32-buffer-length
+scc	function:stdlib.atomic/i64-buffer	function:stdlib.atomic/i64-buffer
+scc	function:stdlib.atomic/i64-buffer-length	function:stdlib.atomic/i64-buffer-length
+scc	struct:stdlib.atomic/AtomicI32Buffer	struct:stdlib.atomic/AtomicI32Buffer
+scc	struct:stdlib.atomic/AtomicI64Buffer	struct:stdlib.atomic/AtomicI64Buffer
+shared	windows
+decl	extern:stdlib.atomic/atomic-i32-add!	extern	stdlib/atomic.tl	77	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-fetch-add!	extern	stdlib/atomic.tl	83	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-load	extern	stdlib/atomic.tl	68	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i32-store!	extern	stdlib/atomic.tl	71	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-add!	extern	stdlib/atomic.tl	56	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-fetch-add!	extern	stdlib/atomic.tl	62	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-load	extern	stdlib/atomic.tl	47	1	ordinary	-	-	-
+decl	extern:stdlib.atomic/atomic-i64-store!	extern	stdlib/atomic.tl	50	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i32-buffer	function	stdlib/atomic.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i32-buffer-length	function	stdlib/atomic.tl	43	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i64-buffer	function	stdlib/atomic.tl	31	1	ordinary	-	-	-
+decl	function:stdlib.atomic/i64-buffer-length	function	stdlib/atomic.tl	39	1	ordinary	-	-	-
+decl	struct:stdlib.atomic/AtomicI32Buffer	struct	stdlib/atomic.tl	27	1	ordinary	-	-	-
+decl	struct:stdlib.atomic/AtomicI64Buffer	struct	stdlib/atomic.tl	23	1	ordinary	-	-	-
+extern-link	extern:stdlib.atomic/atomic-i32-add!	tl_atomic_i32_add
+extern-link	extern:stdlib.atomic/atomic-i32-fetch-add!	tl_atomic_i32_fetch_add
+extern-link	extern:stdlib.atomic/atomic-i32-load	tl_atomic_i32_load
+extern-link	extern:stdlib.atomic/atomic-i32-store!	tl_atomic_i32_store
+extern-link	extern:stdlib.atomic/atomic-i64-add!	tl_atomic_i64_add
+extern-link	extern:stdlib.atomic/atomic-i64-fetch-add!	tl_atomic_i64_fetch_add
+extern-link	extern:stdlib.atomic/atomic-i64-load	tl_atomic_i64_load
+extern-link	extern:stdlib.atomic/atomic-i64-store!	tl_atomic_i64_store
+operation	function:stdlib.atomic/i32-buffer	surface:__tl_make-array
+operation	function:stdlib.atomic/i32-buffer-length	surface:array-length
+operation	function:stdlib.atomic/i64-buffer	surface:__tl_make-array
+operation	function:stdlib.atomic/i64-buffer-length	surface:array-length
+reaches-operation	function:stdlib.atomic/i32-buffer	surface:__tl_make-array
+reaches-operation	function:stdlib.atomic/i32-buffer-length	surface:array-length
+reaches-operation	function:stdlib.atomic/i64-buffer	surface:__tl_make-array
+reaches-operation	function:stdlib.atomic/i64-buffer-length	surface:array-length
+scc	extern:stdlib.atomic/atomic-i32-add!	extern:stdlib.atomic/atomic-i32-add!
+scc	extern:stdlib.atomic/atomic-i32-fetch-add!	extern:stdlib.atomic/atomic-i32-fetch-add!
+scc	extern:stdlib.atomic/atomic-i32-load	extern:stdlib.atomic/atomic-i32-load
+scc	extern:stdlib.atomic/atomic-i32-store!	extern:stdlib.atomic/atomic-i32-store!
+scc	extern:stdlib.atomic/atomic-i64-add!	extern:stdlib.atomic/atomic-i64-add!
+scc	extern:stdlib.atomic/atomic-i64-fetch-add!	extern:stdlib.atomic/atomic-i64-fetch-add!
+scc	extern:stdlib.atomic/atomic-i64-load	extern:stdlib.atomic/atomic-i64-load
+scc	extern:stdlib.atomic/atomic-i64-store!	extern:stdlib.atomic/atomic-i64-store!
+scc	function:stdlib.atomic/i32-buffer	function:stdlib.atomic/i32-buffer
+scc	function:stdlib.atomic/i32-buffer-length	function:stdlib.atomic/i32-buffer-length
+scc	function:stdlib.atomic/i64-buffer	function:stdlib.atomic/i64-buffer
+scc	function:stdlib.atomic/i64-buffer-length	function:stdlib.atomic/i64-buffer-length
+scc	struct:stdlib.atomic/AtomicI32Buffer	struct:stdlib.atomic/AtomicI32Buffer
+scc	struct:stdlib.atomic/AtomicI64Buffer	struct:stdlib.atomic/AtomicI64Buffer

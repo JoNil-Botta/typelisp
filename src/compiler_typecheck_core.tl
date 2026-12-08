@@ -32128,6 +32128,26 @@
 (define (tc-bind-plain-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
   (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty)))
 
+(define (tc-bind-raw-marker-id
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [ty : ast.AstType]
+  [marker-kind : TcTypeEnvScopedMarkerKind]) : TcTypeEnv
+  (let
+    [next-env : TcTypeEnv (tc-bind-raw-id env name-id ty)]
+    (if (tc-type-env-scoped-runtime-active? next-env)
+      (let
+        [state : TcTypeEnvScopedState (tc-type-env-scoped-state next-env)]
+        [carrier : TcTypeEnvScopedCarrier
+          (tc-type-env-scoped-state-carrier state)]
+        (tc-type-env-scoped-stack-mark-latest-marker-id!
+          (&mut (__tl-project-field (__tl-project-field carrier sidecar) stack))
+          name-id
+          marker-kind)
+        (tc-type-env-scoped-state-carrier-set! state carrier))
+      unit)
+    next-env))
+
 ;; Bind a value variable whose name shadows an existing local lifetime owner
 ;; (#8890): keep `name-id` at the top slot for `tc-selected-binding-note-id!`,
 ;; with its alias marker directly below so lifetime scans skip this value slot
@@ -32142,19 +32162,21 @@
     (set! tc-persistent-shadowed-binder-seen? true))
   (let
     [alias-id : i64 (tc-fresh-binder-lifetime-id env name-id)]
-    [e1 : TcTypeEnv (tc-bind-raw-id env alias-id ast.AstType.Unit)]
+    [e1 : TcTypeEnv (tc-bind-raw-marker-id env alias-id ast.AstType.Unit Other)]
     [e2 : TcTypeEnv
       (if (tc-env-has-shadowed-binder-lifetime? e1)
         e1
-        (tc-bind-raw-id
+        (tc-bind-raw-marker-id
           e1
           (tc-binder-lifetime-active-marker-id)
-          ast.AstType.Unit))]
+          ast.AstType.Unit
+          Other))]
     [e3 : TcTypeEnv
-      (tc-bind-raw-id
+      (tc-bind-raw-marker-id
         e2
         (tc-binder-lifetime-marker-id name-id)
-        (ast.AstType.Var alias-id))]
+        (ast.AstType.Var alias-id)
+        Other)]
     (tc-env-compact-local-if-threshold (tc-bind-raw-id e3 name-id ty))))
 
 (define (tc-bind-value-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
@@ -32807,6 +32829,7 @@
   [name-id : i64]
   [ty : (& ty ast.AstType)]) : TcTypeEnvScopedMarkerKind
   (cond
+    [(< name-id 0) Other]
     [(= name-id (tc-unsafe-marker-id)) UnsafeContext]
     [(= name-id (tc-return-type-id)) Other]
     [(= name-id (tc-loop-target-id)) Other]
@@ -32814,6 +32837,8 @@
     [(= name-id (tc-region-marker-id)) Region]
     [(= name-id (tc-signature-lifetime-marker-id)) Other]
     [(= name-id (tc-lambda-level-marker-id)) Other]
+    [(= name-id (tc-binder-lifetime-active-marker-id)) Other]
+    [(tc-binder-lifetime-id? name-id) Other]
     [(tc-cleanup-owner-marker-entry? name-id ty) CleanupOwner]
     [(tc-ordinary-arena-owner-marker-entry? name-id ty) OrdinaryArenaOwner]
     [(tc-atomic-arena-owner-marker-entry? name-id ty) AtomicArenaOwner]
@@ -55372,19 +55397,37 @@
           (tc-binder-lifetime-id-at-depth
             name-id
             (+ (tc-binder-lifetime-depth prev) 1))]
-        [c1 : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-carrier-bind-id carrier alias-id ast.AstType.Unit)]
-        [c2 : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-carrier-bind-id
-            c1
-            (tc-binder-lifetime-active-marker-id)
-            ast.AstType.Unit)]
-        [c3 : TcTypeEnvScopedCarrier
-          (tc-type-env-scoped-carrier-bind-id
-            c2
+        [has-active? : bool
+          (>=
+            (tc-type-env-scoped-stack-lookup-index
+              (& carrier.sidecar.stack)
+              (tc-binder-lifetime-active-marker-id))
+            0)]
+        [env : TcTypeEnv
+          (TcTypeEnv carrier.env.store carrier.env.head carrier.env.abi-pad)]
+        [s1 : TcTypeEnvScopedSidecar
+          (tc-type-env-scoped-sidecar-bind-marker-id
+            carrier.sidecar
+            alias-id
+            ast.AstType.Unit
+            Other)]
+        [s2 : TcTypeEnvScopedSidecar
+          (if has-active?
+            s1
+            (tc-type-env-scoped-sidecar-bind-marker-id
+              s1
+              (tc-binder-lifetime-active-marker-id)
+              ast.AstType.Unit
+              Other))]
+        [s3 : TcTypeEnvScopedSidecar
+          (tc-type-env-scoped-sidecar-bind-marker-id
+            s2
             (tc-binder-lifetime-marker-id name-id)
-            (ast.AstType.Var alias-id))]
-        (tc-type-env-scoped-carrier-bind-id c3 name-id ty))
+            (ast.AstType.Var alias-id)
+            Other)]
+        [s4 : TcTypeEnvScopedSidecar
+          (tc-type-env-scoped-sidecar-bind-id s3 name-id ty)]
+        (TcTypeEnvScopedCarrier env s4 true))
       (tc-type-env-scoped-carrier-bind-id carrier name-id ty))))
 
 (define (tc-type-env-scoped-carrier-bind-params-at

@@ -781,4 +781,52 @@ printf '.text\n.globl _tl_start\n_tl_start: jmp v4095\n' | as -mx86-used-note=no
 capture "$RUN/chain-run" "$RUN/chain-exe"
 test "$(cat "$RUN/chain-run.status")" = 42
 
+# Constructor arrays: numeric priorities (101, 200, 65535, and hand-named
+# .init_array.5 before .init_array.00010) precede unprioritized entries in
+# input order, across ld -r'd objects and an archive member. Start code walks
+# fini from the end. Both linkers must print the same sequence.
+ctor_cc=
+for cc in gcc clang; do
+    if command -v "$cc" >/dev/null 2>&1; then ctor_cc=$cc; break; fi
+done
+if test -n "$ctor_cc"; then
+    for part in 1 2 3 4; do
+        "$ctor_cc" -c -O1 -fno-pic -fno-pie -ffreestanding -fno-stack-protector \
+            -fno-asynchronous-unwind-tables -fcf-protection=none -DPART=$part \
+            -x c tools/elf-static-oracle/ctor-priority.c.in -o "$RUN/ctor$part.o"
+    done
+    ld -r "$RUN/ctor1.o" "$RUN/ctor2.o" "$RUN/ctor3.o" -o "$RUN/ctor.o"
+    ar crs "$RUN/ctor.a" "$RUN/ctor4.o"
+    ld -static -e _tl_start --gc-sections "$RUN/ctor.o" "$RUN/ctor.a" -o "$RUN/ctor.gnu"
+    "$RUN/driver" "$RUN/ctor.o" "$RUN/ctor.a" "$RUN/ctor.internal"
+    "$RUN/ctor.gnu" > "$RUN/ctor.gnu.out"
+    "$RUN/ctor.internal" > "$RUN/ctor.internal.out"
+    test "$(cat "$RUN/ctor.gnu.out")" = '-:1 -:3 | 5:3 10:2 101:1 200:1 200:2 200:4 65535:1 -:1 -:2 -:3 -:4 | f-:3 f-:1 f200:2 f101:4 f101:1 '
+    cmp "$RUN/ctor.gnu.out" "$RUN/ctor.internal.out"
+else
+    echo 'Constructor-array oracle: SKIP, neither gcc nor clang is installed.'
+fi
+# Referenced boundaries of empty arrays are equal; unreferenced ones are
+# absent. Legacy .ctors/.dtors are diagnosed rather than linked as data.
+printf '.text\n.globl _tl_start\n_tl_start: mov $__init_array_end, %%edi\nsub $__init_array_start, %%edi\nadd $7, %%edi\nmov $60, %%eax\nsyscall\n' |
+    as -mx86-used-note=no -o "$RUN/no-ctor.o"
+"$RUN/driver" "$RUN/no-ctor.o" '' "$RUN/no-ctor"
+capture "$RUN/no-ctor-run" "$RUN/no-ctor"
+test "$(cat "$RUN/no-ctor-run.status")" = 7
+test "$(nm "$RUN/no-ctor" | grep -c '_array_')" = 2
+printf '.section .ctors,"aw"\n.quad 0\n.text\n.globl _tl_start\n_tl_start: ret\n' |
+    as -mx86-used-note=no -o "$RUN/legacy-ctors.o"
+capture "$RUN/legacy" "$RUN/driver" "$RUN/legacy-ctors.o" '' "$RUN/legacy-image"
+test "$(cat "$RUN/legacy.status")" = 1
+grep -F 'legacy .ctors/.dtors section is unsupported: .ctors' "$RUN/legacy.err"
+test ! -e "$RUN/legacy-image"
+# A priority past the ordering key's 2^29 limit is diagnosed; GCC emits at
+# most 65535.
+printf '.section .init_array.536870912,"aw",@init_array\n.quad 0\n.text\n.globl _tl_start\n_tl_start: ret\n' |
+    as -mx86-used-note=no -o "$RUN/huge-priority.o"
+capture "$RUN/huge" "$RUN/driver" "$RUN/huge-priority.o" '' "$RUN/huge-image"
+test "$(cat "$RUN/huge.status")" = 1
+grep -F 'constructor array priority exceeds 536870911: .init_array.536870912' "$RUN/huge.err"
+test ! -e "$RUN/huge-image"
+
 echo 'Static ELF build/run, GNU parity, layout, relocation bounds and publication passed.'

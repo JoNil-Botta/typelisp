@@ -1,0 +1,56 @@
+shared	linux
+call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
+call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
+decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	10	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	25	1	ordinary	-	-	-
+extern-link	extern:stdlib.checked_size/size-abort	tl_abort_string
+operation	function:stdlib.checked_size/add	surface:+
+operation	function:stdlib.checked_size/add	surface:-
+operation	function:stdlib.checked_size/add	surface:<
+operation	function:stdlib.checked_size/add	surface:>
+operation	function:stdlib.checked_size/add	surface:if
+operation	function:stdlib.checked_size/elements	surface:/
+operation	function:stdlib.checked_size/elements	surface:<
+operation	function:stdlib.checked_size/elements	surface:>
+operation	function:stdlib.checked_size/elements	surface:if
+reaches-operation	function:stdlib.checked_size/add	surface:+
+reaches-operation	function:stdlib.checked_size/add	surface:-
+reaches-operation	function:stdlib.checked_size/add	surface:<
+reaches-operation	function:stdlib.checked_size/add	surface:>
+reaches-operation	function:stdlib.checked_size/add	surface:if
+reaches-operation	function:stdlib.checked_size/elements	surface:/
+reaches-operation	function:stdlib.checked_size/elements	surface:<
+reaches-operation	function:stdlib.checked_size/elements	surface:>
+reaches-operation	function:stdlib.checked_size/elements	surface:if
+scc	extern:stdlib.checked_size/size-abort	extern:stdlib.checked_size/size-abort
+scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
+scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements
+shared	windows
+call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
+call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
+decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	10	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	25	1	ordinary	-	-	-
+extern-link	extern:stdlib.checked_size/size-abort	tl_abort_string
+operation	function:stdlib.checked_size/add	surface:+
+operation	function:stdlib.checked_size/add	surface:-
+operation	function:stdlib.checked_size/add	surface:<
+operation	function:stdlib.checked_size/add	surface:>
+operation	function:stdlib.checked_size/add	surface:if
+operation	function:stdlib.checked_size/elements	surface:/
+operation	function:stdlib.checked_size/elements	surface:<
+operation	function:stdlib.checked_size/elements	surface:>
+operation	function:stdlib.checked_size/elements	surface:if
+reaches-operation	function:stdlib.checked_size/add	surface:+
+reaches-operation	function:stdlib.checked_size/add	surface:-
+reaches-operation	function:stdlib.checked_size/add	surface:<
+reaches-operation	function:stdlib.checked_size/add	surface:>
+reaches-operation	function:stdlib.checked_size/add	surface:if
+reaches-operation	function:stdlib.checked_size/elements	surface:/
+reaches-operation	function:stdlib.checked_size/elements	surface:<
+reaches-operation	function:stdlib.checked_size/elements	surface:>
+reaches-operation	function:stdlib.checked_size/elements	surface:if
+scc	extern:stdlib.checked_size/size-abort	extern:stdlib.checked_size/size-abort
+scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
+scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements

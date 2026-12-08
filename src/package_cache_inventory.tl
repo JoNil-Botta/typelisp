@@ -202,6 +202,7 @@
             [else -1]))])))
 
 (defenum BlobVerification
+  (:must-use)
   (BlobMatches)
   (BlobMismatch)
   (BlobUnavailable))
@@ -270,6 +271,7 @@
   (unavailable bool))
 
 (defenum ResultPackageInventoryWalk
+  (:must-use)
   (Ok i64)
   (Err VerificationError))
 
@@ -553,6 +555,7 @@
     value))
 
 (defenum ResultPackageInventoryEntry
+  (:must-use)
   (Ok inv.GitInventoryEntry)
   (Err String))
 

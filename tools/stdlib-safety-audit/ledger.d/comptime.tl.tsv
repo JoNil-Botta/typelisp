@@ -1,0 +1,548 @@
+shared	linux
+call	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/current-module	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+call	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+call	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+call	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+call	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+call	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+call	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+call	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+call	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+call	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+call	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+call	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+call	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+call	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+call	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+call	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+call	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+call	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+call	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+call	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+call	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+call	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+call	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+call	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+call	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+call	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/string-concat
+call	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/module-value-type	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+call	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+call	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+call	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+call	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+decl	enum:stdlib.comptime/Expr	enum	stdlib/comptime.tl	15	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/Pattern	enum	stdlib/comptime.tl	58	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/TypeInfo	enum	stdlib/comptime.tl	123	1	ordinary	-	-	-
+decl	function:stdlib.comptime/borrowed-owner-hook	function	stdlib/comptime.tl	487	1	ordinary	-	-	-
+decl	function:stdlib.comptime/box-element-type	function	stdlib/comptime.tl	460	1	ordinary	-	-	-
+decl	function:stdlib.comptime/comptime-error	function	stdlib/comptime.tl	276	1	ordinary	-	-	-
+decl	function:stdlib.comptime/current-module	function	stdlib/comptime.tl	474	1	ordinary	-	-	-
+decl	function:stdlib.comptime/error	function	stdlib/comptime.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-array-ref	function	stdlib/comptime.tl	209	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-begin-unit	function	stdlib/comptime.tl	429	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binary-data	function	stdlib/comptime.tl	150	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-has-type?	function	stdlib/comptime.tl	606	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init	function	stdlib/comptime.tl	614	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init-callee	function	stdlib/comptime.tl	622	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list->expr-list	function	stdlib/comptime.tl	649	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-length	function	stdlib/comptime.tl	634	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-nth	function	stdlib/comptime.tl	638	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-name	function	stdlib/comptime.tl	602	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-type	function	stdlib/comptime.tl	610	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool	function	stdlib/comptime.tl	135	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool-value	function	stdlib/comptime.tl	526	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool?	function	stdlib/comptime.tl	520	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-borrow	function	stdlib/comptime.tl	199	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call	function	stdlib/comptime.tl	227	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call-args	function	stdlib/comptime.tl	628	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-first	function	stdlib/comptime.tl	574	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list->expr-list	function	stdlib/comptime.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-fold-if	function	stdlib/comptime.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-length	function	stdlib/comptime.tl	584	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-nth	function	stdlib/comptime.tl	588	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-second	function	stdlib/comptime.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-state	function	stdlib/comptime.tl	397	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step	function	stdlib/comptime.tl	405	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step-typed	function	stdlib/comptime.tl	414	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if	function	stdlib/comptime.tl	288	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-cond	function	stdlib/comptime.tl	538	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-else	function	stdlib/comptime.tl	550	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-then	function	stdlib/comptime.tl	544	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if?	function	stdlib/comptime.tl	532	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-int	function	stdlib/comptime.tl	139	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-lambda1	function	stdlib/comptime.tl	187	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-let-scope	function	stdlib/comptime.tl	382	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-cons	function	stdlib/comptime.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-empty	function	stdlib/comptime.tl	218	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-fold-if	function	stdlib/comptime.tl	298	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-length	function	stdlib/comptime.tl	559	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-nth	function	stdlib/comptime.tl	563	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-type-nth	function	stdlib/comptime.tl	570	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-match	function	stdlib/comptime.tl	365	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-borrow	function	stdlib/comptime.tl	204	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call0	function	stdlib/comptime.tl	239	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call1	function	stdlib/comptime.tl	243	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call2	function	stdlib/comptime.tl	247	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-not	function	stdlib/comptime.tl	433	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-replace	function	stdlib/comptime.tl	214	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-resource-scope	function	stdlib/comptime.tl	373	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-set-var	function	stdlib/comptime.tl	424	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-call1	function	stdlib/comptime.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-let-scope	function	stdlib/comptime.tl	391	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-splice	function	stdlib/comptime.tl	284	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string	function	stdlib/comptime.tl	143	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string-value	function	stdlib/comptime.tl	166	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string?	function	stdlib/comptime.tl	158	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-get	function	stdlib/comptime.tl	174	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-set	function	stdlib/comptime.tl	194	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-tuple-ref	function	stdlib/comptime.tl	178	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-type	function	stdlib/comptime.tl	446	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-var	function	stdlib/comptime.tl	170	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-while	function	stdlib/comptime.tl	437	1	ordinary	-	-	-
+decl	function:stdlib.comptime/function-shared-borrow-returns-string?	function	stdlib/comptime.tl	501	1	ordinary	-	-	-
+decl	function:stdlib.comptime/int->string	function	stdlib/comptime.tl	271	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm	function	stdlib/comptime.tl	352	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-cons	function	stdlib/comptime.tl	360	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-empty	function	stdlib/comptime.tl	356	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-export-macro?	function	stdlib/comptime.tl	507	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-hook	function	stdlib/comptime.tl	513	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-name	function	stdlib/comptime.tl	469	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-expr	function	stdlib/comptime.tl	497	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-type	function	stdlib/comptime.tl	492	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value?	function	stdlib/comptime.tl	478	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding	function	stdlib/comptime.tl	324	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding-typed	function	stdlib/comptime.tl	331	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-bindings	function	stdlib/comptime.tl	348	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-cons	function	stdlib/comptime.tl	343	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-empty	function	stdlib/comptime.tl	339	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-variant	function	stdlib/comptime.tl	335	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-wildcard	function	stdlib/comptime.tl	320	1	ordinary	-	-	-
+decl	function:stdlib.comptime/reference-element-type	function	stdlib/comptime.tl	465	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-append	function	stdlib/comptime.tl	261	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-concat	function	stdlib/comptime.tl	256	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-slice	function	stdlib/comptime.tl	267	1	ordinary	-	-	-
+decl	function:stdlib.comptime/syntax-name-fresh	function	stdlib/comptime.tl	442	1	ordinary	-	-	-
+decl	function:stdlib.comptime/type-expr	function	stdlib/comptime.tl	451	1	ordinary	-	-	-
+decl	function:stdlib.comptime/type-info	function	stdlib/comptime.tl	455	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClause	struct	stdlib/comptime.tl	46	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClauseList	struct	stdlib/comptime.tl	53	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClause	struct	stdlib/comptime.tl	36	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClauseList	struct	stdlib/comptime.tl	41	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprList	struct	stdlib/comptime.tl	29	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArm	struct	stdlib/comptime.tl	69	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArmList	struct	stdlib/comptime.tl	74	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/PatternList	struct	stdlib/comptime.tl	64	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeField	struct	stdlib/comptime.tl	84	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeFieldList	struct	stdlib/comptime.tl	89	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeInfoList	struct	stdlib/comptime.tl	79	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParam	struct	stdlib/comptime.tl	113	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParamList	struct	stdlib/comptime.tl	118	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariant	struct	stdlib/comptime.tl	103	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantList	struct	stdlib/comptime.tl	108	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayload	struct	stdlib/comptime.tl	94	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayloadList	struct	stdlib/comptime.tl	98	1	ordinary	-	-	-
+scc	enum:stdlib.comptime/Expr	enum:stdlib.comptime/Expr
+scc	enum:stdlib.comptime/Pattern	enum:stdlib.comptime/Pattern
+scc	enum:stdlib.comptime/TypeInfo	enum:stdlib.comptime/TypeInfo
+scc	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/borrowed-owner-hook
+scc	function:stdlib.comptime/box-element-type	function:stdlib.comptime/box-element-type
+scc	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+scc	function:stdlib.comptime/current-module	function:stdlib.comptime/current-module
+scc	function:stdlib.comptime/error	function:stdlib.comptime/error
+scc	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+scc	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+scc	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+scc	function:stdlib.comptime/expr-binding-clause-has-type?	function:stdlib.comptime/expr-binding-clause-has-type?
+scc	function:stdlib.comptime/expr-binding-clause-init	function:stdlib.comptime/expr-binding-clause-init
+scc	function:stdlib.comptime/expr-binding-clause-init-callee	function:stdlib.comptime/expr-binding-clause-init-callee
+scc	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+scc	function:stdlib.comptime/expr-binding-clause-list-length	function:stdlib.comptime/expr-binding-clause-list-length
+scc	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+scc	function:stdlib.comptime/expr-binding-clause-name	function:stdlib.comptime/expr-binding-clause-name
+scc	function:stdlib.comptime/expr-binding-clause-type	function:stdlib.comptime/expr-binding-clause-type
+scc	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+scc	function:stdlib.comptime/expr-bool-value	function:stdlib.comptime/expr-bool-value
+scc	function:stdlib.comptime/expr-bool?	function:stdlib.comptime/expr-bool?
+scc	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+scc	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+scc	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-call-args
+scc	function:stdlib.comptime/expr-clause-first	function:stdlib.comptime/expr-clause-first
+scc	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/expr-clause-list->expr-list
+scc	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/expr-clause-list-fold-if
+scc	function:stdlib.comptime/expr-clause-list-length	function:stdlib.comptime/expr-clause-list-length
+scc	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+scc	function:stdlib.comptime/expr-clause-second	function:stdlib.comptime/expr-clause-second
+scc	function:stdlib.comptime/expr-for-owned-state	function:stdlib.comptime/expr-for-owned-state
+scc	function:stdlib.comptime/expr-for-owned-step	function:stdlib.comptime/expr-for-owned-step
+scc	function:stdlib.comptime/expr-for-owned-step-typed	function:stdlib.comptime/expr-for-owned-step-typed
+scc	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+scc	function:stdlib.comptime/expr-if-cond	function:stdlib.comptime/expr-if-cond
+scc	function:stdlib.comptime/expr-if-else	function:stdlib.comptime/expr-if-else
+scc	function:stdlib.comptime/expr-if-then	function:stdlib.comptime/expr-if-then
+scc	function:stdlib.comptime/expr-if?	function:stdlib.comptime/expr-if?
+scc	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+scc	function:stdlib.comptime/expr-lambda1	function:stdlib.comptime/expr-lambda1
+scc	function:stdlib.comptime/expr-let-scope	function:stdlib.comptime/expr-let-scope
+scc	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/expr-list-cons
+scc	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+scc	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+scc	function:stdlib.comptime/expr-list-length	function:stdlib.comptime/expr-list-length
+scc	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+scc	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-type-nth
+scc	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+scc	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+scc	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+scc	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+scc	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+scc	function:stdlib.comptime/expr-not	function:stdlib.comptime/expr-not
+scc	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+scc	function:stdlib.comptime/expr-resource-scope	function:stdlib.comptime/expr-resource-scope
+scc	function:stdlib.comptime/expr-set-var	function:stdlib.comptime/expr-set-var
+scc	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+scc	function:stdlib.comptime/expr-shared-let-scope	function:stdlib.comptime/expr-shared-let-scope
+scc	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+scc	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+scc	function:stdlib.comptime/expr-string-value	function:stdlib.comptime/expr-string-value
+scc	function:stdlib.comptime/expr-string?	function:stdlib.comptime/expr-string?
+scc	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+scc	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+scc	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+scc	function:stdlib.comptime/expr-type	function:stdlib.comptime/expr-type
+scc	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+scc	function:stdlib.comptime/expr-while	function:stdlib.comptime/expr-while
+scc	function:stdlib.comptime/function-shared-borrow-returns-string?	function:stdlib.comptime/function-shared-borrow-returns-string?
+scc	function:stdlib.comptime/int->string	function:stdlib.comptime/int->string
+scc	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+scc	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/match-arm-list-cons
+scc	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+scc	function:stdlib.comptime/module-export-macro?	function:stdlib.comptime/module-export-macro?
+scc	function:stdlib.comptime/module-hook	function:stdlib.comptime/module-hook
+scc	function:stdlib.comptime/module-name	function:stdlib.comptime/module-name
+scc	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/module-value-expr
+scc	function:stdlib.comptime/module-value-type	function:stdlib.comptime/module-value-type
+scc	function:stdlib.comptime/module-value?	function:stdlib.comptime/module-value?
+scc	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+scc	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding-typed
+scc	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+scc	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/pattern-list-cons
+scc	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+scc	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+scc	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+scc	function:stdlib.comptime/reference-element-type	function:stdlib.comptime/reference-element-type
+scc	function:stdlib.comptime/string-append	function:stdlib.comptime/string-append
+scc	function:stdlib.comptime/string-concat	function:stdlib.comptime/string-concat
+scc	function:stdlib.comptime/string-slice	function:stdlib.comptime/string-slice
+scc	function:stdlib.comptime/syntax-name-fresh	function:stdlib.comptime/syntax-name-fresh
+scc	function:stdlib.comptime/type-expr	function:stdlib.comptime/type-expr
+scc	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+scc	struct:stdlib.comptime/ExprBindingClause	struct:stdlib.comptime/ExprBindingClause
+scc	struct:stdlib.comptime/ExprBindingClauseList	struct:stdlib.comptime/ExprBindingClauseList
+scc	struct:stdlib.comptime/ExprClause	struct:stdlib.comptime/ExprClause
+scc	struct:stdlib.comptime/ExprClauseList	struct:stdlib.comptime/ExprClauseList
+scc	struct:stdlib.comptime/ExprList	struct:stdlib.comptime/ExprList
+scc	struct:stdlib.comptime/MatchArm	struct:stdlib.comptime/MatchArm
+scc	struct:stdlib.comptime/MatchArmList	struct:stdlib.comptime/MatchArmList
+scc	struct:stdlib.comptime/PatternList	struct:stdlib.comptime/PatternList
+scc	struct:stdlib.comptime/TypeField	struct:stdlib.comptime/TypeField
+scc	struct:stdlib.comptime/TypeFieldList	struct:stdlib.comptime/TypeFieldList
+scc	struct:stdlib.comptime/TypeInfoList	struct:stdlib.comptime/TypeInfoList
+scc	struct:stdlib.comptime/TypeParam	struct:stdlib.comptime/TypeParam
+scc	struct:stdlib.comptime/TypeParamList	struct:stdlib.comptime/TypeParamList
+scc	struct:stdlib.comptime/TypeVariant	struct:stdlib.comptime/TypeVariant
+scc	struct:stdlib.comptime/TypeVariantList	struct:stdlib.comptime/TypeVariantList
+scc	struct:stdlib.comptime/TypeVariantPayload	struct:stdlib.comptime/TypeVariantPayload
+scc	struct:stdlib.comptime/TypeVariantPayloadList	struct:stdlib.comptime/TypeVariantPayloadList
+shared	windows
+call	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/current-module	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+call	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+call	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+call	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+call	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+call	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+call	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+call	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+call	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+call	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+call	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+call	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+call	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+call	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+call	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+call	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+call	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+call	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+call	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+call	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+call	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+call	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+call	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+call	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+call	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+call	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/string-concat
+call	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/module-value-type	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+call	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+call	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+call	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+call	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+decl	enum:stdlib.comptime/Expr	enum	stdlib/comptime.tl	15	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/Pattern	enum	stdlib/comptime.tl	58	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/TypeInfo	enum	stdlib/comptime.tl	123	1	ordinary	-	-	-
+decl	function:stdlib.comptime/borrowed-owner-hook	function	stdlib/comptime.tl	487	1	ordinary	-	-	-
+decl	function:stdlib.comptime/box-element-type	function	stdlib/comptime.tl	460	1	ordinary	-	-	-
+decl	function:stdlib.comptime/comptime-error	function	stdlib/comptime.tl	276	1	ordinary	-	-	-
+decl	function:stdlib.comptime/current-module	function	stdlib/comptime.tl	474	1	ordinary	-	-	-
+decl	function:stdlib.comptime/error	function	stdlib/comptime.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-array-ref	function	stdlib/comptime.tl	209	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-begin-unit	function	stdlib/comptime.tl	429	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binary-data	function	stdlib/comptime.tl	150	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-has-type?	function	stdlib/comptime.tl	606	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init	function	stdlib/comptime.tl	614	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init-callee	function	stdlib/comptime.tl	622	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list->expr-list	function	stdlib/comptime.tl	649	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-length	function	stdlib/comptime.tl	634	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-nth	function	stdlib/comptime.tl	638	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-name	function	stdlib/comptime.tl	602	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-type	function	stdlib/comptime.tl	610	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool	function	stdlib/comptime.tl	135	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool-value	function	stdlib/comptime.tl	526	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool?	function	stdlib/comptime.tl	520	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-borrow	function	stdlib/comptime.tl	199	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call	function	stdlib/comptime.tl	227	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call-args	function	stdlib/comptime.tl	628	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-first	function	stdlib/comptime.tl	574	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list->expr-list	function	stdlib/comptime.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-fold-if	function	stdlib/comptime.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-length	function	stdlib/comptime.tl	584	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-nth	function	stdlib/comptime.tl	588	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-second	function	stdlib/comptime.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-state	function	stdlib/comptime.tl	397	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step	function	stdlib/comptime.tl	405	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step-typed	function	stdlib/comptime.tl	414	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if	function	stdlib/comptime.tl	288	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-cond	function	stdlib/comptime.tl	538	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-else	function	stdlib/comptime.tl	550	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-then	function	stdlib/comptime.tl	544	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if?	function	stdlib/comptime.tl	532	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-int	function	stdlib/comptime.tl	139	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-lambda1	function	stdlib/comptime.tl	187	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-let-scope	function	stdlib/comptime.tl	382	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-cons	function	stdlib/comptime.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-empty	function	stdlib/comptime.tl	218	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-fold-if	function	stdlib/comptime.tl	298	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-length	function	stdlib/comptime.tl	559	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-nth	function	stdlib/comptime.tl	563	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-type-nth	function	stdlib/comptime.tl	570	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-match	function	stdlib/comptime.tl	365	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-borrow	function	stdlib/comptime.tl	204	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call0	function	stdlib/comptime.tl	239	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call1	function	stdlib/comptime.tl	243	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call2	function	stdlib/comptime.tl	247	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-not	function	stdlib/comptime.tl	433	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-replace	function	stdlib/comptime.tl	214	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-resource-scope	function	stdlib/comptime.tl	373	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-set-var	function	stdlib/comptime.tl	424	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-call1	function	stdlib/comptime.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-let-scope	function	stdlib/comptime.tl	391	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-splice	function	stdlib/comptime.tl	284	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string	function	stdlib/comptime.tl	143	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string-value	function	stdlib/comptime.tl	166	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string?	function	stdlib/comptime.tl	158	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-get	function	stdlib/comptime.tl	174	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-set	function	stdlib/comptime.tl	194	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-tuple-ref	function	stdlib/comptime.tl	178	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-type	function	stdlib/comptime.tl	446	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-var	function	stdlib/comptime.tl	170	1	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-while	function	stdlib/comptime.tl	437	1	ordinary	-	-	-
+decl	function:stdlib.comptime/function-shared-borrow-returns-string?	function	stdlib/comptime.tl	501	1	ordinary	-	-	-
+decl	function:stdlib.comptime/int->string	function	stdlib/comptime.tl	271	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm	function	stdlib/comptime.tl	352	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-cons	function	stdlib/comptime.tl	360	1	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-empty	function	stdlib/comptime.tl	356	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-export-macro?	function	stdlib/comptime.tl	507	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-hook	function	stdlib/comptime.tl	513	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-name	function	stdlib/comptime.tl	469	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-expr	function	stdlib/comptime.tl	497	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-type	function	stdlib/comptime.tl	492	1	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value?	function	stdlib/comptime.tl	478	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding	function	stdlib/comptime.tl	324	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding-typed	function	stdlib/comptime.tl	331	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-bindings	function	stdlib/comptime.tl	348	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-cons	function	stdlib/comptime.tl	343	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-empty	function	stdlib/comptime.tl	339	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-variant	function	stdlib/comptime.tl	335	1	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-wildcard	function	stdlib/comptime.tl	320	1	ordinary	-	-	-
+decl	function:stdlib.comptime/reference-element-type	function	stdlib/comptime.tl	465	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-append	function	stdlib/comptime.tl	261	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-concat	function	stdlib/comptime.tl	256	1	ordinary	-	-	-
+decl	function:stdlib.comptime/string-slice	function	stdlib/comptime.tl	267	1	ordinary	-	-	-
+decl	function:stdlib.comptime/syntax-name-fresh	function	stdlib/comptime.tl	442	1	ordinary	-	-	-
+decl	function:stdlib.comptime/type-expr	function	stdlib/comptime.tl	451	1	ordinary	-	-	-
+decl	function:stdlib.comptime/type-info	function	stdlib/comptime.tl	455	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClause	struct	stdlib/comptime.tl	46	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClauseList	struct	stdlib/comptime.tl	53	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClause	struct	stdlib/comptime.tl	36	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClauseList	struct	stdlib/comptime.tl	41	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprList	struct	stdlib/comptime.tl	29	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArm	struct	stdlib/comptime.tl	69	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArmList	struct	stdlib/comptime.tl	74	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/PatternList	struct	stdlib/comptime.tl	64	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeField	struct	stdlib/comptime.tl	84	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeFieldList	struct	stdlib/comptime.tl	89	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeInfoList	struct	stdlib/comptime.tl	79	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParam	struct	stdlib/comptime.tl	113	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParamList	struct	stdlib/comptime.tl	118	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariant	struct	stdlib/comptime.tl	103	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantList	struct	stdlib/comptime.tl	108	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayload	struct	stdlib/comptime.tl	94	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayloadList	struct	stdlib/comptime.tl	98	1	ordinary	-	-	-
+scc	enum:stdlib.comptime/Expr	enum:stdlib.comptime/Expr
+scc	enum:stdlib.comptime/Pattern	enum:stdlib.comptime/Pattern
+scc	enum:stdlib.comptime/TypeInfo	enum:stdlib.comptime/TypeInfo
+scc	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/borrowed-owner-hook
+scc	function:stdlib.comptime/box-element-type	function:stdlib.comptime/box-element-type
+scc	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+scc	function:stdlib.comptime/current-module	function:stdlib.comptime/current-module
+scc	function:stdlib.comptime/error	function:stdlib.comptime/error
+scc	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+scc	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+scc	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+scc	function:stdlib.comptime/expr-binding-clause-has-type?	function:stdlib.comptime/expr-binding-clause-has-type?
+scc	function:stdlib.comptime/expr-binding-clause-init	function:stdlib.comptime/expr-binding-clause-init
+scc	function:stdlib.comptime/expr-binding-clause-init-callee	function:stdlib.comptime/expr-binding-clause-init-callee
+scc	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+scc	function:stdlib.comptime/expr-binding-clause-list-length	function:stdlib.comptime/expr-binding-clause-list-length
+scc	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+scc	function:stdlib.comptime/expr-binding-clause-name	function:stdlib.comptime/expr-binding-clause-name
+scc	function:stdlib.comptime/expr-binding-clause-type	function:stdlib.comptime/expr-binding-clause-type
+scc	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+scc	function:stdlib.comptime/expr-bool-value	function:stdlib.comptime/expr-bool-value
+scc	function:stdlib.comptime/expr-bool?	function:stdlib.comptime/expr-bool?
+scc	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+scc	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+scc	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-call-args
+scc	function:stdlib.comptime/expr-clause-first	function:stdlib.comptime/expr-clause-first
+scc	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/expr-clause-list->expr-list
+scc	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/expr-clause-list-fold-if
+scc	function:stdlib.comptime/expr-clause-list-length	function:stdlib.comptime/expr-clause-list-length
+scc	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+scc	function:stdlib.comptime/expr-clause-second	function:stdlib.comptime/expr-clause-second
+scc	function:stdlib.comptime/expr-for-owned-state	function:stdlib.comptime/expr-for-owned-state
+scc	function:stdlib.comptime/expr-for-owned-step	function:stdlib.comptime/expr-for-owned-step
+scc	function:stdlib.comptime/expr-for-owned-step-typed	function:stdlib.comptime/expr-for-owned-step-typed
+scc	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+scc	function:stdlib.comptime/expr-if-cond	function:stdlib.comptime/expr-if-cond
+scc	function:stdlib.comptime/expr-if-else	function:stdlib.comptime/expr-if-else
+scc	function:stdlib.comptime/expr-if-then	function:stdlib.comptime/expr-if-then
+scc	function:stdlib.comptime/expr-if?	function:stdlib.comptime/expr-if?
+scc	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+scc	function:stdlib.comptime/expr-lambda1	function:stdlib.comptime/expr-lambda1
+scc	function:stdlib.comptime/expr-let-scope	function:stdlib.comptime/expr-let-scope
+scc	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/expr-list-cons
+scc	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+scc	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+scc	function:stdlib.comptime/expr-list-length	function:stdlib.comptime/expr-list-length
+scc	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+scc	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-type-nth
+scc	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+scc	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+scc	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+scc	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+scc	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+scc	function:stdlib.comptime/expr-not	function:stdlib.comptime/expr-not
+scc	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+scc	function:stdlib.comptime/expr-resource-scope	function:stdlib.comptime/expr-resource-scope
+scc	function:stdlib.comptime/expr-set-var	function:stdlib.comptime/expr-set-var
+scc	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+scc	function:stdlib.comptime/expr-shared-let-scope	function:stdlib.comptime/expr-shared-let-scope
+scc	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+scc	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+scc	function:stdlib.comptime/expr-string-value	function:stdlib.comptime/expr-string-value
+scc	function:stdlib.comptime/expr-string?	function:stdlib.comptime/expr-string?
+scc	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+scc	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+scc	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+scc	function:stdlib.comptime/expr-type	function:stdlib.comptime/expr-type
+scc	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+scc	function:stdlib.comptime/expr-while	function:stdlib.comptime/expr-while
+scc	function:stdlib.comptime/function-shared-borrow-returns-string?	function:stdlib.comptime/function-shared-borrow-returns-string?
+scc	function:stdlib.comptime/int->string	function:stdlib.comptime/int->string
+scc	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+scc	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/match-arm-list-cons
+scc	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+scc	function:stdlib.comptime/module-export-macro?	function:stdlib.comptime/module-export-macro?
+scc	function:stdlib.comptime/module-hook	function:stdlib.comptime/module-hook
+scc	function:stdlib.comptime/module-name	function:stdlib.comptime/module-name
+scc	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/module-value-expr
+scc	function:stdlib.comptime/module-value-type	function:stdlib.comptime/module-value-type
+scc	function:stdlib.comptime/module-value?	function:stdlib.comptime/module-value?
+scc	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+scc	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding-typed
+scc	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+scc	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/pattern-list-cons
+scc	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+scc	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+scc	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+scc	function:stdlib.comptime/reference-element-type	function:stdlib.comptime/reference-element-type
+scc	function:stdlib.comptime/string-append	function:stdlib.comptime/string-append
+scc	function:stdlib.comptime/string-concat	function:stdlib.comptime/string-concat
+scc	function:stdlib.comptime/string-slice	function:stdlib.comptime/string-slice
+scc	function:stdlib.comptime/syntax-name-fresh	function:stdlib.comptime/syntax-name-fresh
+scc	function:stdlib.comptime/type-expr	function:stdlib.comptime/type-expr
+scc	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+scc	struct:stdlib.comptime/ExprBindingClause	struct:stdlib.comptime/ExprBindingClause
+scc	struct:stdlib.comptime/ExprBindingClauseList	struct:stdlib.comptime/ExprBindingClauseList
+scc	struct:stdlib.comptime/ExprClause	struct:stdlib.comptime/ExprClause
+scc	struct:stdlib.comptime/ExprClauseList	struct:stdlib.comptime/ExprClauseList
+scc	struct:stdlib.comptime/ExprList	struct:stdlib.comptime/ExprList
+scc	struct:stdlib.comptime/MatchArm	struct:stdlib.comptime/MatchArm
+scc	struct:stdlib.comptime/MatchArmList	struct:stdlib.comptime/MatchArmList
+scc	struct:stdlib.comptime/PatternList	struct:stdlib.comptime/PatternList
+scc	struct:stdlib.comptime/TypeField	struct:stdlib.comptime/TypeField
+scc	struct:stdlib.comptime/TypeFieldList	struct:stdlib.comptime/TypeFieldList
+scc	struct:stdlib.comptime/TypeInfoList	struct:stdlib.comptime/TypeInfoList
+scc	struct:stdlib.comptime/TypeParam	struct:stdlib.comptime/TypeParam
+scc	struct:stdlib.comptime/TypeParamList	struct:stdlib.comptime/TypeParamList
+scc	struct:stdlib.comptime/TypeVariant	struct:stdlib.comptime/TypeVariant
+scc	struct:stdlib.comptime/TypeVariantList	struct:stdlib.comptime/TypeVariantList
+scc	struct:stdlib.comptime/TypeVariantPayload	struct:stdlib.comptime/TypeVariantPayload
+scc	struct:stdlib.comptime/TypeVariantPayloadList	struct:stdlib.comptime/TypeVariantPayloadList

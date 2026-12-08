@@ -21,6 +21,7 @@
 (define (shared-left
   [left : (& shared ElisionItem)]
   [right : (& shared ElisionItem)]) : (& ElisionItem)
+  ;; lint-allow: identical-if-branches -- the elided return through a join
   (if (= left.value right.value)
     left
     left))

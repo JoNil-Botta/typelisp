@@ -1452,10 +1452,22 @@
                 (doc-test-runnable-exec-message
                   index
                   (process.error-message error)))])])]
-    (build_run_core.source-tool-clean-temp-files files true)
     (match message
-      [(No) (No)]
-      [(Some text) (Some (Failure path source-line index text))])))
+      [(No)
+        (match (build_run_core.source-tool-clean-temp-files files true)
+          [(Ok) (No)]
+          [(Err cleanup)
+            (Some
+              (Failure
+                path
+                source-line
+                index
+                (doc-test-runnable-exec-message index cleanup)))])]
+      [(Some text)
+        (let
+          ;; First error wins: the example failure stands over cleanup.
+          [_cleanup (build_run_core.source-tool-clean-temp-files files true)]
+          (Some (Failure path source-line index text)))])))
 
 (define (doc-test-run-runnable-example-with-roots
   [path : String]

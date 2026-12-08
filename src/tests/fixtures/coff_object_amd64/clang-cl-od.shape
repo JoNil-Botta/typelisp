@@ -1,0 +1,143 @@
+ok
+S	.text	1615855648	257	10	0
+R	18	32	4
+R	42	34	4
+R	137	35	4
+R	159	36	11
+R	167	12	4
+R	173	37	4
+R	179	32	4
+R	188	28	4
+R	218	34	4
+R	241	38	4
+S	.data	3224371264	0	0	0
+S	.bss	3224371328	4	0	0
+S	.xdata	1076887616	8	0	0
+S	.tls$	3224371264	4	0	0
+S	.data	3224375360	4	0	0
+S	.CRT$XCU	1077936192	8	1	0
+R	0	31	1
+S	.drectve	1051136	48	0	0
+S	.debug$S	1110442048	1052	28	0
+R	212	28	11
+R	216	28	10
+R	276	28	11
+R	280	28	10
+R	348	31	11
+R	352	31	10
+R	412	31	11
+R	416	31	10
+R	484	33	11
+R	488	33	10
+R	596	0	11
+R	600	0	10
+R	628	0	11
+R	632	0	10
+R	664	0	11
+R	668	0	10
+R	688	0	11
+R	692	0	10
+R	716	0	11
+R	720	0	10
+R	740	33	11
+R	744	33	10
+R	812	36	11
+R	816	36	10
+R	840	39	11
+R	844	39	10
+R	876	32	11
+R	880	32	10
+S	.debug$T	1110442048	1600	0	0
+S	.pdata	1076887616	12	3	0
+R	0	0	3
+R	4	0	3
+R	8	6	3
+S	.llvm_addrsig	1050624	5	0	0
+S	.debug$S	1110446144	44	2	0
+R	20	12	11
+R	24	12	10
+Y	.text	0	0	1	0	3	1
+A	section	257	10	0	297076197	1	0
+Y	.data	2	0	2	0	3	1
+A	section	0	0	0	0	2	0
+Y	.bss	4	0	3	0	3	1
+A	section	4	0	0	0	3	0
+Y	.xdata	6	0	4	0	3	1
+A	section	8	0	0	2332683909	4	0
+Y	.tls$	8	0	5	0	3	1
+A	section	4	0	0	2648127673	5	0
+Y	.data	10	0	6	0	3	1
+A	section	4	0	0	313896942	6	2
+Y	selectany_value	12	0	6	0	2	0
+Y	.CRT$XCU	13	0	7	0	3	1
+A	section	8	1	0	0	7	0
+Y	.drectve	15	0	8	0	3	1
+A	section	48	0	0	149686238	8	0
+Y	.debug$S	17	0	9	0	3	1
+A	section	1052	28	0	1961509920	9	0
+Y	.debug$S	19	0	13	0	3	1
+A	section	44	2	0	1152594207	6	5
+Y	.debug$T	21	0	10	0	3	1
+A	section	1600	0	0	4037520321	10	0
+Y	.pdata	23	0	11	0	3	1
+A	section	12	3	0	1928122578	11	0
+Y	.llvm_addrsig	25	0	12	0	3	1
+A	section	5	0	0	2012034049	12	0
+Y	@feat.00	27	0	-1	0	3	0
+Y	weak_hook	28	0	0	0	105	1
+A	weak	30	3
+Y	.weak.weak_hook.default.a_function_with_a_rather_long_external_name	30	0	1	32	2	0
+Y	construct	31	16	1	32	3	0
+Y	constructed	32	0	3	0	3	0
+Y	a_function_with_a_rather_long_external_name	33	32	1	32	2	0
+Y	__security_cookie	34	0	0	0	2	0
+Y	_tls_index	35	0	0	0	2	0
+Y	tls_counter	36	0	5	0	2	0
+Y	external_value	37	0	0	0	2	0
+Y	__security_check_cookie	38	0	0	0	2	0
+Y	fixture_constructor	39	0	7	0	2	0
+Y	.file	40	0	-2	0	103	1
+A	file
+M	0	0
+M	1	-1
+M	2	1
+M	3	-1
+M	4	2
+M	5	-1
+M	6	3
+M	7	-1
+M	8	4
+M	9	-1
+M	10	5
+M	11	-1
+M	12	6
+M	13	7
+M	14	-1
+M	15	8
+M	16	-1
+M	17	9
+M	18	-1
+M	19	10
+M	20	-1
+M	21	11
+M	22	-1
+M	23	12
+M	24	-1
+M	25	13
+M	26	-1
+M	27	14
+M	28	15
+M	29	-1
+M	30	16
+M	31	17
+M	32	18
+M	33	19
+M	34	20
+M	35	21
+M	36	22
+M	37	23
+M	38	24
+M	39	25
+M	40	26
+M	41	-1
+F	0	14

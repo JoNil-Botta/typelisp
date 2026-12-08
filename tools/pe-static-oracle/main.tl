@@ -14,6 +14,8 @@
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
+(import linker_coff_object_reader as cor)
+(import linker_coff_object_reader_test_dump as dump)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.process)
@@ -350,10 +352,23 @@
             (Ok)]
           [(Omitted) (Err "missing PE oracle selection")])))))
 
+;; The reader's stable record projection for one object, compared with
+;; llvm-readobj by tools/pe-static-oracle/coff-dump-oracle.sh.
+(define (coff-dump [path : (& str)]) : graph.Status
+  (match (io.try-read-file path)
+    [(ErrIoBytes error) (Err (io.error-message error))]
+    [(OkIoBytes contents)
+      (let
+        [data (buf.to-array contents)]
+        [text (dump.outcome (& (cor.read (& data) (& (cor.default-limits)))))]
+        (io.stdout-write (buf.str-as-bytes (& text)))
+        (Ok))]))
+
 (define (main) : i64
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
     [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
+    [(string.eq (io.arg 1) "--coff-dump") (coff-dump (io.arg 2))]
     [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines false false)]
     [(string.eq (io.arg 1) "--rsds") (codeview-lines true true)]
     [(string.eq (io.arg 1) "--check-pair")

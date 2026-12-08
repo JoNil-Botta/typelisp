@@ -3,12 +3,11 @@
 ;; bigobj only past 65,279 sections, so no small producer exists. The clang
 ;; objects in tests/integration/linker_pe use it to link bigobj inputs.
 (import linker_coff_object_reader as cor)
+(import linker_coff_object_reader_test_dump as dump)
 (import stdlib.byte_le as le)
 (import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.string)
-(import stdlib.str_cat_runtime as cat)
-(import stdlib.text_buf as text)
 (import stdlib.test)
 
 ;; The same object in bigobj form: a 56-byte header, file pointers moved by
@@ -70,69 +69,6 @@
         (array-ref out (+ moved (* nsym 20) i))
         (array-ref data (+ strings i))))
     out))
-
-;; A format-independent projection: no file offsets, so an ordinary object and
-;; its bigobj form project identically.
-(define (shape [o : (& o cor.CoffObject)]) : String
-  (let
-    [out : text.TextBuf (text.empty)]
-    (for [i (iterator.range 0 o.sections.len)]
-      (let
-        [s : (& o cor.CoffSection) (& (array-ref o.sections.slots i))]
-        (text.append!
-          out
-          (format.format
-            "S\t{}\t{}\t{}\t{}\t{}\n"
-            s.name
-            s.characteristics
-            s.size
-            s.relocation-count
-            s.line-count))
-        (for [r
-          (iterator.range
-            s.first-relocation
-            (+ s.first-relocation s.relocation-count))]
-          (let
-            [rel : (& o cor.CoffRelocation)
-              (& (array-ref o.relocations.slots r))]
-            (text.append!
-              out
-              (format.format "R\t{}\t{}\t{}\n" rel.offset rel.symbol rel.kind))))))
-    (for [i (iterator.range 0 o.symbols.len)]
-      (let
-        [s : (& o cor.CoffSymbol) (& (array-ref o.symbols.slots i))]
-        (text.append!
-          out
-          (format.format
-            "Y\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
-            s.name
-            s.slot
-            s.value
-            s.section
-            s.type
-            s.storage
-            s.aux-count))
-        (for [k (iterator.range s.first-aux (+ s.first-aux s.aux-count))]
-          (text.append!
-            out
-            (match (array-ref o.auxiliary.slots k).aux
-              [(SectionDefinition d)
-                (format.format
-                  "A\tsection\t{}\t{}\t{}\t{}\t{}\t{}\n"
-                  d.length
-                  d.relocations
-                  d.lines
-                  d.checksum
-                  d.number
-                  d.selection)]
-              [(WeakExternal tag flags)
-                (format.format "A\tweak\t{}\t{}\n" tag flags)]
-              [(File) "A\tfile\n"]
-              [(Opaque) "A\topaque\n"])))))
-    (for [i (iterator.range 0 o.slots.len)]
-      (text.append! out (format.format "M\t{}\t{}\n" i (cor.primary-at o i))))
-    (text.append! out (format.format "F\t{}\t{}\n" o.feat00 o.feat00-symbol))
-    (text.render out)))
 
 (define (name!
   [data : (&mut d (__tl_dyn-array u8))]
@@ -203,38 +139,10 @@
 (define (read [data : (& d (__tl_dyn-array u8))]) : cor.CoffInput
   (cor.read data (& (cor.default-limits))))
 
-(define (error-text [kind : (& cor.CoffObjectErrorKind)]) : String
-  (match kind
-    [(InvalidLimits) "invalid-limits"]
-    [(InputLimit) "input-limit"]
-    [(SectionLimit) "section-limit"]
-    [(SymbolLimit) "symbol-limit"]
-    [(RelocationLimit) "relocation-limit"]
-    [(NameLimit) "name-limit"]
-    [(Truncated) "truncated"]
-    [(UnsupportedMachine) "unsupported-machine"]
-    [(UnsupportedVersion) "unsupported-version"]
-    [(BadBigObjUuid) "bad-bigobj-uuid"]
-    [(ReservedField) "reserved-field"]
-    [(TableExtent) "table-extent"]
-    [(SectionExtent) "section-extent"]
-    [(RelocationExtent) "relocation-extent"]
-    [(RelocationOverflow) "relocation-overflow"]
-    [(LineNumberExtent) "line-number-extent"]
-    [(InvalidName) "invalid-name"]
-    [(UnterminatedName) "unterminated-name"]
-    [(SectionIndex) "section-index"]
-    [(SymbolIndex) "symbol-index"]
-    [(AuxiliaryChain) "auxiliary-chain"]))
-
 (define (outcome-with
   [data : (& d (__tl_dyn-array u8))]
   [limits : (& cor.CoffObjectLimits)]) : String
-  (match (cor.read data limits)
-    [(Object o) (cat.str-cat "ok\n" (shape (& o)))]
-    [(ShortImport) "short-import"]
-    [(Failed e)
-      (format.format "{}@{}#{}" (error-text (& e.kind)) e.offset e.section)]))
+  (dump.outcome (& (cor.read data limits))))
 
 (define (outcome [data : (& d (__tl_dyn-array u8))]) : String
   (outcome-with data (& (cor.default-limits))))
@@ -616,6 +524,130 @@
       "invalid-limits@0#0"
       "limits")))
 
+;; Exactly what clang 23 writes for `.data` holding 65,536 `.long ext@IMGREL`:
+;; the header count is 0xffff, IMAGE_SCN_LNK_NRELOC_OVFL is set, and the first
+;; row's VirtualAddress holds the real count plus the marker row. The
+;; coff-object-dump-oracle gate compares the installed clang's object with
+;; llvm-readobj; this layout keeps the normal test free of LLVM.
+(define (clang-overflow) : (__tl_dyn-array u8)
+  (let
+    [count : i64 65536]
+    [raw : i64 140]
+    [rows : i64 (+ raw (* count 4))]
+    [symtab : i64 (+ rows (* (+ count 1) 10))]
+    [data (__tl_make-array u8 (+ symtab (* 7 18) 4))]
+    (le.set-u16! (&mut data) 0 0x8664)
+    (le.set-u16! (&mut data) 2 3)
+    (le.set-u32! (&mut data) 8 symtab)
+    (le.set-u32! (&mut data) 12 7)
+    (name! (&mut data) 20 ".text")
+    (le.set-u32! (&mut data) 40 raw)
+    (le.set-u32! (&mut data) 56 0x60300020)
+    (name! (&mut data) 60 ".data")
+    (le.set-u32! (&mut data) 76 (* count 4))
+    (le.set-u32! (&mut data) 80 raw)
+    (le.set-u32! (&mut data) 84 rows)
+    (le.set-u16! (&mut data) 92 0xffff)
+    (le.set-u32! (&mut data) 96 0xc1300040)
+    (name! (&mut data) 100 ".bss")
+    (le.set-u32! (&mut data) 136 0xc0300080)
+    (le.set-u32! (&mut data) rows (+ count 1))
+    (for [r (iterator.range 0 count)]
+      (let
+        [at (+ rows (* (+ r 1) 10))]
+        (le.set-u32! (&mut data) at (* r 4))
+        (le.set-u32! (&mut data) (+ at 4) 6)
+        (le.set-u16! (&mut data) (+ at 8) 3)))
+    (for [k (iterator.range 0 3)]
+      (let
+        [at (+ symtab (* k 36))]
+        (name!
+          (&mut data)
+          at
+          (cond [(= k 0) ".text"] [(= k 1) ".data"] [else ".bss"]))
+        (le.set-u16! (&mut data) (+ at 12) (+ k 1))
+        (set! (array-ref data (+ at 16)) 3)
+        (set! (array-ref data (+ at 17)) 1)
+        (le.set-u16! (&mut data) (+ at 18 12) (+ k 1))))
+    (le.set-u32! (&mut data) (+ symtab 54) (* count 4))
+    (le.set-u16! (&mut data) (+ symtab 58) 0xffff)
+    (name! (&mut data) (+ symtab 108) "ext")
+    (set! (array-ref data (+ symtab 124)) 2)
+    (le.set-u32! (&mut data) (+ symtab 126) 4)
+    data))
+
+(define (clang-overflow-tests) : unit
+  (let
+    [data (clang-overflow)]
+    (test.assert-i64-eq (array-length data) 917784 "clang object size")
+    (match (read (& data))
+      [(Object o)
+        (let
+          [s : (& o cor.CoffSection) (& (array-ref o.sections.slots 1))]
+          (test.assert-i64-eq s.relocation-count 65536 "real count")
+          (test.assert-i64-eq s.first-relocation 0 "first row ordinal")
+          (test.assert-i64-eq s.relocations (+ 262284 10) "first real row")
+          (test.assert-i64-eq
+            (cor.section-definition (& o) 1).relocations
+            0xffff
+            "aux keeps the marker")
+          (let
+            [last : (& o cor.CoffRelocation)
+              (& (array-ref o.relocations.slots 65535))]
+            (test.assert-i64-eq last.offset 262140 "last row offset")
+            (test.assert-i64-eq last.kind 3 "IMAGE_REL_AMD64_ADDR32NB")
+            (test.assert-string-eq
+              (string.copy
+                (&
+                  (array-ref o.symbols.slots (cor.primary-at (& o) last.symbol)).name))
+              "ext"
+              "undefined target")))]
+      [_ (test.assert-true false "clang relocation overflow rejected")])))
+
+;; Associative parents must name another section and end; selections above 7
+;; are reserved; a weak external's tag must name a primary symbol.
+(define (association-tests) : unit
+  (let
+    [data (sample)]
+    (set! (array-ref data 154) 5)
+    (le.set-u16! (&mut data) 152 1)
+    (expect (& data) "auxiliary-chain@152#1" "section associated with itself")
+    (le.set-u16! (&mut data) 152 2)
+    (match (read (& data))
+      [(Object o)
+        (test.assert-i64-eq
+          (cor.section-definition (& o) 0).number
+          2
+          "acyclic parent")]
+      [_ (test.assert-true false "associative parent rejected")])
+    ;; Slot 3 becomes section 2's definition, associated back with section 1.
+    (le.set-u16! (&mut data) 188 2)
+    (le.set-u16! (&mut data) 190 0)
+    (set! (array-ref data 192) 3)
+    (set! (array-ref data 193) 1)
+    (le.set-u16! (&mut data) 206 1)
+    (set! (array-ref data 208) 5)
+    (expect (& data) "auxiliary-chain@152#1" "association cycle")
+    (set! (array-ref data 208) 2)
+    (match (read (& data))
+      [(Object _) unit]
+      [_ (test.assert-true false "COMDAT parent rejected")])
+    (set! (array-ref data 154) 8)
+    (expect (& data) "reserved-field@154#1" "reserved selection"))
+  (let
+    [data (sample)]
+    ;; Slot 3 becomes a weak external whose tag names slot 1, an auxiliary.
+    (le.set-u16! (&mut data) 188 0)
+    (le.set-u16! (&mut data) 190 0)
+    (set! (array-ref data 192) 105)
+    (set! (array-ref data 193) 1)
+    (le.set-u32! (&mut data) 194 1)
+    (expect (& data) "symbol-index@194#0" "weak tag names an auxiliary slot")
+    (le.set-u32! (&mut data) 194 2)
+    (match (read (& data))
+      [(Object _) unit]
+      [_ (test.assert-true false "weak external rejected")])))
+
 (define (self-test) : unit
   (valid-tests)
   (classification-tests)
@@ -623,7 +655,9 @@
   (index-tests)
   (name-tests)
   (overflow-tests)
-  (limit-tests))
+  (limit-tests)
+  (clang-overflow-tests)
+  (association-tests))
 
 (test coff-object-records-and-bigobj-round-trip (valid-tests))
 
@@ -637,3 +671,7 @@
   (name-tests))
 
 (test coff-object-relocation-overflow-and-limits (overflow-tests) (limit-tests))
+
+(test coff-object-clang-relocation-overflow (clang-overflow-tests))
+
+(test coff-object-association-and-weak-tags (association-tests))

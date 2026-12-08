@@ -409,6 +409,70 @@
 
 ;; Classifies `data` by its full signature and, for an ordinary or bigobj
 ;; AMD64 object, returns its checked records.
+;; Reserved COMDAT selections (above 7), weak-external tags that name an
+;; auxiliary slot, and associative parents that name their own section or
+;; close a cycle are impossible. A negative `offset` means none was found.
+(define (association-error
+  [symbols : (& symbol-vec.Vec)]
+  [auxiliary : (& a aux-vec.Vec)]
+  [slots : (& ints.Vec)]
+  [nsec : i64]) : CoffObjectError
+  (let
+    [parent (__tl_make-array i64 (+ nsec 1))]
+    [where (__tl_make-array i64 (+ nsec 1))]
+    [state (__tl_make-array i64 (+ nsec 1))]
+    (for [i (iterator.range 0 auxiliary.len)]
+      (let
+        [r : (& a CoffAuxRecord) (& (array-ref auxiliary.slots i))]
+        [section (array-ref symbols.slots r.primary).section]
+        (match (& r.aux)
+          [(SectionDefinition d)
+            (when
+              (> d.selection 7)
+              (return
+                (CoffObjectError
+                  (ReservedField)
+                  "Selection"
+                  (+ r.at 14)
+                  section)))
+            (when
+              (= d.selection 5)
+              (when
+                (= d.number section)
+                (return
+                  (CoffObjectError
+                    (AuxiliaryChain)
+                    "associated section"
+                    (+ r.at 12)
+                    section)))
+              (set! (array-ref parent section) d.number)
+              (set! (array-ref where section) (+ r.at 12)))]
+          [(WeakExternal tag _)
+            (when
+              (< (array-ref slots.slots tag) 0)
+              (return (CoffObjectError (SymbolIndex) "TagIndex" r.at section)))]
+          [_ unit])))
+    ;; 0 unvisited, 1 on the current parent chain, 2 known to end.
+    (for [start (iterator.range 1 (+ nsec 1))]
+      (let
+        [at start]
+        (while (and (> at 0) (= (array-ref state at) 0))
+          (set! (array-ref state at) 1)
+          (set! at (array-ref parent at)))
+        (when
+          (and (> at 0) (= (array-ref state at) 1))
+          (return
+            (CoffObjectError
+              (AuxiliaryChain)
+              "associated section"
+              (array-ref where at)
+              at)))
+        (set! at start)
+        (while (and (> at 0) (= (array-ref state at) 1))
+          (set! (array-ref state at) 2)
+          (set! at (array-ref parent at)))))
+    (CoffObjectError (AuxiliaryChain) "" -1 0)))
+
 (define (read
   [data : (& d (__tl_dyn-array u8))]
   [limits : (& CoffObjectLimits)]) : CoffInput
@@ -757,6 +821,9 @@
                     aux
                     (- auxiliary.len aux)))
                 (+= i (+ aux 1))))
+            (let
+              [bad (association-error (& symbols) (& auxiliary) (& slots) nsec)]
+              (when (>= bad.offset 0) (return (Failed bad))))
             (Object
               (CoffObject
                 (if big

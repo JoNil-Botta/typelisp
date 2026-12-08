@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/linker_coff_*.tl	coff-object-dump-oracle	-	COFF object reader records compared with llvm-readobj.
+src/tests/fixtures/coff_object_amd64/*	coff-object-dump-oracle	-	Checked-in COFF object fixtures and their source.

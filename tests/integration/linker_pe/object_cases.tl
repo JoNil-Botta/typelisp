@@ -11,6 +11,7 @@
 (import compiler_backend_state as target)
 (import compiler_object_archive as summary)
 (import linker_coff_object_reader as cor)
+(import linker_coff_object_reader_test_dump as dump)
 (import linker_coff_object_reader_tests as fixture)
 (import linker_explain as explain)
 (import linker_explain_render as render)
@@ -34,6 +35,16 @@
 (include-bin tls-bytes "fixtures/static-tls.bin")
 
 (include-bin member-bytes "fixtures/static-tls-member.bin")
+
+;; Real llvm-ar and llvm-dlltool libraries and their primaries; see
+;; src/tests/fixtures/coff_library_amd64/README.md.
+(include-bin lazy-start "fixtures/coff_library_amd64/lazy-start.bin")
+
+(include-bin descriptor-user "fixtures/coff_library_amd64/descriptor-user.bin")
+
+(include-bin lazy-lib "fixtures/coff_library_amd64/lazy.lib")
+
+(include-bin imports-lib "fixtures/coff_library_amd64/kernel32-imports.lib")
 
 (define (owned [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let
@@ -214,8 +225,8 @@
           (& (cor.default-limits)))
           [(Object big)
             (test.assert-string-eq
-              (fixture.shape (& big))
-              (fixture.shape (& o))
+              (dump.shape (& big))
+              (dump.shape (& o))
               "bigobj records")]
           [_ (test.assert-true false "bigobj form rejected")])]
       [_ (test.assert-true false "clang object rejected")]))
@@ -377,6 +388,98 @@
         (& (render.render (& again.graph) render.default-max-rows)))
       "deterministic ledger")))
 
+;; `primary`, kernel32-imports.lib and lazy.lib written under `dir`, with the
+;; libraries in that command-line order.
+(define (lazy-inputs! [dir : (& str)] [primary : (__tl_dyn-array u8)]) : Inputs
+  (let
+    [object (cat.str-cat (string.copy dir) "/lazy-primary.obj")]
+    [lazy (cat.str-cat (string.copy dir) "/lazy.lib")]
+    [imports (cat.str-cat (string.copy dir) "/kernel32.lib")]
+    [bytes (buf.from-array primary)]
+    [lazy-bytes (buf.from-array (owned (& lazy-lib)))]
+    [import-bytes (buf.from-array (owned (& imports-lib)))]
+    (io.write-file (& object) (buf.as-bytes (& bytes)))
+    (io.write-file (& lazy) (buf.as-bytes (& lazy-bytes)))
+    (io.write-file (& imports) (buf.as-bytes (& import-bytes)))
+    (Inputs
+      object
+      (process.args-cons imports (process.args-cons lazy (process.args-empty))))))
+
+(define (remove-lazy-inputs! [dir : (& str)]) : unit
+  (for [name (array "/lazy-primary.obj" "/lazy.lib" "/kernel32.lib")]
+    (fs.remove-file-status (& (cat.str-cat (string.copy dir) name)))))
+
+;; Archive members in the order the resolver loaded them, as
+;; `symbol file:member`.
+(define (load-order [dir : (& str)] [primary : (__tl_dyn-array u8)]) : String
+  (let
+    [in (lazy-inputs! dir primary)]
+    [g (graph.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    [out : String ""]
+    (explain.set-enabled! (&mut g.explain) true)
+    (check
+      (linker.resolve-graph!
+        (& in.object)
+        (& in.libraries)
+        (&mut s)
+        (&mut inspect)
+        (&mut g))
+      "lazy resolve")
+    (for [i (iterator.range 0 g.explain.records.len)]
+      (let
+        [r (& (array-ref g.explain.records.slots i))]
+        (when
+          (= r.code explain.member-loaded)
+          (set!
+            out
+            (cat.str-cat
+              out
+              (string.copy (& (array-ref g.explain.names.slots r.name)))
+              " "
+              (string.int->string r.a)
+              ":"
+              (string.int->string r.b)
+              "\n")))))
+    out))
+
+;; The public link's result: its ledger, or its failure.
+(define (link-libraries [dir : (& str)] [primary : (__tl_dyn-array u8)]) : String
+  (let
+    [in (lazy-inputs! dir primary)]
+    [explained (linker.link (& in.object) (& in.libraries) 0 true)]
+    (match explained.result
+      [(Linked _) (string.copy (& explained.explanation))]
+      [(NeedsHost why) why]
+      [(Failed failure) (string.copy (& failure.message))])))
+
+;; Only demanded members load, in the order the walk reaches their symbols:
+;; the entry section's edges load ExitProcess's short import and lazy.lib's
+;; answer member, whose jump loads the first `second.obj` (the index names it
+;; for the duplicate symbol). The other
+;; `second.obj` and the three long-format import members never load, so the
+;; link succeeds. Demanding a long-format import member fails with its
+;; provenance.
+(define (lazy-library-tests [dir : (& str)]) : unit
+  (test.assert-string-eq
+    (load-order dir (owned (& lazy-start)))
+    "ExitProcess 0:5\nlib_answer 1:3\nlib_second 1:4\n"
+    "demand order")
+  (test.assert-true
+    (string.contains
+      (& (link-libraries dir (owned (& lazy-start))))
+      "archive members: considered 3, loaded 3, skipped 0\n  kernel32.lib member 5 for `ExitProcess`: loaded\n  lazy.lib member 3 for `lib_answer`: loaded\n  lazy.lib member 4 for `lib_second`: loaded\n")
+    "public link ledger")
+  (let
+    [failure (link-libraries dir (owned (& descriptor-user)))]
+    (test.assert-true
+      (string.contains
+        (& failure)
+        "/kernel32.lib member 3 at byte 980: null import descriptor member cannot be loaded; the internal PE linker builds import descriptors from short imports")
+      (string.copy (& failure))))
+  (remove-lazy-inputs! dir))
+
 (define (main) : i64
   (match (fs.try-create-temp-dir-in "target" "linker-pe-objects")
     [(ErrIoString _) 2]
@@ -385,6 +488,7 @@
       (constructor-tests)
       (root-tests (& dir))
       (gc-disabled-tests (& dir))
+      (lazy-library-tests (& dir))
       (fs.remove-file-status
         (& (cat.str-cat (string.copy (& dir)) "/primary.obj")))
       (fs.remove-file-status (& (cat.str-cat (string.copy (& dir)) "/tls.lib")))

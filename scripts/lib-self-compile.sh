@@ -1,9 +1,10 @@
 # lib-self-compile.sh - pure logic for the main-relative self_compile gate.
 #
-# Sourced by scripts/self-compile.sh. Nothing here measures, talks to the
-# network or touches git; every decision the gate, the reference workflow and
-# the ledger make is a function of record files and integers, so
-# `scripts/self-compile.sh --self-test` can drive each rule from fixtures.
+# Sourced by scripts/self-compile.sh. Nothing here measures or touches git, and
+# only the GitHub API helpers at the end talk to the network; every decision the
+# gate, the reference workflow and the ledger make is a function of record files
+# and integers, so `scripts/self-compile.sh --self-test` can drive each rule
+# from fixtures.
 # perf/README.md (`self_compile`) describes the contract; #9307 and council
 # decision D-C15-9307 define it.
 
@@ -1169,4 +1170,186 @@ sc_chain_plan() {
             print "outcome\tcontinuity-failure\tno account, checkpoint or anchor within " n " commits"
         }
     ' "$1"
+}
+
+# --- GitHub API ----------------------------------------------------------------
+# Every call goes through these two functions; --self-test replaces them with
+# fixture readers. Callers set SC_API_ATTEMPTS and SC_RETRY_DELAY (seconds).
+
+# sc_json_ok FILE  ->  succeeds when FILE holds one valid JSON document.
+sc_json_ok() {
+    jq -e . "$1" >/dev/null 2>&1
+}
+
+# sc_retry_delay_for ATTEMPT  ->  bounded exponential backoff (in seconds)
+# from SC_RETRY_DELAY: SC_RETRY_DELAY * 2^(ATTEMPT-1), capped at 60s (or
+# SC_RETRY_DELAY when larger). Zero disables sleeping (used in self-tests).
+sc_retry_delay_for() {
+    _srdf_delay=$SC_RETRY_DELAY
+    if [ "$_srdf_delay" -le 0 ]; then
+        printf '0\n'
+        return 0
+    fi
+    _srdf_cap=60
+    [ "$_srdf_delay" -le "$_srdf_cap" ] || _srdf_cap=$_srdf_delay
+    _srdf_i=1
+    while [ "$_srdf_i" -lt "$1" ] && [ "$_srdf_delay" -lt "$_srdf_cap" ]; do
+        _srdf_delay=$((_srdf_delay * 2))
+        _srdf_i=$((_srdf_i + 1))
+    done
+    [ "$_srdf_delay" -le "$_srdf_cap" ] || _srdf_delay=$_srdf_cap
+    printf '%s\n' "$_srdf_delay"
+}
+
+sc_retry_sleep() {
+    _srs_delay=$(sc_retry_delay_for "$1")
+    [ "$_srs_delay" -le 0 ] || sleep "$_srs_delay"
+}
+
+sc_log_stderr_tail() {
+    if [ -s "$2" ]; then
+        sc_log "$1 stderr (tail):"
+        tail -n 20 "$2" | sed 's/^/[self-compile]   /' >&2
+    fi
+}
+
+# sc_api ENDPOINT OUT  ->  the response body in OUT, from the first successful
+# attempt. Each attempt writes its own OUT.attempt-N.
+sc_api() {
+    _sa_try=1
+    while :; do
+        if gh api -H 'Accept: application/vnd.github+json' "$1" > "$2.attempt-$_sa_try" \
+            2> "$2.attempt-$_sa_try.stderr" &&
+            sc_json_ok "$2.attempt-$_sa_try"; then
+            cp "$2.attempt-$_sa_try" "$2"
+            return 0
+        fi
+        sc_log "gh api $1 failed (attempt $_sa_try/$SC_API_ATTEMPTS)"
+        sc_log_stderr_tail "gh api $1" "$2.attempt-$_sa_try.stderr"
+        [ "$_sa_try" -lt "$SC_API_ATTEMPTS" ] || return 1
+        sc_retry_sleep "$_sa_try"
+        _sa_try=$((_sa_try + 1))
+    done
+}
+
+# sc_download_artifact ID DEST  ->  the artifact with that id, unpacked in DEST.
+sc_download_artifact() {
+    [ -n "$2" ] && [ "$2" != / ] || return 1
+    _sda_try=1
+    while :; do
+        rm -rf -- "$2" "$2.zip"
+        mkdir -p "$2" || return 1
+        _sda_err="$2.attempt-$_sda_try.stderr"
+        if gh api -H 'Accept: application/vnd.github+json' \
+            "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2.zip" 2> "$_sda_err" &&
+            unzip -q -o "$2.zip" -d "$2" 2>> "$_sda_err"; then
+            return 0
+        fi
+        sc_log "downloading artifact $1 failed (attempt $_sda_try/$SC_API_ATTEMPTS)"
+        sc_log_stderr_tail "artifact $1" "$_sda_err"
+        if [ "$_sda_try" -ge "$SC_API_ATTEMPTS" ]; then
+            rm -rf -- "$2" "$2.zip"
+            return 1
+        fi
+        sc_retry_sleep "$_sda_try"
+        _sda_try=$((_sda_try + 1))
+    done
+}
+
+
+# sc_list_reference_runs COMMIT RESPONSE  ->  zero or present, or fails.
+sc_list_reference_runs() {
+    sc_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$1&per_page=50" "$2" &&
+        sc_reference_runs_state "$2"
+}
+
+# sc_fetch_run_artifact KIND COMMIT JOB ARTIFACT DEST
+#   Locate the newest push-to-main run of the reference workflow for COMMIT,
+#   require JOB (in that run's latest attempt) to be completed, and download
+#   ARTIFACT. Sets SC_RUN_STATUS to ok, queued, in_progress, absent, rejected or
+#   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_JOB_CONCLUSION, and appends
+#   reasons to DEST/reasons.
+sc_fetch_run_artifact() {
+    _sfra_kind=$1
+    _sfra_commit=$2
+    _sfra_job=$3
+    _sfra_artifact=$4
+    _sfra_dest=$5
+    mkdir -p "$_sfra_dest"
+    : > "$_sfra_dest/reasons"
+    SC_RUN_ID=
+    SC_RUN_ATTEMPT=
+    SC_JOB_CONCLUSION=
+    if ! _sfra_runs=$(sc_list_reference_runs "$_sfra_commit" "$_sfra_dest/runs.json"); then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: listing reference runs for $_sfra_commit failed" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if ! _sfra_sel=$(sc_select_reference_run "$_sfra_dest/runs.json" "$GITHUB_REPOSITORY" "$_sfra_commit"); then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: the reference runs listing for $_sfra_commit is not valid JSON" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if [ -z "$_sfra_sel" ]; then
+        if [ "$_sfra_runs" = zero ]; then
+            SC_RUN_STATUS=absent
+            echo "$_sfra_kind: no push-to-main run of $SC_REFERENCE_WORKFLOW for $_sfra_commit" >> "$_sfra_dest/reasons"
+        else
+            SC_RUN_STATUS=rejected
+            echo "$_sfra_kind: the run listing has no matching push-to-main run for $_sfra_commit" >> "$_sfra_dest/reasons"
+        fi
+        return 0
+    fi
+    SC_RUN_ID=$(printf '%s' "$_sfra_sel" | cut -f1)
+    _sfra_runstatus=$(printf '%s' "$_sfra_sel" | cut -f3)
+    if ! sc_api "repos/$GITHUB_REPOSITORY/actions/runs/$SC_RUN_ID/jobs?filter=all&per_page=100" \
+        "$_sfra_dest/jobs.json"; then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: listing jobs of run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if ! _sfra_jobstate=$(sc_job_latest "$_sfra_dest/jobs.json" "$_sfra_job"); then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: the jobs listing of run $SC_RUN_ID is not valid JSON" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    SC_RUN_ATTEMPT=$(printf '%s' "$_sfra_jobstate" | cut -f1)
+    _sfra_jobstatus=$(printf '%s' "$_sfra_jobstate" | cut -f2)
+    SC_JOB_CONCLUSION=$(printf '%s' "$_sfra_jobstate" | cut -f3)
+    if [ -z "$_sfra_jobstate" ] && [ "$_sfra_runstatus" = completed ]; then
+        SC_RUN_STATUS=rejected
+        echo "$_sfra_kind: completed run $SC_RUN_ID has no job '$_sfra_job'" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if [ -z "$_sfra_jobstate" ] || [ "$_sfra_jobstatus" != completed ]; then
+        case "$_sfra_jobstatus" in
+            in_progress) SC_RUN_STATUS=in_progress ;;
+            *) SC_RUN_STATUS=queued ;;
+        esac
+        echo "$_sfra_kind: job '$_sfra_job' of run $SC_RUN_ID is ${_sfra_jobstatus:-not started}" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if ! sc_api "repos/$GITHUB_REPOSITORY/actions/runs/$SC_RUN_ID/artifacts?name=$_sfra_artifact&per_page=100" \
+        "$_sfra_dest/artifacts.json"; then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: listing artifacts of run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if ! jq -e '.artifacts | type == "array"' "$_sfra_dest/artifacts.json" >/dev/null 2>&1; then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: the artifacts listing of run $SC_RUN_ID is not valid JSON" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    _sfra_id=$(sc_select_artifact "$_sfra_dest/artifacts.json" "$_sfra_artifact" "$SC_RUN_ID")
+    if [ -z "$_sfra_id" ]; then
+        SC_RUN_STATUS=rejected
+        echo "$_sfra_kind: run $SC_RUN_ID has no unexpired $_sfra_artifact artifact" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    if ! sc_download_artifact "$_sfra_id" "$_sfra_dest/artifact"; then
+        SC_RUN_STATUS=api-error
+        echo "$_sfra_kind: downloading $_sfra_artifact from run $SC_RUN_ID failed" >> "$_sfra_dest/reasons"
+        return 0
+    fi
+    SC_RUN_STATUS=ok
 }

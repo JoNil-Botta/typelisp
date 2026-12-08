@@ -27869,7 +27869,12 @@ tl_shared_object_init:
         emit-entry
         (& functions))]
     [_nocapture-summary : unit
-      (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))]
+      (if (and
+        (not debug?)
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          program-index.backend-state))
+        (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))
+        (compiler_regalloc.compiler-reg-nocapture-clear!))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
     [strings : be_state.BackendStringSeq collections.strings.items]
     [str-descs : be_state.BackendStringSeq collections.str-descs.items]

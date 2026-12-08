@@ -102,6 +102,9 @@
       (&mut attempts)
       (& (conf)))
       [(Unlocked key) key]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "clear key fixture is Ed25519")]
       [(Rejected _) (io.panic "clear key fixture rejected")])))
 
 ;: Script the recorded exchange and return the server under its keys.

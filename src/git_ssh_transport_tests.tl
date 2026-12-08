@@ -865,6 +865,9 @@
         (&mut attempts)
         (& conf))
         [(Rejected _) (gh.gh-require false "clear key fixture")]
+        [(UnlockedRsa other)
+          (private_key.close-rsa-key other)
+          (gh.gh-require false "clear key fixture is Ed25519")]
         [(Unlocked key)
           (with
             ([owned key private_key.close-key])

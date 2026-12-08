@@ -1,6 +1,8 @@
-;# Answer ssh_client's public-key userauth steps from one unlocked OpenSSH key
-;# file credential (ssh_private_key). Other key kinds and agents drive the
-;# same ssh_client steps through their own ssh_credentials provider.
+;# Answer ssh_client's public-key userauth steps from one unlocked OpenSSH
+;# Ed25519 key file credential (ssh_private_key). `unlock-key` can also return
+;# an `UnlockedRsa` key, which this module does not log in with; close it with
+;# `ssh_private_key.close-rsa-key`. RSA keys, other key kinds and agents drive
+;# the same ssh_client steps through their own ssh_credentials provider.
 (import stdlib.byte_buf as buf)
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)

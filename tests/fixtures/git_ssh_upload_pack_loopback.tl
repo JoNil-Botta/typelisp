@@ -69,6 +69,9 @@
     (random.wipe! (buf.as-mut-bytes (&mut armor)))
     (match unlock
       [(Unlocked key) key]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "Git SSH fixture expects an Ed25519 key")]
       [(Rejected _) (io.panic "Git SSH fixture client key rejected")])))
 
 ;: Fetch limits under a 30 s deadline.

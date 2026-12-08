@@ -124,6 +124,9 @@
       (&mut attempts)
       conf)
       [(Rejected _) (io.panic "clear key fixture rejected")]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "clear key fixture is Ed25519")]
       [(Unlocked key)
         (with
           ([owned key private_key.close-key])

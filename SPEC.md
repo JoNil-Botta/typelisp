@@ -282,9 +282,18 @@ cannot be combined with `--open`. Rendering
 `typelisp doc input.tl -o output.md` loads the entry file with the normal
 import resolver and emits one deterministic Markdown document for the entry
 plus each reachable imported module once, including module navigation and
-source/module sections. Package documentation uses the package source
-discovery path selected by `--manifest-path <typelisp.pkg>`, or the nearest
-manifest when no explicit input is supplied.
+source/module sections. A generated module instantiated by a concrete macro
+import, in loaded source or in a module-doc example, is documented under its
+generated module identity, and its synthetic generated-import records list
+every distinct concrete import form that contributed declarations to that
+module in first-seen order. A vector import and a sort extension that adds
+declarations to the same generated vector module therefore both appear, and
+two aliases or spellings for one target keep both forms, while an exact
+repeated target/form pair appears once. Each form is paired with its expanded
+target through the module that wrote the import, so an alias reused in another
+module never takes that module's form. Package documentation uses the package
+source discovery path selected by `--manifest-path <typelisp.pkg>`, or the
+nearest manifest when no explicit input is supplied.
 
 The composed static documentation site emits a deterministic
 `typelisp-docs-search-index.js` beside its pages. The index records modules,

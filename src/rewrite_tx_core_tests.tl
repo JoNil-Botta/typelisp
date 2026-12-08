@@ -10,7 +10,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
 (import (vector.vector tx.Candidate core) as candidate_vec)
-(import (vector.vector tx.Dest core) as dest_vec)
+(import (vector.vector tx.Dest) as dest_vec)
 (import (vector.vector tx.Entry core) as entry_vec)
 (import (vector.vector String) as string_vec)
 (cfg (not windows) (import stdlib.fs_rooted_linux as lx))
@@ -339,7 +339,7 @@
         (all-clean? root))
       "race leaves sources")))
 
-(define step-names : (Array i64 8)
+(define step-names : (Array i64 9)
   (array
     tx.step-pointer
     tx.step-stage
@@ -348,22 +348,20 @@
     tx.step-replace
     tx.step-replaced
     tx.step-decision
+    tx.step-decided
     tx.step-cleanup))
 
 ;; Crash at every boundary, then recover: the complete old set before the
 ;; keep-new decision, the complete new set after it, never a mixture.
 (define (crash-tests [root : (& str)]) : unit
-  (for [k (iterator.range 0 8)]
+  (for [k (iterator.range 0 9)]
     (let
       [step : i64 (array-ref step-names k)]
+      [decided : bool (or (= step tx.step-decided) (= step tx.step-cleanup))]
       [count : i64
         (cond
           [(= step tx.step-pointer) 3]
-          [(or
-              (= step tx.step-journal)
-              (= step tx.step-decision)
-              (= step tx.step-cleanup))
-            1]
+          [(or (= step tx.step-journal) (= step tx.step-decision) decided) 1]
           [else 3])]
       (for [index (iterator.range 0 count)]
         (let
@@ -388,7 +386,7 @@
                   "Recovered"))
               (& label)))
           (expect
-            (if (= step tx.step-cleanup)
+            (if decided
               (new-set? root)
               (old-set? root))
             (& (str_cat.str-cat (& label) ": complete generation")))
@@ -396,7 +394,7 @@
           (expect (all-clean? root) (& (str_cat.str-cat (& label) ": clean")))
           (expect-kind
             (commit-with root (& (three)) tx.no-faults)
-            (if (= step tx.step-cleanup)
+            (if decided
               "Stale"
               "Committed")
             (& (str_cat.str-cat (& label) ": later commit")))))))
@@ -443,7 +441,67 @@
     "decision failure rolls back")
   (expect
     (and (old-set? root) (all-clean? root))
-    "decision failure keeps old set"))
+    "decision failure keeps old set")
+  ;; Once keep-new is renamed into place the commit stands.
+  (fixture root)
+  (expect-kind
+    (commit-with root (& (three)) (fault-at tx.step-decided 0 Fail))
+    "CleanupFailed"
+    "decision flush failure keeps new")
+  (expect (new-set? root) "decision flush failure leaves the new set")
+  (expect
+    (string.eq (& (recover-all root)) "Recovered")
+    "keep-new after flush failure recovers")
+  (expect
+    (and (new-set? root) (modes-kept? root) (all-clean? root))
+    "recovery keeps the new set"))
+
+;; Edit a/y (destination 1) once a/x is already replaced: in place, or by
+;; atomically replacing it with a new file holding the same bytes.
+(define race-root : String
+  "")
+(define race-replace : bool
+  false)
+
+(define (race [step : i64] [index : i64]) : tx.Fault
+  (when
+    (and (= step tx.step-replace) (= index 1))
+    (if race-replace
+      (begin
+        (write! (& race-root) "a/y.tmp" (& (array-ref originals 1)))
+        (run!
+          "/bin/mv"
+          (& (child (& race-root) "a/y.tmp"))
+          (& (child (& race-root) "a/y"))
+          "")
+        unit)
+      (write! (& race-root) "a/y" "edited\n")))
+  Continue)
+
+;; A destination changed after admission is Stale at its cutover: the edit is
+;; kept and every destination already replaced is restored.
+(define (stale-cutover-tests [root : (& str)]) : unit
+  (for [k (iterator.range 0 2)]
+    (fixture root)
+    (set! race-root (string.copy root))
+    (set! race-replace (= k 1))
+    (expect-kind
+      (commit-with root (& (three)) race)
+      "Stale"
+      "concurrent edit at cutover")
+    (expect
+      (and
+        (string.eq (& (read root "a/x")) (& (array-ref originals 0)))
+        (string.eq
+          (& (read root "a/y"))
+          (&
+            (if (= k 1)
+              (string.copy (& (array-ref originals 1)))
+              (string.copy "edited\n"))))
+        (string.eq (& (read root "b/z")) (& (array-ref originals 2)))
+        (string.eq (& (mode root "a/x")) "755")
+        (all-clean? root))
+      "edit kept, replaced destinations restored")))
 
 (define (tamper-tests [root : (& str)]) : unit
   ;; Contradictory destination: neither the old nor the new generation.
@@ -591,6 +649,7 @@
       (success-tests (& root))
       (crash-tests (& root))
       (rollback-tests (& root))
+      (stale-cutover-tests (& root))
       (tamper-tests (& root))
       (concurrency-tests (& root))
       (link-tests (& root))

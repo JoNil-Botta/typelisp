@@ -1,5 +1,6 @@
 path	required	advisory	reason
 src/rewrite_tx_core.tl	stage2-native-integration-corpus-opt-levels	@compiler	Recoverable multi-file source rewrite transaction: plan, journal, cutover, rollback and recovery.
+src/rewrite_tx_linux.tl	stage2-native-integration-corpus-opt-levels	@compiler	Linux rooted effects of the rewrite transaction: guards, stages, cutover, rollback and recovery.
 src/rewrite_tx_core_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Crash-at-every-boundary, rollback, concurrency and link-refusal coverage for the rewrite transaction.
 tests/integration/c213_rewrite_tx.tl	stage2-native-integration-corpus-opt-levels	@corpus	Native rewrite transaction suite driver.
 tests/integration/manifest.d/c213-rewrite-tx.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the rewrite transaction suite on Linux and Windows at all three optimization levels.

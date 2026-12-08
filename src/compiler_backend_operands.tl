@@ -151,8 +151,8 @@
   [function-state : be_state.CompilerBackendFunctionState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : compiler_regalloc.CompilerRegMaybeLocation
-  ;; Hot per-operand query: read the override lanes from one i64 lane view and
-  ;; fetch the assignment index only on the path that consults it.
+  ;; Hot per-operand query: read the override and assignment-address lanes from
+  ;; one i64 lane view (0 selects `assignments`, -1 is an installed empty plan).
   (when (< var 0) (return (No)))
   (let
     [i64s : (__tl_dyn-array i64)
@@ -163,14 +163,6 @@
       (array-ref i64s be_state.compiler-backend-function-i64-home-override1-var)]
     [rax-override-var : i64
       (array-ref i64s be_state.compiler-backend-function-i64-rax-override-var)]
-    [installed : i64
-      (if (be_state.compiler-backend-function-state-bool?
-        function-state
-        be_state.compiler-backend-function-bool-emit-assignment-index-active)
-        (array-ref
-          i64s
-          be_state.compiler-backend-function-i64-emit-assignment-address)
-        0)]
     (cond
       [(= var override0-var)
         (Some
@@ -186,19 +178,25 @@
               be_state.compiler-backend-function-i64-home-override1-reg)))]
       [(= var rax-override-var)
         (Some (Register compiler_abi.compiler-reg-id-rax))]
-      [(= installed -1) (No)]
       [else
-        ;; Lifetime invariant: a nonzero address is only ever stored by
-        ;; compiler-backend-function-state-set-assignment-index!, which keeps
-        ;; the same table rooted in assignment-indexes[0]. Both are replaced
-        ;; together, and the bool lane is cleared on function-state reset, so
-        ;; the rebuilt handle never outlives the table it names.
-        (compiler_regalloc.compiler-reg-assignment-table-lookup
-          (if (= installed 0)
-            assignments
-            (compiler_regalloc.CompilerRegAssignmentTable
-              (cast installed : u64)))
-          var)])))
+        (let
+          [installed : i64
+            (array-ref
+              i64s
+              be_state.compiler-backend-function-i64-emit-assignment-address)]
+          (if (= installed -1)
+            (No)
+            ;; Lifetime invariant: a nonzero address is only ever stored by
+            ;; compiler-backend-function-state-set-assignment-index!, which keeps
+            ;; the same table rooted in assignment-indexes[0]. Both are replaced
+            ;; together, and the lane is cleared on function-state reset, so
+            ;; the rebuilt handle never outlives the table it names.
+            (compiler_regalloc.compiler-reg-assignment-table-lookup
+              (if (= installed 0)
+                assignments
+                (compiler_regalloc.CompilerRegAssignmentTable
+                  (cast installed : u64)))
+              var)))])))
 
 (define (compiler-backend-emit-assignment-lookup
   [backend-state : be_state.CompilerBackendState]
@@ -1618,6 +1616,95 @@
               (set! (deref data).immediate-cache-values values)
               (set! (deref data).immediate-cache-epochs epochs))))))))
 
+(define compiler-backend-rsp-offset-cache-capacity : i64
+  2048)
+
+(define (compiler-backend-state-rsp-offset-cache-storage-ensure!
+  [state : be_state.CompilerBackendState]) : unit
+  (let
+    [data : (MutPtr be_state.CompilerBackendStateData)
+      (be_state.compiler-backend-state-ptr state)]
+    (unsafe
+      (if (!= (array-length (deref data).rsp-offset-cache-values) 0)
+        unit
+        (let
+          [owner : arena.Arena
+            (be_state.compiler-backend-state-lazy-table-arena-ensure! state)]
+          (in-arena
+            owner
+            (let
+              [values : (__tl_dyn-array String)
+                (__tl_make-array
+                  String
+                  compiler-backend-rsp-offset-cache-capacity)]
+              [epochs : (__tl_dyn-array i64)
+                (__tl_make-array i64 compiler-backend-rsp-offset-cache-capacity)]
+              (set! (deref data).rsp-offset-cache-values values)
+              (set! (deref data).rsp-offset-cache-epochs epochs))))))))
+
+(define (compiler-backend-direct-rsp-offset-render
+  [state : be_state.CompilerBackendState]
+  [offset : i64]) : String
+  (let
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state state)]
+    [i64s : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-state-i64s fs)]
+    [bias : i64
+      (if (< offset 0)
+        (array-ref
+          i64s
+          be_state.compiler-backend-function-i64-direct-rsp-bias-neg)
+        (array-ref
+          i64s
+          be_state.compiler-backend-function-i64-direct-rsp-bias-pos))]
+    [noff : i64 (+ bias offset)]
+    [floor : i64
+      (array-ref
+        i64s
+        be_state.compiler-backend-function-i64-direct-rsp-noff-floor)]
+    (when (< noff floor) (be_state.compiler-backend-direct-rsp-taint! state))
+    (if (= noff 0)
+      "0(%rsp)"
+      (let
+        [shifted : i64 (+ noff 128)]
+        (if (and
+          (>= shifted 0)
+          (= (bit-and shifted 7) 0)
+          (< shifted (* 8 compiler-backend-rsp-offset-cache-capacity)))
+          (let
+            [idx : i64 (shr shifted 3)]
+            (unsafe
+              (let
+                [data : (Ptr be_state.CompilerBackendStateData)
+                  (be_state.compiler-backend-state-view state)]
+                [epochs : (__tl_dyn-array i64)
+                  (deref data).rsp-offset-cache-epochs]
+                [epoch : i64 (deref data).slot-cache-epoch]
+                (if (and
+                  (< idx (array-length epochs))
+                  (= (array-ref epochs idx) epoch))
+                  (owned_view.compiler-owned-element-view
+                    (deref data).rsp-offset-cache-values
+                    idx)
+                  (begin
+                    (compiler-backend-state-rsp-offset-cache-storage-ensure!
+                      state)
+                    (let
+                      [epochs2 : (__tl_dyn-array i64)
+                        (deref data).rsp-offset-cache-epochs]
+                      [values2 : (__tl_dyn-array String)
+                        (deref data).rsp-offset-cache-values]
+                      [text : String
+                        (in-arena
+                          (be_state.compiler-backend-state-lazy-table-arena-ensure!
+                            state)
+                          (str_cat.str-cat (string.int->string noff) "(%rsp)"))]
+                      (set! (array-ref values2 idx) text)
+                      (set! (array-ref epochs2 idx) epoch)
+                      (owned_view.compiler-owned-element-view values2 idx)))))))
+          (str_cat.str-cat (string.int->string noff) "(%rsp)"))))))
+
 (define (compiler-backend-slot-with-backend-state
   [state : be_state.CompilerBackendState]
   [var-id : i64]) : String
@@ -1634,7 +1721,15 @@
       (array-ref
         flags
         be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced)
-      true))
+      true)
+    (when
+      (array-ref
+        flags
+        be_state.compiler-backend-function-bool-direct-rsp-active)
+      (return
+        (compiler-backend-direct-rsp-offset-render
+          state
+          (- 0 (* 8 (+ var-id 1)))))))
   (if (and (>= var-id 0) (< var-id compiler-backend-slot-cache-capacity))
     (begin
       (compiler-backend-state-slot-frame-cache-storage-ensure! state)
@@ -1665,6 +1760,12 @@
 (define (compiler-backend-frame-offset-render
   [state : be_state.CompilerBackendState]
   [offset : i64]) : String
+  (when
+    (array-ref
+      (be_state.compiler-backend-function-state-bools
+        (be_state.compiler-backend-state-function-state state))
+      be_state.compiler-backend-function-bool-direct-rsp-active)
+    (return (compiler-backend-direct-rsp-offset-render state offset)))
   (let
     [magnitude : i64 (- 0 offset)]
     (if (and
@@ -4326,20 +4427,24 @@
         function-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
     [count : i64 (array-length occupied-masks)]
-    [lo-idx : i64
-      (if (< lo 0)
-        0
-        (/ lo 2))]
-    [hi-idx : i64
-      (if (< hi 0)
-        0
-        (/ hi 2))]
-    [acc : i64 0]
-    (for [i (iterator.range lo-idx (+ hi-idx 1))]
-      (if (and (>= i 0) (< i count))
-        (set! acc (bit-or acc (array-ref occupied-masks i)))
-        unit))
-    acc))
+    (when (= count 0) (return 0))
+    (let
+      [lo-idx : i64
+        (if (< lo 0)
+          0
+          (/ lo 2))]
+      [hi-raw : i64
+        (if (< hi 0)
+          -1
+          (/ hi 2))]
+      [hi-idx : i64
+        (if (>= hi-raw count)
+          (- count 1)
+          hi-raw)]
+      [acc : i64 0]
+      (for [i (iterator.range lo-idx (+ hi-idx 1))]
+        (set! acc (bit-or acc (array-ref occupied-masks i))))
+      acc)))
 
 (define (compiler-backend-scavenge-excluded?
   [exclude : (& exclude (__tl_dyn-array String))]
@@ -4695,21 +4800,22 @@
   [fallback : String]
   [cands : (& cands (__tl_dyn-array i64))]) : String
   (let
-    [exclude-mask : i64
-      (compiler-backend-scavenge-exclude-mask (& exclude) exclude-n)]
+    [busy : i64
+      (bit-or
+        occupied-mask
+        (compiler-backend-scavenge-phi-edge-mask function-state))]
     (if (and
       (not (compiler-backend-scavenge-excluded? exclude exclude-n fallback))
-      (compiler-backend-scavenge-reg-free-in-mask? occupied-mask fallback)
-      (compiler-backend-scavenge-reg-free-in-mask?
-        (compiler-backend-scavenge-phi-edge-mask function-state)
-        fallback))
+      (or
+        (= busy 0)
+        (= (bit-and busy (compiler-backend-scavenge-reg-bit fallback)) 0)))
       fallback
       (compiler-backend-scavenge-pick-iter
         function-state
         commit
         exclude
         exclude-n
-        exclude-mask
+        (compiler-backend-scavenge-exclude-mask (& exclude) exclude-n)
         occupied-mask
         narrow-mask
         (be_state.compiler-backend-function-scratch-i64
@@ -4840,74 +4946,96 @@
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    [vars : i64
+    [plan-mask : i64
       (be_state.compiler-backend-function-scratch-i64
         function-state
-        be_state.compiler-backend-scratch-i64-scavenge-vars)]
-    [assignment-index : compiler_regalloc.CompilerRegAssignmentTable
-      (be_state.compiler-backend-function-scratch-assignment-index
-        function-state)]
-    [point : i64
-      (be_state.compiler-backend-function-state-emission-point function-state)]
-    [hi-point : i64 (+ point compiler-backend-scavenge-staging-window)]
-    [dst-home : String
-      (if (and (>= dst-var 0) (< dst-var vars))
-        (compiler-backend-var-register-home-index assignment-index dst-var)
-        "")]
-    [dst-empty? : bool (string.eq (& dst-home) "")]
-    [ex : (__tl_dyn-array String)
-      (if dst-empty?
-        exclude
-        (compiler-backend-scavenge-exclude-append exclude exclude-n dst-home))]
-    [ex-n : i64
-      (if dst-empty?
-        exclude-n
-        (+ exclude-n 1))]
-    [occupied : i64
-      (compiler-backend-scavenge-occupied-mask-over-range
-        function-state
-        point
-        hi-point)]
-    (if xmm?
-      (let
-        [extra : String
-          (if scalar-compute?
-            (compiler-backend-scavenge-extra-xmm
+        be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)]
+    (when
+      (and
+        (= plan-mask 0)
+        (not (and xmm? scalar-compute?))
+        (= (compiler-backend-scavenge-phi-edge-mask function-state) 0)
+        (not
+          (compiler-backend-scavenge-excluded?
+            (& exclude)
+            exclude-n
+            (& fallback))))
+      (return fallback))
+    (let
+      [vars : i64
+        (be_state.compiler-backend-function-scratch-i64
+          function-state
+          be_state.compiler-backend-scratch-i64-scavenge-vars)]
+      [dst-home : String
+        (if (and (!= plan-mask 0) (>= dst-var 0) (< dst-var vars))
+          (compiler-backend-var-register-home-index
+            (be_state.compiler-backend-function-scratch-assignment-index
+              function-state)
+            dst-var)
+          "")]
+      [dst-empty? : bool (string.eq (& dst-home) "")]
+      [ex : (__tl_dyn-array String)
+        (if dst-empty?
+          exclude
+          (compiler-backend-scavenge-exclude-append exclude exclude-n dst-home))]
+      [ex-n : i64
+        (if dst-empty?
+          exclude-n
+          (+ exclude-n 1))]
+      [point : i64
+        (if (= plan-mask 0)
+          0
+          (be_state.compiler-backend-function-state-emission-point
+            function-state))]
+      [occupied : i64
+        (if (= plan-mask 0)
+          0
+          (compiler-backend-scavenge-occupied-mask-over-range
+            function-state
+            point
+            (+ point compiler-backend-scavenge-staging-window)))]
+      (if xmm?
+        (let
+          [extra : String
+            (if scalar-compute?
+              (compiler-backend-scavenge-extra-xmm
+                function-state
+                occupied
+                (compiler-backend-scavenge-exclude-mask (& ex) ex-n)
+                (& fallback)
+                (if (be_state.compiler-backend-current-fn-win64? backend-state)
+                  6
+                  16)
+                (& compiler-backend-scavenge-xmm-candidate-pool))
+              "")]
+          (if (string.eq (& extra) "")
+            (compiler-backend-scavenge-pick-from-mask
               function-state
+              commit
               occupied
-              (compiler-backend-scavenge-exclude-mask (& ex) ex-n)
-              (& fallback)
-              (if (be_state.compiler-backend-current-fn-win64? backend-state)
-                6
-                16)
+              ex
+              ex-n
+              fallback
               (& compiler-backend-scavenge-xmm-candidate-pool))
-            "")]
-        (if (string.eq (& extra) "")
-          (compiler-backend-scavenge-pick-from-mask
+            extra))
+        (let
+          [narrow-mask : i64
+            (if (and
+              (!= plan-mask 0)
+              (compiler-backend-scavenge-narrow-window? function-state))
+              (compiler-backend-scavenge-occupied-mask-over-range
+                function-state
+                point
+                (+ point 2))
+              occupied)]
+          (compiler-backend-scavenge-pick-with-mask
             function-state
             commit
             occupied
+            narrow-mask
             ex
             ex-n
-            fallback
-            (& compiler-backend-scavenge-xmm-candidate-pool))
-          extra))
-      (let
-        [narrow-mask : i64
-          (if (compiler-backend-scavenge-narrow-window? function-state)
-            (compiler-backend-scavenge-occupied-mask-over-range
-              function-state
-              point
-              (+ point 2))
-            occupied)]
-        (compiler-backend-scavenge-pick-with-mask
-          function-state
-          commit
-          occupied
-          narrow-mask
-          ex
-          ex-n
-          fallback)))))
+            fallback))))))
 
 (define (compiler-backend-scavenge-xmm-reg-for-staging
   [dst-var : i64]

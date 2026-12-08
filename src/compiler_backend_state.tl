@@ -727,6 +727,24 @@
           (compiler-backend-asm-copy-part! dst off part n))
         (set! buf.len end-off)))))
 
+(define (compiler-backend-asm-append-str
+  [buf : (&mut buf CompilerBackendAsmBuf)]
+  [part : (& str)]) : unit
+  (let
+    [n : i64 (string.string-length part)]
+    (if (= n 0)
+      unit
+      (let
+        [off : i64 buf.len]
+        [end-off : i64 (+ off n)]
+        (compiler-backend-asm-buf-reserve! buf end-off)
+        (unsafe
+          (string.string-bytes-copy!
+            (ptr-offset buf.data off)
+            (string-data part)
+            n))
+        (set! buf.len end-off)))))
+
 (define (compiler-backend-asm-append2
   [buf : (&mut buf CompilerBackendAsmBuf)]
   [a : String]
@@ -1231,7 +1249,10 @@
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
-  (debug-types CompilerBackendDebugTypes))
+  (debug-types CompilerBackendDebugTypes)
+  ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
+  (rsp-offset-cache-values (__tl_dyn-array String))
+  (rsp-offset-cache-epochs (__tl_dyn-array i64)))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1468,7 +1489,9 @@
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
-        (CompilerBackendDebugTypes.None)))
+        (CompilerBackendDebugTypes.None)
+        (__tl_make-array String 0)
+        (__tl_make-array i64 0)))
     (CompilerBackendState
       (cast
         (unsafe
@@ -2161,15 +2184,22 @@
     (unsafe
       (deref (compiler-backend-state-view state)).immediate-cache-values)))
 
+(define (compiler-backend-state-rsp-offset-cache-capacity
+  [state : CompilerBackendState]) : i64
+  (array-length
+    (unsafe
+      (deref (compiler-backend-state-view state)).rsp-offset-cache-values)))
+
 (define (compiler-backend-state-operand-cache-retained-bytes
   [state : CompilerBackendState]) : i64
   ;; Each fixed-cache entry retains one eight-byte String handle and one i64
-  ;; epoch lane: 16 bytes per slot, frame-offset, or immediate entry.
+  ;; epoch lane: 16 bytes per slot, frame-offset, immediate, or rsp-offset entry.
   (*
     (+
       (compiler-backend-state-slot-cache-capacity state)
       (compiler-backend-state-frame-offset-cache-capacity state)
-      (compiler-backend-state-immediate-cache-capacity state))
+      (compiler-backend-state-immediate-cache-capacity state)
+      (compiler-backend-state-rsp-offset-cache-capacity state))
     16))
 
 ;; Borrow the job's intern state in place; a by-value read would copy the
@@ -3108,8 +3138,18 @@
 ;; 0 selects the explicit table; -1 is an installed table with no locations.
 (define compiler-backend-function-i64-emit-assignment-address : i64
   27)
-(define compiler-backend-function-i64-count : i64
+
+;; Direct %rsp FPO emission parameters (valid while direct-rsp-active is true).
+(define compiler-backend-function-i64-direct-rsp-bias-neg : i64
   28)
+(define compiler-backend-function-i64-direct-rsp-bias-pos : i64
+  29)
+(define compiler-backend-function-i64-direct-rsp-sub-s : i64
+  30)
+(define compiler-backend-function-i64-direct-rsp-noff-floor : i64
+  31)
+(define compiler-backend-function-i64-count : i64
+  32)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
@@ -3203,8 +3243,14 @@
   18)
 (define compiler-backend-function-bool-vzeroupper-ret : i64
   19)
-(define compiler-backend-function-bool-count : i64
+(define compiler-backend-function-bool-direct-rsp-active : i64
   20)
+(define compiler-backend-function-bool-direct-rsp-tainted : i64
+  21)
+(define compiler-backend-function-bool-direct-rsp-red-zone : i64
+  22)
+(define compiler-backend-function-bool-count : i64
+  23)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
 (define compiler-backend-function-string-abort-site-path-asm : i64
@@ -5311,3 +5357,19 @@
     (unsafe
       (ptr-read (ptr-offset data index)))
     : i64))
+
+(define (compiler-backend-direct-rsp-taint! [state : CompilerBackendState]) : unit
+  (let
+    [flags
+      (compiler-backend-function-state-bools
+        (compiler-backend-state-function-state state))]
+    (when
+      (array-ref flags compiler-backend-function-bool-direct-rsp-active)
+      (set!
+        (array-ref flags compiler-backend-function-bool-direct-rsp-tainted)
+        true))))
+
+(define (compiler-backend-direct-rsp-taint-if-nonzero!
+  [state : CompilerBackendState]
+  [amount : i64]) : unit
+  (when (!= amount 0) (compiler-backend-direct-rsp-taint! state)))

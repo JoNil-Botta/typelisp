@@ -43286,7 +43286,7 @@
       type-bases)
     (tc-type-list-needs-resolution-at-for-state? state types 0)))
 
-(define (tc-type-needs-resolution-for-job-and-pools?
+(define (tc-type-needs-resolution-for-job-and-pools-ref?
   [job-state : TcJobState]
   [pools : ast.AstNodePoolContext]
   [type-bases : i64]
@@ -43300,13 +43300,24 @@
       type-bases)
     (tc-type-needs-resolution-for-state? state ty)))
 
+(define (tc-type-needs-resolution-for-job-and-pools?
+  [job-state : TcJobState]
+  [pools : ast.AstNodePoolContext]
+  [type-bases : i64]
+  [ty : ast.AstType]) : bool
+  (tc-type-needs-resolution-for-job-and-pools-ref?
+    job-state
+    pools
+    type-bases
+    (& ty)))
+
 (define (tc-type-needs-resolution-for-context?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (let
     [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
     [type-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
-    (tc-type-needs-resolution-for-job-and-pools?
+    (tc-type-needs-resolution-for-job-and-pools-ref?
       (tc-context-job-state ctx)
       pools
       type-bases

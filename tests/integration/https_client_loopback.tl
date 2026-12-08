@@ -26,6 +26,7 @@
 (import stdlib.net.resolver_query as query)
 (import stdlib.net.url)
 (import stdlib.process)
+(import stdlib.profile as allocs)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.thread)
@@ -323,8 +324,14 @@
                 skip-code
                 (scenario port (string.copy dir) (&mut peer)))]
             [_ (process.terminate-and-wait (&mut peer))]
+            ;; Only the optional IPv6 peer (skip code 0) may stay silent when it
+            ;; never listens; an IPv4 peer that never listens (openssl missing
+            ;; or a rejected flag) is a failure and reports its log.
             (when
-              (and (!= result 42) (!= result skip-code))
+              (and (!= result 42) (not (and (= port 0) (= skip-code 0))))
+              (when
+                (= port 0)
+                (note "https peer never reported a listening port"))
               (let
                 [e (io.read-file-or (& log) (buf.new))]
                 (when (> (buf.len (& e)) 0) (note (& (buf.to-string e))))))
@@ -510,12 +517,14 @@
 ;; up to the first 19-byte application-data record: under the pinned
 ;; TLS_AES_128_GCM_SHA256 suite only an encrypted alert (2 bytes, content
 ;; type, 16-byte tag) has that length, as every handshake message has a
-;; 4-byte header. That close_notify is dropped and the client side ends with
-;; a graceful FIN, so the stream is truncated on every host; killing the peer
-;; would reset the connection on Windows.
+;; 4-byte header. That close_notify is forwarded when `forward-alert?`, else
+;; dropped, and the client side then ends with a graceful FIN: a clean close
+;; or a truncated stream on every host. Killing the peer instead would reset
+;; the connection on Windows.
 (define (relay-records
   [client : (&mut net.TcpStream)]
-  [server : (&mut net.TcpStream)]) : i64
+  [server : (&mut net.TcpStream)]
+  [forward-alert? : bool]) : i64
   (let
     [chunk (buf.from-array (__tl_make-array u8 16384))]
     [pending (buf.new)]
@@ -546,8 +555,14 @@
                 (cond
                   [(< held total) (set! more? false)]
                   [(and
-                      (= (cast (buf.ref (& pending) 0) : i64) 23)
-                      (= length 19))
+                    (= (cast (buf.ref (& pending) 0) : i64) 23)
+                    (= length 19))
+                    (when
+                      (and
+                        forward-alert?
+                        (not
+                          (write-all client (buf.as-bytes (& pending)) 0 total)))
+                      (return 65))
                     (let
                       [_ (net.tcp-stream-shutdown! client (net.ShutdownWrite))]
                       [_ (net.tcp-stream-close! client)]
@@ -574,8 +589,12 @@
     68))
 
 ;; The relay thread: listen on an ephemeral loopback port published in
-;; `relay-control`, accept one client and relay it to the peer on `peer-port`.
-(define (truncating-relay [peer-port : i64]) : i64
+;; `relay-control`, then accept `clients` clients in turn and relay each to
+;; the peer on `peer-port`.
+(define (truncating-relay
+  [peer-port : i64]
+  [clients : i64]
+  [forward-alert? : bool]) : i64
   (match (net.tcp-listener-bind
     (host.adapter)
     (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
@@ -595,22 +614,34 @@
               (& relay-control)
               0
               (net.socket-addr-port address))
-            (match (net.tcp-listener-accept!
-              (&mut listener)
-              (relay-limits 10000))
-              [(net.AcceptError _) 62]
-              [(net.AcceptOk accepted _)
-                (with
-                  ([client accepted net.cleanup-tcp-stream])
-                  (match (net.tcp-stream-connect
-                    (host.adapter)
-                    (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) peer-port))
-                    (relay-limits 5000))
-                    [(net.StreamError _) 63]
-                    [(net.StreamOk dialed)
-                      (with
-                        ([server dialed net.cleanup-tcp-stream])
-                        (relay-records (&mut client) (&mut server)))]))])]))]))
+            (let
+              [served : i64 0]
+              (while (< served clients)
+                (let
+                  [r : i64 (relay-one (&mut listener) peer-port forward-alert?)]
+                  (unless (= r 42) (return r))
+                  (set! served (+ served 1))))
+              42)]))]))
+
+;; Accept one client on `listener` and relay it to the peer on `peer-port`.
+(define (relay-one
+  [listener : (&mut net.TcpListener)]
+  [peer-port : i64]
+  [forward-alert? : bool]) : i64
+  (match (net.tcp-listener-accept! listener (relay-limits 10000))
+    [(net.AcceptError _) 62]
+    [(net.AcceptOk accepted _)
+      (with
+        ([client accepted net.cleanup-tcp-stream])
+        (match (net.tcp-stream-connect
+          (host.adapter)
+          (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) peer-port))
+          (relay-limits 5000))
+          [(net.StreamError _) 63]
+          [(net.StreamOk dialed)
+            (with
+              ([server dialed net.cleanup-tcp-stream])
+              (relay-records (&mut client) (&mut server) forward-alert?))]))]))
 
 ;; Wait for the relay to publish its port: the port, or 0.
 (define (await-relay-port [ms : i64]) : i64
@@ -635,7 +666,7 @@
   (atomic.atomic-i64-store! (& relay-control) 0 0)
   (match (thread_i64.spawn
     (lambda () : i64
-      (truncating-relay port)))
+      (truncating-relay port 1 false)))
     [(thread_i64.I64SpawnErr _) (fail 127 "relay spawn")]
     [(thread_i64.I64SpawnOk worker)
       (let
@@ -688,6 +719,245 @@
             [(or (!= stats.idle 0) (!= stats.active 0))
               (fail 126 "truncated stream pooled")]
             [else 42])))]))
+
+;; The client socket that has the server's FIN is in CLOSE_WAIT in the host
+;; TCP table, so the idle probe can see the close; poll for that instead of
+;; sleeping.
+(define (hex4 [n : i64]) : String
+  (let
+    [out (buf.new)]
+    (for [shift (array 12 8 4 0)]
+      (let
+        [d : i64 (bit-and (shr n shift) 15)]
+        (set!
+          out
+          (buf.push
+            out
+            (cast
+              (if (< d 10)
+                (+ 48 d)
+                (+ 55 d))
+              : u8)))))
+    (buf.to-string out)))
+
+;; Whether a line of `table` has `remote` and `state` as its third and fourth
+;; whitespace-separated fields.
+(define (table-has-peer? [table : (& str)] [remote : (& str)] [state : (& str)]) : bool
+  (let
+    [n (string-length table)]
+    [i : i64 0]
+    [field : i64 0]
+    [matched : i64 0]
+    [token (buf.new)]
+    (while (<= i n)
+      (let
+        [c : i64
+          (if (< i n)
+            (cast (string-ref table i) : i64)
+            10)]
+        (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+          (begin
+            (when
+              (> (buf.len (& token)) 0)
+              (let
+                [text (buf.to-string token)]
+                (cond
+                  [(and (= field 2) (string.eq (& text) remote))
+                    (set! matched (+ matched 1))]
+                  [(and (= field 3) (string.eq (& text) state))
+                    (set! matched (+ matched 1))]
+                  [else unit])
+                (set! field (+ field 1)))
+              (set! token (buf.new)))
+            (when
+              (= c 10)
+              (when (= matched 2) (return true))
+              (set! field 0)
+              (set! matched 0)))
+          (set! token (buf.push token (cast c : u8))))
+        (set! i (+ i 1))))
+    false))
+
+(cfg
+  (not windows)
+  (define (read-proc-file [path : (& str)]) : String
+    ;; procfs reports size 0, so read in chunks until EOF.
+    (match (io.file-open path (io.OpenRead))
+      [(io.ErrIoFile _) ""]
+      [(io.OkIoFile handle)
+        (let
+          [out (buf.new)]
+          [rounds : i64 0]
+          (while (< rounds 256)
+            (match (io.file-read-chunk handle 65536)
+              [(io.ErrIoRead _) (set! rounds 256)]
+              [(io.OkIoRead read)
+                (let
+                  [eof? read.eof]
+                  [bytes (io.file-read-bytes read)]
+                  (set! out (buf.append-bytes out (buf.as-bytes (& bytes))))
+                  (if eof?
+                    (set! rounds 256)
+                    (set! rounds (+ rounds 1))))]))
+          (match (io.file-close handle)
+            [_ unit])
+          (buf.to-string out))])))
+
+(cfg
+  (not windows)
+  (define (close-wait? [remote-port : i64]) : bool
+    (let
+      [table (read-proc-file "/proc/net/tcp")]
+      (table-has-peer?
+        (& table)
+        (& (str_cat.str-cat "0100007F:" (hex4 remote-port)))
+        "08"))))
+
+(cfg
+  windows
+  (define (close-wait? [remote-port : i64]) : bool
+    (match (msvc.find-on-path "netstat.exe")
+      [(msvc.MsvcNoString) false]
+      [(msvc.MsvcSomeString path)
+        (let
+          [cmd (process.command path (process.args-single "-an"))]
+          (set! cmd (process.command-with-arg cmd "-p"))
+          (set! cmd (process.command-with-arg cmd "TCP"))
+          (match (process.output cmd)
+            [(process.ErrProcessOutput _) false]
+            [(process.OkProcessOutput out)
+              (table-has-peer?
+                (& out.stdout)
+                (&
+                  (str_cat.str-cat
+                    "127.0.0.1:"
+                    (string.int->string remote-port)))
+                "CLOSE_WAIT")]))])))
+
+;; Poll until a client socket connected to 127.0.0.1:`remote-port` has the
+;; server's FIN, for at most `ms`.
+(define (await-close-wait [remote-port : i64] [ms : i64]) : bool
+  (let
+    [deadline (+ (host.now-ms 0) ms)]
+    (while (< (host.now-ms 0) deadline)
+      (when (close-wait? remote-port) (return true))
+      (match (time.sleep-ms 5)
+        [_ unit]))
+    false))
+
+;: A server that closes an idle pooled TLS connection is seen by the idle
+;: probe: once the client socket has the close, the next request dials a
+;: fresh connection instead of reusing the dead one, and the pool counts an
+;: eviction.
+(define (idle-close-steps
+  [http-client : (&mut client.HttpClient)]
+  [url : (& str)]
+  [remote-port : i64]) : i64
+  (let
+    [state (make-resolver)]
+    (unless
+      (fetched? (& (fetch http-client (&mut state) url)) "keep" true false)
+      (return (fail 141 "first GET before the idle close")))
+    (unless
+      (await-close-wait remote-port 5000)
+      (return (fail 142 "client socket received the server close")))
+    (let
+      [before (client.client-pool-stats http-client)]
+      (unless
+        (fetched? (& (fetch http-client (&mut state) url)) "keep" true false)
+        (return (fail 143 "fresh connection after the idle close")))
+      (let
+        [after (client.client-pool-stats http-client)]
+        (unless
+          (> after.evictions before.evictions)
+          (return (fail 144 "idle close evicted the pooled stream")))))
+    42))
+
+;: Through the relay, the peer's close_notify (when `forward-alert?`) and
+;: then a FIN close each connection after its response, while it idles in
+;: the pool. `s_server -HTTP` itself keeps TCP open after its close_notify.
+(define (idle-close-via-relay
+  [port : i64]
+  [dir : String]
+  [forward-alert? : bool]) : i64
+  (atomic.atomic-i64-store! (& relay-control) 0 0)
+  (match (thread_i64.spawn
+    (lambda () : i64
+      (truncating-relay port 2 forward-alert?)))
+    [(thread_i64.I64SpawnErr _) (fail 145 "relay spawn")]
+    [(thread_i64.I64SpawnOk worker)
+      (let
+        [relay-port (await-relay-port 5000)]
+        [http-client (make-client (& root) 5000 (policy.OnlyV4))]
+        [r : i64
+          (if (<= relay-port 0)
+            146
+            (idle-close-steps
+              (&mut http-client)
+              (&
+                (str_cat.str-cat
+                  (origin "localhost" relay-port)
+                  "/"
+                  dir
+                  "/keep.txt"))
+              relay-port))]
+        (client.client-close http-client)
+        (let
+          [relayed : i64
+            (match (thread_i64.join worker)
+              [(thread_i64.I64JoinOk value) value]
+              [(thread_i64.I64JoinErr _) 69])]
+          (cond
+            [(!= r 42) r]
+            [(!= relayed 42) (fail relayed "idle-close relay")]
+            [else 42])))]))
+
+;: An idle connection closed with close_notify and FIN.
+(define (idle-close-notify
+  [port : i64]
+  [dir : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (idle-close-via-relay port dir true))
+
+;: An idle connection closed with a bare FIN (no close_notify).
+(define (idle-close-fin
+  [port : i64]
+  [dir : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (idle-close-via-relay port dir false))
+
+;; Refused dials per protocol in the trust-cache check.
+(define trust-cache-dials : i64
+  6)
+
+;; Allocated bytes of `trust-cache-dials` refused GETs to `url`.
+(define (dial-bytes [http-client : (&mut client.HttpClient)] [url : (& str)]) : i64
+  (let
+    [state (make-resolver)]
+    [start (allocs.alloc-total)]
+    (for [_ (iterator.range 0 trust-cache-dials)]
+      (match (fetch http-client (&mut state) url)
+        [_ unit]))
+    (- (allocs.alloc-total) start)))
+
+;: The pool builds its TLS configuration once: after the first https dial,
+;: more refused https dials allocate about what refused http dials do,
+;: rather than re-parsing the trust source each time.
+(define (trust-cache) : i64
+  (let
+    [http-client (make-client (& root) 5000 (policy.OnlyV4))]
+    [warm (dial-bytes (&mut http-client) "https://localhost:1/warm")]
+    [secure (dial-bytes (&mut http-client) "https://localhost:1/x")]
+    [plain (dial-bytes (&mut http-client) "http://localhost:1/x")]
+    (client.client-close http-client)
+    (cond
+      [(<= warm 0) (fail 151 "allocation counters unavailable")]
+      ;; Re-parsing even this one-certificate PEM costs about 5 KiB a dial;
+      ;; with the pool's cached configuration the difference is a few hundred
+      ;; bytes of longer origin keys.
+      [(> secure (+ plain (* trust-cache-dials 1024)))
+        (fail 152 "https dials re-parse the trust source")]
+      [else 42])))
 
 ;: A close-delimited body completes at close_notify and is never pooled.
 (define (close-delimited
@@ -867,6 +1137,8 @@
     [v4 "ACCEPT 127.0.0.1:"]
     [r (identities)]
     (unless (= r 42) (return r))
+    (set! r (trust-cache))
+    (unless (= r 42) (return r))
     ;; Keeping a connection open across requests needs s_server's stdin,
     ;; which it does not handle when piped on Windows (see
     ;; tls_stream_loopback): pooled TLS reuse and close_notify on client close
@@ -921,6 +1193,39 @@
         truncated))
     (let
       [_ (fs.remove-file-status (& (string.append dir "/truncated.txt")))]
+      unit)
+    (unless (= r 42) (return r))
+    ;; `-HTTP` serves one keep-alive response per connection, then
+    ;; close_notify and FIN: the pooled stream is closed while idle.
+    (io.write-file
+      (& (string.append dir "/keep.txt"))
+      (buf.str-as-bytes "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nkeep"))
+    (set!
+      r
+      (run-peer
+        (&
+          (str_cat.str-cat
+            "exec openssl s_server -naccept 2 -HTTP -accept 127.0.0.1:0 "
+            tls13))
+        dir
+        v4
+        22
+        idle-close-notify))
+    (when
+      (= r 42)
+      (set!
+        r
+        (run-peer
+          (&
+            (str_cat.str-cat
+              "exec openssl s_server -naccept 2 -HTTP -accept 127.0.0.1:0 "
+              tls13))
+          dir
+          v4
+          22
+          idle-close-fin)))
+    (let
+      [_ (fs.remove-file-status (& (string.append dir "/keep.txt")))]
       unit)
     (unless (= r 42) (return r))
     ;; `-HTTP` sends the file as the whole response, then close_notify.

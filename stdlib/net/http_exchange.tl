@@ -149,6 +149,10 @@
   (:cleanup exchange-close)
   (adapter HttpExchangeAdapter (:opaque) (:owned)))
 
+;: Nonblocking read attempts an idle TLS probe makes before reporting ready.
+(define tls-probe-attempts : i64
+  4)
+
 ;: Work budget of the close_notify sent by `exchange-close-notify`.
 (define tls-close-work : i64
   2)
@@ -263,27 +267,42 @@
               (close-tcp-stream tcp)
               (HttpExchangeIdleClosed)]))]
       [(ExchangeTlsStream secure)
-        ;; One nonblocking attempt: a single work unit never waits.
-        (match (tls.read
-          secure.stream
-          (byte_buf.as-mut-bytes (&mut secure.probe))
-          (net.NetLimits (net.NoDeadline) limits.canceled 1))
-          [(tls.TlsStreamIo io next)
-            (set! secure.stream next)
-            (match io
-              [(tls.TlsWouldBlock)
-                (HttpExchangeIdleReady
-                  (HttpExchangeConnection
-                    (HttpExchangeAdapter
-                      (ExchangeTlsStream secure)
-                      limits
-                      transport)))]
-              [(tls.TlsProgress _)
-                (close-tls-stream secure)
-                (HttpExchangeIdleUnexpectedData)]
-              [_
-                (close-tls-stream secure)
-                (HttpExchangeIdleClosed)])])])))
+        ;; Nonblocking attempts of one work unit each, which never wait. A
+        ;; single attempt feeds at most one record, so a few more see a
+        ;; close_notify that arrived together with an earlier record (such as
+        ;; a late session ticket).
+        (let
+          [verdict : i64 0]
+          [attempt : i64 0]
+          (while (< attempt tls-probe-attempts)
+            (match (tls.read
+              secure.stream
+              (byte_buf.as-mut-bytes (&mut secure.probe))
+              (net.NetLimits (net.NoDeadline) limits.canceled 1))
+              [(tls.TlsStreamIo io next)
+                (set! secure.stream next)
+                (match io
+                  [(tls.TlsWouldBlock) (set! attempt (+ attempt 1))]
+                  [(tls.TlsProgress _)
+                    (set! verdict 2)
+                    (set! attempt tls-probe-attempts)]
+                  [_
+                    (set! verdict 1)
+                    (set! attempt tls-probe-attempts)])]))
+          (cond
+            [(= verdict 0)
+              (HttpExchangeIdleReady
+                (HttpExchangeConnection
+                  (HttpExchangeAdapter
+                    (ExchangeTlsStream secure)
+                    limits
+                    transport)))]
+            [(= verdict 2)
+              (close-tls-stream secure)
+              (HttpExchangeIdleUnexpectedData)]
+            [else
+              (close-tls-stream secure)
+              (HttpExchangeIdleClosed)]))])))
 
 ;: Bound each transport operation, the number of informational heads, and each response framing stage.
 (defstruct HttpExchangeLimits

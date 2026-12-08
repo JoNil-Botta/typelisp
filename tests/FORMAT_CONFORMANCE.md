@@ -1,17 +1,20 @@
 # Format conformance
 
-This is the initial checked slice of [#6651](https://github.com/JoNil-Botta/typelisp/issues/6651).
-It covers representative literal grammar, argument selection and evaluation,
-shared options, and retained Arguments replay. Production code for these
-rows lives in [stdlib.format](../stdlib/format.tl), with stdout and stderr
-entry points in [stdlib.io](../stdlib/io.tl).
+This is the checked parity contract of [#6651](https://github.com/JoNil-Botta/typelisp/issues/6651).
+It covers literal grammar, argument selection and evaluation, every option of
+the shared format spec, the Display, Debug, radix, exponent and pointer
+selectors over the primitive categories, owner hooks, and retained Arguments
+replay through every destination. Production code for these rows lives in
+[stdlib.format](../stdlib/format.tl), with stdout and stderr entry points in
+[stdlib.io](../stdlib/io.tl).
 
-The open tracker owns remaining grammar and example coverage, additional
-selectors and type categories, bootstrap coverage, and allocation measurements.
-The Debug rows exercise the owner builders from #6748, byte lists from #6899
-and explicit structural derive from #6749. HashMap/Set, vector and deque Debug
-remain tracked by #6833, #6897 and #6898. Each allocation class describes the
-tested destination and path. The gate compares output and diagnostics.
+The [terminal coverage map](#terminal-coverage-map) gives every production
+a status. The checked table at the end of this file holds the rows the gate
+runs. Derived aggregate Debug (#6749), HashMap/Set (#6833), vector (#6897) and
+deque (#6898) Debug remain open, so #6651 stays open. The Debug rows exercise
+the owner builders from #6748 and byte lists from #6899. Each allocation class
+describes the tested destination and path. The gate compares output and
+diagnostics.
 
 Run `TYPELISP_BIN=/path/to/produced/typelisp scripts/verify-format-conformance.sh`
 with a bootstrap compiler and its matching host stdlib sysroot. Each
@@ -103,6 +106,69 @@ a borrowed `str` parameter currently raises E0205 when returning the
 formatted String. The package case covers nested structural Debug. Examples that require the
 remaining collection integrations or a user-defined Binary selector remain open.
 
+### Terminal coverage map
+
+Every stable Rust 1.98.0 `std::fmt` production, option, selector and macro
+role maps to one status. **Checked** names the feature IDs of the checked
+table. **Adaptation** cites the decision that states the TypeLisp difference.
+**Gap** and **divergence** link the open issue. **Outside the runner** names
+the existing fixtures for behavior that the runner schema cannot express. The
+runner accepts only `portable` rows on the source and embedded routes, with no
+allocation kind and no bootstrap route. The gate itself runs on the Linux and
+Windows CI lanes. The maintainer Rust generator needs a reproduction policy in
+`scripts/` for each new approved runtime difference, so the two runtime
+adaptations below stay outside the checked table.
+
+| Area | Rust 1.98.0 production | Status | Evidence |
+| --- | --- | --- | --- |
+| Text | literal and empty templates | Checked | text-literal, text-empty, rust-doc-raw-text |
+| Text | `{{` and `}}` escapes | Checked | escape-open, escape-close, rust-doc-escaping |
+| Text | unmatched braces | Checked | unmatched-open, unmatched-close |
+| Text | whitespace inside placeholders | Checked, adaptation | whitespace-trailing, whitespace-interior; whitespace-unicode is an approved difference |
+| Text | literal template requirement | Checked | template-nonliteral |
+| Arguments | implicit, indexed (including leading zeroes), named and captured | Checked | argument-implicit, argument-indexed, argument-named, argument-capture |
+| Arguments | independent implicit iterator and use accounting | Checked | argument-cursor, argument-missing-implicit, argument-unused-positional, argument-unused-named |
+| Arguments | index range and overflow | Checked, adaptation | argument-index-range, argument-index-overflow |
+| Arguments | identifier mapping and ordering | Checked | argument-raw-name, argument-bare-underscore, argument-duplicate-name, argument-positional-after-named, argument-unknown-capture |
+| Arguments | exactly-once evaluation | Checked | argument-evaluation, replay-evaluation |
+| Spec | fill and alignment | Checked, adaptation | align-default, align-left, align-center, align-right, align-fill, rust-doc-fill-alignment; align-fill-multibyte is one byte (SPEC 6.1) |
+| Spec | sign `+` and no-op `-` | Checked, adaptation | sign-plus, sign-minus, sign-zero-float, float-special; sign-plus-nonnumeric (SPEC 6.1) |
+| Spec | alternate `#` | Checked | alternate, zero-padding-prefix, display-bool-char, debug-pretty-primitive |
+| Spec | sign-aware zero padding | Checked | zero-padding, zero-padding-overrides-align, zero-padding-prefix, rust-doc-sign-zero |
+| Spec | width: literal, `N$` and `name$` | Checked, adaptation | width-literal, width-indexed, width-named, rust-doc-width, width-count-type, width-overflow |
+| Spec | width counts bytes, not Unicode scalars | Adaptation | SPEC 6.1 ("Width counts bytes") and the `FormatOptions` comment in stdlib/format.tl; `{:>5}` pads `é` with three spaces where Rust pads with four |
+| Spec | precision: literal, `N$`, `name$` and `*` | Checked, adaptation | precision-literal, precision-indexed, precision-named, precision-star-implicit, precision-star-indexed, precision-star-named, rust-doc-precision |
+| Spec | precision per category | Checked, adaptation | precision-integer-ignored, precision-half-even, precision-debug-float; precision-bytes truncates bytes |
+| Spec | malformed, duplicate and out-of-order options | Checked, adaptation | option-order, option-duplicated, precision-missing, precision-duplicate-dollar, precision-duplicate-star, precision-overflow, precision-negative-literal, precision-star-too-few |
+| Selectors | Display for every primitive category | Checked | display-integer-extremes, display-float, display-bool-char, float-special, rust-doc-primitive-traits |
+| Selectors | Debug `?` | Checked | debug-primitive, debug-float, debug-str-escapes, debug-options |
+| Selectors | str and char Debug above ASCII | Adaptation | SPEC 6.1 names the byte-oriented `\xNN` rule an approved difference from Rust's Unicode Debug; stdlib/tests/format_debug_bytes.tl |
+| Selectors | pretty Debug `#?` | Checked | debug-pretty-primitive, debug-owner-builders, replay-pretty |
+| Selectors | hex Debug `x?` and `X?` | Checked | debug-lower-hex, debug-upper-hex, debug-bytes |
+| Selectors | `b`, `o`, `x` and `X` | Checked | selector-binary, selector-octal, selector-lower-hex, selector-upper-hex, selector-radix-widths, selector-radix-type |
+| Selectors | `e` and `E` | Checked | selector-lower-exp, selector-upper-exp, selector-exp-values, selector-exp-type, rust-doc-exponent |
+| Selectors | `p` | Checked, adaptation | selector-pointer |
+| Selectors | `p` and raw-pointer Debug need an unsafe call site | Adaptation, outside the runner | SPEC 6.1; stdlib/tests/format_debug_pointer_safe_reject.tl (the primary span is inside stdlib/format.tl) |
+| Selectors | unknown selector | Checked | selector-unknown |
+| Types | owner Display through `to-string` and `format-write` | Checked, adaptation | rust-doc-owner-display, package-owner, owner-hook-missing; owner-hook-wrong-signature, owner-hook-ambiguous (SPEC 6.1) |
+| Types | custom Debug hooks and builders | Checked | debug-owner-builders, package-owner |
+| Types | ByteBuf and borrowed bytes Debug | Checked | debug-bytes |
+| Types | derived compact and pretty Debug for language aggregates | Gap | #6749; package-owner covers a derived struct and generated Option |
+| Types | generated vector Debug, including consumed cleanup slots | Gap | #6897 |
+| Types | generated deque Debug | Gap, adaptation | #6898; debug-deque-cleanup-element checks the #6949 rejection |
+| Types | HashMap and Set Debug | Gap | #6833 |
+| Macros | `format!` as `format.format` | Checked | rust-doc-format |
+| Macros | `format_args!` as `format.args` | Checked, adaptation | rust-doc-format-args, replay-named, replay-nested, replay-lifetime-escape |
+| Macros | `write!` and `writeln!` | Checked | rust-doc-writer, rust-doc-writer-empty, replay-writer, writeln-missing-writer |
+| Macros | `print!` and `println!` | Checked | rust-doc-stdout, rust-doc-stdout-empty, replay-stdout |
+| Macros | `eprint!` and `eprintln!` | Checked | rust-doc-stderr, rust-doc-stderr-empty, replay-stderr |
+| Arguments value | Display and Debug identity, ignored outer options | Checked | replay-display, replay-debug, replay-lower-hex, replay-upper-hex, replay-pretty, replay-outer-options |
+| Sinks | first writer failure stops later writes | Outside the runner | SPEC 6.1; tests/integration/format_debug_failure.tl, tests/integration/format_writer_contracts.tl (a failing writer needs Formatter internals) |
+| Sinks | stdout and stderr exit on write failure | Adaptation, untested | stated in #6651 and #6985; no fixture closes a standard stream |
+| Sinks | raw LF bytes on Linux and Windows | Outside the runner | tests/integration/format_stdio_empty_newline_raw.tl |
+| Allocation | String, retained plan, direct sink and fallback paths | Outside the runner | allocation class column; tests/integration/format_writer_sinks.tl |
+| Literals | unsuffixed integer literals outside `i32` | Divergence | #11004: format arguments such as `3000000000` wrap instead of being rejected |
+
 ### Extend the corpus
 
 Add rows in feature ID order to this table and
@@ -140,24 +206,43 @@ the tested TypeLisp adaptation there.
 | argument-unused-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | Every explicit named operand must be used | #6644 | format-conformance-argument-unused-named | none | source+embedded | portable | none | green | - |
 | argument-unused-positional | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#positional-parameters) | Every explicit positional operand must be used | #6644 | format-conformance-argument-unused-positional | none | source+embedded | portable | none | green | - |
 | debug-bytes | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.slice.html#impl-Debug-for-%5BT%5D) | ByteBuf and checked byte ranges match Rust byte lists in compact, pretty and hexadecimal Debug | #6899 | format-conformance-debug-bytes | String | source+embedded | portable | string-materialization | green | - |
+| debug-deque-cleanup-element | [Rust](https://doc.rust-lang.org/1.98.0/std/collections/struct.VecDeque.html#examples) | Generated deques reject cleanup-owning elements at the macro boundary with one diagnostic | #6949 | format-conformance-debug-deque-cleanup-element | none | source+embedded | portable | none | approved-difference | Generated deques reject cleanup-owning element types at the macro boundary (#6949). Rust formats `VecDeque<String>`. |
+| debug-float | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#impl-Debug-for-f64) | Float Debug keeps one fractional digit for integral values and switches to exponent form below 1e-4 and from 1e16 | #6747 | format-conformance-debug-float | String | source+embedded | portable | string-materialization | green | - |
+| debug-lower-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `x?` renders integer leaves in lowercase hex and leaves float and str text unchanged | #6747 | format-conformance-debug-lower-hex | String | source+embedded | portable | string-materialization | green | - |
+| debug-options | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Numeric Debug applies width, sign and zero padding while quoted str and char Debug ignore width | #6747 | format-conformance-debug-options | String | source+embedded | portable | string-materialization | green | - |
 | debug-owner-builders | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Formatter.html#method.debug_struct) | User-defined list, tuple, struct, map and set builders compose in compact, nested pretty and hexadecimal Debug, including a singleton tuple map key, escaped strings and signed i8 leaves | #6748 | format-conformance-debug-owner-builders | String | source+embedded | portable | string-materialization | green | - |
+| debug-pretty-primitive | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | `#?` on primitives matches ordinary Debug | #6747 | format-conformance-debug-pretty-primitive | String | source+embedded | portable | string-materialization | green | - |
+| debug-primitive | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `?` renders integers, bool, unit, char and str | #6747 | format-conformance-debug-primitive | String | source+embedded | portable | string-materialization | green | - |
+| debug-str-escapes | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.str.html#impl-Debug-for-str) | Quoted Debug escapes the active delimiter, backslash, tab, LF and CR | #6747 | format-conformance-debug-str-escapes | String | source+embedded | portable | string-materialization | green | - |
+| debug-upper-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | `X?` renders integer leaves in uppercase hex and leaves float and char text unchanged | #6747 | format-conformance-debug-upper-hex | String | source+embedded | portable | string-materialization | green | - |
+| display-bool-char | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | bool and char Display pad and truncate like text and ignore `#` | #6780 | format-conformance-display-bool-char | String | source+embedded | portable | string-materialization | green | - |
+| display-float | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#impl-Display-for-f64) | Float Display prints the shortest round-trip decimal without exponent | #6780 | format-conformance-display-float | String | source+embedded | portable | string-materialization | green | - |
+| display-integer-extremes | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.i64.html#impl-Display-for-i64) | Every fixed-width integer prints its minimum or maximum value | #6780 | format-conformance-display-integer-extremes | String | source+embedded | portable | string-materialization | green | - |
 | escape-close | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Doubled closing brace emits one brace | #6643 | format-conformance-escape-close | String | source+embedded | portable | string-materialization | green | - |
 | escape-open | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Doubled opening brace emits one brace | #6643 | format-conformance-escape-open | String | source+embedded | portable | string-materialization | green | - |
+| float-special | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#associatedconstant.NAN) | Infinities and signless NaN under Display, sign, width, precision, exponent and Debug | #6780 | format-conformance-float-special | String | source+embedded | portable | string-materialization | green | - |
 | option-duplicated | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | A repeated alternate marker is rejected | #6646 | format-conformance-option-duplicated | none | source+embedded | portable | none | green | - |
 | option-order | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | A sign after width is rejected | #6646 | format-conformance-option-order | none | source+embedded | portable | none | green | - |
+| owner-hook-ambiguous | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.Display.html#examples) | Plain and qualified to-string hooks for one nominal are rejected as ambiguous | #6645 | format-conformance-owner-hook-ambiguous | none | source+embedded | portable | none | approved-difference | A plain and a qualified owner hook are ambiguous at the formatting site (SPEC 6.1). Rust rejects the second Display impl as conflicting. |
+| owner-hook-missing | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.Display.html#examples) | A nominal without an owner Display hook is rejected | #6645 | format-conformance-owner-hook-missing | none | source+embedded | portable | none | green | - |
+| owner-hook-wrong-signature | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.Display.html#examples) | A to-string hook that takes its value by value is rejected | #6645 | format-conformance-owner-hook-wrong-signature | none | source+embedded | portable | none | approved-difference | Owner hooks need the exact `(& T) -> String` signature and are diagnosed at the formatting site (SPEC 6.1). Rust rejects the impl method. |
 | package-owner | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Owner Display, direct Formatter, custom Debug and pretty derived Debug replay identical bytes across destinations | #6651 | format-conformance-package-owner | String+Arguments+writer+stdout+stderr | source-check+installed-release | portable | plan-and-string-and-writer | green | - |
 | precision-bytes | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Text precision can split a multibyte UTF-8 sequence | #6797 | format-conformance-precision-bytes | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp counts bytes. Rust counts Unicode scalar values. |
+| precision-debug-float | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Float Debug precision uses half-even fixed form and integer Debug ignores it | #6747 | format-conformance-precision-debug-float | String | source+embedded | portable | string-materialization | green | - |
 | precision-duplicate-dollar | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A repeated precision count reference is rejected | #6647 | format-conformance-precision-duplicate-dollar | none | source+embedded | portable | none | green | - |
 | precision-duplicate-star | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A repeated star is rejected | #6647 | format-conformance-precision-duplicate-star | none | source+embedded | portable | none | green | - |
 | precision-half-even | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Fixed float precision uses ties-to-even for exact dyadic halves | #6798 | format-conformance-precision-half-even | String | source+embedded | portable | string-materialization | green | - |
 | precision-indexed | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Indexed precision does not advance the implicit cursor | #6647 | format-conformance-precision-indexed | String | source+embedded | portable | string-materialization | green | - |
+| precision-integer-ignored | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Integer precision is ignored while bool text is truncated | #6647 | format-conformance-precision-integer-ignored | String | source+embedded | portable | string-materialization | green | - |
 | precision-literal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Literal text precision truncates before padding | #6797 | format-conformance-precision-literal | String | source+embedded | portable | string-materialization | green | - |
 | precision-missing | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | TypeLisp rejects an empty precision | #6647 | format-conformance-precision-missing | none | source+embedded | portable | none | approved-difference | Rust 1.98.0 accepts an empty precision after the dot. TypeLisp requires an explicit precision count. |
 | precision-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Named precision is resolved as a count reference | #6647 | format-conformance-precision-named | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp dynamic counts require i64. Rust requires usize. |
+| precision-negative-literal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | A negative literal precision is rejected | #6647 | format-conformance-precision-negative-literal | none | source+embedded | portable | none | green | - |
 | precision-overflow | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Precision exceeding signed i64 is rejected | #6647 | format-conformance-precision-overflow | none | source+embedded | portable | none | approved-difference | TypeLisp bounds inline precision by signed i64. Pinned rustc 1.98.0 limits inline integers to u16. |
 | precision-star-implicit | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Star consumes the count before the implicit value | #6647 | format-conformance-precision-star-implicit | String | source+embedded | portable | string-materialization | green | - |
 | precision-star-indexed | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Star advances the cursor once when the value is explicitly indexed | #6647 | format-conformance-precision-star-indexed | String | source+embedded | portable | string-materialization | green | - |
 | precision-star-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A named star value leaves the positional cursor after the count | #6647 | format-conformance-precision-star-named | String | source+embedded | portable | string-materialization | green | - |
+| precision-star-too-few | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Star precision without a value argument is rejected | #6647 | format-conformance-precision-star-too-few | none | source+embedded | portable | none | green | - |
 | replay-debug | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Arguments.html#method.fmt) | Ordinary Debug renders the same retained-plan bytes as Display | #6747 | format-conformance-replay-debug | Arguments-replay | source+embedded | portable | plan-and-string | green | - |
 | replay-display | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Arguments.html#method.fmt-1) | Display renders the retained plan as a value | #6650 | format-conformance-replay-display | Arguments-replay | source+embedded | portable | plan-and-string | green | - |
 | replay-evaluation | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.format_args.html#examples) | Retained construction evaluates positional calls in source order once, then replays without reevaluation | #6650 | format-conformance-replay-evaluation | stdout | source+embedded | portable | plan-and-direct-sink | green | - |
@@ -190,15 +275,22 @@ the tested TypeLisp adaptation there.
 | rust-doc-writer-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.writeln.html#examples) | The documented writer-only form writes one raw LF byte | #6985 | format-conformance-rust-doc-writer-empty | caller-writer | source+embedded | portable | direct-sink | green | - |
 | seeded-templates | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | Seeded small templates exercise literal bytes, brace escapes, argument and selector combinations, and malformed grammar on both stdlib routes. | #6651 | format-conformance-seeded-templates | String | source+embedded | portable | string-materialization | green | - |
 | selector-binary | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Binary selector formats an integer in base two | #6781 | format-conformance-selector-binary | String | source+embedded | portable | string-materialization | green | - |
+| selector-exp-type | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.LowerExp.html#implementors) | `e` on a String is rejected | #6783 | format-conformance-selector-exp-type | none | source+embedded | portable | none | green | - |
+| selector-exp-values | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.LowerExp.html#examples) | `e` and `E` normalize zero, integers, f32 and explicit precision | #6783 | format-conformance-selector-exp-values | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-exp | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower exponent selector normalizes the significand | #6783 | format-conformance-selector-lower-exp | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower hexadecimal preserves the nominal width of negative i8 | #6781 | format-conformance-selector-lower-hex | String | source+embedded | portable | string-materialization | green | - |
 | selector-octal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Octal selector formats an integer in base eight | #6781 | format-conformance-selector-octal | String | source+embedded | portable | string-materialization | green | - |
 | selector-pointer | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.Pointer.html#examples) | Pointer formatting of null has a stable hexadecimal spelling | #6782 | format-conformance-selector-pointer | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp requires an unsafe call site to disclose an address. |
+| selector-radix-type | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.UpperHex.html#implementors) | A radix selector on a float is rejected | #6781 | format-conformance-selector-radix-type | none | source+embedded | portable | none | green | - |
+| selector-radix-widths | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/trait.LowerHex.html#examples) | Radix selectors render the two's-complement bits of each integer width | #6781 | format-conformance-selector-radix-widths | String | source+embedded | portable | string-materialization | green | - |
 | selector-unknown | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | An unrecognized selector is rejected | #6646 | format-conformance-selector-unknown | none | source+embedded | portable | none | green | - |
 | selector-upper-exp | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Upper exponent selector uses the uppercase exponent marker | #6783 | format-conformance-selector-upper-exp | String | source+embedded | portable | string-materialization | green | - |
 | selector-upper-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Upper hexadecimal preserves the nominal width of negative i8 | #6781 | format-conformance-selector-upper-hex | String | source+embedded | portable | string-materialization | green | - |
 | sign-minus | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | The minus flag leaves positive and negative spellings unchanged | #6646 | format-conformance-sign-minus | String | source+embedded | portable | string-materialization | green | - |
 | sign-plus | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | The plus flag adds an explicit sign to nonnegative numbers | #6646 | format-conformance-sign-plus | String | source+embedded | portable | string-materialization | green | - |
+| sign-plus-nonnumeric | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | `+` on a String is rejected | #6646 | format-conformance-sign-plus-nonnumeric | none | source+embedded | portable | none | approved-difference | TypeLisp rejects the `+` sign for nonnumeric values (SPEC 6.1). Rust ignores it for str. |
+| sign-zero-float | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | Signed zero, NaN, plus and sign-aware zero padding for floats | #6646 | format-conformance-sign-zero-float | String | source+embedded | portable | string-materialization | green | - |
+| template-nonliteral | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#usage) | A non-literal template is rejected | #6644 | format-conformance-template-nonliteral | none | source+embedded | portable | none | green | - |
 | text-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#usage) | Empty literal renders zero bytes | #6643 | format-conformance-text-empty | String | source+embedded | portable | string-materialization | green | - |
 | text-literal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#usage) | Literal-only template preserves spaces and LF | #6643 | format-conformance-text-literal | String | source+embedded | portable | string-materialization | green | - |
 | unmatched-close | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Unmatched closing brace is rejected | #6643 | format-conformance-unmatched-close | none | source+embedded | portable | none | green | - |
@@ -211,4 +303,7 @@ the tested TypeLisp adaptation there.
 | width-literal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | Width is a minimum and never truncates a value | #6646 | format-conformance-width-literal | String | source+embedded | portable | string-materialization | green | - |
 | width-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | Named dynamic width uses an explicit i64 count | #6647 | format-conformance-width-named | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp dynamic counts require i64. Rust requires usize. |
 | width-overflow | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | Width exceeding signed i64 is rejected | #6646 | format-conformance-width-overflow | none | source+embedded | portable | none | approved-difference | TypeLisp bounds inline width by signed i64. Pinned rustc 1.98.0 limits inline integers to u16. |
+| writeln-missing-writer | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.writeln.html#examples) | `writeln!` without a writer is rejected | #6985 | format-conformance-writeln-missing-writer | none | source+embedded | portable | none | green | - |
 | zero-padding | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | Zero padding takes precedence over fill and alignment and follows sign and prefix | #6646 | format-conformance-zero-padding | String | source+embedded | portable | string-materialization | green | - |
+| zero-padding-overrides-align | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | The `0` flag overrides fill and alignment for numbers but not for text | #6646 | format-conformance-zero-padding-overrides-align | String | source+embedded | portable | string-materialization | green | - |
+| zero-padding-prefix | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | Zero padding goes after the sign and the alternate radix prefix | #6781 | format-conformance-zero-padding-prefix | String | source+embedded | portable | string-materialization | green | - |

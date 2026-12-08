@@ -189,6 +189,143 @@ fn runtime(output: &Path) -> io::Result<()> {
     save("width-literal", format!("[{0:2}][{0:5}]", "abc"))?;
     save("zero-padding", format!("{:_<+#08x} {:06}", 42, -42))?;
 
+    save(
+        "debug-float",
+        format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}\n",
+            1.0,
+            -0.0,
+            0.0001,
+            0.00001,
+            1e15,
+            1e16,
+            123456789012345680.0,
+            f64::NAN,
+            0.1f32
+        ),
+    )?;
+    save(
+        "debug-lower-hex",
+        format!("{:x?}|{:#x?}|{:x?}|{:x?}|{:x?}|{:08x?}\n", 255, 255, -1i8, 1.5, "AB", 171),
+    )?;
+    save(
+        "debug-options",
+        format!(
+            "[{:>8?}][{:<5?}][{:>6?}][{:+?}][{:08.2?}][{:^9?}][{:_<6?}]\n",
+            "ab", 'c', 42, 5, -1.5, true, ()
+        ),
+    )?;
+    save(
+        "debug-pretty-primitive",
+        format!("{:#?}|{:#?}|{:#?}|{:#?}|{:#?}|{:#?}\n", -7, false, (), 'x', "ab", 1.5),
+    )?;
+    save(
+        "debug-primitive",
+        format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}\n", 7, -7, true, (), 'x', "ab", 255u8),
+    )?;
+    save(
+        "debug-str-escapes",
+        format!("{:?}|{:?}|{:?}|{:?}|{:?}\n", "q\"t\tn\nr\rb\\", "it's", '\'', '"', '\n'),
+    )?;
+    save(
+        "debug-upper-hex",
+        format!("{:X?}|{:#X?}|{:X?}|{:X?}|{:X?}|{:#08X?}\n", 255, 255, -1i16, 1.5, 'a', 171),
+    )?;
+    save(
+        "display-bool-char",
+        format!("[{:>6}][{:^7}][{:5}][{:-<3}][{:.2}][{:#}]\n", true, false, 'c', 'z', true, 'q'),
+    )?;
+    save(
+        "display-float",
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}\n",
+            1.0,
+            -0.0,
+            1e21,
+            0.0000001,
+            0.1,
+            0.1 + 0.2,
+            0.1f32,
+            16777217.0f64 as f32
+        ),
+    )?;
+    save(
+        "display-integer-extremes",
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            i8::MIN,
+            i16::MIN,
+            i32::MIN,
+            i64::MIN,
+            i64::MAX,
+            u8::MAX,
+            u16::MAX,
+            u32::MAX,
+            u64::MAX
+        ),
+    )?;
+    save(
+        "float-special",
+        format!(
+            "[{}][{}][{}][{:+}][{:>6}][{:<6}][{:.2}][{:e}][{:?}]\n",
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f32::INFINITY
+        ),
+    )?;
+    save(
+        "precision-debug-float",
+        format!("{:.1?}|{:.0?}|{:.3?}|{:.2?}|{:.1?}\n", 2.25, 0.5, 1e21, 0.00001, 7i64),
+    )?;
+    save(
+        "precision-integer-ignored",
+        format!("[{:.3}][{:8.3}][{:.0}][{:<5.1}][{:.2}]\n", 42, -7, 0, 9u8, true),
+    )?;
+    save(
+        "selector-exp-values",
+        format!(
+            "{:e}|{:e}|{:.2e}|{:E}|{:e}|{:e}|{:.0e}|{:+e}|{:e}\n",
+            0.0, 1234, 1234.5, 0.00012, -5, 100, 2500, 7, 1.5f32
+        ),
+    )?;
+    save(
+        "selector-radix-widths",
+        format!(
+            "{:x}|{:x}|{:b}|{:o}|{:X}|{:b}|{:o}\n",
+            -1,
+            -1i64,
+            -2i8,
+            -8i16,
+            4294967295u32,
+            0u64,
+            u64::MAX
+        ),
+    )?;
+    save(
+        "sign-zero-float",
+        format!(
+            "[{:+}][{:+}][{}][{:08.3}][{:+.0}][{:+}][{:+05}]\n",
+            -0.0, 0.0, -0.0, -1.5, 2.5, f64::NAN, 0.5
+        ),
+    )?;
+    save(
+        "zero-padding-overrides-align",
+        format!("[{:<05}][{:^+06}][{:_>06}][{:<07.2}][{:*^05}]\n", 42, 7, -3, -1.5, "ab"),
+    )?;
+    save(
+        "zero-padding-prefix",
+        format!(
+            "[{:#010x}][{:#06b}][{:#08o}][{:+#010X}][{:#04x}][{:#03b}]\n",
+            42, 5, 8, 255, 255, 5
+        ),
+    )?;
+
     documented_examples(output)
 }
 

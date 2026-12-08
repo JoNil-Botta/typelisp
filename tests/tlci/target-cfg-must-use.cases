@@ -1,0 +1,41 @@
+# The compiler target-config result carrier is must-use: a discarded
+# ResultCompilerTargetCfg loses the invalid target string error (#7363).
+do none
+target -
+opt -
+
+case target-cfg-result-must-use
+file discarded.tl
+(import cli_option_core as cli_option)
+
+(define (discard-target [name : String])
+  (cli_option.cli-option-target name)
+  unit)
+end-file
+file handled.tl
+(import cli_option_core as cli_option)
+(import compiler_target_cfg_core as target_cfg)
+
+(define (target-or-host [name : String]) : target_cfg.CompilerTargetCfg
+  (match (cli_option.cli-option-target name)
+    [(Ok target) target]
+    [(Err _) (target_cfg.compiler-target-cfg-host)]))
+
+(define (acknowledge-target [name : String])
+  (let [_target (cli_option.cli-option-target name)]
+    unit))
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains unused must-use value of type compiler_target_cfg_core/ResultCompilerTargetCfg
+stdout contains lint: 1 finding(s)
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

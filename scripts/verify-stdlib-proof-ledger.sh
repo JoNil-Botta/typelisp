@@ -1011,42 +1011,51 @@ awk -F '\t' '
     }
 ' "$w/costs" >&2
 echo "audit-cost production_tool_allocated_bytes=$total_allocated" >&2
+# The index keeps the matrix, section headers and proofs. Each graph row goes
+# to the shard of the source that declares its owner, under its section
+# header, so independent modules change disjoint files. Stream order within
+# a shard keeps sections in index order and rows sorted.
 write_ledger_snapshot() (
-    mkdir "$w/ledger.d"
-    awk -F '\t' -v dir="$w/ledger.d" '
-        $1 == "shared" || $1 == "profile" {
-            if (out != "") close(out)
-            out = dir "/" $1 "-" $2 ".tsv"
-            print > out
-            print
+    awk -F '\t' -v OFS='\t' -v root="$tool/roots.tl" -v rows="$w/ledger-rows" '
+        FILENAME == ARGV[1] { owner[$2] = $4; next }
+        $1 == "shared" || $1 == "profile" { section = $0; print; next }
+        $1 == "proofs" { section = "" }
+        section != "" {
+            path = owner[$2]
+            if (path == root) {
+                name = root
+                sub(/^.*\//, "", name)
+                sub(/[.]tl$/, ".tsv", name)
+            } else if (substr(path, 1, 7) == "stdlib/") name = substr(path, 8) ".tsv"
+            else {
+                printf "proof-ledger: graph row without a declaring source: %s\n", $0 > "/dev/stderr"
+                exit 1
+            }
+            if (!((name, section) in started)) {
+                started[name, section] = 1
+                print name, section > rows
+            }
+            print name, $0 > rows
             next
         }
-        $1 == "proofs" { close(out); out = "" }
-        out != "" { print > out; next }
         { print }
-    ' "$w/ledger" > "$w/ledger-index.tsv"
+    ' "$w/owners" "$w/ledger" > "$w/ledger-index.tsv" || exit 1
+    sort -s -t "$tab" -k1,1 "$w/ledger-rows" > "$w/ledger-rows.sorted" || exit 1
+    mkdir "$w/ledger.d"
+    write_shard_files "$w/ledger-rows.sorted" "$w/ledger.d"
 )
 
 if [ "$mode" != --policy ]; then
-    write_ledger_snapshot
+    write_ledger_snapshot || die 'cannot write ledger snapshot'
     case "$mode" in
         --regenerate)
-            mkdir -p "$tool/ledger.d"
-            for old in "$tool/ledger.d/"*.tsv; do
-                [ -f "$old" ] || continue
-                [ -f "$w/ledger.d/${old##*/}" ] || rm "$old"
-            done
-            mv "$w/ledger.d/"*.tsv "$tool/ledger.d/"
+            rm -rf "$tool/ledger.d"
+            mv "$w/ledger.d" "$tool/ledger.d"
             mv "$w/ledger-index.tsv" "$tool/ledger.tsv"
             ;;
         --verify|--emit-ledger)
             compare_snapshot "$tool/ledger.tsv" "$w/ledger-index.tsv" 'checked ledger drift'
-            compare_snapshot_entries "$tool/ledger.d" "$w/ledger.d" 'missing or orphan graph shard'
-            ledger_same=
-            if snapshot_trees_match "$tool/ledger.d" "$w/ledger.d"; then ledger_same=same; fi
-            while IFS= read -r name; do
-                compare_snapshot "$tool/ledger.d/${name#./}" "$w/ledger.d/${name#./}" 'checked graph drift' $ledger_same
-            done < "$w/generated-shards"
+            check_snapshot_shards "$tool/ledger.d" "$w/ledger.d" 'missing or orphan graph shard' 'checked graph drift'
             ;;
     esac
 fi

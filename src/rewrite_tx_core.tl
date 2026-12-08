@@ -584,40 +584,70 @@
 (cfg (not windows) (import rewrite_tx_linux as linux))
 
 ;; Side-effect-free observation: no guard, stage, pointer or journal.
-(define (preflight
-  [root : (& str)]
-  [checked : (& checked-l Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]) : Outcome
-  (cfg windows (windows-unsupported) (linux.preflight root checked candidates)))
+(cfg
+  (not windows)
+  (define (preflight
+    [root : (& str)]
+    [checked : (& checked-l Plan)]
+    [candidates : (& candidates-l candidate_vec.Vec)]) : Outcome
+    (linux.preflight root checked candidates)))
 
 ;; Commit the plan. Every refusal or handled failure leaves the complete old
 ;; set authoritative; Interrupted and RecoveryRequired leave a record that
 ;; `recover` resolves, and CleanupFailed after the decision keeps the new set.
-(define (commit
-  [root : (& str)]
-  [checked : (& checked-l Plan)]
-  [candidates : (& candidates-l candidate_vec.Vec)]
-  [fault : (-> i64 i64 Fault)]
-  [cancel : (-> bool)]
-  [deadline-ms : i64]) : Outcome
-  (cfg
-    windows
-    (windows-unsupported)
+(cfg
+  (not windows)
+  (define (commit
+    [root : (& str)]
+    [checked : (& checked-l Plan)]
+    [candidates : (& candidates-l candidate_vec.Vec)]
+    [fault : (-> i64 i64 Fault)]
+    [cancel : (-> bool)]
+    [deadline-ms : i64]) : Outcome
     (linux.commit root checked candidates fault cancel deadline-ms)))
 
 ;; Finish the transaction whose pointer lives in directory `path` (relative
 ;; to `root`): the complete old set under restore-old, the complete new set
 ;; under keep-new. Unchanged when no pointer is present.
-(define (recover
-  [root : (& str)]
-  [path : (& str)]
-  [fault : (-> i64 i64 Fault)]
-  [cancel : (-> bool)]
-  [deadline-ms : i64]) : Outcome
-  (cfg
-    windows
-    (windows-unsupported)
+(cfg
+  (not windows)
+  (define (recover
+    [root : (& str)]
+    [path : (& str)]
+    [fault : (-> i64 i64 Fault)]
+    [cancel : (-> bool)]
+    [deadline-ms : i64]) : Outcome
     (linux.recover root path fault cancel deadline-ms)))
+
+;; Windows: the same entry points refuse before any side effect.
+(cfg
+  windows
+  (define (preflight
+    [_root : (& str)]
+    [_checked : (& checked-l Plan)]
+    [_candidates : (& candidates-l candidate_vec.Vec)]) : Outcome
+    (windows-unsupported)))
+
+(cfg
+  windows
+  (define (commit
+    [_root : (& str)]
+    [_checked : (& checked-l Plan)]
+    [_candidates : (& candidates-l candidate_vec.Vec)]
+    [_fault : (-> i64 i64 Fault)]
+    [_cancel : (-> bool)]
+    [_deadline-ms : i64]) : Outcome
+    (windows-unsupported)))
+
+(cfg
+  windows
+  (define (recover
+    [_root : (& str)]
+    [_path : (& str)]
+    [_fault : (-> i64 i64 Fault)]
+    [_cancel : (-> bool)]
+    [_deadline-ms : i64]) : Outcome
+    (windows-unsupported)))
 
 (define (windows-unsupported) : Outcome
   (Unsupported

@@ -1,0 +1,3 @@
+# Native integration case: identical COMDAT folding over synthetic PE link graphs.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+linker_pe_icf_fold|all|-|tests/integration/linker_pe/icf_cases.tl|42|-|-|linker_pe_icf.tl linker_static_graph.tl linker_gc_core.tl linker_pe_input.tl linker_explain.tl linker_explain_render.tl|stage-stdlib

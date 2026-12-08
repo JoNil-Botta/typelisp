@@ -132,33 +132,31 @@
 (define (compiler-reg-remat-defn? [instr : ir.CompilerIrInstr]) : bool
   (compiler-reg-remat-defn-with-invariant-loads? instr false))
 
-(define (compiler-reg-function-ref-counts [func : ir.CompilerIrFunction]) : (__tl_dyn-array
+(define (compiler-reg-function-ref-counts [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array
     i64)
   (match func
     [(Function _ _ _ vars blocks _ _)
       (let
         [counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         (reg.compiler-reg-fill-i64-array (&mut counts) 0)
-        (compiler-reg-ref-counts-blocks!
-          (reg.compiler-reg-global-shared-view counts)
-          blocks)
+        (compiler-reg-ref-counts-blocks! (&mut counts) blocks)
         counts)]))
 
 (define (compiler-reg-function-spill-weights-remat
-  [func : ir.CompilerIrFunction]
+  [func : (& ir.CompilerIrFunction)]
   [coalesce : (& coalesce reg.CompilerRegCoalesceMap)]) : (__tl_dyn-array i64)
-  (match (reg.compiler-reg-global-shared-view func)
+  (match func
     [(Function _ _ _ vars blocks _ _)
       (let
         [counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [def-status : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [rebates : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [weights : (__tl_dyn-array i64)
-          (reg.compiler-reg-function-block-weights (& blocks))]
+          (reg.compiler-reg-function-block-weights blocks)]
         [empty-in-loop : (__tl_dyn-array bool) (__tl_make-array bool 0)]
         [empty-depths : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         [allow-invariant-loads : bool
-          (reg.compiler-reg-remat-invariant-loads-ok? (& func))]
+          (reg.compiler-reg-remat-invariant-loads-ok? func)]
         (reg.compiler-reg-fill-i64-array (&mut counts) 0)
         (reg.compiler-reg-fill-i64-array (&mut def-status) 0)
         (reg.compiler-reg-fill-i64-array (&mut rebates) 0)
@@ -167,7 +165,7 @@
           (&mut def-status)
           (&mut rebates)
           (&mut empty-in-loop)
-          (& blocks)
+          blocks
           (& weights)
           (& empty-depths)
           0
@@ -350,12 +348,11 @@
         (compiler-reg-cold-call-rewrite-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (compiler-reg-cold-call-test-function))]
-      [rewritten : ir.CompilerIrFunction
-        (reg.compiler-reg-cold-call-rewrite-function-value
-          (reg.compiler-reg-global-shared-view rewrite))]
       [temp-start : i64
         (reg.compiler-reg-cold-call-rewrite-temp-start (& rewrite))]
-      (match (ir.compiler-ir-global-shared-view rewritten)
+      [rewritten : ir.CompilerIrFunction
+        (reg.compiler-reg-cold-call-rewrite-function-value rewrite)]
+      (match (& rewritten)
         [(Function _ _ _ vars blocks _ _)
           (let
             [seq : ir.CompilerIrBlockSeq
@@ -404,23 +401,23 @@
                 [_ false])
               (reg.compiler-reg-location-register?
                 (&
-                  (match (reg.compiler-reg-global-shared-view plan)
+                  (match (& plan)
                     [(Plan assignments _ _ _ _)
                       (reg.compiler-reg-assignment-lookup assignments 0)]))
                 cabi.compiler-reg-id-rdi)
               (reg.compiler-reg-location-register?
                 (&
-                  (match (reg.compiler-reg-global-shared-view plan)
+                  (match (& plan)
                     [(Plan assignments _ _ _ _)
                       (reg.compiler-reg-assignment-lookup assignments 1)]))
                 cabi.compiler-reg-id-rsi)
               (reg.compiler-reg-location-register?
                 (&
-                  (match (reg.compiler-reg-global-shared-view plan)
+                  (match (& plan)
                     [(Plan assignments _ _ _ _)
                       (reg.compiler-reg-assignment-lookup assignments 2)]))
                 cabi.compiler-reg-id-rdx)
-              (compiler-reg-cold-call-carriers-stack? plan temp-start vars)))]))))
+              (compiler-reg-cold-call-carriers-stack? (& plan) temp-start vars)))]))))
 
 ;; --- P3 call-hole split ------------------------------------------------------
 ;; The block weight this round uses, and the "exit path" property it depends on:
@@ -746,29 +743,29 @@
           [max-clobber-hot : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
           [scores : reg.CompilerRegCallHoleScores
             (reg.CompilerRegCallHoleScores
-              (reg.compiler-reg-global-shared-view flags)
-              (reg.compiler-reg-global-shared-view csr)
+              flags
+              csr
               dropped
-              (reg.compiler-reg-global-shared-view benefit)
-              (reg.compiler-reg-global-shared-view cost)
-              (reg.compiler-reg-global-shared-view max-ref)
-              (reg.compiler-reg-global-shared-view max-clobber)
-              (reg.compiler-reg-global-shared-view max-clobber-hot)
+              benefit
+              cost
+              max-ref
+              max-clobber
+              max-clobber-hot
               8)]
           ;; 0: memory class, refs on the body (32), one crossing on a halved
           ;;    arm (16). 1: the same crossing in the csr class.
-          (set! (array-ref flags 0) true)
-          (set! (array-ref flags 1) true)
-          (set! (array-ref csr 1) true)
-          (set! (array-ref benefit 0) 64)
-          (set! (array-ref cost 0) 32)
-          (set! (array-ref max-ref 0) 32)
-          (set! (array-ref max-clobber 0) 16)
-          (set! (array-ref benefit 1) 64)
-          (set! (array-ref cost 1) 32)
-          (set! (array-ref max-ref 1) 32)
-          (set! (array-ref max-clobber 1) 16)
-          (set! (array-ref max-clobber-hot 1) 16)
+          (set! (array-ref scores.flags 0) true)
+          (set! (array-ref scores.flags 1) true)
+          (set! (array-ref scores.csr 1) true)
+          (set! (array-ref scores.benefit 0) 64)
+          (set! (array-ref scores.cost 0) 32)
+          (set! (array-ref scores.max-ref 0) 32)
+          (set! (array-ref scores.max-clobber 0) 16)
+          (set! (array-ref scores.benefit 1) 64)
+          (set! (array-ref scores.cost 1) 32)
+          (set! (array-ref scores.max-ref 1) 32)
+          (set! (array-ref scores.max-clobber 1) 16)
+          (set! (array-ref scores.max-clobber-hot 1) 16)
           (and
             (= (array-length arms.weights) 8)
             ;; entry / exit: depth 0
@@ -808,13 +805,13 @@
       [selected : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [scores : reg.CompilerRegCallHoleScores
         (reg.CompilerRegCallHoleScores
-          (reg.compiler-reg-global-shared-view flags)
+          flags
           csr
-          (reg.compiler-reg-global-shared-view dropped)
-          (reg.compiler-reg-global-shared-view benefit)
-          (reg.compiler-reg-global-shared-view cost)
-          (reg.compiler-reg-global-shared-view max-ref)
-          (reg.compiler-reg-global-shared-view max-clobber)
+          dropped
+          benefit
+          cost
+          max-ref
+          max-clobber
           max-clobber-hot
           8)]
       [first : i64 0]
@@ -825,35 +822,35 @@
       ;; 3: profitable, but its crossing is as hot as its hottest ref.
       ;; 4: profitable and cold-crossing, but never eligible.
       ;; 5: profitable and cold-crossing, but crosses nothing at all.
-      (set! (array-ref flags 0) true)
-      (set! (array-ref flags 1) true)
-      (set! (array-ref flags 2) true)
-      (set! (array-ref flags 3) true)
-      (set! (array-ref flags 5) true)
-      (set! (array-ref benefit 0) 80)
-      (set! (array-ref cost 0) 2)
-      (set! (array-ref max-ref 0) 8)
-      (set! (array-ref max-clobber 0) 1)
-      (set! (array-ref benefit 1) 16)
-      (set! (array-ref cost 1) 16)
-      (set! (array-ref max-ref 1) 8)
-      (set! (array-ref max-clobber 1) 1)
-      (set! (array-ref benefit 2) 4)
-      (set! (array-ref cost 2) 16)
-      (set! (array-ref max-ref 2) 8)
-      (set! (array-ref max-clobber 2) 1)
-      (set! (array-ref benefit 3) 80)
-      (set! (array-ref cost 3) 16)
-      (set! (array-ref max-ref 3) 8)
-      (set! (array-ref max-clobber 3) 8)
-      (set! (array-ref benefit 4) 80)
-      (set! (array-ref cost 4) 2)
-      (set! (array-ref max-ref 4) 8)
-      (set! (array-ref max-clobber 4) 1)
-      (set! (array-ref benefit 5) 80)
-      (set! (array-ref cost 5) 0)
-      (set! (array-ref max-ref 5) 8)
-      (set! (array-ref max-clobber 5) 0)
+      (set! (array-ref scores.flags 0) true)
+      (set! (array-ref scores.flags 1) true)
+      (set! (array-ref scores.flags 2) true)
+      (set! (array-ref scores.flags 3) true)
+      (set! (array-ref scores.flags 5) true)
+      (set! (array-ref scores.benefit 0) 80)
+      (set! (array-ref scores.cost 0) 2)
+      (set! (array-ref scores.max-ref 0) 8)
+      (set! (array-ref scores.max-clobber 0) 1)
+      (set! (array-ref scores.benefit 1) 16)
+      (set! (array-ref scores.cost 1) 16)
+      (set! (array-ref scores.max-ref 1) 8)
+      (set! (array-ref scores.max-clobber 1) 1)
+      (set! (array-ref scores.benefit 2) 4)
+      (set! (array-ref scores.cost 2) 16)
+      (set! (array-ref scores.max-ref 2) 8)
+      (set! (array-ref scores.max-clobber 2) 1)
+      (set! (array-ref scores.benefit 3) 80)
+      (set! (array-ref scores.cost 3) 16)
+      (set! (array-ref scores.max-ref 3) 8)
+      (set! (array-ref scores.max-clobber 3) 8)
+      (set! (array-ref scores.benefit 4) 80)
+      (set! (array-ref scores.cost 4) 2)
+      (set! (array-ref scores.max-ref 4) 8)
+      (set! (array-ref scores.max-clobber 4) 1)
+      (set! (array-ref scores.benefit 5) 80)
+      (set! (array-ref scores.cost 5) 0)
+      (set! (array-ref scores.max-ref 5) 8)
+      (set! (array-ref scores.max-clobber 5) 0)
       (set!
         first
         (reg.compiler-reg-call-hole-select!
@@ -861,7 +858,7 @@
           scores
           (&mut picked)
           (&mut selected)))
-      (set! (array-ref dropped 0) true)
+      (set! (array-ref scores.dropped 0) true)
       (set!
         after-drop
         (reg.compiler-reg-call-hole-select!
@@ -896,14 +893,14 @@
       [max-clobber-hot : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [scores : reg.CompilerRegCallHoleScores
         (reg.CompilerRegCallHoleScores
-          (reg.compiler-reg-global-shared-view flags)
-          (reg.compiler-reg-global-shared-view csr)
+          flags
+          csr
           dropped
-          (reg.compiler-reg-global-shared-view benefit)
-          (reg.compiler-reg-global-shared-view cost)
-          (reg.compiler-reg-global-shared-view max-ref)
-          (reg.compiler-reg-global-shared-view max-clobber)
-          (reg.compiler-reg-global-shared-view max-clobber-hot)
+          benefit
+          cost
+          max-ref
+          max-clobber
+          max-clobber-hot
           8)]
       ;; 0: csr, all crossings cold, carriers below the pair -> admitted.
       ;; 1: the same value crossing more cold calls -> refused, strictly.
@@ -911,30 +908,30 @@
       ;;    hottest reference -> refused.
       ;; 3: the same numbers as 0 but in the MEMORY class, where benefit must
       ;;    exceed cost and the undiscounted maximum is what is compared.
-      (set! (array-ref flags 0) true)
-      (set! (array-ref flags 1) true)
-      (set! (array-ref flags 2) true)
-      (set! (array-ref flags 3) true)
-      (set! (array-ref csr 0) true)
-      (set! (array-ref csr 1) true)
-      (set! (array-ref csr 2) true)
-      (set! (array-ref benefit 0) 4)
-      (set! (array-ref cost 0) 7)
-      (set! (array-ref max-ref 0) 4)
-      (set! (array-ref max-clobber 0) 1)
-      (set! (array-ref benefit 1) 4)
-      (set! (array-ref cost 1) 8)
-      (set! (array-ref max-ref 1) 4)
-      (set! (array-ref max-clobber 1) 1)
-      (set! (array-ref benefit 2) 4)
-      (set! (array-ref cost 2) 2)
-      (set! (array-ref max-ref 2) 4)
-      (set! (array-ref max-clobber 2) 4)
-      (set! (array-ref max-clobber-hot 2) 4)
-      (set! (array-ref benefit 3) 4)
-      (set! (array-ref cost 3) 7)
-      (set! (array-ref max-ref 3) 4)
-      (set! (array-ref max-clobber 3) 1)
+      (set! (array-ref scores.flags 0) true)
+      (set! (array-ref scores.flags 1) true)
+      (set! (array-ref scores.flags 2) true)
+      (set! (array-ref scores.flags 3) true)
+      (set! (array-ref scores.csr 0) true)
+      (set! (array-ref scores.csr 1) true)
+      (set! (array-ref scores.csr 2) true)
+      (set! (array-ref scores.benefit 0) 4)
+      (set! (array-ref scores.cost 0) 7)
+      (set! (array-ref scores.max-ref 0) 4)
+      (set! (array-ref scores.max-clobber 0) 1)
+      (set! (array-ref scores.benefit 1) 4)
+      (set! (array-ref scores.cost 1) 8)
+      (set! (array-ref scores.max-ref 1) 4)
+      (set! (array-ref scores.max-clobber 1) 1)
+      (set! (array-ref scores.benefit 2) 4)
+      (set! (array-ref scores.cost 2) 2)
+      (set! (array-ref scores.max-ref 2) 4)
+      (set! (array-ref scores.max-clobber 2) 4)
+      (set! (array-ref scores.max-clobber-hot 2) 4)
+      (set! (array-ref scores.benefit 3) 4)
+      (set! (array-ref scores.cost 3) 7)
+      (set! (array-ref scores.max-ref 3) 4)
+      (set! (array-ref scores.max-clobber 3) 1)
       (and
         (reg.compiler-reg-call-hole-qualifies? scores 0)
         (not (reg.compiler-reg-call-hole-qualifies? scores 1))
@@ -974,7 +971,7 @@
     [func : ir.CompilerIrFunction]
     [selected : (__tl_dyn-array i64)]
     [selected-count : i64]) : ir.CompilerIrBlockSeq
-    (match (reg.compiler-reg-global-shared-view func)
+    (match (& func)
       [(Function _ _ _ vars blocks _ _)
         (let
           [width : i64 (+ vars selected-count)]
@@ -1010,10 +1007,10 @@
 (cfg
   test
   (define (compiler-reg-call-hole-test-block
-    [seq : ir.CompilerIrBlockSeq]
+    [seq : (& ir.CompilerIrBlockSeq)]
     [index : i64]) : ir.CompilerIrInstrSeq
-    (match (ir.compiler-ir-block-seq-ref seq index)
-      [(Block _ found) found])))
+    (match (ir.compiler-ir-block-seq-borrow seq index)
+      [(Block _ found) (ir.clone-compiler-ir-instr-seq found)])))
 
 (cfg
   test
@@ -1030,10 +1027,11 @@
     (let
       [instrs : ir.CompilerIrInstrSeq
         (compiler-reg-call-hole-test-block
-          (compiler-reg-call-hole-test-rewrite
-            (compiler-reg-call-hole-rewrite-function)
-            (compiler-reg-call-hole-test-selection 0)
-            1)
+          (&
+            (compiler-reg-call-hole-test-rewrite
+              (compiler-reg-call-hole-rewrite-function)
+              (compiler-reg-call-hole-test-selection 0)
+              1))
           0)]
       (and
         ;; 8 original + 2 stores + 2 reloads
@@ -1133,15 +1131,11 @@
           (compiler-reg-call-hole-test-selection 0)
           1)]
       [entry : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block
-          (reg.compiler-reg-global-shared-view seq)
-          0)]
+        (compiler-reg-call-hole-test-block (& seq) 0)]
       [then-block : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block
-          (reg.compiler-reg-global-shared-view seq)
-          1)]
+        (compiler-reg-call-hole-test-block (& seq) 1)]
       [else-block : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block seq 2)]
+        (compiler-reg-call-hole-test-block (& seq) 2)]
       (and
         ;; entry: def, store, call, branch -- and NO reload
         (= (ir.compiler-ir-instr-seq-count entry) 4)
@@ -1236,14 +1230,11 @@
           (compiler-reg-call-hole-test-selection 0)
           1)]
       [a-block : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block
-          (reg.compiler-reg-global-shared-view seq)
-          1)]
+        (compiler-reg-call-hole-test-block (& seq) 1)]
       [b-block : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block
-          (reg.compiler-reg-global-shared-view seq)
-          2)]
-      [join : ir.CompilerIrInstrSeq (compiler-reg-call-hole-test-block seq 3)]
+        (compiler-reg-call-hole-test-block (& seq) 2)]
+      [join : ir.CompilerIrInstrSeq
+        (compiler-reg-call-hole-test-block (& seq) 3)]
       (and
         ;; a: def, store, call, RELOAD, jump -- the reload survives because the
         ;; store `join` emits reads the register
@@ -1317,10 +1308,9 @@
           (compiler-reg-call-hole-test-selection 0)
           1)]
       [entry : ir.CompilerIrInstrSeq
-        (compiler-reg-call-hole-test-block
-          (reg.compiler-reg-global-shared-view seq)
-          0)]
-      [next : ir.CompilerIrInstrSeq (compiler-reg-call-hole-test-block seq 1)]
+        (compiler-reg-call-hole-test-block (& seq) 0)]
+      [next : ir.CompilerIrInstrSeq
+        (compiler-reg-call-hole-test-block (& seq) 1)]
       (and
         ;; entry: def, store, call, reload, jump
         (= (ir.compiler-ir-instr-seq-count entry) 5)
@@ -1615,11 +1605,11 @@
 (cfg
   test
   (define (compiler-reg-call-hole-spilled-value-count
-    [plan : reg.CompilerRegPlan]
+    [plan : (& reg.CompilerRegPlan)]
     [count : i64]) : i64
     (let
       [assignments : reg.CompilerRegAssignmentTable
-        (reg.compiler-reg-plan-assignments (& plan))]
+        (reg.compiler-reg-plan-assignments plan)]
       [total : i64 0]
       (for [index (iterator.range 0 count)]
         (if (reg.compiler-reg-call-hole-register-homed? assignments (+ index 1))
@@ -1650,22 +1640,19 @@
           (& plan)
           (- 0 1))]
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
-      [split-plan : reg.CompilerRegPlan
-        (reg.compiler-reg-call-hole-split-plan
-          (reg.compiler-reg-global-shared-view split))]
+      [split-plan
+        (match (& split)
+          [(Split _ _ found-plan _ _) found-plan])]
       (and
         ;; the initial plan really did spill call-spanning values ...
-        (> (compiler-reg-call-hole-spilled-value-count plan count) 0)
+        (> (compiler-reg-call-hole-spilled-value-count (& plan) count) 0)
         ;; ... the round fired, minting one carrier per selection ...
         (> split-vars vars)
         (<= split-vars (+ vars count))
         ;; ... the carriers start at the old watermark and are the threshold ...
         (= (reg.compiler-reg-call-hole-split-temp-start (& split)) vars)
         ;; ... every carrier is stack-homed, never a register ...
-        (compiler-reg-cold-call-carriers-stack?
-          (reg.compiler-reg-global-shared-view split-plan)
-          vars
-          split-vars)
+        (compiler-reg-cold-call-carriers-stack? split-plan vars split-vars)
         ;; ... and no selected value is left in memory (the verify path drops
         ;; any that were, so a surviving rewrite has none).
         (= (compiler-reg-call-hole-spilled-value-count split-plan count) 0)))))
@@ -1732,13 +1719,13 @@
 (cfg
   test
   (define (compiler-reg-call-hole-plan-register?
-    [plan : reg.CompilerRegPlan]
+    [plan : (& reg.CompilerRegPlan)]
     [var : i64]
     [want : i64]) : bool
     (reg.compiler-reg-location-register?
       (&
         (reg.compiler-reg-assignment-lookup
-          (reg.compiler-reg-plan-assignments (& plan))
+          (reg.compiler-reg-plan-assignments plan)
           var))
       want)))
 
@@ -1765,9 +1752,9 @@
           (& plan)
           (- 0 1))]
       [split-vars : i64 (reg.compiler-reg-call-hole-split-vars (& split))]
-      [split-plan : reg.CompilerRegPlan
-        (reg.compiler-reg-call-hole-split-plan
-          (reg.compiler-reg-global-shared-view split))]
+      [split-plan
+        (match (& split)
+          [(Split _ _ found-plan _ _) found-plan])]
       (and
         ;; The defect: no spill anywhere, but all three parameters homed in
         ;; callee-saved registers because they cross the cold arm's calls.
@@ -1779,21 +1766,18 @@
         ;; One carrier per parameter, minted at the old watermark.
         (= split-vars 11)
         (= (reg.compiler-reg-call-hole-split-temp-start (& split)) 8)
-        (compiler-reg-cold-call-carriers-stack?
-          (reg.compiler-reg-global-shared-view split-plan)
-          8
-          split-vars)
+        (compiler-reg-cold-call-carriers-stack? split-plan 8 split-vars)
         ;; Every parameter is back in its incoming ABI register ...
         (compiler-reg-call-hole-plan-register?
-          (reg.compiler-reg-global-shared-view split-plan)
+          split-plan
           0
           cabi.compiler-reg-id-rdi)
         (compiler-reg-call-hole-plan-register?
-          (reg.compiler-reg-global-shared-view split-plan)
+          split-plan
           1
           cabi.compiler-reg-id-rsi)
         (compiler-reg-call-hole-plan-register?
-          (reg.compiler-reg-global-shared-view split-plan)
+          split-plan
           2
           cabi.compiler-reg-id-rdx)
         ;; ... so the prologue saves nothing at all.
@@ -1927,8 +1911,8 @@
         (= (reg.compiler-reg-call-hole-split-vars (& three)) 6)
         (= (reg.compiler-reg-call-hole-split-temp-start (& three)) 5)
         (compiler-reg-call-hole-plan-register?
-          (reg.compiler-reg-call-hole-split-plan
-            (reg.compiler-reg-global-shared-view three))
+          (match (& three)
+            [(Split _ _ found-plan _ _) found-plan])
           0
           cabi.compiler-reg-id-rdi)
         (=
@@ -2007,7 +1991,7 @@
         (= (reg.compiler-reg-call-hole-split-vars (& foreign-split)) 4)
         (= (reg.compiler-reg-call-hole-split-temp-start (& foreign-split)) 3)
         (compiler-reg-call-hole-plan-register?
-          (reg.compiler-reg-call-hole-split-plan foreign-split)
+          (& (reg.compiler-reg-call-hole-split-plan foreign-split))
           0
           cabi.compiler-reg-id-rdi)
         ;; Recursive: nothing selected, input returned untouched.
@@ -2428,14 +2412,12 @@
         (compiler-reg-loop-park-splice-function)]
       [direct-seq : ir.CompilerIrBlockSeq
         (live.compiler-live-ir-block-list-to-seq
-          (&
-            (match (reg.compiler-reg-global-shared-view direct-func)
-              [(Function _ _ _ _ blocks _ _) blocks])))]
+          (match (& direct-func)
+            [(Function _ _ _ _ blocks _ _) blocks]))]
       [splice-seq : ir.CompilerIrBlockSeq
         (live.compiler-live-ir-block-list-to-seq
-          (&
-            (match (reg.compiler-reg-global-shared-view splice-func)
-              [(Function _ _ _ _ blocks _ _) blocks])))]
+          (match (& splice-func)
+            [(Function _ _ _ _ blocks _ _) blocks]))]
       [direct-nest : reg.CompilerRegLoopNest
         (reg.compiler-reg-loop-nest-build-seq direct-seq)]
       [splice-nest : reg.CompilerRegLoopNest
@@ -2892,7 +2874,7 @@
             (= (reg.compiler-reg-call-hole-split-vars (& split)) (+ vars 1))
             (= (reg.compiler-reg-call-hole-split-temp-start (& split)) vars)
             (compiler-reg-cold-call-carriers-stack?
-              (reg.compiler-reg-call-hole-split-plan split)
+              (& (reg.compiler-reg-call-hole-split-plan split))
               vars
               (+ vars 1)))]))))
 
@@ -3816,7 +3798,7 @@
             ;; every carrier is forced to the stack, so the boundary movs pay
             ;; for themselves inside the round's own estimate
             (compiler-reg-cold-call-carriers-stack?
-              (reg.compiler-reg-call-hole-split-plan split)
+              (& (reg.compiler-reg-call-hole-split-plan split))
               vars
               (+ vars 2)))]))))
 
@@ -3973,7 +3955,7 @@
   test
   (define (compiler-reg-scavenge-hull-arrays-eq?
     [left : reg.CompilerRegIntervalIndex]
-    [right : reg.CompilerRegIntervalIndex]
+    [right : (& reg.CompilerRegIntervalIndex)]
     [vars : i64]) : bool
     (for [var (iterator.range 0 vars)]
       (unless
@@ -3987,7 +3969,7 @@
 (cfg
   test
   (define (compiler-reg-scavenge-segments-cover?
-    [segments : reg.CompilerRegIntervalSeq]
+    [segments : (& reg.CompilerRegIntervalSeq)]
     [point : i64]) : bool
     (for [index
       (iterator.range 0 (reg.compiler-reg-interval-seq-count segments))]
@@ -4036,41 +4018,31 @@
                     ;; (1a) the coarse arrays are the hull builder's, unchanged
                     (compiler-reg-scavenge-hull-arrays-eq?
                       hull-only
-                      (reg.compiler-reg-global-shared-view index)
+                      (& index)
                       4)
                     ;; (1b) var 0 is defined and consumed in `entry`, untouched
                     ;; in `middle`, then redefined and consumed in `tail`
                     (>=
                       (reg.compiler-reg-interval-seq-count
-                        (reg.compiler-reg-global-array-element-shared-view
-                          index.segments
-                          0))
+                        (& (array-ref index.segments 0)))
                       2)
                     ;; ... and the hole is real: `middle`'s two instructions sit
                     ;; at points 6 and 8, inside var 0's hull [0, 12]
                     (= (array-ref index.starts 0) 0)
                     (= (array-ref index.ends 0) 12)
                     (compiler-reg-scavenge-segments-cover?
-                      (reg.compiler-reg-global-array-element-shared-view
-                        index.segments
-                        0)
+                      (& (array-ref index.segments 0))
                       0)
                     (compiler-reg-scavenge-segments-cover?
-                      (reg.compiler-reg-global-array-element-shared-view
-                        index.segments
-                        0)
+                      (& (array-ref index.segments 0))
                       10)
                     (not
                       (compiler-reg-scavenge-segments-cover?
-                        (reg.compiler-reg-global-array-element-shared-view
-                          index.segments
-                          0)
+                        (& (array-ref index.segments 0))
                         6))
                     (not
                       (compiler-reg-scavenge-segments-cover?
-                        (reg.compiler-reg-global-array-element-shared-view
-                          index.segments
-                          0)
+                        (& (array-ref index.segments 0))
                         8))
                     ;; (2) the bridge is what the flag switches: var 1 flows into
                     ;; `latch` (block point 2) from the later-laid-out `body`, so
@@ -4237,7 +4209,7 @@
       (Function
         (ir.compiler-ir-test-symbol "param_aggregate")
         (ir.compiler-ir-param-seq-prepend
-          (Param "state" (ast.ast-global-shared-view ty) 0)
+          (Param "state" ty 0)
           (ir.compiler-ir-param-seq-empty))
         (Unit)
         2
@@ -4483,11 +4455,11 @@
       (compiler-reg-self-loop-exit-live-phi-function false)]
     [loop-first-mask : (__tl_dyn-array i64)
       (compiler-reg-function-phi-touched-safe
-        (ir.compiler-ir-global-shared-view loop-first)
+        (& loop-first)
         (live.compiler-live-analyze-function-edge-precise (& loop-first)))]
     [exit-first-mask : (__tl_dyn-array i64)
       (compiler-reg-function-phi-touched-safe
-        (ir.compiler-ir-global-shared-view exit-first)
+        (& exit-first)
         (live.compiler-live-analyze-function-edge-precise (& exit-first)))]
     [fixed-register-mask : (__tl_dyn-array i64)
       (reg.compiler-reg-function-phi-touched-safe-mode
@@ -4531,11 +4503,11 @@
       (compiler-reg-self-loop-counter-late-read-function)]
     [exit-read-mask : (__tl_dyn-array i64)
       (compiler-reg-function-phi-touched-safe
-        (owned_view.compiler-owned-shared-view exit-read)
+        (& exit-read)
         (live.compiler-live-analyze-function-edge-precise (& exit-read)))]
     [late-read-mask : (__tl_dyn-array i64)
       (compiler-reg-function-phi-touched-safe
-        (owned_view.compiler-owned-shared-view late-read)
+        (& late-read)
         (live.compiler-live-analyze-function-edge-precise (& late-read)))]
     (and
       (= (array-ref exit-read-mask 0) 0)
@@ -4570,8 +4542,8 @@
         (= (array-ref prefs 0) -1)
         (=
           (array-ref prefs 1)
-          (reg.compiler-reg-id-seq-index-of
-            (reg.compiler-reg-global-shared-view pool)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
             cabi.compiler-reg-id-rsi
             0))
         (=
@@ -5069,26 +5041,26 @@
       (and
         (=
           (array-ref prefs 0)
-          (reg.compiler-reg-id-seq-index-of
-            (reg.compiler-reg-global-shared-view pool)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
             cabi.compiler-reg-id-rcx
             0))
         (=
           (array-ref prefs 1)
-          (reg.compiler-reg-id-seq-index-of
-            (reg.compiler-reg-global-shared-view pool)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
             cabi.compiler-reg-id-rdx
             0))
         (=
           (array-ref prefs 2)
-          (reg.compiler-reg-id-seq-index-of
-            (reg.compiler-reg-global-shared-view pool)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
             cabi.compiler-reg-id-r8
             0))
         (=
           (array-ref prefs 3)
-          (reg.compiler-reg-id-seq-index-of
-            (reg.compiler-reg-global-shared-view pool)
+          (reg.compiler-reg-id-seq-index-of-ref
+            (& pool)
             cabi.compiler-reg-id-r9
             0))
         (=
@@ -5564,15 +5536,13 @@
       [raw : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights (& func))]
       [discounted : (__tl_dyn-array i64)
-        (compiler-reg-function-spill-weights-remat
-          (ir.compiler-ir-global-shared-view func)
-          empty-coalesce)]
+        (compiler-reg-function-spill-weights-remat (& func) empty-coalesce)]
       [multi-raw : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights
           (& (compiler-reg-remat-multi-def-function)))]
       [multi-discounted : (__tl_dyn-array i64)
         (compiler-reg-function-spill-weights-remat
-          (compiler-reg-remat-multi-def-function)
+          (& (compiler-reg-remat-multi-def-function))
           empty-coalesce)]
       [parents : (__tl_dyn-array i64) (__tl_make-array i64 2)]
       (set! (array-ref parents 0) 0)
@@ -5581,7 +5551,7 @@
         [coalesced : (__tl_dyn-array i64)
           (let
             [coalesce (reg.CompilerRegCoalesceMap parents)]
-            (compiler-reg-function-spill-weights-remat func coalesce))]
+            (compiler-reg-function-spill-weights-remat (& func) coalesce))]
         (and
           (= (array-ref raw 0) 3)
           (= (array-ref raw 1) 2)
@@ -5695,9 +5665,7 @@
       [raw : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights (& func))]
       [discounted : (__tl_dyn-array i64)
-        (compiler-reg-function-spill-weights-remat
-          (ir.compiler-ir-global-shared-view func)
-          empty-coalesce)]
+        (compiler-reg-function-spill-weights-remat (& func) empty-coalesce)]
       (match (reg.compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _)
           (and
@@ -5809,8 +5777,7 @@
       [func : ir.CompilerIrFunction
         (compiler-reg-loop-spill-weight-eviction-function)]
       [static-counts : (__tl_dyn-array i64)
-        (compiler-reg-function-ref-counts
-          (ir.compiler-ir-global-shared-view func))]
+        (compiler-reg-function-ref-counts (& func))]
       [weighted-counts : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights (& func))]
       (match (reg.compiler-reg-plan-function-scalar (& func))
@@ -5947,26 +5914,26 @@
 
 (cfg
   test
-  (define (compiler-reg-foldable-rebate-array [func : ir.CompilerIrFunction]) : (__tl_dyn-array
-      i64)
+  (define (compiler-reg-foldable-rebate-array
+    [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array i64)
     (match func
       [(Function _ _ _ vars blocks _ _)
         (compiler-reg-function-foldable-rebates
-          (reg.compiler-reg-global-shared-view blocks)
-          (reg.compiler-reg-function-block-weights (& blocks))
+          blocks
+          (reg.compiler-reg-function-block-weights blocks)
           vars)])))
 
 (cfg
   test
-  (define (compiler-reg-foldable-rebate-combined [func : ir.CompilerIrFunction]) : (__tl_dyn-array
-      i64)
-    (match (reg.compiler-reg-global-shared-view func)
+  (define (compiler-reg-foldable-rebate-combined
+    [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array i64)
+    (match func
       [(Function _ _ _ vars _ _ _)
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
           [combined : reg.CompilerRegSpillWeights
             (reg.compiler-reg-function-spill-weights-combined
-              (& func)
+              func
               coalesce-map
               vars)]
           combined.weights)])))
@@ -5995,19 +5962,19 @@
     (let
       [fold-rebates : (__tl_dyn-array i64)
         (compiler-reg-foldable-rebate-array
-          (compiler-reg-foldable-rebate-function true))]
+          (& (compiler-reg-foldable-rebate-function true)))]
       [index-rebates : (__tl_dyn-array i64)
         (compiler-reg-foldable-rebate-array
-          (compiler-reg-foldable-rebate-function false))]
+          (& (compiler-reg-foldable-rebate-function false)))]
       [raw : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights
           (& (compiler-reg-foldable-rebate-function true)))]
       [combined : (__tl_dyn-array i64)
         (compiler-reg-foldable-rebate-combined
-          (compiler-reg-foldable-rebate-function true))]
+          (& (compiler-reg-foldable-rebate-function true)))]
       [index-combined : (__tl_dyn-array i64)
         (compiler-reg-foldable-rebate-combined
-          (compiler-reg-foldable-rebate-function false))]
+          (& (compiler-reg-foldable-rebate-function false)))]
       (and
         ;; The ladder ranks a single depth-3 foldable mention above the
         ;; counter's per-trip def+use at depth 1.
@@ -6106,16 +6073,13 @@
       [func : ir.CompilerIrFunction
         (compiler-reg-foldable-rebate-function true)]
       [first-rebates : (__tl_dyn-array i64)
-        (compiler-reg-foldable-rebate-array
-          (reg.compiler-reg-global-shared-view func))]
+        (compiler-reg-foldable-rebate-array (& func))]
       [second-rebates : (__tl_dyn-array i64)
-        (compiler-reg-foldable-rebate-array
-          (reg.compiler-reg-global-shared-view func))]
+        (compiler-reg-foldable-rebate-array (& func))]
       [first-combined : (__tl_dyn-array i64)
-        (compiler-reg-foldable-rebate-combined
-          (reg.compiler-reg-global-shared-view func))]
+        (compiler-reg-foldable-rebate-combined (& func))]
       [second-combined : (__tl_dyn-array i64)
-        (compiler-reg-foldable-rebate-combined func)]
+        (compiler-reg-foldable-rebate-combined (& func))]
       (and
         (compiler-reg-foldable-rebate-arrays-equal?
           first-rebates
@@ -6261,8 +6225,8 @@
             (not
               (let
                 [call-split-shadows
-                  (reg.compiler-reg-call-split-shadows
-                    (reg.compiler-reg-global-shared-view split-vars))]
+                  (match (& split-vars)
+                    [(CompilerRegCallSplit shadows _ _ _) shadows])]
                 (live.compiler-live-set-contains? call-split-shadows 5)))
             (not
               (let
@@ -6283,8 +6247,8 @@
             (not
               (let
                 [call-split-shadows
-                  (reg.compiler-reg-call-split-shadows
-                    (reg.compiler-reg-global-shared-view split-vars))]
+                  (match (& split-vars)
+                    [(CompilerRegCallSplit shadows _ _ _) shadows])]
                 (live.compiler-live-set-contains? call-split-shadows 5)))
             (not
               (let
@@ -6368,12 +6332,11 @@
           (let
             [ast-node-pool-reader-type-segment-bases
               (ast.ast-node-pool-reader-type-segment-bases)]
-            [blocks-copy (ir.compiler-ir-global-shared-view blocks)]
             [function-loop-depths
               (reg.compiler-reg-function-loop-depths (& blocks))]
             (reg.compiler-reg-call-region-loop-rows!
               ast-node-pool-reader-type-segment-bases
-              (& blocks-copy)
+              (& blocks)
               function-loop-depths
               (& cand)
               (& order)
@@ -6776,8 +6739,8 @@
     [already-evicted? : bool]
     [occupants : i64]
     [coalesced? : bool]
-    [out-points : (__tl_dyn-array i64)]
-    [out-saves : (__tl_dyn-array i64)]) : reg.CompilerRegCallEvictPick
+    [out-points : (&mut out-points (__tl_dyn-array i64))]
+    [out-saves : (&mut out-saves (__tl_dyn-array i64))]) : reg.CompilerRegCallEvictPick
     (compiler-reg-evict-attempt-on
       (compiler-reg-evict-fixture victim-in-loop?)
       victim-end
@@ -6797,8 +6760,8 @@
     [already-evicted? : bool]
     [occupants : i64]
     [coalesced? : bool]
-    [out-points : (__tl_dyn-array i64)]
-    [out-saves : (__tl_dyn-array i64)]) : reg.CompilerRegCallEvictPick
+    [out-points : (&mut out-points (__tl_dyn-array i64))]
+    [out-saves : (&mut out-saves (__tl_dyn-array i64))]) : reg.CompilerRegCallEvictPick
     (match function
       [(Function _ _ _ _ blocks _ _)
         (let
@@ -6826,14 +6789,13 @@
           (when already-evicted? (set! (array-ref evicted 3) 1))
           (when coalesced? (set! (array-ref parents 5) 3))
           (let
-            [blocks-copy (owned_view.compiler-owned-shared-view blocks)]
             [function-loop-depths
               (reg.compiler-reg-function-loop-depths (& blocks))]
             [evict-test-index (compiler-reg-evict-test-index victim-end)]
             [evict-test-assignments (compiler-reg-evict-test-assignments)]
             [evict-test-pool (compiler-reg-evict-test-pool)]
             (reg.compiler-reg-call-region-evict-try
-              (& blocks-copy)
+              (& blocks)
               function-loop-depths
               weights
               evict-test-index
@@ -6851,8 +6813,8 @@
               6
               16
               7
-              (&mut out-points)
-              (&mut out-saves))))])))
+              out-points
+              out-saves)))])))
 
 (cfg
   test
@@ -6893,8 +6855,8 @@
             false
             1
             false
-            (reg.compiler-reg-global-shared-view points)
-            (reg.compiler-reg-global-shared-view saves))
+            (&mut points)
+            (&mut saves))
           0
           3
           1
@@ -6916,8 +6878,8 @@
         false
         1
         false
-        (__tl_make-array i64 4)
-        (__tl_make-array i64 4)))))
+        (&mut (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4))))))
 
 ;; (c) BOTH pool registers busy in the region (v3 read inside it, v5 defined
 ;; and consumed inside it): no parked victim exists, refuse cleanly.
@@ -6932,8 +6894,8 @@
         false
         2
         false
-        (__tl_make-array i64 4)
-        (__tl_make-array i64 4)))))
+        (&mut (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4))))))
 
 ;; (d) The occupant dies with the region (interval ends at p16, before the exit
 ;; head at p18): the exit is dead, so no reload is emitted at all.
@@ -6948,8 +6910,8 @@
         false
         1
         false
-        (__tl_make-array i64 4)
-        (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4)))
       0
       3
       0
@@ -7013,8 +6975,8 @@
           false
           1
           false
-          (__tl_make-array i64 4)
-          (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4)))
         0
         3
         2
@@ -7028,8 +6990,8 @@
           false
           1
           false
-          (__tl_make-array i64 4)
-          (__tl_make-array i64 4))))))
+          (&mut (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4)))))))
 
 ;; (e) PRICING: a trip-amplified benefit, a 2x margin, and a two-use floor.
 ;;
@@ -7051,8 +7013,8 @@
           false
           1
           false
-          (__tl_make-array i64 4)
-          (__tl_make-array i64 4)))
+          (&mut (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4))))
       ;; two: accepted
       (compiler-reg-evict-picked?
         (compiler-reg-evict-attempt
@@ -7062,8 +7024,8 @@
           false
           1
           false
-          (__tl_make-array i64 4)
-          (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4))
+          (&mut (__tl_make-array i64 4)))
         0
         3
         1
@@ -7105,8 +7067,8 @@
         true
         1
         false
-        (__tl_make-array i64 4)
-        (__tl_make-array i64 4)))))
+        (&mut (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4))))))
 
 ;; A victim sharing storage with a sibling is refused outright: the reload
 ;; placement argument ("a live victim owns its register alone") does not hold
@@ -7122,8 +7084,8 @@
         false
         1
         true
-        (__tl_make-array i64 4)
-        (__tl_make-array i64 4)))))
+        (&mut (__tl_make-array i64 4))
+        (&mut (__tl_make-array i64 4))))))
 
 ;; Occupant identity is the coalesce ROOT. Two entries of one class are one
 ;; value (lendable); two distinct classes, a pair half, or an accepted shadow
@@ -7257,7 +7219,7 @@
             (not
               (reg.compiler-reg-call-region-evict-var-mentioned?
                 (& bslots)
-                (reg.compiler-reg-global-shared-view points)
+                (reg.clone-compiler-reg-i64-array (& points))
                 0
                 1
                 6
@@ -7267,7 +7229,7 @@
             ;; v3 with v5 in its class: busy
             (reg.compiler-reg-call-region-evict-var-mentioned?
               (& bslots)
-              (reg.compiler-reg-global-shared-view points)
+              (reg.clone-compiler-reg-i64-array (& points))
               0
               1
               6
@@ -7343,52 +7305,25 @@
                   (= next-vars 9)
                   ;; entry: 4 originals, the save right after v3's def (index 2)
                   ;; and the shadow load right before the terminator (index 4)
-                  (=
-                    (compiler-reg-evict-block-len
-                      (reg.compiler-reg-global-array-element-shared-view
-                        oslots
-                        0))
-                    6)
-                  (compiler-reg-evict-block-mov?
-                    (reg.compiler-reg-global-array-element-shared-view oslots 0)
-                    2
-                    7
-                    3)
-                  (compiler-reg-evict-block-mov?
-                    (reg.compiler-reg-global-array-element-shared-view oslots 0)
-                    4
-                    8
-                    0)
+                  (= (compiler-reg-evict-block-len (& (array-ref oslots 0))) 6)
+                  (compiler-reg-evict-block-mov? (& (array-ref oslots 0)) 2 7 3)
+                  (compiler-reg-evict-block-mov? (& (array-ref oslots 0)) 4 8 0)
                   ;; loop body untouched in COUNT: no reload lands inside it
-                  (=
-                    (compiler-reg-evict-block-len
-                      (reg.compiler-reg-global-array-element-shared-view
-                        oslots
-                        1))
-                    5)
+                  (= (compiler-reg-evict-block-len (& (array-ref oslots 1))) 5)
                   ;; exit: the reload, then the two originals
-                  (=
-                    (compiler-reg-evict-block-len
-                      (reg.compiler-reg-global-array-element-shared-view
-                        oslots
-                        2))
-                    3)
-                  (compiler-reg-evict-block-mov?
-                    (reg.compiler-reg-global-array-element-shared-view oslots 2)
-                    0
-                    3
-                    7)))]))])))
+                  (= (compiler-reg-evict-block-len (& (array-ref oslots 2))) 3)
+                  (compiler-reg-evict-block-mov? (& (array-ref oslots 2)) 0 3 7)))]))])))
 
 (cfg
   test
-  (define (compiler-reg-evict-block-len [block : ir.CompilerIrBlock]) : i64
+  (define (compiler-reg-evict-block-len [block : (& ir.CompilerIrBlock)]) : i64
     (match block
       [(Block _ instrs) (ir.compiler-ir-instr-seq-count instrs)])))
 
 (cfg
   test
   (define (compiler-reg-evict-block-mov?
-    [block : ir.CompilerIrBlock]
+    [block : (& ir.CompilerIrBlock)]
     [index : i64]
     [dst : i64]
     [src : i64]) : bool
@@ -7440,43 +7375,23 @@
     (let
       [points : live.CompilerLiveI64Set (live_tests.compiler-live-set4 2 4 6 8)]
       (and
-        (=
-          (compiler-reg-call-set-count-in-range
-            (reg.compiler-reg-global-shared-view points)
-            0
-            2)
-          0)
-        (=
-          (compiler-reg-call-set-count-in-range
-            (reg.compiler-reg-global-shared-view points)
-            0
-            3)
-          1)
-        (=
-          (compiler-reg-call-set-count-in-range
-            (reg.compiler-reg-global-shared-view points)
-            0
-            7)
-          3)
-        (=
-          (compiler-reg-call-set-count-in-range
-            (reg.compiler-reg-global-shared-view points)
-            0
-            9)
-          4)
+        (= (compiler-reg-call-set-count-in-range (& points) 0 2) 0)
+        (= (compiler-reg-call-set-count-in-range (& points) 0 3) 1)
+        (= (compiler-reg-call-set-count-in-range (& points) 0 7) 3)
+        (= (compiler-reg-call-set-count-in-range (& points) 0 9) 4)
         (= (compiler-reg-call-set-count-in-range points 2 8) 2)))))
 
 (cfg
   test
   (define (compiler-reg-xmm-ownership-fixed-home
     [preassigned-reg : i64]
-    [intervals : reg.CompilerRegIntervalSeq]
+    [intervals : (& reg.CompilerRegIntervalSeq)]
     [candidate-start : i64]
     [candidate-end : i64]
-    [regs : reg.CompilerRegIdSeq]) : i64
+    [regs : (& reg.CompilerRegIdSeq)]) : i64
     (let
       [index : reg.CompilerRegIntervalIndex
-        (reg.compiler-reg-interval-index-build (& intervals) 2)]
+        (reg.compiler-reg-interval-index-build intervals 2)]
       [assignments : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-insert
           (reg.compiler-reg-assignment-table-make 2)
@@ -7488,7 +7403,7 @@
           (& (reg.compiler-reg-interval-seq-empty)))]
       (match (reg.compiler-reg-assign-fixed-candidates
         (& candidates)
-        (& regs)
+        regs
         (reg.compiler-reg-active-seq-empty)
         assignments
         (& (__tl_make-array i64 0))
@@ -7664,54 +7579,54 @@
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-xmm-register-id 6)
-            (reg.compiler-reg-global-shared-view overlap)
+            (& overlap)
             2
             6
-            (reg.compiler-reg-global-shared-view vector-pool))
+            (& vector-pool))
           (cabi.compiler-abi-vector-register-id 7))
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-vector-register-id 6)
-            (reg.compiler-reg-global-shared-view overlap)
+            (& overlap)
             2
             6
-            (reg.compiler-reg-global-shared-view vector-pool))
+            (& vector-pool))
           (cabi.compiler-abi-vector-register-id 7))
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-vector-register-id 6)
-            (reg.compiler-reg-global-shared-view overlap)
+            (& overlap)
             2
             6
-            (reg.compiler-reg-global-shared-view vector-pool))
+            (& vector-pool))
           (cabi.compiler-abi-vector-register-id 7))
         ;; Mask-on-vector allocation uses the same ownership query even when
         ;; the preassignment and candidate pools use opposite class spellings.
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-vector-register-id 6)
-            overlap
+            (& overlap)
             2
             6
-            scalar-spelled-pool)
+            (& scalar-spelled-pool))
           (cabi.compiler-abi-xmm-register-id 7))
         ;; Touching ranges and a segmented phi/liveness hole may safely reuse
         ;; the physical register; real segment overlap still rejects it.
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-xmm-register-id 6)
-            boundary-reuse
+            (& boundary-reuse)
             2
             6
-            (reg.compiler-reg-global-shared-view vector-pool))
+            (& vector-pool))
           (cabi.compiler-abi-vector-register-id 6))
         (=
           (compiler-reg-xmm-ownership-fixed-home
             (cabi.compiler-abi-xmm-register-id 6)
-            (compiler-reg-xmm-ownership-segment-hole-intervals)
+            (& (compiler-reg-xmm-ownership-segment-hole-intervals))
             3
             5
-            vector-pool)
+            (& vector-pool))
           (cabi.compiler-abi-vector-register-id 6))))))
 
 (cfg
@@ -7720,7 +7635,7 @@
     (let
       [list-func : ir.CompilerIrFunction (compiler-reg-mask-home-function)]
       [dense-func : ir.CompilerIrFunction
-        (ir.compiler-ir-global-shared-view list-func)]
+        (ir.clone-compiler-ir-function (& list-func))]
       [list-block-assignments : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments
           (& (compiler-reg-plan-function-avx2 list-func)))]
@@ -7751,13 +7666,13 @@
       [metrics : profile_state.CompilerProfileMetrics
         (profile_state.compiler-profile-state-metrics profile)]
       (reg.compiler-reg-liveness-census-reset!
-        (owned_view.compiler-owned-shared-view metrics))
+        (profile_state.compiler-profile-state-metrics profile))
       (let
         [_handle : reg.CompilerRegLivenessHandle
           (reg.compiler-reg-liveness-handle-make
             (& func)
             true
-            (owned_view.compiler-owned-shared-view metrics))]
+            (profile_state.compiler-profile-state-metrics profile))]
         (and
           (= (compiler-reg-liveness-census-baseline-count metrics) 1)
           ;; The linear fixture is phi-free, so the edge-precise analysis is
@@ -7786,13 +7701,13 @@
       [metrics : profile_state.CompilerProfileMetrics
         (profile_state.compiler-profile-state-metrics profile)]
       (reg.compiler-reg-liveness-census-reset!
-        (owned_view.compiler-owned-shared-view metrics))
+        (profile_state.compiler-profile-state-metrics profile))
       (let
         [_handle : reg.CompilerRegLivenessHandle
           (reg.compiler-reg-liveness-handle-make
             (& (compiler-reg-liveness-handle-phi-fixture))
             true
-            (owned_view.compiler-owned-shared-view metrics))]
+            (profile_state.compiler-profile-state-metrics profile))]
         (and
           (= (compiler-reg-liveness-census-baseline-count metrics) 1)
           ;; Phi present: the second, edge-precise fixpoint is computed.
@@ -7812,20 +7727,20 @@
       [right : profile_state.CompilerProfileMetrics
         (profile_state.compiler-profile-state-metrics right-profile)]
       (reg.compiler-reg-liveness-census-reset!
-        (owned_view.compiler-owned-shared-view left))
+        (profile_state.compiler-profile-state-metrics left-profile))
       (reg.compiler-reg-liveness-census-reset!
-        (owned_view.compiler-owned-shared-view right))
+        (profile_state.compiler-profile-state-metrics right-profile))
       (let
         [_left : reg.CompilerRegLivenessHandle
           (reg.compiler-reg-liveness-handle-make
             (& (compiler-reg-liveness-handle-phi-fixture))
             true
-            (owned_view.compiler-owned-shared-view left))]
+            (profile_state.compiler-profile-state-metrics left-profile))]
         [_right : reg.CompilerRegLivenessHandle
           (reg.compiler-reg-liveness-handle-make
             (& (compiler-reg-linear-jump-function))
             true
-            (owned_view.compiler-owned-shared-view right))]
+            (profile_state.compiler-profile-state-metrics right-profile))]
         (test.assert-i64-eq
           (compiler-reg-liveness-census-edge-precise-count left)
           1
@@ -7835,7 +7750,7 @@
           0
           "right owner retains its serial result")
         (reg.compiler-reg-liveness-census-reset!
-          (owned_view.compiler-owned-shared-view left))
+          (profile_state.compiler-profile-state-metrics left-profile))
         (test.assert-i64-eq
           (compiler-reg-liveness-census-baseline-count left)
           0
@@ -8215,8 +8130,6 @@
             [set1 (live.compiler-live-set1 0)]
             [set-empty (live.compiler-live-set-empty)]
             [set-empty-b (live.compiler-live-set-empty)]
-            [interval-index-copy
-              (reg.compiler-reg-global-shared-view interval-index)]
             [caller-occupied-copy caller-occupied]
             [set-empty-2 (live.compiler-live-set-empty)]
             (compiler-reg-test-assign-group-pair-component
@@ -8232,7 +8145,7 @@
               poisoned
               (&mut parents)
               (&mut members)
-              (& interval-index-copy)
+              (& interval-index)
               caller-occupied-copy
               weights
               set-empty-2
@@ -8246,8 +8159,6 @@
             [set1 (live.compiler-live-set1 0)]
             [set-empty (live.compiler-live-set-empty)]
             [set1-b (live.compiler-live-set1 0)]
-            [interval-index-copy
-              (reg.compiler-reg-global-shared-view interval-index)]
             [csr-assignments-copy csr-assignments]
             [set-empty-2 (live.compiler-live-set-empty)]
             (compiler-reg-test-assign-group-pair-component
@@ -8263,7 +8174,7 @@
               poisoned
               (&mut parents)
               (&mut members)
-              (& interval-index-copy)
+              (& interval-index)
               csr-assignments-copy
               weights
               set-empty-2
@@ -8277,8 +8188,6 @@
             [set1 (live.compiler-live-set1 0)]
             [set-empty (live.compiler-live-set-empty)]
             [set-empty-b (live.compiler-live-set-empty)]
-            [interval-index-copy
-              (reg.compiler-reg-global-shared-view interval-index)]
             [assignments-copy assignments]
             [set-empty-2 (live.compiler-live-set-empty)]
             (compiler-reg-test-assign-group-pair-component
@@ -8294,7 +8203,7 @@
               poisoned
               (&mut parents)
               (&mut members)
-              (& interval-index-copy)
+              (& interval-index)
               assignments-copy
               weights
               set-empty-2
@@ -8341,11 +8250,9 @@
               0)
             cabi.compiler-reg-id-r12)
           (let
-            [interval-index-copy
-              (reg.compiler-reg-global-shared-view interval-index)]
             [set-empty (live.compiler-live-set-empty)]
             (reg.compiler-reg-group-pair-component-clobber-free?
-              (& interval-index-copy)
+              (& interval-index)
               set-empty
               (& (live.compiler-live-set-empty))
               members
@@ -8551,7 +8458,7 @@
         id-prepended
         (reg.compiler-reg-id-seq-prepend
           cabi.compiler-reg-id-rbx
-          (reg.compiler-reg-global-shared-view id-snapshot)))
+          (reg.clone-compiler-reg-id-seq (& id-snapshot))))
       (and
         (= (reg.compiler-reg-id-seq-count id-snapshot) 2)
         (= (reg.compiler-reg-id-seq-ref id-snapshot 0) cabi.compiler-reg-id-r12)
@@ -9501,8 +9408,7 @@
       (= (array-ref index.starts var) lo)
       (= (array-ref index.ends var) hi)
       (let
-        [segments : reg.CompilerRegIntervalSeq
-          (reg.compiler-reg-global-array-element-shared-view index.segments var)]
+        [segments (& (array-ref index.segments var))]
         (and
           (= (reg.compiler-reg-interval-seq-count segments) 1)
           (let
@@ -9532,13 +9438,10 @@
   (let
     [model : reg.CompilerRegEarlyScratchModel
       (compiler-reg-early-scratch-model-for-test)]
-    [assignments : reg.CompilerRegAssignmentTable
-      (owned_view.compiler-owned-shared-view model.assignments)]
+    [assignments : reg.CompilerRegAssignmentTable model.assignments]
     [base : i64 model.scratch-base]
-    [weights : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-shared-view model.scratch-weights)]
-    [excluded : (__tl_dyn-array reg.CompilerRegIdSeq)
-      (owned_view.compiler-owned-shared-view model.scratch-excluded)]
+    [weights (& model.scratch-weights)]
+    [excluded (& model.scratch-excluded)]
     (and
       (= base 2)
       (= model.scratch-count 5)
@@ -9548,14 +9451,14 @@
       (= (array-ref weights 2) 1)
       (= (array-ref weights 3) 1)
       (= (array-ref weights 4) 1)
-      (reg.compiler-reg-id-seq-contains?
-        (reg.compiler-reg-global-array-element-shared-view excluded (+ base 2))
+      (reg.compiler-reg-id-seq-contains-ref?
+        (& (array-ref excluded (+ base 2)))
         cabi.compiler-reg-id-r10)
-      (reg.compiler-reg-id-seq-contains?
-        (reg.compiler-reg-global-array-element-shared-view excluded (+ base 3))
+      (reg.compiler-reg-id-seq-contains-ref?
+        (& (array-ref excluded (+ base 3)))
         cabi.compiler-reg-id-r10)
-      (reg.compiler-reg-id-seq-contains?
-        (reg.compiler-reg-global-array-element-shared-view excluded (+ base 4))
+      (reg.compiler-reg-id-seq-contains-ref?
+        (& (array-ref excluded (+ base 4)))
         cabi.compiler-reg-id-r10)
       (compiler-reg-early-scratch-slot-range-ok? model 0 2 3)
       (compiler-reg-early-scratch-slot-range-ok? model 1 2 3)
@@ -9654,7 +9557,7 @@
       [occupancy : reg.CompilerRegGreedyOccupancy
         (reg.compiler-reg-greedy-occupancy-make
           assignments
-          (reg.compiler-reg-global-shared-view index)
+          (reg.clone-compiler-reg-interval-index (& index))
           registers
           (array-length registers))]
       [resident-0-ok? : bool false]
@@ -10341,7 +10244,7 @@
       (compiler-reg-destructive-straight-chain-function)]
     [straight-moves : reg.CompilerRegMoveSeq
       (compiler-reg-function-moves-with-destructive-and-casts
-        (ir.compiler-ir-global-shared-view straight)
+        (& straight)
         false)]
     [clobber-eligible : (__tl_dyn-array i64) (__tl_make-array i64 3)]
     [clobber-moves : reg.CompilerRegMoveSeq
@@ -10356,14 +10259,14 @@
     [noncomm : ir.CompilerIrFunction
       (compiler-reg-destructive-noncommutative-function)]
     [noncomm-moves : reg.CompilerRegMoveSeq
-      (compiler-reg-function-moves-with-destructive-and-casts noncomm false)]
+      (compiler-reg-function-moves-with-destructive-and-casts (& noncomm) false)]
     [commutative-rhs-moves : reg.CompilerRegMoveSeq
       (compiler-reg-function-moves-with-destructive-and-casts
-        (compiler-reg-destructive-commutative-rhs-function)
+        (& (compiler-reg-destructive-commutative-rhs-function))
         false)]
     [div-moves : reg.CompilerRegMoveSeq
       (compiler-reg-function-moves-with-destructive-and-casts
-        (compiler-reg-destructive-div-exclusion-function)
+        (& (compiler-reg-destructive-div-exclusion-function))
         false)]
     (match (reg.compiler-reg-plan-function-scalar (& straight))
       [(Plan assignments _ _ _ _)
@@ -10458,7 +10361,7 @@
   [op : ir.CompilerIrBinOp]
   [double-use-load? : bool]) : reg.CompilerRegMoveSeq
   (compiler-reg-function-moves-with-destructive-and-casts
-    (compiler-reg-alu-load-lhs-function op double-use-load?)
+    (& (compiler-reg-alu-load-lhs-function op double-use-load?))
     false))
 
 ;; The copy-hint half of the same preference, exercised directly: the hint list
@@ -10497,7 +10400,7 @@
     ;; (d) both operands loaded is the pair fold's shape; ties stay put.
     [pair : reg.CompilerRegMoveSeq
       (compiler-reg-function-moves-with-destructive-and-casts
-        (compiler-reg-alu-load-pair-function)
+        (& (compiler-reg-alu-load-pair-function))
         false)]
     (and
       (compiler-reg-move-list-contains-undirected? flipped 3 6)
@@ -11059,12 +10962,14 @@
 (define (compiler-reg-scalar-function-intervals-ok?) : bool
   (match (reg.compiler-reg-plan-function-scalar
     (& (compiler-reg-param-livein-gap-function)))
-    [(Plan _ _ intervals _ _) (compiler-reg-interval-range? intervals 0 0 4)]))
+    [(Plan _ _ intervals _ _)
+      (compiler-reg-interval-range? (& intervals) 0 0 4)]))
 
 (define (compiler-reg-scalar-interval-guardrail-ok?) : bool
   (match (reg.compiler-reg-plan-function-scalar
     (& (compiler-reg-single-block-livein-gap-function)))
-    [(Plan _ _ intervals _ _) (compiler-reg-interval-range? intervals 0 0 2)]))
+    [(Plan _ _ intervals _ _)
+      (compiler-reg-interval-range? (& intervals) 0 0 2)]))
 
 ;; Allocation must consume the edge-precise phi view, not merely compute it for
 ;; coalescing. In this loop, baseline liveness leaks the entry value through the
@@ -11076,17 +10981,9 @@
     [(Plan _ _ intervals _ _)
       (and
         (= (reg.compiler-reg-interval-seq-count intervals) 3)
-        (compiler-reg-interval-range?
-          (reg.compiler-reg-global-shared-view intervals)
-          0
-          0
-          4)
-        (compiler-reg-interval-range?
-          (reg.compiler-reg-global-shared-view intervals)
-          1
-          4
-          6)
-        (compiler-reg-interval-range? intervals 2 4 12))]))
+        (compiler-reg-interval-range? (& intervals) 0 0 4)
+        (compiler-reg-interval-range? (& intervals) 1 4 6)
+        (compiler-reg-interval-range? (& intervals) 2 4 12))]))
 
 (define (compiler-reg-scalar-loop-backedge-ok?) : bool
   (match (reg.compiler-reg-plan-function-scalar
@@ -11202,8 +11099,8 @@
           (not
             (let
               [call-split-shadows
-                (reg.compiler-reg-call-split-shadows
-                  (reg.compiler-reg-global-shared-view split-vars))]
+                (match (& split-vars)
+                  [(CompilerRegCallSplit shadows _ _ _) shadows])]
               (live.compiler-live-set-contains? call-split-shadows 5)))
           (not
             (let
@@ -11277,10 +11174,8 @@
         (Spill 24))]
     [interval-index : reg.CompilerRegIntervalIndex
       (reg.compiler-reg-interval-index-build (& intervals) 5)]
-    [starts : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-shared-view interval-index.starts)]
-    [ends : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-shared-view interval-index.ends)]
+    [starts (& interval-index.starts)]
+    [ends (& interval-index.ends)]
     [assignment-hit-ok : bool
       (match (reg.compiler-reg-assignment-table-lookup assignment-index 1)
         [(Some location)
@@ -11405,15 +11300,15 @@
         (not (reg.compiler-reg-var-live-over-range? starts ends 1 6 7))
         (not
           (compiler-reg-assignment-table-register-free-at-point?
-            (& starts)
-            (& ends)
+            starts
+            ends
             assignment-index
             5
             3
             cabi.compiler-reg-id-r12))
         (compiler-reg-assignment-table-register-free-at-point?
-          (& starts)
-          (& ends)
+          starts
+          ends
           assignment-index
           5
           6
@@ -11548,22 +11443,19 @@
     [segments : (__tl_dyn-array reg.CompilerRegIntervalSeq)
       (__tl_make-array reg.CompilerRegIntervalSeq 5)]
     [segment-index : reg.CompilerRegIntervalIndex
-      (reg.CompilerRegIntervalIndex
-        (reg.compiler-reg-global-shared-view starts)
-        (reg.compiler-reg-global-shared-view ends)
-        (reg.compiler-reg-global-shared-view segments))]
-    (reg.compiler-reg-fill-i64-array (&mut starts) -1)
-    (reg.compiler-reg-fill-i64-array (&mut ends) -1)
-    (set! (array-ref starts 0) 0)
-    (set! (array-ref ends 0) 8)
-    (set! (array-ref starts 1) 0)
-    (set! (array-ref ends 1) 8)
-    (set! (array-ref starts 3) 3)
-    (set! (array-ref ends 3) 5)
-    (set! (array-ref starts 4) 7)
-    (set! (array-ref ends 4) 9)
+      (reg.CompilerRegIntervalIndex starts ends segments)]
+    (reg.compiler-reg-fill-i64-array (&mut segment-index.starts) -1)
+    (reg.compiler-reg-fill-i64-array (&mut segment-index.ends) -1)
+    (set! (array-ref segment-index.starts 0) 0)
+    (set! (array-ref segment-index.ends 0) 8)
+    (set! (array-ref segment-index.starts 1) 0)
+    (set! (array-ref segment-index.ends 1) 8)
+    (set! (array-ref segment-index.starts 3) 3)
+    (set! (array-ref segment-index.ends 3) 5)
+    (set! (array-ref segment-index.starts 4) 7)
+    (set! (array-ref segment-index.ends 4) 9)
     (set!
-      (array-ref segments 1)
+      (array-ref segment-index.segments 1)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 1 0 2)
         (&
@@ -11571,12 +11463,12 @@
             (reg.CompilerRegInterval 1 6 8)
             (& (reg.compiler-reg-interval-seq-empty))))))
     (set!
-      (array-ref segments 3)
+      (array-ref segment-index.segments 3)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 3 3 5)
         (& (reg.compiler-reg-interval-seq-empty))))
     (set!
-      (array-ref segments 4)
+      (array-ref segment-index.segments 4)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 4 7 9)
         (& (reg.compiler-reg-interval-seq-empty))))
@@ -11593,10 +11485,7 @@
     [segments : (__tl_dyn-array reg.CompilerRegIntervalSeq)
       (__tl_make-array reg.CompilerRegIntervalSeq 5)]
     [segment-index : reg.CompilerRegIntervalIndex
-      (reg.CompilerRegIntervalIndex
-        (reg.compiler-reg-global-shared-view starts)
-        (reg.compiler-reg-global-shared-view ends)
-        (reg.compiler-reg-global-shared-view segments))]
+      (reg.CompilerRegIntervalIndex starts ends segments)]
     [one-reg : reg.CompilerRegIdSeq
       (reg.compiler-reg-id-seq-prepend
         cabi.compiler-reg-id-r12
@@ -11611,40 +11500,40 @@
         (reg.CompilerRegActive 1 10 cabi.compiler-reg-id-r12))]
     [hole-aware : live.CompilerLiveI64Set (live_tests.compiler-live-set3 0 2 3)]
     [parents : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    (reg.compiler-reg-fill-i64-array (&mut starts) -1)
-    (reg.compiler-reg-fill-i64-array (&mut ends) -1)
-    (set! (array-ref starts 0) 0)
-    (set! (array-ref ends 0) 10)
-    (set! (array-ref starts 1) 4)
-    (set! (array-ref ends 1) 6)
-    (set! (array-ref starts 2) 4)
-    (set! (array-ref ends 2) 6)
-    (set! (array-ref starts 3) 1)
-    (set! (array-ref ends 3) 3)
-    (set! (array-ref starts 4) 8)
-    (set! (array-ref ends 4) 9)
+    (reg.compiler-reg-fill-i64-array (&mut segment-index.starts) -1)
+    (reg.compiler-reg-fill-i64-array (&mut segment-index.ends) -1)
+    (set! (array-ref segment-index.starts 0) 0)
+    (set! (array-ref segment-index.ends 0) 10)
+    (set! (array-ref segment-index.starts 1) 4)
+    (set! (array-ref segment-index.ends 1) 6)
+    (set! (array-ref segment-index.starts 2) 4)
+    (set! (array-ref segment-index.ends 2) 6)
+    (set! (array-ref segment-index.starts 3) 1)
+    (set! (array-ref segment-index.ends 3) 3)
+    (set! (array-ref segment-index.starts 4) 8)
+    (set! (array-ref segment-index.ends 4) 9)
     (set!
-      (array-ref segments 0)
+      (array-ref segment-index.segments 0)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 0 0 2)
         (& (reg.compiler-reg-interval-seq-empty))))
     (set!
-      (array-ref segments 1)
+      (array-ref segment-index.segments 1)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 1 4 6)
         (& (reg.compiler-reg-interval-seq-empty))))
     (set!
-      (array-ref segments 2)
+      (array-ref segment-index.segments 2)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 2 4 6)
         (& (reg.compiler-reg-interval-seq-empty))))
     (set!
-      (array-ref segments 3)
+      (array-ref segment-index.segments 3)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 3 1 3)
         (& (reg.compiler-reg-interval-seq-empty))))
     (set!
-      (array-ref segments 4)
+      (array-ref segment-index.segments 4)
       (reg.compiler-reg-interval-seq-prepend
         (reg.CompilerRegInterval 4 8 9)
         (& (reg.compiler-reg-interval-seq-empty))))
@@ -12211,7 +12100,7 @@
           (= sv-r7 sv-r9))))))
 
 (define (compiler-reg-single-segment-range?
-  [segments : reg.CompilerRegIntervalSeq]
+  [segments : (& reg.CompilerRegIntervalSeq)]
   [var : i64]
   [start : i64]
   [end : i64]) : bool
@@ -12266,7 +12155,7 @@
         (= (array-ref merged.ends 0) 8)
         (< (array-ref merged.starts 1) 0)
         (compiler-reg-single-segment-range?
-          (reg.compiler-reg-global-array-element-shared-view merged.segments 0)
+          (& (array-ref merged.segments 0))
           0
           0
           8)))))
@@ -13763,7 +13652,7 @@
     [_reset : unit
       (reg.compiler-reg-unassign-special-candidates!
         assignments
-        (reg.compiler-reg-global-shared-view candidates))]
+        (reg.clone-compiler-reg-interval-seq (& candidates)))]
     (match (let
       [regs (reg.compiler-reg-vector-registers-for-abi Linux)]
       [group-vars (live.compiler-live-set-empty)]
@@ -15209,7 +15098,7 @@
 (cfg
   test
   (define (compiler-reg-coalesce-test-union!
-    [map : CompilerRegCoalesceTestMap]
+    [map : (& map CompilerRegCoalesceTestMap)]
     [left : i64]
     [right : i64]) : bool
     (let
@@ -15221,12 +15110,12 @@
         false
         (begin
           (reg.compiler-reg-coalesce-map-merge-root-into!
-            (owned_view.compiler-owned-shared-view map.parents)
-            (owned_view.compiler-owned-shared-view map.sizes)
-            (owned_view.compiler-owned-shared-view map.next)
-            (owned_view.compiler-owned-shared-view map.tail)
-            (owned_view.compiler-owned-shared-view map.starts)
-            (owned_view.compiler-owned-shared-view map.ends)
+            (owned_view.compiler-owned-reference-shared-view (& map.parents))
+            (owned_view.compiler-owned-reference-shared-view (& map.sizes))
+            (owned_view.compiler-owned-reference-shared-view (& map.next))
+            (owned_view.compiler-owned-reference-shared-view (& map.tail))
+            (owned_view.compiler-owned-reference-shared-view (& map.starts))
+            (owned_view.compiler-owned-reference-shared-view (& map.ends))
             (if (< left-root right-root)
               left-root
               right-root)
@@ -15328,23 +15217,11 @@
       [map : CompilerRegCoalesceTestMap (compiler-reg-coalesce-test-map 6)]
       [built : bool
         (and
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            0
-            1)
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            2
-            1)
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            4
-            3)
+          (compiler-reg-coalesce-test-union! (& map) 0 1)
+          (compiler-reg-coalesce-test-union! (& map) 2 1)
+          (compiler-reg-coalesce-test-union! (& map) 4 3)
           (compiler-reg-coalesce-test-chains-match-scan? (& map))
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            4
-            2))]
+          (compiler-reg-coalesce-test-union! (& map) 4 2))]
       (and
         built
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
@@ -15371,25 +15248,16 @@
       (set! (array-ref heads 1) 4)
       (set! (array-ref heads 2) 5)
       (and
+        (compiler-reg-coalesce-test-union! (& map) 1 0)
+        (compiler-reg-coalesce-test-union! (& map) 3 2)
+        (compiler-reg-coalesce-test-union! (& map) 4 3)
         (compiler-reg-coalesce-test-union!
-          (owned_view.compiler-owned-shared-view map)
-          1
-          0)
-        (compiler-reg-coalesce-test-union!
-          (owned_view.compiler-owned-shared-view map)
-          3
-          2)
-        (compiler-reg-coalesce-test-union!
-          (owned_view.compiler-owned-shared-view map)
-          4
-          3)
-        (compiler-reg-coalesce-test-union!
-          (owned_view.compiler-owned-shared-view map)
+          (& map)
           (array-ref heads first)
           (array-ref heads second))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
         (compiler-reg-coalesce-test-union!
-          (owned_view.compiler-owned-shared-view map)
+          (& map)
           (array-ref heads second)
           (array-ref heads third))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
@@ -15429,14 +15297,8 @@
       [sv-parents : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       [joined : bool
         (and
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            1
-            2)
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            2
-            3))]
+          (compiler-reg-coalesce-test-union! (& map) 1 2)
+          (compiler-reg-coalesce-test-union! (& map) 2 3))]
       [before : i64 (compiler-reg-coalesce-test-chain-digits (& map) 1)]
       (and
         joined
@@ -15456,11 +15318,7 @@
             2
             false
             (&mut sv-parents)))
-        (not
-          (compiler-reg-coalesce-test-union!
-            (owned_view.compiler-owned-shared-view map)
-            3
-            1))
+        (not (compiler-reg-coalesce-test-union! (& map) 3 1))
         (= (compiler-reg-coalesce-test-chain-digits (& map) 1) before)
         (= (array-ref map.sizes 1) 3)
         (= (array-ref map.tail 1) 3)
@@ -15489,10 +15347,7 @@
           (set! state (bit-and (+ (* state 1103515245) 12345) 2147483647))
           (set! right (% (shr state 8) n))
           (when
-            (compiler-reg-coalesce-test-union!
-              (owned_view.compiler-owned-shared-view map)
-              left
-              right)
+            (compiler-reg-coalesce-test-union! (& map) left right)
             (+= joins 1)
             (set! ok (compiler-reg-coalesce-test-chains-match-scan? (& map))))
           (+= step 1)))
@@ -15615,15 +15470,13 @@
       (compiler-reg-test-assignment-table-count
         (reg.compiler-reg-plan-assignments (& plan)))]
     [ineligible-count : i64
-      (let
-        [plan-ineligible
-          (reg.compiler-reg-plan-ineligible
-            (reg.compiler-reg-global-shared-view plan))]
-        (live.compiler-live-set-count plan-ineligible))]
+      (match (& plan)
+        [(Plan _ plan-ineligible _ _ _)
+          (live.compiler-live-set-count plan-ineligible)])]
     [interval-count : i64
-      (reg.compiler-reg-interval-seq-count
-        (reg.compiler-reg-plan-intervals
-          (reg.compiler-reg-global-shared-view plan)))]
+      (match (& plan)
+        [(Plan _ _ plan-intervals _ _)
+          (reg.compiler-reg-interval-seq-count plan-intervals)])]
     (match func
       [(Function _ params _ vars blocks _ _)
         (match (compiler-reg-color-stack-slots
@@ -15743,9 +15596,9 @@
       (compiler-reg-test-assignment-table-count
         (reg.compiler-reg-plan-assignments (& plan)))]
     [interval-count : i64
-      (reg.compiler-reg-interval-seq-count
-        (reg.compiler-reg-plan-intervals
-          (reg.compiler-reg-global-shared-view plan)))]
+      (match (& plan)
+        [(Plan _ _ plan-intervals _ _)
+          (reg.compiler-reg-interval-seq-count plan-intervals)])]
     (match func
       [(Function _ params _ vars blocks _ _)
         (match (compiler-reg-color-stack-slots
@@ -16805,7 +16658,7 @@
 (cfg
   test
   (define (compiler-reg-heapsort-fill-golden!
-    [items : (__tl_dyn-array reg.CompilerRegInterval)]
+    [items : (&mut items (__tl_dyn-array reg.CompilerRegInterval))]
     [base : i64]) : unit
     (for [index (iterator.range 0 7)]
       (set!
@@ -16834,7 +16687,7 @@
 (cfg
   test
   (define (compiler-reg-heapsort-fill-sentinels!
-    [items : (__tl_dyn-array reg.CompilerRegInterval)]) : unit
+    [items : (&mut items (__tl_dyn-array reg.CompilerRegInterval))]) : unit
     (let
       [index : i64 0]
       (while (< index (array-length items))
@@ -16844,7 +16697,7 @@
 (cfg
   test
   (define (compiler-reg-heapsort-sentinels-ok?
-    [items : (__tl_dyn-array reg.CompilerRegInterval)]
+    [items : (& items (__tl_dyn-array reg.CompilerRegInterval))]
     [base : i64]
     [count : i64]) : bool
     (for [index (iterator.range 0 (array-length items))]
@@ -16871,7 +16724,7 @@
 (cfg
   test
   (define (compiler-reg-heapsort-fill-large!
-    [items : (__tl_dyn-array reg.CompilerRegInterval)]
+    [items : (&mut items (__tl_dyn-array reg.CompilerRegInterval))]
     [base : i64]
     [count : i64]) : unit
     (for [index (iterator.range 0 count)]
@@ -16924,17 +16777,10 @@
         (__tl_make-array reg.CompilerRegInterval 7)]
       [range : (__tl_dyn-array reg.CompilerRegInterval)
         (__tl_make-array reg.CompilerRegInterval 14)]
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view candidate)
-        0)
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view color)
-        0)
-      (compiler-reg-heapsort-fill-sentinels!
-        (reg.compiler-reg-global-shared-view range))
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view range)
-        3)
+      (compiler-reg-heapsort-fill-golden! (&mut candidate) 0)
+      (compiler-reg-heapsort-fill-golden! (&mut color) 0)
+      (compiler-reg-heapsort-fill-sentinels! (&mut range))
+      (compiler-reg-heapsort-fill-golden! (&mut range) 3)
       (reg.compiler-reg-candidate-heapsort!
         (reg.compiler-reg-global-shared-view candidate)
         7)
@@ -16956,10 +16802,7 @@
         (compiler-reg-heapsort-matches-golden? candidate 0 true)
         (compiler-reg-heapsort-matches-golden? color 0 false)
         (compiler-reg-heapsort-matches-golden? ordered 0 false)
-        (compiler-reg-heapsort-sentinels-ok?
-          (reg.compiler-reg-global-shared-view range)
-          3
-          7)
+        (compiler-reg-heapsort-sentinels-ok? (& range) 3 7)
         (compiler-reg-heapsort-matches-golden? range 3 false)))))
 
 (cfg
@@ -16969,21 +16812,14 @@
       [base : i64 3]
       [items : (__tl_dyn-array reg.CompilerRegInterval)
         (__tl_make-array reg.CompilerRegInterval (+ base (+ count 4)))]
-      (compiler-reg-heapsort-fill-sentinels!
-        (reg.compiler-reg-global-shared-view items))
-      (compiler-reg-heapsort-fill-large!
-        (reg.compiler-reg-global-shared-view items)
-        base
-        count)
+      (compiler-reg-heapsort-fill-sentinels! (&mut items))
+      (compiler-reg-heapsort-fill-large! (&mut items) base count)
       (reg.compiler-reg-scratch-hull-heapsort-range!
         (reg.compiler-reg-global-shared-view items)
         base
         count)
       (and
-        (compiler-reg-heapsort-sentinels-ok?
-          (reg.compiler-reg-global-shared-view items)
-          base
-          count)
+        (compiler-reg-heapsort-sentinels-ok? (& items) base count)
         (compiler-reg-heapsort-order-permutation-ok? items base count false)))))
 
 (cfg
@@ -16995,14 +16831,8 @@
         (__tl_make-array reg.CompilerRegInterval count)]
       [color : (__tl_dyn-array reg.CompilerRegInterval)
         (__tl_make-array reg.CompilerRegInterval count)]
-      (compiler-reg-heapsort-fill-large!
-        (reg.compiler-reg-global-shared-view candidate)
-        0
-        count)
-      (compiler-reg-heapsort-fill-large!
-        (reg.compiler-reg-global-shared-view color)
-        0
-        count)
+      (compiler-reg-heapsort-fill-large! (&mut candidate) 0 count)
+      (compiler-reg-heapsort-fill-large! (&mut color) 0 count)
       (reg.compiler-reg-candidate-heapsort!
         (reg.compiler-reg-global-shared-view candidate)
         count)
@@ -17025,17 +16855,10 @@
         (__tl_make-array reg.CompilerRegInterval 14)]
       [before : i64 0]
       [after : i64 0]
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view candidate)
-        0)
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view color)
-        0)
-      (compiler-reg-heapsort-fill-sentinels!
-        (reg.compiler-reg-global-shared-view range))
-      (compiler-reg-heapsort-fill-golden!
-        (reg.compiler-reg-global-shared-view range)
-        3)
+      (compiler-reg-heapsort-fill-golden! (&mut candidate) 0)
+      (compiler-reg-heapsort-fill-golden! (&mut color) 0)
+      (compiler-reg-heapsort-fill-sentinels! (&mut range))
+      (compiler-reg-heapsort-fill-golden! (&mut range) 3)
       (set! before (profile.alloc-total))
       (reg.compiler-reg-candidate-heapsort!
         (reg.compiler-reg-global-shared-view candidate)
@@ -17382,7 +17205,7 @@
       [types : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types-with-metrics
           (& func)
-          (owned_view.compiler-owned-shared-view metrics))]
+          (profile_state.compiler-profile-state-metrics state))]
       [plan : reg.CompilerRegPlan
         (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -17543,7 +17366,7 @@
             (not
               (reg.compiler-reg-analysis-needs-scratch?
                 87359
-                (owned_view.compiler-owned-shared-view blocks)))
+                (ir.clone-compiler-ir-block-list (& blocks))))
             "lower boundary uses the existing owner")
           (test.assert-true
             (reg.compiler-reg-analysis-needs-scratch? 87360 blocks)
@@ -17557,27 +17380,19 @@
 
 (define (compiler-reg-liveness-census-baseline-count
   [_metrics : (& _metrics profile_state.CompilerProfileMetrics)]) : i64
-  (let
-    [_metrics : profile_state.CompilerProfileMetrics
-      (owned_view.compiler-owned-reference-shared-view _metrics)]
-    (cfg
-      test
-      (profile_state.compiler-profile-metrics-value
-        _metrics
-        reg.compiler-reg-liveness-census-baseline-metric)
-      0)))
+  (cfg
+    test
+    (array-ref _metrics.values reg.compiler-reg-liveness-census-baseline-metric)
+    0))
 
 (define (compiler-reg-liveness-census-edge-precise-count
   [_metrics : (& _metrics profile_state.CompilerProfileMetrics)]) : i64
-  (let
-    [_metrics : profile_state.CompilerProfileMetrics
-      (owned_view.compiler-owned-reference-shared-view _metrics)]
-    (cfg
-      test
-      (profile_state.compiler-profile-metrics-value
-        _metrics
-        reg.compiler-reg-liveness-census-edge-precise-metric)
-      0)))
+  (cfg
+    test
+    (array-ref
+      _metrics.values
+      reg.compiler-reg-liveness-census-edge-precise-metric)
+    0))
 
 ;; Conservative caller-saved extension for the scalar opt2 pass. These registers
 ;; are caller-saved on both SysV and Win64, are not callee-saved registers that
@@ -17742,27 +17557,27 @@
         [_ false]))))
 
 (define (compiler-reg-function-moves-with-destructive-and-casts
-  [func : ir.CompilerIrFunction]
+  [func : (& ir.CompilerIrFunction)]
   [strict-pairs : bool]) : reg.CompilerRegMoveSeq
-  (match (reg.compiler-reg-global-shared-view func)
+  (match func
     [(Function _ _ _ vars _ _ _)
       (let
         [eligible : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         (reg.compiler-reg-fill-i64-array (&mut eligible) 1)
         (reg.compiler-reg-function-moves-with-destructive-and-casts-eligible
-          (& func)
+          func
           strict-pairs
           (& eligible)
-          (& (reg.compiler-reg-function-alu-prefer-rhs (& func)))))]))
+          (& (reg.compiler-reg-function-alu-prefer-rhs func))))]))
 
 (define (compiler-reg-function-phi-touched-safe
-  [func : ir.CompilerIrFunction]
+  [func : (& ir.CompilerIrFunction)]
   [liveness : live.CompilerFunctionLiveness]) : (__tl_dyn-array i64)
-  (reg.compiler-reg-function-phi-touched-safe-mode (& func) (& liveness) true))
+  (reg.compiler-reg-function-phi-touched-safe-mode func (& liveness) true))
 
 (define (compiler-reg-call-live-instr-seq
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [liveness : live.CompilerFunctionLiveness]
+  [liveness : (& live.CompilerFunctionLiveness)]
   [label : i64]
   [start-index : i64]
   [set : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
@@ -17779,7 +17594,7 @@
                (TailCallIndirect _ _ _))
             (live.compiler-live-set-union
               out
-              (live.compiler-live-after (& liveness) label instr-index))]
+              (live.compiler-live-after liveness label instr-index))]
           [_ out]))
       (+= instr-index 1))
     out))
@@ -17800,7 +17615,7 @@
                 out
                 (compiler-reg-call-live-instr-seq
                   instrs
-                  (reg.compiler-reg-global-shared-view liveness)
+                  (& liveness)
                   label
                   0
                   out))]))
@@ -17879,7 +17694,7 @@
     free))
 
 (define (compiler-reg-interval-lookup
-  [intervals : reg.CompilerRegIntervalSeq]
+  [intervals : (& reg.CompilerRegIntervalSeq)]
   [var : i64]) : reg.CompilerRegMaybeInterval
   (let
     [index : i64 0]
@@ -17901,7 +17716,7 @@
     result))
 
 (define (compiler-reg-interval-range?
-  [intervals : reg.CompilerRegIntervalSeq]
+  [intervals : (& reg.CompilerRegIntervalSeq)]
   [var : i64]
   [start : i64]
   [end : i64]) : bool
@@ -17927,7 +17742,7 @@
   [intervals : (& intervals reg.CompilerRegIntervalIndex)]
   [var : i64]
   [ignore-var : i64]
-  [location : reg.CompilerRegLocation]
+  [location : (& location reg.CompilerRegLocation)]
   [index : i64]) : bool
   (let
     [present : (__tl_dyn-array i64)
@@ -17936,7 +17751,7 @@
       (reg.compiler-reg-assignment-table-items assignments)]
     (cond
       [(>= index (array-length present)) false]
-      [(= (reg.compiler-reg-global-array-element-shared-view present index) 0)
+      [(= (array-ref present index) 0)
         (compiler-reg-assignment-table-location-conflicts-segmented-from?
           assignments
           intervals
@@ -17955,7 +17770,7 @@
       [(and
           (reg.compiler-reg-location-overlaps?
             (& (array-ref items index))
-            (& location))
+            location)
           (reg.compiler-reg-vars-interfere-segmented-index? intervals var index))
         true]
       [else
@@ -17972,7 +17787,7 @@
   [intervals : (& intervals reg.CompilerRegIntervalIndex)]
   [var : i64]
   [ignore-var : i64]
-  [location : reg.CompilerRegLocation]) : bool
+  [location : (& location reg.CompilerRegLocation)]) : bool
   (compiler-reg-assignment-table-location-conflicts-segmented-from?
     assignments
     intervals
@@ -18014,7 +17829,7 @@
               intervals
               var
               index
-              (reg.compiler-reg-global-shared-view location))
+              (& location))
               (compiler-reg-coalesce-location-from-class-from
                 coalesce
                 assignments
@@ -18238,7 +18053,7 @@
               (match (compiler-reg-direct-call-points-seq
                 instrs
                 out-point
-                (reg.compiler-reg-global-shared-view out-set))
+                out-set)
                 [(Scan p2 s2)
                   (set! out-point p2)
                   (set! out-set s2)])]))
@@ -18255,48 +18070,41 @@
 
 (define (compiler-reg-ref-counts-add-instr!
   [counts : (&mut counts (__tl_dyn-array i64))]
-  [instr : ir.CompilerIrInstr]) : unit
-  (reg.compiler-reg-ref-counts-add-instr-weighted! counts (& instr) 1))
+  [instr : (& instr ir.CompilerIrInstr)]) : unit
+  (reg.compiler-reg-ref-counts-add-instr-weighted! counts instr 1))
 
 (define (compiler-reg-ref-counts-seq!
   [counts : (&mut counts (__tl_dyn-array i64))]
-  [instrs : ir.CompilerIrInstrSeq]) : unit
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-    [count : i64 instrs.len]
-    (for [index (iterator.range 0 count)]
-      (compiler-reg-ref-counts-add-instr!
-        counts
-        (reg.compiler-reg-global-array-element-shared-view slots index)))))
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : unit
+  (for [index (iterator.range 0 instrs.len)]
+    (compiler-reg-ref-counts-add-instr!
+      counts
+      (& (array-ref instrs.slots index)))))
 
 (define (compiler-reg-ref-counts-blocks!
-  [counts : (__tl_dyn-array i64)]
-  [blocks : ir.CompilerIrBlockList]) : unit
+  [counts : (&mut counts (__tl_dyn-array i64))]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
   (match blocks
     [(Array seq)
       (let
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
         (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-ref seq i)
-            [(Block _ instrs)
-              (compiler-reg-ref-counts-seq! (&mut counts) instrs)])))]))
+          (match (ir.compiler-ir-block-seq-borrow seq i)
+            [(Block _ instrs) (compiler-reg-ref-counts-seq! counts instrs)])))]))
 
 (define (compiler-reg-foldable-rebate-seq!
   [rebates : (&mut rebates (__tl_dyn-array i64))]
-  [instrs : ir.CompilerIrInstrSeq]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [weight : i64]) : unit
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-    [count : i64 instrs.len]
-    (for [index (iterator.range 0 count)]
-      (reg.compiler-reg-foldable-rebate-add-instr!
-        rebates
-        (& (array-ref slots index))
-        weight))))
+  (for [index (iterator.range 0 instrs.len)]
+    (reg.compiler-reg-foldable-rebate-add-instr!
+      rebates
+      (& (array-ref instrs.slots index))
+      weight)))
 
 (define (compiler-reg-foldable-rebate-blocks!
   [rebates : (&mut rebates (__tl_dyn-array i64))]
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [weights : (__tl_dyn-array i64)]
   [block-index : i64]) : unit
   (match blocks
@@ -18305,7 +18113,7 @@
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
         [index : i64 block-index]
         (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-ref seq i)
+          (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block _ instrs)
               (compiler-reg-foldable-rebate-seq!
                 rebates
@@ -18314,7 +18122,7 @@
           (+= index 1)))]))
 
 (define (compiler-reg-function-foldable-rebates
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [weights : (__tl_dyn-array i64)]
   [vars : i64]) : (__tl_dyn-array i64)
   (let
@@ -18333,7 +18141,7 @@
 (cfg
   test
   (define (compiler-reg-call-set-count-in-range-words
-    [set : live.CompilerLiveI64Set]
+    [set : (& live.CompilerLiveI64Set)]
     [start : i64]
     [end : i64]
     [word-index : i64]) : i64
@@ -18354,7 +18162,7 @@
 (cfg
   test
   (define (compiler-reg-call-set-count-in-range
-    [set : live.CompilerLiveI64Set]
+    [set : (& live.CompilerLiveI64Set)]
     [start : i64]
     [end : i64]) : i64
     (compiler-reg-call-set-count-in-range-words set start end 0)))
@@ -18414,7 +18222,7 @@
   [representations : ir.CompilerIrRepresentationIndex]
   [ty : ast.AstType]
   [word-index : i64]) : bool
-  (match (reg.compiler-reg-global-shared-view ty)
+  (match (& ty)
     [(or (Ref _ _) (MutRef _ _)) false]
     [(Region _ inner)
       (compiler-reg-type-register-group-word-sse?
@@ -18510,7 +18318,7 @@
 (cfg
   test
   (define (compiler-reg-cold-call-carriers-stack?
-    [plan : reg.CompilerRegPlan]
+    [plan : (& reg.CompilerRegPlan)]
     [temp-start : i64]
     [vars : i64]) : bool
     (if (< temp-start 0)

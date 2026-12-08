@@ -469,3 +469,109 @@
                   (not (string.eq (& fn.name) "warm-result")))]
               [_ false])
             "an imported extern retains the function's marker"))))))
+
+;; The callback types of the arena-store buckets a function calls into. A
+;; function-typed parameter hashes by arity, so the two higher-order
+;; callbacks share one bucket and both signatures name it (#10956).
+(define (extract-callback-param [call : (& call tli.TliType)]) : i64
+  (match call
+    [(tli.TliType.Func args _)
+      (match (& (array-ref args 0))
+        [(tli.TliType.Func inner _)
+          (match (& (array-ref inner 0))
+            [(tli.TliType.I64) 1]
+            [(tli.TliType.Bool) 2]
+            [_ 0])]
+        [(tli.TliType.I64) 3]
+        [_ 0])]
+    [_ 0]))
+
+;; The record's call types in `fn`'s call set: their count, and the bits of
+;; their `extract-callback-param` from bit 8 up.
+(define (extract-call-set
+  [row : (& row tli.TliModuleRecord)]
+  [fn : (& fn tli.TliFnDecl)]) : i64
+  (let
+    [set : i64 fn.summary.arena-call-set]
+    [out : i64 0]
+    (when
+      (>= set 0)
+      (let
+        [calls (& (array-ref row.arena-call-sets set))]
+        (for [k (iterator.range 0 (array-length (deref calls)))]
+          (set!
+            out
+            (bit-or
+              (+ out 1)
+              (shl
+                1
+                (+
+                  8
+                  (extract-callback-param
+                    (&
+                      (array-ref
+                        row.arena-call-types
+                        (array-ref (deref calls) k)))))))))))
+    out))
+
+(test
+  tli-arena-call-buckets-name-every-signature
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(define (int-cb [n : i64]) : unit unit)
+(define (bool-cb [b : bool]) : unit unit)
+(define (apply-int! [action : (-> (-> i64 unit) unit)]) : unit
+  (action int-cb))
+(define (apply-bool! [action : (-> (-> bool unit) unit)]) : unit
+  (action bool-cb))
+(define (apply-both! [action : (-> (-> i64 unit) unit)]) : unit
+  (action int-cb)
+  (apply-int! action))
+(define (apply-value! [v : i64] [action : (-> i64 unit)]) : unit
+  (action v))
+(define (plain [v : i64]) : i64 v)
+(define (untyped [first? : bool] [a : (-> i64 unit)] [b : (-> i64 unit)]) : unit
+  (let [f (match first? [true a] [_ b])] (f 1)))
+"))]
+    [shared (extract-fixture-fn (& row) "apply-int!")]
+    [both (extract-fixture-fn (& row) "apply-both!")]
+    [value (extract-fixture-fn (& row) "apply-value!")]
+    [plain (extract-fixture-fn (& row) "plain")]
+    [untyped (extract-fixture-fn (& row) "untyped")]
+    (test.assert-i64-eq
+      (extract-call-set (& row) shared)
+      (+ 2 (bit-or (shl 1 9) (shl 1 10)))
+      "both signatures of the shared bucket")
+    (test.assert-i64-eq
+      both.summary.arena-call-set
+      shared.summary.arena-call-set
+      "functions that reach the same buckets share one call set")
+    (test.assert-i64-eq
+      (extract-call-set (& row) value)
+      (+ 1 (shl 1 11))
+      "one signature bucket, named by its parameter types")
+    (test.assert-i64-eq
+      (array-length row.arena-call-types)
+      3
+      "each signature is in the record once")
+    (test.assert-i64-eq
+      (bit-and
+        (bit-or shared.summary.effect-flags value.summary.effect-flags)
+        tli.tli-fn-arena-calls-any)
+      0
+      "typed calls reach no whole union")
+    (test.assert-i64-eq
+      plain.summary.arena-call-set
+      -1
+      "no calls reach no bucket")
+    (test.assert-i64-eq
+      (bit-and untyped.summary.effect-flags tli.tli-fn-arena-calls-any)
+      tli.tli-fn-arena-calls-any
+      "an untyped call reaches the whole union")
+    (test.assert-i64-eq
+      untyped.summary.arena-call-set
+      -1
+      "the whole union names no call set")))

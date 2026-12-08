@@ -1,0 +1,3 @@
+# #10494: a program's own (vector.vector json.Json core) push! on the embedded and staged prebuilt stdlib routes.
+c221_prebuilt_json_vector_push|all|-|tests/integration/c221_prebuilt_json_vector_push.tl|1|-|-|stdlib/json.tl stdlib/vector.tl|-
+c221_prebuilt_json_vector_push_staged|all|-|tests/integration/c221_prebuilt_json_vector_push.tl|1|-|-|stdlib/json.tl stdlib/vector.tl|stage-stdlib

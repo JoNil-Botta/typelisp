@@ -2,6 +2,7 @@
 ;; the symbol records of /Z7 C objects. The selected graph and retained COFF
 ;; bytes come from the same admission.
 (import linker_archive_core as ar)
+(import linker_coff_object_reader as cor)
 (import linker_pe_codeview_types as cvt)
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
@@ -282,9 +283,9 @@
       [off-record (record-byte c off-edge)]
       [seg-record (record-byte c seg-edge)]
       [id (le.read-u32 raw (+ off-record 4))]
-      [symbol (+ (le.read-u32 raw 8) (* id 18))]
-      [physical (le.read-u16 raw (+ symbol 12))]
-      [value (le.read-u32 raw (+ symbol 8))]
+      [symbol (cor.slot-symbol (& c.object.coff) id)]
+      [physical symbol.section]
+      [value symbol.value]
       (unless
         (= id (le.read-u32 raw (+ seg-record 4)))
         (return
@@ -303,7 +304,7 @@
         (<= flags 1)
         (return (Err (error-at c (+ at 6) "unsupported C13 line flags"))))
       (unless
-        (and (> physical 0) (<= physical (le.read-u16 raw 2)))
+        (and (> physical 0) (<= physical c.object.coff.sections.len))
         (return
           (Err
             (error-at
@@ -314,7 +315,8 @@
         [owner-id (+ c.object.first-section (- physical 1))]
         [owner : (& g graph.LinkSection)
           (& (array-ref g.sections.slots owner-id))]
-        [owner-flags (le.read-u32 raw (+ 56 (* (- physical 1) 40)))]
+        [owner-flags
+          (array-ref c.object.coff.sections.slots (- physical 1)).characteristics]
         [columns (= flags 1)]
         [first out.lines.len]
         [block (+ at 12)]
@@ -589,14 +591,14 @@
   (let
     [raw (& c.object.raw)]
     [id (le.read-u32 raw (+ (record-byte c edge) 4))]
-    [symbol (+ (le.read-u32 raw 8) (* id 18))]
-    [physical (le.read-u16 raw (+ symbol 12))]
+    [symbol (cor.slot-symbol (& c.object.coff) id)]
+    [physical symbol.section]
     [section : i64 -1]
     [value : i64 0]
-    (if (and (> physical 0) (<= physical (le.read-u16 raw 2)))
+    (if (and (> physical 0) (<= physical c.object.coff.sections.len))
       (begin
         (set! section (+ c.object.first-section (- physical 1)))
-        (set! value (le.read-u32 raw (+ symbol 8))))
+        (set! value symbol.value))
       (let
         [winner (graph.winner g (array-ref g.edges.slots edge).symbol)]
         (when
@@ -928,23 +930,15 @@
   [g : (& g graph.Graph)]
   [j : i64]) : (Container obj)
   (let
-    [raw (& object.raw)]
     [sec : (& g graph.LinkSection)
       (& (array-ref g.sections.slots (+ object.first-section j)))]
-    [h (+ 20 (* 40 j))]
-    [start (le.read-u32 raw (+ h 20))]
-    [overflow (!= (bit-and (le.read-u32 raw (+ h 36)) 0x01000000) 0)]
-    [relocs (le.read-u32 raw (+ h 24))]
-    [count
-      (if overflow
-        (le.read-u32 raw relocs)
-        (le.read-u16 raw (+ h 32)))]
+    [h : (& obj cor.CoffSection) (& (array-ref object.coff.sections.slots j))]
     (Container
       object
       (+ j 1)
-      start
-      (+ start sec.size)
-      (+ relocs (* 10 (- count 1)))
+      h.offset
+      (+ h.offset sec.size)
+      (+ h.relocations (* 10 (- h.relocation-count 1)))
       sec.first-edge)))
 
 (define (codeview?
@@ -964,7 +958,7 @@
   [seen : (&mut keys.Map)]
   [out : (&mut Projection)]) : graph.Status
   (let
-    [sections (le.read-u16 (& object.raw) 2)]
+    [sections object.coff.sections.len]
     [s (Scopes index out.modules.len out.symbols.len (ints.new) 0)]
     [first out.contributions.len]
     ;; /Gy splits one object's CodeView across associative `.debug$S`
@@ -1079,7 +1073,12 @@
   test
   (define (filename-entries [second : i64]) : ResultFiles
     (let
-      [object (resolve.Object (input.primary) 1 (filename-fixture second))]
+      [object
+        (resolve.Object
+          (input.primary)
+          1
+          (filename-fixture second)
+          (cor.empty-object))]
       [c (Container (& object) 1 0 (array-length object.raw) 0 -1)]
       (match (tables (& c))
         [(Ok t) (file-entries! (& c) (& t))]
@@ -1121,7 +1120,7 @@
       (le.set-u16! (&mut raw) 0 (- length 2))
       (le.set-u16! (&mut raw) 2 kind)
       (let
-        [object (resolve.Object (input.primary) 1 raw)]
+        [object (resolve.Object (input.primary) 1 raw (cor.empty-object))]
         [c (Container (& object) 1 0 length 0 -1)]
         [fixups (__tl_make-array i32 (/ (+ length 3) 4))]
         [s (Scopes 0 0 0 (ints.new) 0)]

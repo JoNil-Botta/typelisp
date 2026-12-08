@@ -32,27 +32,33 @@
     (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
 
 (defenum ResultTokens
+  (:must-use)
   (Ok (__tl_dyn-array token.Token))
   (Err String))
 
 (defenum ResultSpannedTokens
+  (:must-use)
   (Ok (__tl_dyn-array token.SpannedToken))
   (Err token.SourceError))
 
 (defenum ResultLexIntoSpanned
+  (:must-use)
   (Ok i64)
   (Err token.SourceError))
 
 (defenum ResultLexChar
+  (:must-use)
   (Ok char)
   (Err String))
 
 (defenum ResultMaybeLexCharLiteral
+  (:must-use)
   (No)
   (Ok char i64)
   (Err String))
 
 (defenum ResultStringLiteral
+  (:must-use)
   (Ok String)
   (Err String i64))
 

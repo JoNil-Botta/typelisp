@@ -662,8 +662,6 @@ blocked-call-closure	function:stdlib.thread/handle-spawn-bool	unknown
 blocked-call-closure	function:stdlib.thread/handle-spawn-i64	unknown
 blocked-call-closure	function:stdlib.thread/handle-spawn-unit	unknown
 blocked-call-closure	function:stdlib.thread/linux-child-main	unknown
-blocked-call-closure	function:stdlib.thread/linux-spawn	unknown
-blocked-call-closure	function:stdlib.thread/linux-spawn-protected	unknown
 blocked-call-closure	function:stdlib.thread/spawn-box-i64	unknown
 blocked-call-closure	function:stdlib.thread/spawn-i64-vec	unknown
 blocked-call-closure	function:stdlib.thread/spawn-string	unknown
@@ -1204,7 +1202,9 @@ call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-copy-bytes!
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-required-bytes
+call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/bytes-ref
+call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/check-range
 call	function:stdlib.ffi/c-bytes-interior-nul?	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-interior-nul?	function:stdlib.byte_buf/bytes-ref
 call	function:stdlib.ffi/c-bytes-required-bytes	function:stdlib.byte_buf/bytes-length
@@ -1218,13 +1218,16 @@ call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.byte_buf/str-as-
 call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.ffi/c-bytes-required-bytes
+call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort
 call	function:stdlib.ffi/cbytes	function:stdlib.ffi/c-bytes-alloc
-call	function:stdlib.ffi/cstr	function:stdlib.ffi/c-string-alloc
+call	function:stdlib.ffi/cstr	function:stdlib.byte_buf/str-as-bytes
+call	function:stdlib.ffi/cstr	function:stdlib.ffi/cbytes
 call	function:stdlib.ffi/test-assert-copy-ok	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-interior-nul	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-too-small	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
+call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format/arguments-string-write-raw
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format_writer_core/format-writer-release
@@ -2671,6 +2674,7 @@ call	function:stdlib.json/vec-to-list	function:stdlib.vector.generated.core.enum
 call	function:stdlib.json/vec-to-list	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/len
 call	function:stdlib.math/f32-abs	function:stdlib.math/f32-from-bits
 call	function:stdlib.math/f32-abs	function:stdlib.math/f32-to-bits
+call	function:stdlib.math/f32-ceil	function:stdlib.math/f32-sign-bit?
 call	function:stdlib.math/f32-ceil	function:stdlib.math/math-round-f32
 call	function:stdlib.math/f32-copy-sign	function:stdlib.math/f32-from-bits
 call	function:stdlib.math/f32-copy-sign	function:stdlib.math/f32-to-bits
@@ -2682,6 +2686,7 @@ call	function:stdlib.math/f32-exp	function:stdlib.math/f32-positive-infinity
 call	function:stdlib.math/f32-exp	function:stdlib.math/f32-to-bits
 call	function:stdlib.math/f32-exp	function:stdlib.math/math-exp-f32-finite
 call	function:stdlib.math/f32-finite?	function:stdlib.math/f32-to-bits
+call	function:stdlib.math/f32-floor	function:stdlib.math/f32-sign-bit?
 call	function:stdlib.math/f32-floor	function:stdlib.math/math-round-f32
 call	function:stdlib.math/f32-infinite?	function:stdlib.math/f32-to-bits
 call	function:stdlib.math/f32-log	function:stdlib.math/f32-negative-infinity
@@ -2718,6 +2723,7 @@ call	function:stdlib.math/f32-tan	function:stdlib.math/math-trig-rem-pio2-f32
 call	function:stdlib.math/f32-trunc	function:stdlib.math/math-round-f32
 call	function:stdlib.math/f64-abs	function:stdlib.math/f64-from-bits
 call	function:stdlib.math/f64-abs	function:stdlib.math/f64-to-bits
+call	function:stdlib.math/f64-ceil	function:stdlib.math/f64-sign-bit?
 call	function:stdlib.math/f64-ceil	function:stdlib.math/math-round-f64
 call	function:stdlib.math/f64-clamp	function:stdlib.math/f64-max
 call	function:stdlib.math/f64-clamp	function:stdlib.math/f64-min
@@ -2731,9 +2737,8 @@ call	function:stdlib.math/f64-exp	function:stdlib.math/f64-from-bits
 call	function:stdlib.math/f64-exp	function:stdlib.math/f64-positive-infinity
 call	function:stdlib.math/f64-exp	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/f64-exp	function:stdlib.math/math-exp-f64-special
-call	function:stdlib.math/f64-finite?	function:stdlib.math/f64-to-bits
+call	function:stdlib.math/f64-floor	function:stdlib.math/f64-sign-bit?
 call	function:stdlib.math/f64-floor	function:stdlib.math/math-round-f64
-call	function:stdlib.math/f64-infinite?	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/f64-log	function:stdlib.math/f64-negative-infinity
 call	function:stdlib.math/f64-log	function:stdlib.math/f64-quiet-nan
 call	function:stdlib.math/f64-log	function:stdlib.math/f64-to-bits
@@ -2742,7 +2747,6 @@ call	function:stdlib.math/f64-log	function:stdlib.math/math-log-f64-near-one
 call	function:stdlib.math/f64-mul-add	function:stdlib.math/f64-from-bits
 call	function:stdlib.math/f64-mul-add	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/f64-mul-add	function:stdlib.math/math-fma-bits
-call	function:stdlib.math/f64-nan?	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/f64-negative-infinity	function:stdlib.math/f64-from-bits
 call	function:stdlib.math/f64-negative-zero?	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/f64-normal?	function:stdlib.math/f64-to-bits
@@ -2815,6 +2819,8 @@ call	function:stdlib.math/math-powf-main	function:stdlib.math/f32-positive-infin
 call	function:stdlib.math/math-powf-main	function:stdlib.math/f64-to-bits
 call	function:stdlib.math/math-powf-main	function:stdlib.math/math-powf-exp2
 call	function:stdlib.math/math-powf-main	function:stdlib.math/math-powf-log2
+call	function:stdlib.math/math-round-bits	function:stdlib.math/math-round-fraction
+call	function:stdlib.math/math-round-bits	function:stdlib.math/math-round-small
 call	function:stdlib.math/math-round-f32	function:stdlib.math/f32-from-bits
 call	function:stdlib.math/math-round-f32	function:stdlib.math/f32-to-bits
 call	function:stdlib.math/math-round-f32	function:stdlib.math/math-round-bits
@@ -4836,8 +4842,6 @@ call	function:stdlib.thread/linux-join	function:stdlib.thread/read-i64
 call	function:stdlib.thread/linux-monotonic-ms	function:stdlib.thread/array-i64-addr
 call	function:stdlib.thread/linux-spawn	function:stdlib.thread/linux-spawn-protected
 call	function:stdlib.thread/linux-spawn	function:stdlib.thread/linux-stack-unmap
-call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-child-main
-call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-clone-flags
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-stack-unmap
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/linux-wait-i32-change
 call	function:stdlib.thread/linux-spawn-protected	function:stdlib.thread/write-i32!
@@ -5519,7 +5523,7 @@ decl	enum:stdlib.crypto_random/ResultFillRandom	enum	stdlib/crypto_random.tl	46	
 decl	enum:stdlib.env/EnvMaybeString	enum	stdlib/env.tl	683	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringList	enum	stdlib/env.tl	697	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringVec	enum	stdlib/env.tl	704	1	ordinary	-	-	-
-decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	28	1	ordinary	-	-	-
+decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2426	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugIntegerMode	enum	stdlib/format.tl	314	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatLayout	enum	stdlib/format.tl	616	1	ordinary	-	-	-
@@ -5571,7 +5575,6 @@ decl	enum:stdlib.json/JsonParseResult	enum	stdlib/json.tl	200	1	ordinary	-	-	-
 decl	enum:stdlib.json/JsonParseStringResult	enum	stdlib/json.tl	212	1	ordinary	-	-	-
 decl	enum:stdlib.json/JsonParseValueResult	enum	stdlib/json.tl	206	1	ordinary	-	-	-
 decl	enum:stdlib.json/Value	enum	stdlib/json.tl	50	1	ordinary	-	-	-
-decl	enum:stdlib.math/MathRoundMode	enum	stdlib/math.tl	3206	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcError	enum	stdlib/msvc.tl	36	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeSdk	enum	stdlib/msvc.tl	73	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeString	enum	stdlib/msvc.tl	48	1	ordinary	-	-	-
@@ -5870,14 +5873,14 @@ decl	extern:stdlib.sync/sync-windows-exit-process	extern	stdlib/sync.tl	367	3	or
 decl	extern:stdlib.sync/sync-windows-virtual-alloc	extern	stdlib/sync.tl	349	5	unsafe	-	-	-
 decl	extern:stdlib.sync/sync-windows-virtual-free	extern	stdlib/sync.tl	359	5	unsafe	-	-	-
 decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
-decl	extern:stdlib.thread/thread-windows-active-processor-count	extern	stdlib/thread.tl	406	3	ordinary	-	-	-
-decl	extern:stdlib.thread/thread-windows-close-handle	extern	stdlib/thread.tl	396	5	unsafe	-	-	-
-decl	extern:stdlib.thread/thread-windows-create-semaphore	extern	stdlib/thread.tl	412	5	unsafe	-	-	-
-decl	extern:stdlib.thread/thread-windows-create-thread	extern	stdlib/thread.tl	378	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-windows-active-processor-count	extern	stdlib/thread.tl	417	3	ordinary	-	-	-
+decl	extern:stdlib.thread/thread-windows-close-handle	extern	stdlib/thread.tl	407	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-windows-create-semaphore	extern	stdlib/thread.tl	423	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-windows-create-thread	extern	stdlib/thread.tl	389	5	unsafe	-	-	-
 decl	extern:stdlib.thread/thread-windows-entry	extern	stdlib/thread.tl	357	3	ordinary	-	-	-
-decl	extern:stdlib.thread/thread-windows-release-semaphore	extern	stdlib/thread.tl	422	5	unsafe	-	-	-
-decl	extern:stdlib.thread/thread-windows-switch-to-thread	extern	stdlib/thread.tl	401	3	ordinary	-	-	-
-decl	extern:stdlib.thread/thread-windows-wait-single	extern	stdlib/thread.tl	390	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-windows-release-semaphore	extern	stdlib/thread.tl	433	5	unsafe	-	-	-
+decl	extern:stdlib.thread/thread-windows-switch-to-thread	extern	stdlib/thread.tl	412	3	ordinary	-	-	-
+decl	extern:stdlib.thread/thread-windows-wait-single	extern	stdlib/thread.tl	401	5	unsafe	-	-	-
 decl	extern:stdlib.time/windows-get-system-time-as-file-time	extern	stdlib/time.tl	212	3	ordinary	-	-	-
 decl	extern:stdlib.time/windows-query-performance-counter	extern	stdlib/time.tl	217	3	ordinary	-	-	-
 decl	extern:stdlib.time/windows-query-performance-frequency	extern	stdlib/time.tl	220	3	ordinary	-	-	-
@@ -6193,27 +6196,27 @@ decl	function:stdlib.eq.generated.String/eq	function	stdlib/env.tl	20	1	ordinary
 decl	function:stdlib.eq.generated.String/eq?	function	stdlib/env.tl	20	1	ordinary	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_String)
 decl	function:stdlib.eq.generated.i64/eq	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq	stdlib.eq:stdlib.eq/eq(type_i64)
 decl	function:stdlib.eq.generated.i64/eq?	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_i64)
-decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	98	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	74	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	54	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	38	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	34	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	153	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	143	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	132	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	124	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	120	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	116	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	157	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	190	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	208	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	199	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	179	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	168	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	162	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	214	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	174	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	103	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	79	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	58	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	41	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	37	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	167	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	157	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	146	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	137	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	220	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	205	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	200	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	178	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	192	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6483	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-string-write-capability	function	stdlib/format.tl	412	1	ordinary	-	-	-
 decl	function:stdlib.format/arguments-string-write-raw	function	stdlib/format.tl	359	3	unsafe	-	-	-
@@ -6978,122 +6981,124 @@ decl	function:stdlib.json/u64->number	function	stdlib/json.tl	737	1	ordinary	-	-
 decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	749	1	ordinary	-	-	-
 decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	764	1	ordinary	-	-	-
 decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-abs	function	stdlib/math.tl	3197	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-ceil	function	stdlib/math.tl	3314	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-copy-sign	function	stdlib/math.tl	181	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-cos	function	stdlib/math.tl	3088	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-exp	function	stdlib/math.tl	630	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-finite?	function	stdlib/math.tl	84	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-floor	function	stdlib/math.tl	3310	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-abs	function	stdlib/math.tl	3205	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-ceil	function	stdlib/math.tl	3359	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-copy-sign	function	stdlib/math.tl	189	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-cos	function	stdlib/math.tl	3096	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-exp	function	stdlib/math.tl	638	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-finite?	function	stdlib/math.tl	94	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-floor	function	stdlib/math.tl	3355	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-from-bits	function	stdlib/math.tl	38	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-infinite?	function	stdlib/math.tl	96	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-log	function	stdlib/math.tl	1363	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-mul-add	function	stdlib/math.tl	3840	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-nan?	function	stdlib/math.tl	108	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-infinite?	function	stdlib/math.tl	106	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-log	function	stdlib/math.tl	1371	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-mul-add	function	stdlib/math.tl	3888	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-nan?	function	stdlib/math.tl	116	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-negative-infinity	function	stdlib/math.tl	58	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-negative-zero?	function	stdlib/math.tl	166	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-normal?	function	stdlib/math.tl	123	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-negative-zero?	function	stdlib/math.tl	174	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-normal?	function	stdlib/math.tl	131	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-positive-infinity	function	stdlib/math.tl	54	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-positive-zero?	function	stdlib/math.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-pow	function	stdlib/math.tl	2235	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-positive-zero?	function	stdlib/math.tl	178	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-pow	function	stdlib/math.tl	2243	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-quiet-nan	function	stdlib/math.tl	62	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-round	function	stdlib/math.tl	3322	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-scalbn	function	stdlib/math.tl	222	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-round	function	stdlib/math.tl	3370	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-scalbn	function	stdlib/math.tl	230	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-sign-bit?	function	stdlib/math.tl	72	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-signed-zero?	function	stdlib/math.tl	152	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-sin	function	stdlib/math.tl	3066	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-sqrt	function	stdlib/math.tl	3340	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-subnormal?	function	stdlib/math.tl	139	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-tan	function	stdlib/math.tl	3111	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-signed-zero?	function	stdlib/math.tl	160	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-sin	function	stdlib/math.tl	3074	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-sqrt	function	stdlib/math.tl	3388	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-subnormal?	function	stdlib/math.tl	147	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-tan	function	stdlib/math.tl	3119	1	ordinary	-	-	-
 decl	function:stdlib.math/f32-to-bits	function	stdlib/math.tl	34	1	ordinary	-	-	-
-decl	function:stdlib.math/f32-trunc	function	stdlib/math.tl	3318	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-abs	function	stdlib/math.tl	3192	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-ceil	function	stdlib/math.tl	3291	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-clamp	function	stdlib/math.tl	3373	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-copy-sign	function	stdlib/math.tl	174	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-cos	function	stdlib/math.tl	3020	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-exp	function	stdlib/math.tl	568	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-finite?	function	stdlib/math.tl	78	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-floor	function	stdlib/math.tl	3283	1	ordinary	-	-	-
+decl	function:stdlib.math/f32-trunc	function	stdlib/math.tl	3366	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-abs	function	stdlib/math.tl	3200	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-ceil	function	stdlib/math.tl	3333	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-clamp	function	stdlib/math.tl	3421	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-copy-sign	function	stdlib/math.tl	182	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-cos	function	stdlib/math.tl	3028	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-exp	function	stdlib/math.tl	576	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-finite?	function	stdlib/math.tl	88	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-floor	function	stdlib/math.tl	3325	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-from-bits	function	stdlib/math.tl	30	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-infinite?	function	stdlib/math.tl	90	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-log	function	stdlib/math.tl	1313	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-max	function	stdlib/math.tl	3364	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-min	function	stdlib/math.tl	3358	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-mul-add	function	stdlib/math.tl	3828	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-nan?	function	stdlib/math.tl	102	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-infinite?	function	stdlib/math.tl	100	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-log	function	stdlib/math.tl	1321	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-max	function	stdlib/math.tl	3412	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-min	function	stdlib/math.tl	3406	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-mul-add	function	stdlib/math.tl	3876	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-nan?	function	stdlib/math.tl	112	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-negative-infinity	function	stdlib/math.tl	46	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-negative-zero?	function	stdlib/math.tl	158	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-negative?	function	stdlib/math.tl	3384	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-normal?	function	stdlib/math.tl	114	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-negative-zero?	function	stdlib/math.tl	166	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-negative?	function	stdlib/math.tl	3432	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-normal?	function	stdlib/math.tl	122	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-positive-infinity	function	stdlib/math.tl	42	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-positive-zero?	function	stdlib/math.tl	162	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-positive?	function	stdlib/math.tl	3392	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-pow	function	stdlib/math.tl	2006	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-positive-zero?	function	stdlib/math.tl	170	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-positive?	function	stdlib/math.tl	3440	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-pow	function	stdlib/math.tl	2014	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-quiet-nan	function	stdlib/math.tl	50	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-round	function	stdlib/math.tl	3306	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-scalbn	function	stdlib/math.tl	192	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-round	function	stdlib/math.tl	3351	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-scalbn	function	stdlib/math.tl	200	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-sign-bit?	function	stdlib/math.tl	66	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-signed-zero?	function	stdlib/math.tl	146	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-sin	function	stdlib/math.tl	2995	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-sqrt	function	stdlib/math.tl	3333	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-subnormal?	function	stdlib/math.tl	130	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-tan	function	stdlib/math.tl	3045	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-signed-zero?	function	stdlib/math.tl	154	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-sin	function	stdlib/math.tl	3003	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-sqrt	function	stdlib/math.tl	3381	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-subnormal?	function	stdlib/math.tl	138	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-tan	function	stdlib/math.tl	3053	1	ordinary	-	-	-
 decl	function:stdlib.math/f64-to-bits	function	stdlib/math.tl	26	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-trunc	function	stdlib/math.tl	3298	1	ordinary	-	-	-
-decl	function:stdlib.math/f64-zero?	function	stdlib/math.tl	3388	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-abs	function	stdlib/math.tl	3130	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-abs-or	function	stdlib/math.tl	3135	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-clamp	function	stdlib/math.tl	3169	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-max	function	stdlib/math.tl	3160	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-min	function	stdlib/math.tl	3154	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-negative?	function	stdlib/math.tl	3180	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-positive?	function	stdlib/math.tl	3188	1	ordinary	-	-	-
-decl	function:stdlib.math/i64-zero?	function	stdlib/math.tl	3184	1	ordinary	-	-	-
-decl	function:stdlib.math/math-exp-f32-finite	function	stdlib/math.tl	608	1	ordinary	-	-	-
-decl	function:stdlib.math/math-exp-f64-special	function	stdlib/math.tl	542	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-bits	function	stdlib/math.tl	3719	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-finite	function	stdlib/math.tl	3622	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-limb-low-bits-set?	function	stdlib/math.tl	3491	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-mul-u64	function	stdlib/math.tl	3413	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-round	function	stdlib/math.tl	3563	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-u64-bit-length	function	stdlib/math.tl	3403	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-add	function	stdlib/math.tl	3509	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-bit-length	function	stdlib/math.tl	3430	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-less?	function	stdlib/math.tl	3553	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-low-bits-set?	function	stdlib/math.tl	3502	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-shl	function	stdlib/math.tl	3439	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-shr-low	function	stdlib/math.tl	3468	1	ordinary	-	-	-
-decl	function:stdlib.math/math-fma-wide-sub	function	stdlib/math.tl	3531	1	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f32-finite	function	stdlib/math.tl	1330	1	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f64-finite	function	stdlib/math.tl	1264	1	ordinary	-	-	-
-decl	function:stdlib.math/math-log-f64-near-one	function	stdlib/math.tl	1228	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-checkint	function	stdlib/math.tl	1951	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp	function	stdlib/math.tl	1927	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp-core	function	stdlib/math.tl	1894	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-exp-special	function	stdlib/math.tl	1861	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-log	function	stdlib/math.tl	1809	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-main	function	stdlib/math.tl	1974	1	ordinary	-	-	-
-decl	function:stdlib.math/math-pow-f64-zero-inf-nan?	function	stdlib/math.tl	1967	1	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-checkint	function	stdlib/math.tl	2180	1	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-exp2	function	stdlib/math.tl	2161	1	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-log2	function	stdlib/math.tl	2132	1	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-main	function	stdlib/math.tl	2203	1	ordinary	-	-	-
-decl	function:stdlib.math/math-powf-zero-inf-nan?	function	stdlib/math.tl	2196	1	ordinary	-	-	-
-decl	function:stdlib.math/math-round-bits	function	stdlib/math.tl	3217	1	ordinary	-	-	-
-decl	function:stdlib.math/math-round-f32	function	stdlib/math.tl	3272	1	ordinary	-	-	-
-decl	function:stdlib.math/math-round-f64	function	stdlib/math.tl	3267	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-input-limb	function	stdlib/math.tl	2418	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-cos-f32	function	stdlib/math.tl	2964	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-cos-f64	function	stdlib/math.tl	2843	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-sin-f32	function	stdlib/math.tl	2951	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-sin-f64	function	stdlib/math.tl	2826	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-tan-f32	function	stdlib/math.tl	2976	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-kernel-tan-f64	function	stdlib/math.tl	2865	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-f32	function	stdlib/math.tl	2768	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-f64	function	stdlib/math.tl	2666	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-rem-pio2-large	function	stdlib/math.tl	2430	1	ordinary	-	-	-
-decl	function:stdlib.math/math-trig-truncate-low-word	function	stdlib/math.tl	2658	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-trunc	function	stdlib/math.tl	3343	1	ordinary	-	-	-
+decl	function:stdlib.math/f64-zero?	function	stdlib/math.tl	3436	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-abs	function	stdlib/math.tl	3138	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-abs-or	function	stdlib/math.tl	3143	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-clamp	function	stdlib/math.tl	3177	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-max	function	stdlib/math.tl	3168	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-min	function	stdlib/math.tl	3162	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-negative?	function	stdlib/math.tl	3188	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-positive?	function	stdlib/math.tl	3196	1	ordinary	-	-	-
+decl	function:stdlib.math/i64-zero?	function	stdlib/math.tl	3192	1	ordinary	-	-	-
+decl	function:stdlib.math/math-exp-f32-finite	function	stdlib/math.tl	616	1	ordinary	-	-	-
+decl	function:stdlib.math/math-exp-f64-special	function	stdlib/math.tl	550	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-bits	function	stdlib/math.tl	3767	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-finite	function	stdlib/math.tl	3670	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-limb-low-bits-set?	function	stdlib/math.tl	3539	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-mul-u64	function	stdlib/math.tl	3461	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-round	function	stdlib/math.tl	3611	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-u64-bit-length	function	stdlib/math.tl	3451	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-add	function	stdlib/math.tl	3557	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-bit-length	function	stdlib/math.tl	3478	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-less?	function	stdlib/math.tl	3601	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-low-bits-set?	function	stdlib/math.tl	3550	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-shl	function	stdlib/math.tl	3487	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-shr-low	function	stdlib/math.tl	3516	1	ordinary	-	-	-
+decl	function:stdlib.math/math-fma-wide-sub	function	stdlib/math.tl	3579	1	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f32-finite	function	stdlib/math.tl	1338	1	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f64-finite	function	stdlib/math.tl	1272	1	ordinary	-	-	-
+decl	function:stdlib.math/math-log-f64-near-one	function	stdlib/math.tl	1236	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-checkint	function	stdlib/math.tl	1959	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp	function	stdlib/math.tl	1935	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp-core	function	stdlib/math.tl	1902	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-exp-special	function	stdlib/math.tl	1869	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-log	function	stdlib/math.tl	1817	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-main	function	stdlib/math.tl	1982	1	ordinary	-	-	-
+decl	function:stdlib.math/math-pow-f64-zero-inf-nan?	function	stdlib/math.tl	1975	1	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-checkint	function	stdlib/math.tl	2188	1	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-exp2	function	stdlib/math.tl	2169	1	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-log2	function	stdlib/math.tl	2140	1	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-main	function	stdlib/math.tl	2211	1	ordinary	-	-	-
+decl	function:stdlib.math/math-powf-zero-inf-nan?	function	stdlib/math.tl	2204	1	ordinary	-	-	-
+decl	function:stdlib.math/math-round-bits	function	stdlib/math.tl	3223	1	ordinary	-	-	-
+decl	function:stdlib.math/math-round-f32	function	stdlib/math.tl	3308	1	ordinary	-	-	-
+decl	function:stdlib.math/math-round-f64	function	stdlib/math.tl	3297	1	ordinary	-	-	-
+decl	function:stdlib.math/math-round-fraction	function	stdlib/math.tl	3272	1	ordinary	-	-	-
+decl	function:stdlib.math/math-round-small	function	stdlib/math.tl	3257	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-input-limb	function	stdlib/math.tl	2426	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-cos-f32	function	stdlib/math.tl	2972	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-cos-f64	function	stdlib/math.tl	2851	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-sin-f32	function	stdlib/math.tl	2959	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-sin-f64	function	stdlib/math.tl	2834	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-tan-f32	function	stdlib/math.tl	2984	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-kernel-tan-f64	function	stdlib/math.tl	2873	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-f32	function	stdlib/math.tl	2776	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-f64	function	stdlib/math.tl	2674	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-rem-pio2-large	function	stdlib/math.tl	2438	1	ordinary	-	-	-
+decl	function:stdlib.math/math-trig-truncate-low-word	function	stdlib/math.tl	2666	1	ordinary	-	-	-
 decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	694	1	ordinary	-	-	-
 decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	355	1	ordinary	-	-	-
 decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	144	1	ordinary	-	-	-
@@ -8076,85 +8081,85 @@ decl	function:stdlib.thread.generated.i64/join	function	tools/stdlib-safety-audi
 decl	function:stdlib.thread.generated.i64/join-value-or	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	join-value-or	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/spawn	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	spawn	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/wait-for	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	wait-for	stdlib.thread:stdlib.thread/handle(type_i64)
-decl	function:stdlib.thread/addr->mut-i32	function	stdlib/thread.tl	494	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-i64	function	stdlib/thread.tl	500	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-i64-vec	function	stdlib/thread.tl	512	3	unsafe	-	-	-
-decl	function:stdlib.thread/addr->mut-string	function	stdlib/thread.tl	506	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-i64-addr	function	stdlib/thread.tl	469	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-i64-vec-addr	function	stdlib/thread.tl	485	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-string-addr	function	stdlib/thread.tl	477	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-u64-addr	function	stdlib/thread.tl	461	3	unsafe	-	-	-
-decl	function:stdlib.thread/array-u8-addr	function	stdlib/thread.tl	453	3	unsafe	-	-	-
-decl	function:stdlib.thread/count-affinity-bytes	function	stdlib/thread.tl	1438	1	ordinary	-	-	-
-decl	function:stdlib.thread/count-byte-bits	function	stdlib/thread.tl	1426	1	ordinary	-	-	-
-decl	function:stdlib.thread/default-worker-count	function	stdlib/thread.tl	1479	1	ordinary	-	-	-
-decl	function:stdlib.thread/handle-spawn-bool	function	stdlib/thread.tl	900	3	unsafe	-	-	-
-decl	function:stdlib.thread/handle-spawn-i64	function	stdlib/thread.tl	888	3	unsafe	-	-	-
-decl	function:stdlib.thread/handle-spawn-unit	function	stdlib/thread.tl	914	3	unsafe	-	-	-
-decl	function:stdlib.thread/i64-vec-copy	function	stdlib/thread.tl	593	1	ordinary	-	-	-
-decl	function:stdlib.thread/join	function	stdlib/thread.tl	1191	3	unsafe	-	-	-
-decl	function:stdlib.thread/join-box-i64	function	stdlib/thread.tl	1412	1	ordinary	-	-	-
-decl	function:stdlib.thread/join-i64-vec	function	stdlib/thread.tl	1401	1	ordinary	-	-	-
+decl	function:stdlib.thread/addr->mut-i32	function	stdlib/thread.tl	505	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-i64	function	stdlib/thread.tl	511	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-i64-vec	function	stdlib/thread.tl	523	3	unsafe	-	-	-
+decl	function:stdlib.thread/addr->mut-string	function	stdlib/thread.tl	517	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-i64-addr	function	stdlib/thread.tl	480	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-i64-vec-addr	function	stdlib/thread.tl	496	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-string-addr	function	stdlib/thread.tl	488	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-u64-addr	function	stdlib/thread.tl	472	3	unsafe	-	-	-
+decl	function:stdlib.thread/array-u8-addr	function	stdlib/thread.tl	464	3	unsafe	-	-	-
+decl	function:stdlib.thread/count-affinity-bytes	function	stdlib/thread.tl	1482	1	ordinary	-	-	-
+decl	function:stdlib.thread/count-byte-bits	function	stdlib/thread.tl	1470	1	ordinary	-	-	-
+decl	function:stdlib.thread/default-worker-count	function	stdlib/thread.tl	1523	1	ordinary	-	-	-
+decl	function:stdlib.thread/handle-spawn-bool	function	stdlib/thread.tl	944	3	unsafe	-	-	-
+decl	function:stdlib.thread/handle-spawn-i64	function	stdlib/thread.tl	932	3	unsafe	-	-	-
+decl	function:stdlib.thread/handle-spawn-unit	function	stdlib/thread.tl	958	3	unsafe	-	-	-
+decl	function:stdlib.thread/i64-vec-copy	function	stdlib/thread.tl	604	1	ordinary	-	-	-
+decl	function:stdlib.thread/join	function	stdlib/thread.tl	1235	3	unsafe	-	-	-
+decl	function:stdlib.thread/join-box-i64	function	stdlib/thread.tl	1456	1	ordinary	-	-	-
+decl	function:stdlib.thread/join-i64-vec	function	stdlib/thread.tl	1445	1	ordinary	-	-	-
 decl	function:stdlib.thread/join-result-value-or	function	stdlib/thread.tl	347	1	ordinary	-	-	-
-decl	function:stdlib.thread/join-string	function	stdlib/thread.tl	1391	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-child-main	function	stdlib/thread.tl	652	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-clone-flags	function	stdlib/thread.tl	604	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-default-worker-count	function	stdlib/thread.tl	1448	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-exit-current	function	stdlib/thread.tl	645	1	ordinary	-	-	-
-decl	function:stdlib.thread/linux-futex-wait	function	stdlib/thread.tl	609	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-futex-wait-for	function	stdlib/thread.tl	615	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-futex-wake	function	stdlib/thread.tl	640	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-join	function	stdlib/thread.tl	1137	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-monotonic-ms	function	stdlib/thread.tl	625	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-spawn	function	stdlib/thread.tl	754	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-spawn-protected	function	stdlib/thread.tl	700	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-stack-unmap	function	stdlib/thread.tl	695	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-for	function	stdlib/thread.tl	1013	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-i32-change	function	stdlib/thread.tl	680	3	unsafe	-	-	-
-decl	function:stdlib.thread/linux-wait-retry?	function	stdlib/thread.tl	1008	1	ordinary	-	-	-
-decl	function:stdlib.thread/read-i32	function	stdlib/thread.tl	518	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-i64	function	stdlib/thread.tl	537	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-i64-vec	function	stdlib/thread.tl	575	3	unsafe	-	-	-
-decl	function:stdlib.thread/read-string	function	stdlib/thread.tl	556	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-close	function	stdlib/thread.tl	1586	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-create	function	stdlib/thread.tl	1515	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-create-handle-or	function	stdlib/thread.tl	1487	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-post	function	stdlib/thread.tl	1563	3	unsafe	-	-	-
-decl	function:stdlib.thread/semaphore-wait	function	stdlib/thread.tl	1531	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn	function	stdlib/thread.tl	833	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn-box-i64	function	stdlib/thread.tl	986	1	ordinary	-	-	-
-decl	function:stdlib.thread/spawn-i64-vec	function	stdlib/thread.tl	958	1	ordinary	-	-	-
+decl	function:stdlib.thread/join-string	function	stdlib/thread.tl	1435	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-child-main	function	stdlib/thread.tl	663	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-clone-flags	function	stdlib/thread.tl	615	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-default-worker-count	function	stdlib/thread.tl	1492	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-exit-current	function	stdlib/thread.tl	656	1	ordinary	-	-	-
+decl	function:stdlib.thread/linux-futex-wait	function	stdlib/thread.tl	620	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-futex-wait-for	function	stdlib/thread.tl	626	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-futex-wake	function	stdlib/thread.tl	651	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-join	function	stdlib/thread.tl	1181	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-monotonic-ms	function	stdlib/thread.tl	636	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-spawn	function	stdlib/thread.tl	798	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-spawn-protected	function	stdlib/thread.tl	736	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-stack-unmap	function	stdlib/thread.tl	731	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-for	function	stdlib/thread.tl	1057	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-i32-change	function	stdlib/thread.tl	715	3	unsafe	-	-	-
+decl	function:stdlib.thread/linux-wait-retry?	function	stdlib/thread.tl	1052	1	ordinary	-	-	-
+decl	function:stdlib.thread/read-i32	function	stdlib/thread.tl	529	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-i64	function	stdlib/thread.tl	548	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-i64-vec	function	stdlib/thread.tl	586	3	unsafe	-	-	-
+decl	function:stdlib.thread/read-string	function	stdlib/thread.tl	567	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-close	function	stdlib/thread.tl	1630	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-create	function	stdlib/thread.tl	1559	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-create-handle-or	function	stdlib/thread.tl	1531	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-post	function	stdlib/thread.tl	1607	3	unsafe	-	-	-
+decl	function:stdlib.thread/semaphore-wait	function	stdlib/thread.tl	1575	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn	function	stdlib/thread.tl	877	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn-box-i64	function	stdlib/thread.tl	1030	1	ordinary	-	-	-
+decl	function:stdlib.thread/spawn-i64-vec	function	stdlib/thread.tl	1002	1	ordinary	-	-	-
 decl	function:stdlib.thread/spawn-result-clear-tid-addr-or	function	stdlib/thread.tl	321	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-handle-or	function	stdlib/thread.tl	312	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-ok?	function	stdlib/thread.tl	305	1	ordinary	-	-	-
 decl	function:stdlib.thread/spawn-result-result-addr-or	function	stdlib/thread.tl	330	3	unsafe	-	-	-
 decl	function:stdlib.thread/spawn-result-thread-or	function	stdlib/thread.tl	339	3	unsafe	-	-	-
-decl	function:stdlib.thread/spawn-string	function	stdlib/thread.tl	929	1	ordinary	-	-	-
-decl	function:stdlib.thread/task-acquire	function	stdlib/thread.tl	1223	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-close	function	stdlib/thread.tl	1283	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-join	function	stdlib/thread.tl	1341	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-locked-row	function	stdlib/thread.tl	1202	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-spawn	function	stdlib/thread.tl	848	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-wait-for	function	stdlib/thread.tl	1244	3	unsafe	-	-	-
-decl	function:stdlib.thread/task-yield	function	stdlib/thread.tl	1264	3	unsafe	-	-	-
-decl	function:stdlib.thread/test-assert	function	stdlib/thread.tl	1605	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-assert-i64-eq	function	stdlib/thread.tl	1611	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-assert-semaphore-err	function	stdlib/thread.tl	1615	1	ordinary	-	-	-
-decl	function:stdlib.thread/test-fail	function	stdlib/thread.tl	1600	1	ordinary	-	-	-
-decl	function:stdlib.thread/thread-windows-default-worker-count	function	stdlib/thread.tl	1470	3	ordinary	-	-	-
-decl	function:stdlib.thread/thread-windows-join	function	stdlib/thread.tl	1175	5	unsafe	-	-	-
-decl	function:stdlib.thread/thread-windows-spawn	function	stdlib/thread.tl	821	5	unsafe	-	-	-
-decl	function:stdlib.thread/thread-windows-start-native	function	stdlib/thread.tl	792	5	unsafe	-	-	-
-decl	function:stdlib.thread/thread-windows-wait-for	function	stdlib/thread.tl	1089	5	unsafe	-	-	-
-decl	function:stdlib.thread/thread-windows-wait-started	function	stdlib/thread.tl	777	5	unsafe	-	-	-
-decl	function:stdlib.thread/wait-for	function	stdlib/thread.tl	1125	3	unsafe	-	-	-
-decl	function:stdlib.thread/wait-for-box-i64	function	stdlib/thread.tl	1386	1	ordinary	-	-	-
-decl	function:stdlib.thread/wait-for-i64-vec	function	stdlib/thread.tl	1381	1	ordinary	-	-	-
-decl	function:stdlib.thread/wait-for-string	function	stdlib/thread.tl	1376	1	ordinary	-	-	-
-decl	function:stdlib.thread/write-i32!	function	stdlib/thread.tl	528	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-i64!	function	stdlib/thread.tl	547	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-i64-vec!	function	stdlib/thread.tl	585	3	unsafe	-	-	-
-decl	function:stdlib.thread/write-string!	function	stdlib/thread.tl	566	3	unsafe	-	-	-
+decl	function:stdlib.thread/spawn-string	function	stdlib/thread.tl	973	1	ordinary	-	-	-
+decl	function:stdlib.thread/task-acquire	function	stdlib/thread.tl	1267	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-close	function	stdlib/thread.tl	1327	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-join	function	stdlib/thread.tl	1385	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-locked-row	function	stdlib/thread.tl	1246	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-spawn	function	stdlib/thread.tl	892	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-wait-for	function	stdlib/thread.tl	1288	3	unsafe	-	-	-
+decl	function:stdlib.thread/task-yield	function	stdlib/thread.tl	1308	3	unsafe	-	-	-
+decl	function:stdlib.thread/test-assert	function	stdlib/thread.tl	1649	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-assert-i64-eq	function	stdlib/thread.tl	1655	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-assert-semaphore-err	function	stdlib/thread.tl	1659	1	ordinary	-	-	-
+decl	function:stdlib.thread/test-fail	function	stdlib/thread.tl	1644	1	ordinary	-	-	-
+decl	function:stdlib.thread/thread-windows-default-worker-count	function	stdlib/thread.tl	1514	3	ordinary	-	-	-
+decl	function:stdlib.thread/thread-windows-join	function	stdlib/thread.tl	1219	5	unsafe	-	-	-
+decl	function:stdlib.thread/thread-windows-spawn	function	stdlib/thread.tl	865	5	unsafe	-	-	-
+decl	function:stdlib.thread/thread-windows-start-native	function	stdlib/thread.tl	836	5	unsafe	-	-	-
+decl	function:stdlib.thread/thread-windows-wait-for	function	stdlib/thread.tl	1133	5	unsafe	-	-	-
+decl	function:stdlib.thread/thread-windows-wait-started	function	stdlib/thread.tl	821	5	unsafe	-	-	-
+decl	function:stdlib.thread/wait-for	function	stdlib/thread.tl	1169	3	unsafe	-	-	-
+decl	function:stdlib.thread/wait-for-box-i64	function	stdlib/thread.tl	1430	1	ordinary	-	-	-
+decl	function:stdlib.thread/wait-for-i64-vec	function	stdlib/thread.tl	1425	1	ordinary	-	-	-
+decl	function:stdlib.thread/wait-for-string	function	stdlib/thread.tl	1420	1	ordinary	-	-	-
+decl	function:stdlib.thread/write-i32!	function	stdlib/thread.tl	539	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-i64!	function	stdlib/thread.tl	558	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-i64-vec!	function	stdlib/thread.tl	596	3	unsafe	-	-	-
+decl	function:stdlib.thread/write-string!	function	stdlib/thread.tl	577	3	unsafe	-	-	-
 decl	function:stdlib.time/error-message	function	stdlib/time.tl	36	1	ordinary	-	-	-
 decl	function:stdlib.time/monotonic-ms	function	stdlib/time.tl	382	1	ordinary	-	-	-
 decl	function:stdlib.time/ms-or	function	stdlib/time.tl	41	1	ordinary	-	-	-
@@ -8471,14 +8476,14 @@ decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1487	1	ordina
 decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1459	1	ordinary	-	-	-
 decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1472	1	ordinary	-	-	-
 decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1479	1	ordinary	-	-	-
-decl	macro:stdlib.math/abs	macro	stdlib/math.tl	3146	1	ordinary	-	-	-
-decl	macro:stdlib.math/exp	macro	stdlib/math.tl	645	1	ordinary	-	-	-
-decl	macro:stdlib.math/log	macro	stdlib/math.tl	1377	1	ordinary	-	-	-
-decl	macro:stdlib.math/math-bits-array	macro	stdlib/math.tl	259	1	ordinary	-	-	-
-decl	macro:stdlib.math/math-bits-word	macro	stdlib/math.tl	251	1	ordinary	-	-	-
-decl	macro:stdlib.math/mul-add	macro	stdlib/math.tl	3856	1	ordinary	-	-	-
-decl	macro:stdlib.math/pow	macro	stdlib/math.tl	2298	1	ordinary	-	-	-
-decl	macro:stdlib.math/sqrt	macro	stdlib/math.tl	3347	1	ordinary	-	-	-
+decl	macro:stdlib.math/abs	macro	stdlib/math.tl	3154	1	ordinary	-	-	-
+decl	macro:stdlib.math/exp	macro	stdlib/math.tl	653	1	ordinary	-	-	-
+decl	macro:stdlib.math/log	macro	stdlib/math.tl	1385	1	ordinary	-	-	-
+decl	macro:stdlib.math/math-bits-array	macro	stdlib/math.tl	267	1	ordinary	-	-	-
+decl	macro:stdlib.math/math-bits-word	macro	stdlib/math.tl	259	1	ordinary	-	-	-
+decl	macro:stdlib.math/mul-add	macro	stdlib/math.tl	3904	1	ordinary	-	-	-
+decl	macro:stdlib.math/pow	macro	stdlib/math.tl	2306	1	ordinary	-	-	-
+decl	macro:stdlib.math/sqrt	macro	stdlib/math.tl	3395	1	ordinary	-	-	-
 decl	macro:stdlib.serialize/array-fixed-length	macro	stdlib/serialize.tl	69	1	ordinary	-	-	-
 decl	macro:stdlib.serialize/decode-enum-payload-items	macro	stdlib/serialize.tl	320	1	ordinary	-	-	-
 decl	macro:stdlib.serialize/decode-enum-variants	macro	stdlib/serialize.tl	417	1	ordinary	-	-	-
@@ -8620,9 +8625,9 @@ decl	struct:stdlib.iterator/IntoIter	struct	stdlib/iterator.tl	44	1	ordinary	-	-
 decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	61	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	67	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	56	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathFmaWide	struct	stdlib/math.tl	3397	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathPowLogF64Result	struct	stdlib/math.tl	1800	1	ordinary	-	-	-
-decl	struct:stdlib.math/MathTrigReduction	struct	stdlib/math.tl	2327	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathFmaWide	struct	stdlib/math.tl	3445	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathPowLogF64Result	struct	stdlib/math.tl	1808	1	ordinary	-	-	-
+decl	struct:stdlib.math/MathTrigReduction	struct	stdlib/math.tl	2335	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcSdk	struct	stdlib/msvc.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcTool	struct	stdlib/msvc.tl	29	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcToolset	struct	stdlib/msvc.tl	58	1	ordinary	-	-	-
@@ -8847,21 +8852,21 @@ decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	167	1	ordinar
 decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	43	1	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	26	1	ordinary	-	-	-
 decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	299	1	ordinary	-	-	-
-decl	value:stdlib.math/math-exp-f64-scale-bits	value	stdlib/math.tl	410	1	ordinary	-	-	-
-decl	value:stdlib.math/math-exp-f64-tail-bits	value	stdlib/math.tl	278	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f32-invc-bits	value	stdlib/math.tl	1188	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f32-logc-bits	value	stdlib/math.tl	1208	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-chi-bits	value	stdlib/math.tl	924	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-clo-bits	value	stdlib/math.tl	1056	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-invc-bits	value	stdlib/math.tl	660	1	ordinary	-	-	-
-decl	value:stdlib.math/math-log-f64-logc-bits	value	stdlib/math.tl	792	1	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f32-invc-bits	value	stdlib/math.tl	2088	1	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f32-logc-bits	value	stdlib/math.tl	2108	1	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-invc-bits	value	stdlib/math.tl	1403	1	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-logc-bits	value	stdlib/math.tl	1535	1	ordinary	-	-	-
-decl	value:stdlib.math/math-pow-f64-logctail-bits	value	stdlib/math.tl	1667	1	ordinary	-	-	-
-decl	value:stdlib.math/math-trig-pi-over-two-piece-bits	value	stdlib/math.tl	2406	1	ordinary	-	-	-
-decl	value:stdlib.math/math-trig-two-over-pi-limbs	value	stdlib/math.tl	2336	1	ordinary	-	-	-
+decl	value:stdlib.math/math-exp-f64-scale-bits	value	stdlib/math.tl	418	1	ordinary	-	-	-
+decl	value:stdlib.math/math-exp-f64-tail-bits	value	stdlib/math.tl	286	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f32-invc-bits	value	stdlib/math.tl	1196	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f32-logc-bits	value	stdlib/math.tl	1216	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-chi-bits	value	stdlib/math.tl	932	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-clo-bits	value	stdlib/math.tl	1064	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-invc-bits	value	stdlib/math.tl	668	1	ordinary	-	-	-
+decl	value:stdlib.math/math-log-f64-logc-bits	value	stdlib/math.tl	800	1	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f32-invc-bits	value	stdlib/math.tl	2096	1	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f32-logc-bits	value	stdlib/math.tl	2116	1	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-invc-bits	value	stdlib/math.tl	1411	1	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-logc-bits	value	stdlib/math.tl	1543	1	ordinary	-	-	-
+decl	value:stdlib.math/math-pow-f64-logctail-bits	value	stdlib/math.tl	1675	1	ordinary	-	-	-
+decl	value:stdlib.math/math-trig-pi-over-two-piece-bits	value	stdlib/math.tl	2414	1	ordinary	-	-	-
+decl	value:stdlib.math/math-trig-two-over-pi-limbs	value	stdlib/math.tl	2344	1	ordinary	-	-	-
 decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	127	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	63	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	68	1	ordinary	-	-	-
@@ -8973,8 +8978,8 @@ decl	value:stdlib.sync/mutex-cell-payload-slot	value	stdlib/sync.tl	333	1	ordina
 decl	value:stdlib.sync/mutex-raw-field-count	value	stdlib/sync.tl	321	1	ordinary	-	-	-
 decl	value:stdlib.sync/mutex-registry-field-count	value	stdlib/sync.tl	325	1	ordinary	-	-	-
 decl	value:stdlib.text_buf/text-buf-ascii-printable-table	value	stdlib/text_buf.tl	68	1	ordinary	stdlib.text_buf_family/owned	text-buf-ascii-printable-table	generated:string_15_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102:string_28_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_102_97_109_105_108_121_47_111_119_110_101_100:string_30_116_101_120_116_45_98_117_102_45_97_115_99_105_105_45_112_114_105_110_116_97_98_108_101_45_116_97_98_108_101:decls:stdlib.text_buf_family:stdlib.text_buf_family/owned()
-decl	value:stdlib.thread/default-stack-size	value	stdlib/thread.tl	428	1	ordinary	-	-	-
-decl	value:stdlib.thread/semaphore-max-count	value	stdlib/thread.tl	432	1	ordinary	-	-	-
+decl	value:stdlib.thread/default-stack-size	value	stdlib/thread.tl	439	1	ordinary	-	-	-
+decl	value:stdlib.thread/semaphore-max-count	value	stdlib/thread.tl	443	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-field-count	value	stdlib/thread.tl	210	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-bool	value	stdlib/thread.tl	222	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-box-i64	value	stdlib/thread.tl	238	1	ordinary	-	-	-
@@ -8983,10 +8988,10 @@ decl	value:stdlib.thread/task-kind-i64	value	stdlib/thread.tl	218	1	ordinary	-	-
 decl	value:stdlib.thread/task-kind-i64-vec	value	stdlib/thread.tl	234	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-string	value	stdlib/thread.tl	230	1	ordinary	-	-	-
 decl	value:stdlib.thread/task-kind-unit	value	stdlib/thread.tl	226	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-infinite	value	stdlib/thread.tl	444	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-max-finite-ms	value	stdlib/thread.tl	448	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-object-0	value	stdlib/thread.tl	436	1	ordinary	-	-	-
-decl	value:stdlib.thread/windows-wait-timeout	value	stdlib/thread.tl	440	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-infinite	value	stdlib/thread.tl	455	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-max-finite-ms	value	stdlib/thread.tl	459	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-object-0	value	stdlib/thread.tl	447	1	ordinary	-	-	-
+decl	value:stdlib.thread/windows-wait-timeout	value	stdlib/thread.tl	451	1	ordinary	-	-	-
 extern-link	extern:stdlib.arena/tl_arena_current	tl_arena_current
 extern-link	extern:stdlib.arena/tl_arena_destroy	tl_arena_destroy
 extern-link	extern:stdlib.arena/tl_arena_make	tl_arena_make
@@ -9946,11 +9951,13 @@ operation	function:stdlib.ffi/c-bytes-copy!	surface:<
 operation	function:stdlib.ffi/c-bytes-copy!	surface:begin
 operation	function:stdlib.ffi/c-bytes-copy!	surface:cast
 operation	function:stdlib.ffi/c-bytes-copy!	surface:if
+operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-null?
 operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-offset
 operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-write!
 operation	function:stdlib.ffi/c-bytes-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:+
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:<
+operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:begin
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:ptr-offset
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:ptr-write!
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:unsafe
@@ -9966,6 +9973,8 @@ operation	function:stdlib.ffi/c-bytes-interior-nul?	surface:while
 operation	function:stdlib.ffi/c-bytes-required-bytes	surface:+
 operation	function:stdlib.ffi/c-string-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-string-copy-bytes!	surface:unsafe
+operation	function:stdlib.ffi/cbytes	surface:if
+operation	function:stdlib.ffi/cbytes	surface:ptr-null?
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:=
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:if
 operation	function:stdlib.ffi/test-assert-too-small	surface:=
@@ -9987,7 +9996,11 @@ operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
+operation	function:stdlib.ffi/test-write-u8!	surface:<
+operation	function:stdlib.ffi/test-write-u8!	surface:>
+operation	function:stdlib.ffi/test-write-u8!	surface:begin
 operation	function:stdlib.ffi/test-write-u8!	surface:cast
+operation	function:stdlib.ffi/test-write-u8!	surface:if
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
 operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
@@ -12645,6 +12658,7 @@ operation	function:stdlib.json/vec-to-list	surface:if
 operation	function:stdlib.json/vec-to-list	surface:while
 operation	function:stdlib.math/f32-abs	surface:bit-and
 operation	function:stdlib.math/f32-abs	surface:cast
+operation	function:stdlib.math/f32-ceil	surface:not
 operation	function:stdlib.math/f32-copy-sign	surface:bit-and
 operation	function:stdlib.math/f32-copy-sign	surface:bit-or
 operation	function:stdlib.math/f32-copy-sign	surface:cast
@@ -12746,6 +12760,7 @@ operation	function:stdlib.math/f32-tan	surface:cast
 operation	function:stdlib.math/f32-tan	surface:if
 operation	function:stdlib.math/f32-to-bits	surface:__tl_float_to_bits
 operation	function:stdlib.math/f64-abs	surface:bit-and
+operation	function:stdlib.math/f64-ceil	surface:not
 operation	function:stdlib.math/f64-clamp	surface:<
 operation	function:stdlib.math/f64-clamp	surface:>
 operation	function:stdlib.math/f64-clamp	surface:if
@@ -12773,13 +12788,13 @@ operation	function:stdlib.math/f64-exp	surface:cast
 operation	function:stdlib.math/f64-exp	surface:if
 operation	function:stdlib.math/f64-exp	surface:shl
 operation	function:stdlib.math/f64-exp	surface:shr
-operation	function:stdlib.math/f64-finite?	surface:!=
-operation	function:stdlib.math/f64-finite?	surface:bit-and
-operation	function:stdlib.math/f64-finite?	surface:cast
+operation	function:stdlib.math/f64-finite?	surface:<=
+operation	function:stdlib.math/f64-finite?	surface:>=
+operation	function:stdlib.math/f64-finite?	surface:if
 operation	function:stdlib.math/f64-from-bits	surface:__tl_float_from_bits
-operation	function:stdlib.math/f64-infinite?	surface:=
-operation	function:stdlib.math/f64-infinite?	surface:bit-and
-operation	function:stdlib.math/f64-infinite?	surface:cast
+operation	function:stdlib.math/f64-infinite?	surface:<
+operation	function:stdlib.math/f64-infinite?	surface:>
+operation	function:stdlib.math/f64-infinite?	surface:if
 operation	function:stdlib.math/f64-log	surface:!=
 operation	function:stdlib.math/f64-log	surface:<
 operation	function:stdlib.math/f64-log	surface:=
@@ -12791,9 +12806,7 @@ operation	function:stdlib.math/f64-max	surface:>
 operation	function:stdlib.math/f64-max	surface:if
 operation	function:stdlib.math/f64-min	surface:<
 operation	function:stdlib.math/f64-min	surface:if
-operation	function:stdlib.math/f64-nan?	surface:>
-operation	function:stdlib.math/f64-nan?	surface:bit-and
-operation	function:stdlib.math/f64-nan?	surface:cast
+operation	function:stdlib.math/f64-nan?	surface:!=
 operation	function:stdlib.math/f64-negative-zero?	surface:=
 operation	function:stdlib.math/f64-negative-zero?	surface:cast
 operation	function:stdlib.math/f64-negative?	surface:<
@@ -13093,22 +13106,31 @@ operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:*
 operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:-
 operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:>=
 operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:cast
-operation	function:stdlib.math/math-round-bits	surface:!=
 operation	function:stdlib.math/math-round-bits	surface:+
-operation	function:stdlib.math/math-round-bits	surface:-
 operation	function:stdlib.math/math-round-bits	surface:<
 operation	function:stdlib.math/math-round-bits	surface:=
 operation	function:stdlib.math/math-round-bits	surface:>=
 operation	function:stdlib.math/math-round-bits	surface:bit-and
-operation	function:stdlib.math/math-round-bits	surface:bit-not
-operation	function:stdlib.math/math-round-bits	surface:bit-or
 operation	function:stdlib.math/math-round-bits	surface:bit-xor
 operation	function:stdlib.math/math-round-bits	surface:cast
 operation	function:stdlib.math/math-round-bits	surface:if
-operation	function:stdlib.math/math-round-bits	surface:not
-operation	function:stdlib.math/math-round-bits	surface:shl
 operation	function:stdlib.math/math-round-bits	surface:shr
 operation	function:stdlib.math/math-round-f32	surface:cast
+operation	function:stdlib.math/math-round-fraction	surface:+
+operation	function:stdlib.math/math-round-fraction	surface:-
+operation	function:stdlib.math/math-round-fraction	surface:=
+operation	function:stdlib.math/math-round-fraction	surface:bit-and
+operation	function:stdlib.math/math-round-fraction	surface:bit-not
+operation	function:stdlib.math/math-round-fraction	surface:cast
+operation	function:stdlib.math/math-round-fraction	surface:if
+operation	function:stdlib.math/math-round-fraction	surface:shl
+operation	function:stdlib.math/math-round-fraction	surface:shr
+operation	function:stdlib.math/math-round-small	surface:-
+operation	function:stdlib.math/math-round-small	surface:=
+operation	function:stdlib.math/math-round-small	surface:bit-or
+operation	function:stdlib.math/math-round-small	surface:cast
+operation	function:stdlib.math/math-round-small	surface:if
+operation	function:stdlib.math/math-round-small	surface:shl
 operation	function:stdlib.math/math-trig-input-limb	surface:=
 operation	function:stdlib.math/math-trig-input-limb	surface:if
 operation	function:stdlib.math/math-trig-kernel-cos-f32	surface:*
@@ -16523,7 +16545,6 @@ operation	function:stdlib.thread/linux-spawn	surface:syscall
 operation	function:stdlib.thread/linux-spawn	surface:unsafe
 operation	function:stdlib.thread/linux-spawn-protected	surface:+
 operation	function:stdlib.thread/linux-spawn-protected	surface:<
-operation	function:stdlib.thread/linux-spawn-protected	surface:=
 operation	function:stdlib.thread/linux-spawn-protected	surface:begin
 operation	function:stdlib.thread/linux-spawn-protected	surface:cast
 operation	function:stdlib.thread/linux-spawn-protected	surface:if
@@ -19944,6 +19965,7 @@ reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:begin
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:cast
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:if
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:not
+reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-read
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-write!
@@ -20009,6 +20031,7 @@ reaches-operation	function:stdlib.ffi/c-string-copy!	surface:begin
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:cast
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:if
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:not
+reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-read
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-write!
@@ -20060,6 +20083,7 @@ reaches-operation	function:stdlib.ffi/cbytes	surface:cast
 reaches-operation	function:stdlib.ffi/cbytes	surface:if
 reaches-operation	function:stdlib.ffi/cbytes	surface:not
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-cast
+reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-read
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-write!
@@ -20079,6 +20103,7 @@ reaches-operation	function:stdlib.ffi/cstr	surface:cast
 reaches-operation	function:stdlib.ffi/cstr	surface:if
 reaches-operation	function:stdlib.ffi/cstr	surface:not
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-cast
+reaches-operation	function:stdlib.ffi/cstr	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-read
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-write!
@@ -20109,16 +20134,23 @@ reaches-operation	function:stdlib.ffi/test-read-const-u8	surface:unsafe
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:ptr-read
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:unsafe
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:<
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:>
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_make-array
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:cast
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:if
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-write!
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:<
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:>
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:begin
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:cast
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:if
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
@@ -26918,10 +26950,9 @@ reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:__tl_floa
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:bit-and
 reaches-operation	function:stdlib.io/float-f32-zero-magnitude?	surface:cast
 reaches-operation	function:stdlib.io/float-f64-bits	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:!=
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:bit-and
-reaches-operation	function:stdlib.io/float-f64-finite?	surface:cast
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:<=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:>=
+reaches-operation	function:stdlib.io/float-f64-finite?	surface:if
 reaches-operation	function:stdlib.io/float-f64-from-bits	surface:__tl_float_from_bits
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:=
 reaches-operation	function:stdlib.io/float-f64-zero-magnitude?	surface:__tl_float_to_bits
@@ -29063,13 +29094,13 @@ reaches-operation	function:stdlib.json/f64->number	surface:string-from-bytes
 reaches-operation	function:stdlib.json/f64->number	surface:string-length
 reaches-operation	function:stdlib.json/f64->number	surface:unsafe
 reaches-operation	function:stdlib.json/f64->number	surface:while
-reaches-operation	function:stdlib.json/f64->number-text	surface:!=
 reaches-operation	function:stdlib.json/f64->number-text	surface:%
 reaches-operation	function:stdlib.json/f64->number-text	surface:*
 reaches-operation	function:stdlib.json/f64->number-text	surface:+
 reaches-operation	function:stdlib.json/f64->number-text	surface:-
 reaches-operation	function:stdlib.json/f64->number-text	surface:/
 reaches-operation	function:stdlib.json/f64->number-text	surface:<
+reaches-operation	function:stdlib.json/f64->number-text	surface:<=
 reaches-operation	function:stdlib.json/f64->number-text	surface:=
 reaches-operation	function:stdlib.json/f64->number-text	surface:>
 reaches-operation	function:stdlib.json/f64->number-text	surface:>=
@@ -31690,7 +31721,6 @@ reaches-operation	function:stdlib.math/f32-floor	surface:bit-or
 reaches-operation	function:stdlib.math/f32-floor	surface:bit-xor
 reaches-operation	function:stdlib.math/f32-floor	surface:cast
 reaches-operation	function:stdlib.math/f32-floor	surface:if
-reaches-operation	function:stdlib.math/f32-floor	surface:not
 reaches-operation	function:stdlib.math/f32-floor	surface:shl
 reaches-operation	function:stdlib.math/f32-floor	surface:shr
 reaches-operation	function:stdlib.math/f32-from-bits	surface:__tl_float_from_bits
@@ -31775,7 +31805,6 @@ reaches-operation	function:stdlib.math/f32-pow	surface:shl
 reaches-operation	function:stdlib.math/f32-pow	surface:shr
 reaches-operation	function:stdlib.math/f32-quiet-nan	surface:__tl_float_from_bits
 reaches-operation	function:stdlib.math/f32-quiet-nan	surface:cast
-reaches-operation	function:stdlib.math/f32-round	surface:!=
 reaches-operation	function:stdlib.math/f32-round	surface:+
 reaches-operation	function:stdlib.math/f32-round	surface:-
 reaches-operation	function:stdlib.math/f32-round	surface:<
@@ -31789,7 +31818,6 @@ reaches-operation	function:stdlib.math/f32-round	surface:bit-or
 reaches-operation	function:stdlib.math/f32-round	surface:bit-xor
 reaches-operation	function:stdlib.math/f32-round	surface:cast
 reaches-operation	function:stdlib.math/f32-round	surface:if
-reaches-operation	function:stdlib.math/f32-round	surface:not
 reaches-operation	function:stdlib.math/f32-round	surface:shl
 reaches-operation	function:stdlib.math/f32-round	surface:shr
 reaches-operation	function:stdlib.math/f32-scalbn	surface:*
@@ -31864,7 +31892,6 @@ reaches-operation	function:stdlib.math/f32-tan	surface:shl
 reaches-operation	function:stdlib.math/f32-tan	surface:shr
 reaches-operation	function:stdlib.math/f32-tan	surface:while
 reaches-operation	function:stdlib.math/f32-to-bits	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.math/f32-trunc	surface:!=
 reaches-operation	function:stdlib.math/f32-trunc	surface:+
 reaches-operation	function:stdlib.math/f32-trunc	surface:-
 reaches-operation	function:stdlib.math/f32-trunc	surface:<
@@ -31878,7 +31905,6 @@ reaches-operation	function:stdlib.math/f32-trunc	surface:bit-or
 reaches-operation	function:stdlib.math/f32-trunc	surface:bit-xor
 reaches-operation	function:stdlib.math/f32-trunc	surface:cast
 reaches-operation	function:stdlib.math/f32-trunc	surface:if
-reaches-operation	function:stdlib.math/f32-trunc	surface:not
 reaches-operation	function:stdlib.math/f32-trunc	surface:shl
 reaches-operation	function:stdlib.math/f32-trunc	surface:shr
 reaches-operation	function:stdlib.math/f64-abs	surface:__tl_float_from_bits
@@ -31947,10 +31973,9 @@ reaches-operation	function:stdlib.math/f64-exp	surface:cast
 reaches-operation	function:stdlib.math/f64-exp	surface:if
 reaches-operation	function:stdlib.math/f64-exp	surface:shl
 reaches-operation	function:stdlib.math/f64-exp	surface:shr
-reaches-operation	function:stdlib.math/f64-finite?	surface:!=
-reaches-operation	function:stdlib.math/f64-finite?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.math/f64-finite?	surface:bit-and
-reaches-operation	function:stdlib.math/f64-finite?	surface:cast
+reaches-operation	function:stdlib.math/f64-finite?	surface:<=
+reaches-operation	function:stdlib.math/f64-finite?	surface:>=
+reaches-operation	function:stdlib.math/f64-finite?	surface:if
 reaches-operation	function:stdlib.math/f64-floor	surface:!=
 reaches-operation	function:stdlib.math/f64-floor	surface:+
 reaches-operation	function:stdlib.math/f64-floor	surface:-
@@ -31965,14 +31990,12 @@ reaches-operation	function:stdlib.math/f64-floor	surface:bit-or
 reaches-operation	function:stdlib.math/f64-floor	surface:bit-xor
 reaches-operation	function:stdlib.math/f64-floor	surface:cast
 reaches-operation	function:stdlib.math/f64-floor	surface:if
-reaches-operation	function:stdlib.math/f64-floor	surface:not
 reaches-operation	function:stdlib.math/f64-floor	surface:shl
 reaches-operation	function:stdlib.math/f64-floor	surface:shr
 reaches-operation	function:stdlib.math/f64-from-bits	surface:__tl_float_from_bits
-reaches-operation	function:stdlib.math/f64-infinite?	surface:=
-reaches-operation	function:stdlib.math/f64-infinite?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.math/f64-infinite?	surface:bit-and
-reaches-operation	function:stdlib.math/f64-infinite?	surface:cast
+reaches-operation	function:stdlib.math/f64-infinite?	surface:<
+reaches-operation	function:stdlib.math/f64-infinite?	surface:>
+reaches-operation	function:stdlib.math/f64-infinite?	surface:if
 reaches-operation	function:stdlib.math/f64-log	surface:!=
 reaches-operation	function:stdlib.math/f64-log	surface:*
 reaches-operation	function:stdlib.math/f64-log	surface:+
@@ -32014,10 +32037,7 @@ reaches-operation	function:stdlib.math/f64-mul-add	surface:not
 reaches-operation	function:stdlib.math/f64-mul-add	surface:shl
 reaches-operation	function:stdlib.math/f64-mul-add	surface:shr
 reaches-operation	function:stdlib.math/f64-mul-add	surface:while
-reaches-operation	function:stdlib.math/f64-nan?	surface:>
-reaches-operation	function:stdlib.math/f64-nan?	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.math/f64-nan?	surface:bit-and
-reaches-operation	function:stdlib.math/f64-nan?	surface:cast
+reaches-operation	function:stdlib.math/f64-nan?	surface:!=
 reaches-operation	function:stdlib.math/f64-negative-infinity	surface:__tl_float_from_bits
 reaches-operation	function:stdlib.math/f64-negative-zero?	surface:=
 reaches-operation	function:stdlib.math/f64-negative-zero?	surface:__tl_float_to_bits
@@ -32052,7 +32072,6 @@ reaches-operation	function:stdlib.math/f64-pow	surface:if
 reaches-operation	function:stdlib.math/f64-pow	surface:shl
 reaches-operation	function:stdlib.math/f64-pow	surface:shr
 reaches-operation	function:stdlib.math/f64-quiet-nan	surface:__tl_float_from_bits
-reaches-operation	function:stdlib.math/f64-round	surface:!=
 reaches-operation	function:stdlib.math/f64-round	surface:+
 reaches-operation	function:stdlib.math/f64-round	surface:-
 reaches-operation	function:stdlib.math/f64-round	surface:<
@@ -32066,7 +32085,6 @@ reaches-operation	function:stdlib.math/f64-round	surface:bit-or
 reaches-operation	function:stdlib.math/f64-round	surface:bit-xor
 reaches-operation	function:stdlib.math/f64-round	surface:cast
 reaches-operation	function:stdlib.math/f64-round	surface:if
-reaches-operation	function:stdlib.math/f64-round	surface:not
 reaches-operation	function:stdlib.math/f64-round	surface:shl
 reaches-operation	function:stdlib.math/f64-round	surface:shr
 reaches-operation	function:stdlib.math/f64-scalbn	surface:*
@@ -32142,7 +32160,6 @@ reaches-operation	function:stdlib.math/f64-tan	surface:shl
 reaches-operation	function:stdlib.math/f64-tan	surface:shr
 reaches-operation	function:stdlib.math/f64-tan	surface:while
 reaches-operation	function:stdlib.math/f64-to-bits	surface:__tl_float_to_bits
-reaches-operation	function:stdlib.math/f64-trunc	surface:!=
 reaches-operation	function:stdlib.math/f64-trunc	surface:+
 reaches-operation	function:stdlib.math/f64-trunc	surface:-
 reaches-operation	function:stdlib.math/f64-trunc	surface:<
@@ -32156,7 +32173,6 @@ reaches-operation	function:stdlib.math/f64-trunc	surface:bit-or
 reaches-operation	function:stdlib.math/f64-trunc	surface:bit-xor
 reaches-operation	function:stdlib.math/f64-trunc	surface:cast
 reaches-operation	function:stdlib.math/f64-trunc	surface:if
-reaches-operation	function:stdlib.math/f64-trunc	surface:not
 reaches-operation	function:stdlib.math/f64-trunc	surface:shl
 reaches-operation	function:stdlib.math/f64-trunc	surface:shr
 reaches-operation	function:stdlib.math/f64-zero?	surface:=
@@ -32477,7 +32493,6 @@ reaches-operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:*
 reaches-operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:-
 reaches-operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:>=
 reaches-operation	function:stdlib.math/math-powf-zero-inf-nan?	surface:cast
-reaches-operation	function:stdlib.math/math-round-bits	surface:!=
 reaches-operation	function:stdlib.math/math-round-bits	surface:+
 reaches-operation	function:stdlib.math/math-round-bits	surface:-
 reaches-operation	function:stdlib.math/math-round-bits	surface:<
@@ -32489,10 +32504,8 @@ reaches-operation	function:stdlib.math/math-round-bits	surface:bit-or
 reaches-operation	function:stdlib.math/math-round-bits	surface:bit-xor
 reaches-operation	function:stdlib.math/math-round-bits	surface:cast
 reaches-operation	function:stdlib.math/math-round-bits	surface:if
-reaches-operation	function:stdlib.math/math-round-bits	surface:not
 reaches-operation	function:stdlib.math/math-round-bits	surface:shl
 reaches-operation	function:stdlib.math/math-round-bits	surface:shr
-reaches-operation	function:stdlib.math/math-round-f32	surface:!=
 reaches-operation	function:stdlib.math/math-round-f32	surface:+
 reaches-operation	function:stdlib.math/math-round-f32	surface:-
 reaches-operation	function:stdlib.math/math-round-f32	surface:<
@@ -32506,10 +32519,8 @@ reaches-operation	function:stdlib.math/math-round-f32	surface:bit-or
 reaches-operation	function:stdlib.math/math-round-f32	surface:bit-xor
 reaches-operation	function:stdlib.math/math-round-f32	surface:cast
 reaches-operation	function:stdlib.math/math-round-f32	surface:if
-reaches-operation	function:stdlib.math/math-round-f32	surface:not
 reaches-operation	function:stdlib.math/math-round-f32	surface:shl
 reaches-operation	function:stdlib.math/math-round-f32	surface:shr
-reaches-operation	function:stdlib.math/math-round-f64	surface:!=
 reaches-operation	function:stdlib.math/math-round-f64	surface:+
 reaches-operation	function:stdlib.math/math-round-f64	surface:-
 reaches-operation	function:stdlib.math/math-round-f64	surface:<
@@ -32523,9 +32534,23 @@ reaches-operation	function:stdlib.math/math-round-f64	surface:bit-or
 reaches-operation	function:stdlib.math/math-round-f64	surface:bit-xor
 reaches-operation	function:stdlib.math/math-round-f64	surface:cast
 reaches-operation	function:stdlib.math/math-round-f64	surface:if
-reaches-operation	function:stdlib.math/math-round-f64	surface:not
 reaches-operation	function:stdlib.math/math-round-f64	surface:shl
 reaches-operation	function:stdlib.math/math-round-f64	surface:shr
+reaches-operation	function:stdlib.math/math-round-fraction	surface:+
+reaches-operation	function:stdlib.math/math-round-fraction	surface:-
+reaches-operation	function:stdlib.math/math-round-fraction	surface:=
+reaches-operation	function:stdlib.math/math-round-fraction	surface:bit-and
+reaches-operation	function:stdlib.math/math-round-fraction	surface:bit-not
+reaches-operation	function:stdlib.math/math-round-fraction	surface:cast
+reaches-operation	function:stdlib.math/math-round-fraction	surface:if
+reaches-operation	function:stdlib.math/math-round-fraction	surface:shl
+reaches-operation	function:stdlib.math/math-round-fraction	surface:shr
+reaches-operation	function:stdlib.math/math-round-small	surface:-
+reaches-operation	function:stdlib.math/math-round-small	surface:=
+reaches-operation	function:stdlib.math/math-round-small	surface:bit-or
+reaches-operation	function:stdlib.math/math-round-small	surface:cast
+reaches-operation	function:stdlib.math/math-round-small	surface:if
+reaches-operation	function:stdlib.math/math-round-small	surface:shl
 reaches-operation	function:stdlib.math/math-trig-input-limb	surface:=
 reaches-operation	function:stdlib.math/math-trig-input-limb	surface:if
 reaches-operation	function:stdlib.math/math-trig-kernel-cos-f32	surface:*
@@ -49014,7 +49039,6 @@ scc	enum:stdlib.json/JsonParseResult	enum:stdlib.json/JsonParseResult
 scc	enum:stdlib.json/JsonParseStringResult	enum:stdlib.json/JsonParseStringResult
 scc	enum:stdlib.json/JsonParseValueResult	enum:stdlib.json/JsonParseValueResult
 scc	enum:stdlib.json/Value	enum:stdlib.json/Value
-scc	enum:stdlib.math/MathRoundMode	enum:stdlib.math/MathRoundMode
 scc	enum:stdlib.msvc/MsvcError	enum:stdlib.msvc/MsvcError
 scc	enum:stdlib.msvc/MsvcMaybeSdk	enum:stdlib.msvc/MsvcMaybeSdk
 scc	enum:stdlib.msvc/MsvcMaybeString	enum:stdlib.msvc/MsvcMaybeString
@@ -50528,6 +50552,8 @@ scc	function:stdlib.math/math-powf-zero-inf-nan?	function:stdlib.math/math-powf-
 scc	function:stdlib.math/math-round-bits	function:stdlib.math/math-round-bits
 scc	function:stdlib.math/math-round-f32	function:stdlib.math/math-round-f32
 scc	function:stdlib.math/math-round-f64	function:stdlib.math/math-round-f64
+scc	function:stdlib.math/math-round-fraction	function:stdlib.math/math-round-fraction
+scc	function:stdlib.math/math-round-small	function:stdlib.math/math-round-small
 scc	function:stdlib.math/math-trig-input-limb	function:stdlib.math/math-trig-input-limb
 scc	function:stdlib.math/math-trig-kernel-cos-f32	function:stdlib.math/math-trig-kernel-cos-f32
 scc	function:stdlib.math/math-trig-kernel-cos-f64	function:stdlib.math/math-trig-kernel-cos-f64
@@ -52610,13 +52636,13 @@ unresolved-call	function:stdlib.text_buf_borrowed/chunk-string	function:stdlib.s
 unresolved-call	function:stdlib.text_buf_borrowed/slice-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	function:stdlib.string/string-length
-unresolved-call	function:stdlib.thread/handle-spawn-bool	unknown@904:16
-unresolved-call	function:stdlib.thread/handle-spawn-i64	unknown@892:12
-unresolved-call	function:stdlib.thread/handle-spawn-unit	unknown@918:12
-unresolved-call	function:stdlib.thread/linux-child-main	unknown@673:24
-unresolved-call	function:stdlib.thread/spawn-box-i64	unknown@997:49
-unresolved-call	function:stdlib.thread/spawn-i64-vec	unknown@970:58
-unresolved-call	function:stdlib.thread/spawn-string	unknown@941:46
+unresolved-call	function:stdlib.thread/handle-spawn-bool	unknown@948:16
+unresolved-call	function:stdlib.thread/handle-spawn-i64	unknown@936:12
+unresolved-call	function:stdlib.thread/handle-spawn-unit	unknown@962:12
+unresolved-call	function:stdlib.thread/linux-child-main	unknown@684:24
+unresolved-call	function:stdlib.thread/spawn-box-i64	unknown@1041:49
+unresolved-call	function:stdlib.thread/spawn-i64-vec	unknown@1014:58
+unresolved-call	function:stdlib.thread/spawn-string	unknown@985:46
 unresolved-call	function:stdlib.vector.generated.String/fold-from	unknown@919:26
 unresolved-call	function:stdlib.vector.generated.String/map-build-from	unknown@936:28
 unresolved-call	function:stdlib.vector.generated.i64/fold-from	unknown@919:26
@@ -52751,28 +52777,28 @@ unresolved-call	macro:stdlib.json/decode-float	unknown@1400:12
 unresolved-call	macro:stdlib.json/encode-float	unknown@1361:11
 unresolved-call	macro:stdlib.json/encode-float	unknown@1368:12
 unresolved-call	macro:stdlib.json/encode-int	unknown@1297:11
-unresolved-call	macro:stdlib.math/exp	unknown@646:11
-unresolved-call	macro:stdlib.math/exp	unknown@653:12
-unresolved-call	macro:stdlib.math/log	unknown@1378:11
-unresolved-call	macro:stdlib.math/log	unknown@1385:12
-unresolved-call	macro:stdlib.math/mul-add	unknown@3857:11
-unresolved-call	macro:stdlib.math/mul-add	unknown@3859:15
-unresolved-call	macro:stdlib.math/mul-add	unknown@3861:19
-unresolved-call	macro:stdlib.math/mul-add	unknown@3867:20
-unresolved-call	macro:stdlib.math/mul-add	unknown@3872:16
-unresolved-call	macro:stdlib.math/mul-add	unknown@3874:15
-unresolved-call	macro:stdlib.math/mul-add	unknown@3876:19
-unresolved-call	macro:stdlib.math/mul-add	unknown@3882:20
-unresolved-call	macro:stdlib.math/mul-add	unknown@3887:16
-unresolved-call	macro:stdlib.math/mul-add	unknown@3892:12
-unresolved-call	macro:stdlib.math/pow	unknown@2299:11
-unresolved-call	macro:stdlib.math/pow	unknown@2301:15
-unresolved-call	macro:stdlib.math/pow	unknown@2307:16
+unresolved-call	macro:stdlib.math/exp	unknown@654:11
+unresolved-call	macro:stdlib.math/exp	unknown@661:12
+unresolved-call	macro:stdlib.math/log	unknown@1386:11
+unresolved-call	macro:stdlib.math/log	unknown@1393:12
+unresolved-call	macro:stdlib.math/mul-add	unknown@3905:11
+unresolved-call	macro:stdlib.math/mul-add	unknown@3907:15
+unresolved-call	macro:stdlib.math/mul-add	unknown@3909:19
+unresolved-call	macro:stdlib.math/mul-add	unknown@3915:20
+unresolved-call	macro:stdlib.math/mul-add	unknown@3920:16
+unresolved-call	macro:stdlib.math/mul-add	unknown@3922:15
+unresolved-call	macro:stdlib.math/mul-add	unknown@3924:19
+unresolved-call	macro:stdlib.math/mul-add	unknown@3930:20
+unresolved-call	macro:stdlib.math/mul-add	unknown@3935:16
+unresolved-call	macro:stdlib.math/mul-add	unknown@3940:12
+unresolved-call	macro:stdlib.math/pow	unknown@2307:11
 unresolved-call	macro:stdlib.math/pow	unknown@2309:15
 unresolved-call	macro:stdlib.math/pow	unknown@2315:16
-unresolved-call	macro:stdlib.math/pow	unknown@2320:12
-unresolved-call	macro:stdlib.math/sqrt	unknown@3348:11
-unresolved-call	macro:stdlib.math/sqrt	unknown@3355:12
+unresolved-call	macro:stdlib.math/pow	unknown@2317:15
+unresolved-call	macro:stdlib.math/pow	unknown@2323:16
+unresolved-call	macro:stdlib.math/pow	unknown@2328:12
+unresolved-call	macro:stdlib.math/sqrt	unknown@3396:11
+unresolved-call	macro:stdlib.math/sqrt	unknown@3403:12
 unresolved-call	macro:stdlib.serialize/decode-enum-payload-items	unknown@335:14
 unresolved-call	macro:stdlib.serialize/decode-enum-variants	unknown@427:30
 unresolved-call	macro:stdlib.serialize/decode-fields	unknown@1006:22

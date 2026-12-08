@@ -7,10 +7,10 @@
 ;; `;;` and `;` ordinary comments are ignored, and so is any comment that
 ;; follows code on the same line.
 ;;
-;; Lines end at LF or CRLF; the break is never part of a doc line. Lines of
-;; only spaces and tabs are skipped: they neither add doc text nor clear
-;; pending item docs, so `typelisp fmt`, which deletes blank lines inside a
-;; comment run, never changes which item a doc attaches to. Ordinary comment
+;; Lines end at LF, CRLF or a lone CR; the break is never part of a doc line.
+;; Lines of only spaces and tabs are skipped: they neither add doc text nor
+;; clear pending item docs, so `typelisp fmt`, which deletes blank lines inside
+;; a comment run, never changes which item a doc attaches to. Ordinary comment
 ;; lines, module docs, unsupported top-level forms, and other source text clear
 ;; pending item docs. Pending item docs at EOF are ignored. Declaration
 ;; identities are read from the captured top-level form using lexer symbol
@@ -290,14 +290,24 @@
       [allow-bare? (doc-info-after-name bare-kind src next)]
       [else (No)])))
 
+;; Where the symbol operand of an `import` form whose head ends at `idx`
+;; starts, or -1 when the operand is not a symbol.
+(define (doc-import-operand-start [src : (& src str)] [idx : i64] [n : i64])
+  (:cold) : i64
+  (let
+    [operand : i64 (doc-decl-next-token src idx n)]
+    (if (doc-decl-symbol-start? src operand n)
+      operand
+      -1)))
+
 ;; Publish written aliases of source imports. A bare dotted operand cannot
 ;; distinguish a default module alias from an imported item without resolution.
 (define (doc-info-after-import [src : (& src str)] [idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
     [n : i64 (string.string-length src)]
-    [operand : i64 (doc-decl-next-token src idx n)]
-    (when (not (doc-decl-symbol-start? src operand n)) (return No))
+    [operand : i64 (doc-import-operand-start src idx n)]
+    (when (< operand 0) (return No))
     (let
       [as-start : i64
         (doc-decl-next-token src (lexer.scan-symbol-end src operand n) n)]
@@ -307,6 +317,22 @@
         (string.is-string-prefix-at src "as" as-start))
         (doc-info-after-name ImportAlias src as-end)
         No))))
+
+;; The dotted operand of an `(import operand ...)` form, or "" when the operand
+;; is not a symbol.
+(define (doc-import-operand [src : (& src str)])
+  (:cold) : String
+  (let
+    [n : i64 (string.string-length src)]
+    [head : i64 (doc-decl-next-token src (+ (doc-decl-next-token src 0 n) 1) n)]
+    [operand : i64
+      (doc-import-operand-start src (lexer.scan-symbol-end src head n) n)]
+    (if (< operand 0)
+      ""
+      (string.substring
+        src
+        operand
+        (- (lexer.scan-symbol-end src operand n) operand)))))
 
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo
@@ -566,9 +592,10 @@
 (define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
+    [n : i64 (string.string-length src)]
     [count : i64 0]
     (for [i (iterator.range start end)]
-      (when (= (string.string-ref src i) '\n') (+= count 1)))
+      (when (source_text.source-text-line-break-end? src i n) (+= count 1)))
     count))
 
 (defstruct DocPublicMember
@@ -718,6 +745,7 @@
     (Extraction module-doc (doc-item-array-to-list items))))
 
 (defenum ResultDocText
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -737,6 +765,7 @@
             "\n")))]))
 
 (defenum ResultDocExtraction
+  (:must-use)
   (Ok DocExtraction)
   (Err String))
 

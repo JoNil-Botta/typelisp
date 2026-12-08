@@ -1,16 +1,20 @@
 ;; doc_extract.tl - Self-hosted TypeLisp doc comment extractor.
 ;;
-;; Public docs use explicit semicolon markers:
+;; Public docs use explicit semicolon markers at the start of a line (after
+;; spaces and tabs), following SPEC.md section 2.2:
 ;;   ;#   module/file doc line, collected separately
 ;;   ;:   outer item doc line, attached to the next supported top-level item
-;; `;;` and `;` ordinary comments are ignored.
+;; `;;` and `;` ordinary comments are ignored, and so is any comment that
+;; follows code on the same line.
 ;;
-;; Item doc lines stay pending across blank physical lines because the
-;; self-hosted formatter may separate doc comment lines. Ordinary comments,
-;; module docs, unsupported top-level forms, or other source text clear pending
-;; item docs. Pending item docs at EOF are ignored. Declaration identities are read
-;; from the captured top-level form using lexer symbol boundaries so original
-;; source text remains available as the item signature.
+;; Lines end at LF or CRLF; the break is never part of a doc line. Lines of
+;; only spaces and tabs are skipped: they neither add doc text nor clear
+;; pending item docs, so `typelisp fmt`, which deletes blank lines inside a
+;; comment run, never changes which item a doc attaches to. Ordinary comment
+;; lines, module docs, unsupported top-level forms, and other source text clear
+;; pending item docs. Pending item docs at EOF are ignored. Declaration
+;; identities are read from the captured top-level form using lexer symbol
+;; boundaries so original source text remains available as the item signature.
 (import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
@@ -695,7 +699,18 @@
                     unit)
                   (set! pending-doc "")
                   (set! pending-has false)
-                  (set! i form-end))
+                  (let
+                    [rest-end : i64 (source_text.line-end src form-end)]
+                    [rest : i64 (doc-first-nonspace src form-end rest-end)]
+                    ;; A comment after the form on its last line is trailing,
+                    ;; never a doc line.
+                    (set!
+                      i
+                      (if (and
+                        (< rest rest-end)
+                        (= (string.string-ref src rest) ';'))
+                        (source_text.next-line-start src rest-end)
+                        form-end))))
                 (begin
                   (set! pending-doc "")
                   (set! pending-has false)

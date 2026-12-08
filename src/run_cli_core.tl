@@ -213,9 +213,7 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (string.copy (& source))
             (cli_svec.from-slice (cli_svec.view (& stdlib-roots)))
-            (driver.compiler-driver-target-cfgs
-              target
-              (target_cfg.compiler-target-user-cfgs (& cfgs)))
+            (driver.compiler-driver-fresh-inline-test-cfgs target (& cfgs))
             "typecheck-prefix-inline-run")]
         (if (= inline-test-status 0)
           (begin

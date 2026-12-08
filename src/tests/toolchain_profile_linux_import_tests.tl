@@ -145,8 +145,8 @@
       (file
         "libgcc-s"
         (t.LibgccShared)
-        "sysroot"
-        (str_cat.str-cat (string.copy (& lib)) "libgcc_s.so.1")))
+        "gcc"
+        (str_cat.str-cat (string.copy (& gcc)) "libgcc_s.so.1")))
     (set!
       (array-ref files 15)
       (file
@@ -250,8 +250,8 @@
   (let
     [dynamic-libc : String
       (if musl
-        "D:libc-so"
-        "D:libc-so D:libc-nonshared")]
+        "D:loader"
+        "D:libc-so D:libc-nonshared D:loader")]
     (__tl_make-array
       (supported (t.ModeRelocatable) "" false false)
       (supported
@@ -274,12 +274,12 @@
         true)
       (supported
         (t.ModeStatic)
-        "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn"
+        "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
         false
         true)
       (supported
         (t.ModeStaticPie)
-        "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-eh E:crtends E:crtn"
+        "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtends E:crtn"
         false
         true)
       (supported
@@ -608,7 +608,7 @@
         (array-ref reordered.modes 3)
         (supported
           (t.ModeStatic)
-          "E:crtend E:crtn S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh"
+          "E:crtend E:crtn S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a"
           false
           true))
       (test.assert-false
@@ -687,7 +687,7 @@
         2
         (supported
           (t.ModePie)
-          "S:scrt1 S:crtbegins D:libc-so D:libc-nonshared R:libgcc R:libgcc-s E:crtends E:crtn"
+          "S:scrt1 S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
           true
           true))
       (t.MissingRow))
@@ -699,7 +699,7 @@
         2
         (supported
           (t.ModePie)
-          "S:crti S:scrt1 S:crtbegins D:libc-so D:libc-nonshared R:libgcc R:libgcc-s E:crtends E:crtn"
+          "S:crti S:scrt1 S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
           true
           true))
       (t.SwappedRow))
@@ -711,7 +711,7 @@
         3
         (supported
           (t.ModeStatic)
-          "S:crt1 S:crti S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn"
+          "S:crt1 S:crti S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
           false
           true))
       (t.DuplicateRow))
@@ -723,7 +723,7 @@
         4
         (supported
           (t.ModeStaticPie)
-          "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc-eh E:crtends E:crtn"
+          "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc-eh R:libc-a E:crtends E:crtn"
           false
           true))
       (t.MissingRow))
@@ -735,7 +735,7 @@
         4
         (supported
           (t.ModeStaticPie)
-          "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-s E:crtends E:crtn"
+          "S:rcrt1 S:crti S:crtbegins D:libc-a R:libgcc R:libgcc-s R:libc-a E:crtends E:crtn"
           false
           true))
       (t.MissingRow))
@@ -747,7 +747,7 @@
         2
         (supported
           (t.ModePie)
-          "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared R:libgcc R:libgcc-s E:crtends E:crtn"
+          "S:scrt1 S:crti S:crtbegins D:libc-so D:libc-nonshared D:loader R:libgcc R:libgcc-s E:crtends E:crtn"
           false
           true))
       (t.InvalidInterpreter))
@@ -756,10 +756,34 @@
     (rejects-request?
       (with-mode
         false
+        5
+        (supported
+          (t.ModeDso)
+          "S:crti S:crtbegins D:libc-so D:libc-nonshared R:libgcc R:libgcc-s E:crtends E:crtn"
+          false
+          false))
+      (t.MissingRow))
+    "glibc dynamic default rows need the loader for __tls_get_addr")
+  (test.assert-true
+    (rejects-request?
+      (with-mode
+        false
         3
         (supported
           (t.ModeStatic)
-          "S:crt1 S:crti S:crtbegint D:libc-a D:libm-a R:libgcc R:libgcc-eh E:crtend E:crtn"
+          "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn"
+          false
+          true))
+      (t.MissingRow))
+    "static runtime rows repeat libc.a after libgcc_eh")
+  (test.assert-true
+    (rejects-request?
+      (with-mode
+        false
+        3
+        (supported
+          (t.ModeStatic)
+          "S:crt1 S:crti S:crtbegint D:libc-a D:libm-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn"
           false
           true))
       (t.UndeclaredRow))
@@ -811,7 +835,7 @@
           (t.ModeSupported
             (t.LinuxModeSupport
               (rows
-                "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh E:crtend E:crtn")
+                "S:crt1 S:crti S:crtbegint D:libc-a R:libgcc R:libgcc-eh R:libc-a E:crtend E:crtn")
               (t.NoLinuxInterpreter)
               (n.RuntimeEntry "_start")
               rows-h)))))
@@ -875,3 +899,126 @@
           (linux_import.import-linux-profiles (& request) (& unbound))
           (t.UnboundRoot))
         "every root is bound exactly once"))))
+
+(define (capability
+  [profile : (& p n.NativeToolchainProfile)]
+  [kind : n.CapabilityKind]) : bool
+  (for [i (iterator.range 0 (array-length (& profile.capabilities)))]
+    (let
+      [row : (& p n.CapabilityRow) (& (array-ref profile.capabilities i))]
+      (when
+        (=
+          (core.capability-index (& row.kind))
+          (core.capability-index (& kind)))
+        (return
+          (match row.support
+            [(n.Supported _) true]
+            [_ false])))))
+  false)
+
+(define (mode-supports?
+  [result : (& r t.LinuxImportResult)]
+  [mode : i64]
+  [kind : n.CapabilityKind]) : bool
+  (match (& (array-ref result.modes mode).status)
+    [(t.ModeProfile profile _ _) (capability profile kind)]
+    [_ false]))
+
+(test
+  linux-import-evidence-is-per-mode
+  (let
+    [request : t.LinuxImportRequest (fake-request false)]
+    [result : t.LinuxImportResult (imported (run (& request)))]
+    (test.assert-true
+      (mode-supports? (& result) 3 (n.Tls))
+      "TLS evidence citing libc.a supports static")
+    (test.assert-false
+      (mode-supports? (& result) 2 (n.Tls))
+      "TLS evidence citing only libc.a never supports pie")
+    (test.assert-false
+      (mode-supports? (& result) 5 (n.Tls))
+      "TLS evidence citing only libc.a never supports dso")
+    (test.assert-false
+      (mode-supports? (& result) 3 (n.Constructors))
+      "constructor evidence citing crtbeginS never supports static")
+    (test.assert-true
+      (mode-supports? (& result) 4 (n.Constructors))
+      "constructor evidence citing crtbeginS supports static-pie")))
+
+(test
+  linux-import-rejects-root-role-mixing
+  (let
+    [two-sysroots : t.LinuxImportRequest (fake-request false)]
+    [roots : (__tl_dyn-array t.LinuxImportRoot)
+      (__tl_make-array t.LinuxImportRoot 4)]
+    [misplaced : t.LinuxImportRequest (fake-request false)]
+    (for [i (iterator.range 0 3)]
+      (set! (array-ref roots i) (clone.deep (array-ref two-sysroots.roots i))))
+    (set! (array-ref roots 3) (t.LinuxImportRoot "sysroot-b" (t.SysrootRoot)))
+    (set! two-sysroots.roots roots)
+    (set! (array-ref two-sysroots.files 3).root-id "sysroot-b")
+    (set! (array-ref misplaced.files 12).root-id "sysroot")
+    (test.assert-true
+      (rejects-request? two-sysroots (t.InvalidRoot))
+      "CRT files from two sysroots are rejected")
+    (test.assert-true
+      (rejects-request? misplaced (t.InvalidFile))
+      "libgcc outside the compiler runtime root is rejected")))
+
+;; Alpine ships usr/lib/libc.so as a symlink to the loader, so only the
+;; loader file is selected and it is the musl default shared row.
+(test
+  linux-import-musl-alpine-loader-is-libc
+  (let
+    [request : t.LinuxImportRequest (fake-request true)]
+    [files : (__tl_dyn-array t.LinuxImportFile)
+      (__tl_make-array t.LinuxImportFile (- (array-length (& request.files)) 1))]
+    [next : i64 0]
+    (for [i (iterator.range 0 (array-length (& request.files)))]
+      (unless
+        (string.eq (& (array-ref request.files i).id) "libc-so")
+        (set! (array-ref files next) (clone.deep (array-ref request.files i)))
+        (set! next (+ next 1))))
+    (set! request.files files)
+    (let
+      [result : t.LinuxImportResult (imported (run (& request)))]
+      (test.assert-true
+        (profile-modes? (& result) "fake-musl")
+        "an Alpine musl sysroot without a regular libc.so imports")
+      (match (& (array-ref result.modes 2).status)
+        [(t.ModeProfile profile _ _)
+          (for [i (iterator.range 0 (array-length (& profile.inputs)))]
+            (when
+              (match (array-ref profile.inputs i).position
+                [(n.DefaultInput) true]
+                [_ false])
+              (test.assert-true
+                (string.eq (& (array-ref profile.inputs i).file-id) "loader")
+                "the musl loader is the pie default shared row")))]
+        [_ (test.assert-true false "musl pie profile expected")]))))
+
+(test
+  linux-import-rejects-unselected-observation
+  (let
+    [request : t.LinuxImportRequest (fake-request false)]
+    [binding : t.LinuxImportBinding (fake-binding (& request) "/opt/a")]
+    [count : i64 (array-length (& binding.observations))]
+    [observations : (__tl_dyn-array t.LinuxFileObservation)
+      (__tl_make-array t.LinuxFileObservation (+ count 1))]
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref observations i)
+        (clone.deep (array-ref binding.observations i))))
+    (set!
+      (array-ref observations count)
+      (observe
+        "sysroot"
+        "usr/lib/x86_64-linux-gnu/libm.a"
+        (t.ObservedArchive)
+        "an unselected archive"))
+    (set! binding.observations observations)
+    (test.assert-true
+      (rejected?
+        (linux_import.import-linux-profiles (& request) (& binding))
+        (t.ObservationMismatch))
+      "an observation that matches no selected file is rejected")))

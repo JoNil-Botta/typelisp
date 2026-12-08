@@ -8,6 +8,7 @@
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_builder as builder)
 (import toolchain_profile_linux_import_types as t)
+(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -64,6 +65,15 @@
 
 (define first-tool-role : i64
   17)
+
+;; The root role each file role lives in: 0 sysroot (crt1/Scrt1/rcrt1,
+;; crti/crtn, libc files, loader), 1 compiler runtime (crtbegin*/crtend*,
+;; libgcc*), 2 tools.
+(define (role-root [role : i64]) : i64
+  (cond
+    [(>= role first-tool-role) 2]
+    [(or (and (>= role 5) (<= role 9)) (and (>= role 13) (<= role 15))) 1]
+    [else 0]))
 
 (define (role-leaf [role : i64] [musl : bool]) : String
   (cond
@@ -172,6 +182,11 @@
     [else "runtime"]))
 
 ;; The exact ordered role schedule of one mode at one position; -1 pads.
+;; glibc's dynamic default rows are its libc.so GROUP script (libc.so.6,
+;; libc_nonshared.a, the loader for __tls_get_addr). musl's libc.so is the
+;; loader itself (Alpine ships libc.so as a symlink to it). Profile inputs
+;; have no groups, so static runtime rows repeat libc.a after libgcc_eh for
+;; its dl_iterate_phdr, as GCC's --start-group -lgcc -lgcc_eh -lc does.
 (define (expected-roles [mode : i64] [musl : bool] [position : i64]) : (Array
     i64
     3)
@@ -191,11 +206,11 @@
     [(= position 2)
       (cond
         [(or (= mode 3) (= mode 4)) (array 10 -1 -1)]
-        [musl (array 11 -1 -1)]
-        [else (array 11 12 -1)])]
+        [musl (array 16 -1 -1)]
+        [else (array 11 12 16)])]
     [else
       (if (or (= mode 3) (= mode 4))
-        (array 13 14 -1)
+        (array 13 14 10)
         (array 13 15 -1))]))
 
 (define (evidence-index [kind : (& k t.LinuxEvidenceKind)]) : i64
@@ -230,10 +245,11 @@
     (when (string.eq (& (array-ref request.roots i).id) id) (return i)))
   -1)
 
-(define (tools-root? [request : (& r t.LinuxImportRequest)] [root : i64]) : bool
+(define (root-kind [request : (& r t.LinuxImportRequest)] [root : i64]) : i64
   (match (array-ref request.roots root).role
-    [(t.ToolsRoot) true]
-    [_ false]))
+    [(t.SysrootRoot) 0]
+    [(t.CompilerRuntimeRoot) 1]
+    [(t.ToolsRoot) 2]))
 
 (define (check-header [request : (& r t.LinuxImportRequest)]) : Check
   (when
@@ -301,6 +317,19 @@
     (> (array-length (& binding.roots)) max-roots)
     (return
       (fail (t.LimitExceeded) "binding.roots" "root bindings exceed the bound")))
+  (let
+    [counts : (Array i64 3) (make-array i64 3)]
+    (for [i (iterator.range 0 (array-length (& request.roots)))]
+      (let
+        [kind : i64 (root-kind request i)]
+        (set! (array-ref counts kind) (+ (array-ref counts kind) 1))))
+    (when
+      (or (!= (array-ref counts 0) 1) (!= (array-ref counts 1) 1))
+      (return
+        (fail
+          (t.InvalidRoot)
+          "request.roots.role"
+          "exactly one sysroot and one compiler runtime root are required"))))
   (for [i (iterator.range 0 (array-length (& request.roots)))]
     (let
       [id : (& r str) (& (array-ref request.roots i).id)]
@@ -467,13 +496,13 @@
                 "path is not a normalized non-escaping relative path: "
                 (string.copy (& file.id))))))
         (when
-          (!= (tools-root? request root) (>= role first-tool-role))
+          (!= (root-kind request root) (role-root role))
           (return
             (fail
               (t.InvalidFile)
               "request.files.root-id"
               (str_cat.str-cat
-                "tools live only in tools roots and runtime files never do: "
+                "file lives in a root of the wrong role: "
                 (string.copy (& file.id))))))
         (for [j (iterator.range 0 i)]
           (let
@@ -526,7 +555,31 @@
                       "file leaf does not name its role: "
                       (string.copy (& file.id)))))))))
         (try
-          (check-observation request binding i (&mut (array-ref observed i)))))))
+          (check-observation request binding i (&mut (array-ref observed i))))))
+    (for [j (iterator.range 0 (array-length (& binding.observations)))]
+      (let
+        [row : (& b t.LinuxFileObservation)
+          (& (array-ref binding.observations j))]
+        [selected : bool false]
+        (for [i (iterator.range 0 (array-length (& request.files)))]
+          (when
+            (and
+              (string.eq
+                (& row.root-id)
+                (& (array-ref request.files i).root-id))
+              (string.eq
+                (& row.relative)
+                (& (array-ref request.files i).relative)))
+            (set! selected true)))
+        (unless
+          selected
+          (return
+            (fail
+              (t.ObservationMismatch)
+              "binding.observations"
+              (str_cat.str-cat
+                "observation matches no selected file: "
+                (string.copy (& row.relative)))))))))
   (OkCheck))
 
 (define (tool-identities
@@ -578,9 +631,7 @@
       (set! (deref out) tools)))
   (OkCheck))
 
-(define (check-evidence
-  [request : (& r t.LinuxImportRequest)]
-  [supports : (&mut s (Array n.CapabilitySupport 4))]) : Check
+(define (check-evidence [request : (& r t.LinuxImportRequest)]) : Check
   (let
     [seen : (Array bool 4) (make-array bool 4)]
     [musl : bool
@@ -636,8 +687,7 @@
                 (fail
                   (t.InvalidEvidence)
                   field
-                  "evidence must cite a selected runtime file")))))
-        (set! (array-ref supports k) (clone.deep row.support))))
+                  "evidence must cite a selected runtime file")))))))
     (for [k (iterator.range 0 4)]
       (when
         (not (array-ref seen k))
@@ -822,7 +872,31 @@
     (n.OutputPeDll)
     (n.OutputImportLibrary)))
 
-;; Only rows backed by this mode's schedule, the debug policy or explicit
+;; Evidence row `k` is supported in a mode only when one of its cited files
+;; is a row of that mode; evidence is never copied across modes.
+(define (mode-evidence
+  [request : (& r t.LinuxImportRequest)]
+  [support : (& s t.LinuxModeSupport)]
+  [k : i64]) : n.CapabilitySupport
+  (for [i (iterator.range 0 (array-length (& request.evidence)))]
+    (let
+      [row : (& r t.LinuxEvidenceRow) (& (array-ref request.evidence i))]
+      (when
+        (= (evidence-index (& row.kind)) k)
+        (match row.support
+          [(n.Supported _)
+            (for [j (iterator.range 0 (array-length (& row.file-ids)))]
+              (for [m (iterator.range 0 (array-length (& support.rows)))]
+                (when
+                  (string.eq
+                    (& (array-ref row.file-ids j))
+                    (& (array-ref support.rows m).file-id))
+                  (return (clone.deep row.support)))))
+            (return (n.Unsupported (n.NotImplemented)))]
+          [_ (return (clone.deep row.support))]))))
+  (n.Unsupported (n.NotImplemented)))
+
+;; Only rows backed by this mode's schedule, the debug policy or this mode's
 ;; evidence are supported; everything else stays unsupported with a reason.
 (define (capability-support
   [kind : (& k n.CapabilityKind)]
@@ -863,8 +937,7 @@
   [binding : (& b t.LinuxImportBinding)]
   [observed : (& o (__tl_dyn-array i64))]
   [mode : i64]
-  [support : (& s t.LinuxModeSupport)]
-  [evidence : (& e (Array n.CapabilitySupport 4))]) : n.NativeToolchainProfile
+  [support : (& s t.LinuxModeSupport)]) : n.NativeToolchainProfile
   (let
     [musl : bool
       (match request.runtime
@@ -880,7 +953,7 @@
     [file-count : i64 0]
     [startup : bool false]
     (for [i (iterator.range 0 (array-length (& request.roots)))]
-      (unless (tools-root? request i) (set! root-count (+ root-count 1))))
+      (when (< (root-kind request i) 2) (set! root-count (+ root-count 1))))
     (for [i (iterator.range 0 (array-length (& request.files)))]
       (when
         (< (role-index (& (array-ref request.files i).role)) first-tool-role)
@@ -898,6 +971,12 @@
       [capabilities : (__tl_dyn-array n.CapabilityRow)
         (__tl_make-array n.CapabilityRow 34)]
       [kinds : (Array n.CapabilityKind 34) (capability-kinds)]
+      [evidence : (Array n.CapabilitySupport 4)
+        (array
+          (mode-evidence request support 0)
+          (mode-evidence request support 1)
+          (mode-evidence request support 2)
+          (mode-evidence request support 3))]
       [dwarf : bool
         (match request.debug.form
           [(n.DwarfDebug) true]
@@ -907,8 +986,8 @@
       (set! (array-ref outputs 0) (mode-output mode))
       (set! (array-ref identities 0) (string.copy (& contract)))
       (for [i (iterator.range 0 (array-length (& request.roots)))]
-        (unless
-          (tools-root? request i)
+        (when
+          (< (root-kind request i) 2)
           (set!
             (array-ref roots next)
             (n.LogicalRoot
@@ -955,7 +1034,7 @@
         (let
           [kind : n.CapabilityKind (clone.deep (array-ref kinds k))]
           [value : n.CapabilitySupport
-            (capability-support (& kind) mode dwarf evidence)]
+            (capability-support (& kind) mode dwarf (& evidence))]
           [helper : String
             (match value
               [(n.Supported _) (string.copy (& contract))]
@@ -1004,7 +1083,8 @@
         (clone.deep support.hardening)))))
 
 ;; Admit one mode profile through the common validator against a minimal
-;; manifest carrying only the explicit v1 controls, then fingerprint it.
+;; manifest carrying only the explicit v1 controls. Validation encodes the
+;; profile once; that frame and the manifest's checked digest are the result.
 (define (admit-profile [profile : n.NativeToolchainProfile] [mode : i64]) : ModeResult
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
@@ -1023,7 +1103,9 @@
           (string.copy (& profile.id))
           "soname"
           (cast 0 : u64))
-        (n.Control (n.SonameControl "libtypelisp-profile-check.so"))))
+        (n.Control
+          (n.SonameControl
+            (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")))))
     (match (builder.finish
       events
       (& profile)
@@ -1039,8 +1121,12 @@
         (let
           [input : n.NativeLinkSemanticInput
             (n.NativeLinkSemanticInput manifest profile)]
+          [frame : byte_buf.ByteBuf (byte_buf.new)]
           [validation : core.NativeLinkValidation
-            (core.validate (& input) (& limits))]
+            (core.validate-into!
+              (& input)
+              (& limits)
+              (codec.RetainProfileFrame (&mut frame)))]
           (when
             (not validation.ok)
             (return
@@ -1053,33 +1139,19 @@
                   (if (> validation.count 0)
                     (clone.deep (array-ref validation.diagnostics 0).detail)
                     "profile validation incomplete")))))
-          (match (codec.encode-profile-record (& input.profile) (& limits.wire))
-            [(codec.NativeBytes bytes)
-              (match (codec.digest-bytes (clone.deep bytes))
-                [(codec.NativeDigest identity)
-                  (OkMode
-                    (t.LinuxModeOutcome
-                      (mode-kind mode)
-                      (t.ModeProfile (clone.deep input.profile) bytes identity)))]
-                [_
-                  (ErrMode
-                    (t.LinuxImportError
-                      (t.ProfileInvalid)
-                      "profile.canonical"
-                      "profile digest failed"))])]
-            [_
-              (ErrMode
-                (t.LinuxImportError
-                  (t.ProfileInvalid)
-                  "profile.canonical"
-                  "profile cannot be encoded within limits"))]))])))
+          (OkMode
+            (t.LinuxModeOutcome
+              (mode-kind mode)
+              (t.ModeProfile
+                (clone.deep input.profile)
+                (byte_buf.to-array frame)
+                (clone.deep input.manifest.profile.content)))))])))
 
 (define (import-mode
   [request : (& r t.LinuxImportRequest)]
   [binding : (& b t.LinuxImportBinding)]
   [observed : (& o (__tl_dyn-array i64))]
-  [mode : i64]
-  [evidence : (& e (Array n.CapabilitySupport 4))]) : ModeResult
+  [mode : i64]) : ModeResult
   (let
     [found : i64 -1]
     [field : String (str_cat.str-cat "request.modes." (mode-key mode))]
@@ -1125,13 +1197,7 @@
                   (mode-kind mode)
                   (t.ModeNotSupported (t.NoSchemaOutputKind))))
               (admit-profile
-                (mode-profile
-                  request
-                  binding
-                  observed
-                  mode
-                  (& support)
-                  evidence)
+                (mode-profile request binding observed mode (& support))
                 mode))])])))
 
 (define (import-request
@@ -1144,19 +1210,13 @@
       (__tl_make-array i64 (array-length (& request.files)))]
     [tools : (__tl_dyn-array t.LinuxToolIdentity)
       (__tl_make-array t.LinuxToolIdentity 0)]
-    [evidence : (Array n.CapabilitySupport 4)
-      (array
-        (n.Unsupported (n.NotImplemented))
-        (n.Unsupported (n.NotImplemented))
-        (n.Unsupported (n.NotImplemented))
-        (n.Unsupported (n.NotImplemented)))]
     [modes : (__tl_dyn-array t.LinuxModeOutcome)
       (__tl_make-array t.LinuxModeOutcome mode-count)]
     (try (check-files request binding (&mut observed)))
     (try (tool-identities request binding (& observed) (&mut tools)))
-    (try (check-evidence request (&mut evidence)))
+    (try (check-evidence request))
     (for [mode (iterator.range 0 mode-count)]
-      (match (import-mode request binding (& observed) mode (& evidence))
+      (match (import-mode request binding (& observed) mode)
         [(ErrMode error) (return (t.ErrLinuxImport error))]
         [(OkMode outcome) (set! (array-ref modes mode) outcome)]))
     (t.OkLinuxImport (t.LinuxImportResult modes tools))))

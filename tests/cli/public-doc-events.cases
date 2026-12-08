@@ -396,3 +396,53 @@ exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" "{{compiler}}" doc --manif
 exit 1
 stderr contains another package identity than 'bare@0.1.0 path:vendor/bare'
 test ! -e "{{dir}}/app/target/doc/index.html"
+
+# --no-deps removes the dependency sites an earlier run wrote under
+# target/doc/deps without following links, and refuses a link at deps itself.
+case doc-package-no-deps-cleanup
+file app/typelisp.pkg
+(package
+  (name "docs_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies (util "vendor/util")))
+end-file
+file app/src/main.tl
+;: The util module.
+(import util.src.lib as util)
+(define (main) : i64 0)
+end-file
+file app/vendor/util/typelisp.pkg
+(package (name "util") (version "0.1.0") (kind lib) (entry "src/lib.tl"))
+end-file
+file app/vendor/util/src/lib.tl
+;# Util docs.
+end-file
+file outside/keep.txt
+kept
+end-file
+step with-deps
+exec "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/first"
+exit 0
+test -f "{{dir}}/app/target/doc/deps/util-0.1.0-fc316917a5040621/index.html"
+if-host linux
+step stale-tree-with-link
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/doc/deps/util-0.1.0-fc316917a5040621/linked"
+exec "{{compiler}}" doc --no-deps --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/second"
+exit 0
+test ! -e "{{dir}}/app/target/doc/deps"
+test -f "{{dir}}/outside/keep.txt"
+sh ! grep -qF 'href="deps/' "{{dir}}/app/target/doc/index.html"
+step linked-deps-refused
+sh ln -s "{{dir}}/outside" "{{dir}}/app/target/doc/deps"
+exec "{{compiler}}" doc --no-deps --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains cannot remove stale dependency docs
+test -f "{{dir}}/outside/keep.txt"
+end-if
+if-host windows
+step stale-tree
+exec "{{compiler}}" doc --no-deps --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/second"
+exit 0
+test ! -e "{{dir}}/app/target/doc/deps"
+end-if

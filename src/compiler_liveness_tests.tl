@@ -86,11 +86,11 @@
       (compiler-live-set-remove (live.clone-compiler-live-i64-set (& a)) 31)]
     [unioned : live.CompilerLiveI64Set
       (live.compiler-live-set-union
-        (live.clone-compiler-live-i64-set (& removed))
+        (live.compiler-live-shared-view removed)
         (compiler-live-set2 31 65))]
     [minus : live.CompilerLiveI64Set
       (live.compiler-live-set-minus
-        (live.clone-compiler-live-i64-set (& unioned))
+        (live.compiler-live-shared-view unioned)
         (compiler-live-set2 0 65))]
     [trimmed : live.CompilerLiveI64Set
       (compiler-live-set-remove

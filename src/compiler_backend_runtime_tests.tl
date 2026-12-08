@@ -302,8 +302,8 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_memcpy:\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small")
-        "Linux tl_memcpy dispatches >64B bulk copies before the 1-byte shortcut")
+          "tl_memcpy:\n    cmpq $1, %rdx\n    je .Ltl_memcpy_one\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small")
+        "Linux tl_memcpy keeps 1-byte shortcut and checks <=64B before overlap")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
@@ -312,8 +312,8 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_memcpy_fresh:\n    movq %rdx, %rcx\n.Ltl_memcpy_fwd:\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd_bulk")
-        "Linux fresh-copy entry shares the >64B bulk forward core")
+          "tl_memcpy_fresh:\n    cmpq $1, %rdx\n    je .Ltl_memcpy_one\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd_bulk\n.Ltl_memcpy_fwd:\n    cmpq $8, %rcx\n    jae .Ltl_memcpy_fwd_bulk\n    rep movsb\n    ret")
+        "Linux fresh-copy entry keeps 1-byte shortcut and shares the >64B bulk forward core")
       (test.assert-true
         (and
           (compiler-backend-runtime-test-contains?

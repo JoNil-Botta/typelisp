@@ -1042,21 +1042,23 @@ tl_region_reset:
 ;; the architecture does not promise for overlapping regions.
 ;; Arguments are SysV: %rdi = dst, %rsi = src, %rdx = count (8-byte slots).
 ;;
-;; For tl_memcpy/tl_memcpy_fresh, `>64 B` bulk copies are dispatched before the
-;; 1-byte shortcut and use `rep movsq` (`1.00 Ir/8B`, zero loop branches) plus
-;; an overlap-safe 8-byte tail pre-loaded from `-8(%rsi,%rdx)` before `rep movsq`
-;; so `dst <= src` overlap with `src - dst < 8` never re-reads overwritten bytes
-;; and `rep movsb` startup latency is avoided. `src < dst < src+n` keeps the
-;; exact overlap-safe backward path (`dst == src` returns immediately). Counts
-;; `<=64 B` dispatch into size classes that load their entire source before the
-;; first store, preserving memmove semantics while keeping the 1-byte shortcut
-;; first inside the small arm. Zero touches neither pointer. Only SysV
-;; caller-saved GPRs and XMM0..3 are used. The forward-loop helpers retain
-;; their separate propagation semantics.
+;; For tl_memcpy/tl_memcpy_fresh, the 1-byte shortcut avoids dispatch overhead
+;; for text-buffer appends, `>64 B` bulk copies use `rep movsq` (`1.00 Ir/8B`,
+;; zero loop branches) plus an overlap-safe 8-byte tail pre-loaded from
+;; `-8(%rsi,%rdx)` before `rep movsq` so `dst <= src` overlap with
+;; `src - dst < 8` never re-reads overwritten bytes and `rep movsb` startup
+;; latency is avoided. `src < dst < src+n` keeps the exact overlap-safe backward
+;; path (`dst == src` returns immediately). Counts `<=64 B` dispatch into size
+;; classes that load their entire source before the first store, preserving
+;; memmove semantics. Zero touches neither pointer. Only SysV caller-saved GPRs
+;; and XMM0..3 are used. The forward-loop helpers retain their separate
+;; propagation semantics.
 (define (compiler-backend-runtime-memcpy-functions) : String
   "    .globl tl_memcpy
     .type tl_memcpy,@function
 tl_memcpy:
+    cmpq $1, %rdx
+    je .Ltl_memcpy_one
     movq %rdx, %rcx
     cmpq $64, %rcx
     jbe .Ltl_memcpy_small
@@ -1081,8 +1083,6 @@ tl_memcpy:
     cld
     ret
 .Ltl_memcpy_small:
-    cmpq $1, %rcx
-    je .Ltl_memcpy_one
     cmpq $16, %rcx
     ja .Ltl_memcpy_above_16
     cmpq $8, %rcx
@@ -1090,17 +1090,19 @@ tl_memcpy:
     cmpq $4, %rcx
     jae .Ltl_memcpy_small_8
     cmpq $2, %rcx
-    jb .Ltl_memcpy_small_done
+    jae .Ltl_memcpy_small_4
+    testq %rcx, %rcx
+    je .Ltl_memcpy_small_done
+.Ltl_memcpy_one:
+    movzbl (%rsi), %eax
+    movb %al, (%rdi)
+.Ltl_memcpy_small_done:
+    ret
 .Ltl_memcpy_small_4:
     movzwl (%rsi), %eax
     movzwl -2(%rsi,%rcx), %edx
     movw %ax, (%rdi)
     movw %dx, -2(%rdi,%rcx)
-    ret
-.Ltl_memcpy_one:
-    movzbl (%rsi), %eax
-    movb %al, (%rdi)
-.Ltl_memcpy_small_done:
     ret
 .Ltl_memcpy_small_8:
     movl (%rsi), %eax
@@ -1136,11 +1138,17 @@ tl_memcpy:
     .globl tl_memcpy_fresh
     .type tl_memcpy_fresh,@function
 tl_memcpy_fresh:
+    cmpq $1, %rdx
+    je .Ltl_memcpy_one
     movq %rdx, %rcx
-.Ltl_memcpy_fwd:
     cmpq $64, %rcx
     jbe .Ltl_memcpy_small
     jmp .Ltl_memcpy_fwd_bulk
+.Ltl_memcpy_fwd:
+    cmpq $8, %rcx
+    jae .Ltl_memcpy_fwd_bulk
+    rep movsb
+    ret
     .size tl_memcpy_fresh, . - tl_memcpy_fresh
 ")
 

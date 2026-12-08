@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 1749. Blocked proofs: 1963. Submitted proofs awaiting substantive review: 116. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 1757. Blocked proofs: 1963. Submitted proofs awaiting substantive review: 116. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -117,9 +117,9 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 
 The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
 
-Disposition coverage in this import closure is incomplete. Unreviewed owners: 1749. Blocked proofs: 1963. Submitted proofs: 116. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 1757. Blocked proofs: 1963. Submitted proofs: 116. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
-Distinct unresolved call sites (owner and site): 436. Owners with unresolved sites: 249. Owners with blocked call closures: 827. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
+Distinct unresolved call sites (owner and site): 436. Owners with unresolved sites: 249. Owners with blocked call closures: 832. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
 
 Distinct observed operations without a matching surface ID: 0.
 
@@ -4737,6 +4737,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "ctor_fwd") (Effect)]
       [(string.eq pass "slot_fwd") (Effect)]
       [(string.eq pass "copy_fwd") (Effect)]
+      [(string.eq pass "nrvo") (Effect)]
       [(string.eq pass "group_addrof") (Effect)]
       [(string.eq pass "aggregate_split") (Effect)]
       [(string.eq pass "loop_promote")

@@ -1,7 +1,6 @@
 ;; compiler_semantic_index_tests.tl - White-box tests for the semantic source index:
 ;; record, visibility, macro, partial-check and canonical-symbol checks.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.env)
@@ -217,16 +216,10 @@
     (for [path-index (iterator.range 0 index.path-len)]
       (+=
         bytes
-        (string.string-length
-          (owned_view.compiler-owned-array-element-shared-view
-            index.paths
-            path-index).path)))
+        (string.string-length (& (array-ref index.paths path-index)).path)))
     (for [binding-index (iterator.range 0 index.binding-len)]
       (let
-        [binding : sem.CompilerSemanticBinding
-          (owned_view.compiler-owned-array-element-shared-view
-            index.bindings
-            binding-index)]
+        [binding (& (array-ref index.bindings binding-index))]
         (+=
           bytes
           (+
@@ -235,10 +228,7 @@
     (for [candidate-index (iterator.range 0 index.top-candidate-len)]
       (+=
         bytes
-        (string.string-length
-          (owned_view.compiler-owned-array-element-shared-view
-            index.top-labels
-            candidate-index))))
+        (string.string-length (& (array-ref index.top-labels candidate-index)))))
     bytes))
 
 (define (compiler-semantic-source-index-visible-binding-count
@@ -279,10 +269,7 @@
     [found : i64 -1]
     (while (and (< found 0) (< record-index index.len))
       (let
-        [record : sem.CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record (& (array-ref index.records record-index))]
         (if (and
           (match record.role
             [(Definition) true]
@@ -355,10 +342,7 @@
     [found : i64 -1]
     (while (and (< found 0) (< record-index index.len))
       (let
-        [record : sem.CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record (& (array-ref index.records record-index))]
         [symbol : sem.CompilerSemanticSymbolId record.symbol]
         (if (and
           (string.eq record.display-name name)
@@ -381,7 +365,7 @@
 (define (compiler-semantic-source-index-find-name-occurrence
   [index : (& index sem.CompilerSemanticSourceIndex)]
   [path : (& path str)]
-  [name : String]
+  [name : (& str)]
   [role : sem.CompilerSemanticRecordRole]
   [occurrence : i64]) : i64
   (let
@@ -390,10 +374,7 @@
     [found : i64 -1]
     (while (and (< found 0) (< record-index index.len))
       (let
-        [record : sem.CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record (& (array-ref index.records record-index))]
         (if (and
           (string.eq record.display-name name)
           (match role
@@ -424,14 +405,14 @@
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        (owned_view.compiler-owned-shared-view name)
+        (& name)
         Definition
         definition-occurrence)]
     [use-index : i64
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        name
+        (& name)
         Use
         use-occurrence)]
     (and
@@ -469,10 +450,7 @@
     [found : i64 -1]
     (while (and (< found 0) (< record-index index.len))
       (let
-        [record : sem.CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record (& (array-ref index.records record-index))]
         (if (and
           (match record.role
             [(Use) true]
@@ -497,10 +475,7 @@
     [count : i64 0]
     (for [record-index (iterator.range 0 index.len)]
       (let
-        [record : sem.CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record (& (array-ref index.records record-index))]
         (if (and
           (match record.role
             [(Use) true]
@@ -650,21 +625,21 @@
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "answer"
+        (& "answer")
         Definition
         0)]
     [parameter-index : i64
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "answer"
+        (& "answer")
         Definition
         1)]
     [local-index : i64
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "answer"
+        (& "answer")
         Definition
         2)]
     [qualified-import-index : i64
@@ -685,22 +660,22 @@
         [init-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             init-offset)]
         [bound-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ body-marker 5))]
         [boundary-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ init-offset (string.string-length "dep.imported-value")))]
         [after-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             after-offset)]
         [top-record : sem.CompilerSemanticRecord
           (sem.compiler-semantic-source-index-get index top-index)]
@@ -863,8 +838,8 @@
 (defmacro (nested-template [hidden : Expr]) : Expr
   `(quasiquote (begin (unquote hidden))))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ first)
         (let
@@ -1073,8 +1048,8 @@
               [answer-symbol : sem.CompilerSemanticSymbolId answer.symbol]
               [answer-start : i64 answer.span.start-byte]
               (match (compiler-check-source-index-with-roots
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& path))
+                (string.copy (& source))
                 (svec.new))
                 [(Ok _ second)
                   (let
@@ -1113,7 +1088,7 @@
                       second-answer.symbol]
                     [invalid-keeps-first : bool
                       (match (compiler-check-source-index-with-roots
-                        (owned_view.compiler-owned-shared-view path)
+                        (string.copy (& path))
                         "(define broken : i64 true)"
                         (svec.new))
                         [(Ok _ replacement)
@@ -1324,7 +1299,7 @@
 
 (define (compiler-check-semantic-index-macro-records-ok?
   [index : (& index sem.CompilerSemanticSourceIndex)]
-  [path : String]
+  [path : (& str)]
   [source : (& source str)]) : bool
   (let
     [local-definition-index : i64
@@ -1559,15 +1534,15 @@
 "]
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ first)
         (let
           [first-ok : bool
             (compiler-check-semantic-index-macro-records-ok?
               (& first)
-              (owned_view.compiler-owned-shared-view path)
+              (& path)
               source)]
           [first-local-index : i64
             (compiler-semantic-source-index-find-macro-use
@@ -1578,8 +1553,8 @@
           [first-local : sem.CompilerSemanticRecord
             (sem.compiler-semantic-source-index-get (& first) first-local-index)]
           (match (compiler-check-source-index-with-roots
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& path))
+            (string.copy (& source))
             (svec.new))
             [(Ok _ second)
               (let
@@ -1595,7 +1570,7 @@
                     second-local-index)]
                 [reset-ok : bool
                   (match (compiler-check-source-index-with-roots
-                    (owned_view.compiler-owned-shared-view path)
+                    (string.copy (& path))
                     "(module semantic.macro.entry)
 (define plain : i64 1)"
                     (svec.new))
@@ -1635,7 +1610,7 @@
                     reset-ok
                     (compiler-check-semantic-index-macro-records-ok?
                       (& second)
-                      path
+                      (& path)
                       source)
                     (>= first-local-index 0)
                     (>= second-local-index 0)
@@ -1683,14 +1658,14 @@
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "callback"
+        (& "callback")
         Definition
         0)]
     [inner-callback-index : i64
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "callback"
+        (& "callback")
         Definition
         1)]
     (if (or
@@ -1705,17 +1680,17 @@
         [lambda-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             lambda-body-offset)]
         [alias-init-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ alias-init-offset (string.string-length "[alias ")))]
         [inner-lambda-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ inner-lambda-offset (string.string-length ") : bool ")))]
         [inner-call-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at index path inner-call-offset)]
@@ -1796,7 +1771,7 @@
 (define (compiler-semantic-record-spells?
   [source : (& source str)]
   [record : (& record sem.CompilerSemanticRecord)]
-  [text : String]) : bool
+  [text : (& str)]) : bool
   (and
     (>= record.span.start-byte 0)
     (string.eq
@@ -1842,37 +1817,37 @@
   [name : String]
   [type-text : String]) : bool
   (match (compiler-check-source-index-with-roots
-    (owned_view.compiler-owned-shared-view path)
-    (owned_view.compiler-owned-shared-view source)
+    (string.copy (& path))
+    (string.copy (& source))
     (svec.new))
     [(sem.ResultCompilerCheckWithSemanticIndex.Ok _ index)
       (let
         [first-definition : i64
           (compiler-semantic-source-index-find-name-occurrence
             (& index)
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view name)
+            (& path)
+            (& name)
             sem.CompilerSemanticRecordRole.Definition
             0)]
         [second-definition : i64
           (compiler-semantic-source-index-find-name-occurrence
             (& index)
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view name)
+            (& path)
+            (& name)
             sem.CompilerSemanticRecordRole.Definition
             1)]
         [extra-definition : i64
           (compiler-semantic-source-index-find-name-occurrence
             (& index)
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view name)
+            (& path)
+            (& name)
             sem.CompilerSemanticRecordRole.Definition
             2)]
         [use : i64
           (compiler-semantic-source-index-find-name-occurrence
             (& index)
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view name)
+            (& path)
+            (& name)
             sem.CompilerSemanticRecordRole.Use
             0)]
         [ok : bool
@@ -1900,29 +1875,20 @@
                   body-use.symbol)
                 (< first.span.start-byte second.span.start-byte)
                 (< second.span.start-byte body-use.span.start-byte)
+                (compiler-semantic-record-spells? (& source) (& first) (& name))
                 (compiler-semantic-record-spells?
-                  (owned_view.compiler-owned-shared-view source)
-                  (& first)
-                  (owned_view.compiler-owned-shared-view name))
-                (compiler-semantic-record-spells?
-                  (owned_view.compiler-owned-shared-view source)
+                  (& source)
                   (& second)
-                  (owned_view.compiler-owned-shared-view name))
+                  (& name))
                 (compiler-semantic-record-spells?
-                  (owned_view.compiler-owned-shared-view source)
+                  (& source)
                   (& body-use)
-                  (owned_view.compiler-owned-shared-view name))
+                  (& name))
                 (or
-                  (string.eq
-                    (owned_view.compiler-owned-shared-view type-text)
-                    "")
+                  (string.eq (& type-text) "")
                   (and
-                    (string.eq
-                      first.resolved-type
-                      (owned_view.compiler-owned-shared-view type-text))
-                    (string.eq
-                      second.resolved-type
-                      (owned_view.compiler-owned-shared-view type-text)))))))]
+                    (string.eq first.resolved-type (& type-text))
+                    (string.eq second.resolved-type (& type-text)))))))]
         (sem.compiler-semantic-source-index-release! (&mut index))
         ok)]
     [(sem.ResultCompilerCheckWithSemanticIndex.Partial _ partial)
@@ -1955,8 +1921,8 @@
         (callback scalar))]
     (if nested (alias (callback 0)) 0)))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ first)
         (let
@@ -1964,56 +1930,56 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "scalar"
+              (& "scalar")
               Definition
               0)]
           [closure-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "closure"
+              (& "closure")
               Definition
               0)]
           [alias-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "alias"
+              (& "alias")
               Definition
               0)]
           [outer-callback-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "callback"
+              (& "callback")
               Definition
               0)]
           [inner-callback-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "callback"
+              (& "callback")
               Definition
               1)]
           [resource-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "resource"
+              (& "resource")
               Definition
               0)]
           [enum-variant-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "SemanticEmpty"
+              (& "SemanticEmpty")
               Definition
               0)]
           [enum-item-definition-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "item"
+              (& "item")
               Definition
               0)]
           (if (or
@@ -2112,8 +2078,8 @@
                   (& first)
                   enum-item-use-index)]
               (match (compiler-check-source-index-with-roots
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& path))
+                (string.copy (& source))
                 (svec.new))
                 [(Ok _ second)
                   (let
@@ -2121,7 +2087,7 @@
                       (compiler-semantic-source-index-find-name-occurrence
                         (& second)
                         path
-                        "alias"
+                        (& "alias")
                         Definition
                         0)]
                     [second-alias : sem.CompilerSemanticRecord
@@ -2204,8 +2170,8 @@
     [(slice) 0]
     [(slice head & tail) (+ head (array-length tail))]))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      source
       (svec.new))
       [(Ok _ first)
         (let
@@ -2213,14 +2179,14 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "head"
+              (& "head")
               Definition
               0)]
           [tail-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               path
-              "tail"
+              (& "tail")
               Definition
               0)]
           (if (or (< head-index 0) (< tail-index 0))
@@ -2287,7 +2253,7 @@
         (svec.push-ref! (&mut items) "stdlib")
         items)]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       source
       roots)
       [(Ok _ index)
@@ -2296,56 +2262,56 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ref"
+              (& "ref")
               Definition
               0)]
           [ref-closure-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ref-closure"
+              (& "ref-closure")
               Definition
               0)]
           [move-closure-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "move-closure"
+              (& "move-closure")
               Definition
               0)]
           [consume-closure-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "consume-closure"
+              (& "consume-closure")
               Definition
               0)]
           [owner-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "owner"
+              (& "owner")
               Definition
               0)]
           [phase-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "phase"
+              (& "phase")
               Definition
               0)]
           [raw-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "raw-copy"
+              (& "raw-copy")
               Definition
               0)]
           [taken-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "taken"
+              (& "taken")
               Definition
               0)]
           [ok : bool
@@ -2401,7 +2367,7 @@
       (compiler-semantic-source-index-find-name-occurrence
         index
         path
-        "shadow"
+        (& "shadow")
         Definition
         10)]
     (if (or
@@ -2420,49 +2386,49 @@
         [resource-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             resource-body)]
         [resource-init-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ resource-init (string.string-length "[resource ")))]
         [resource-sibling-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             resource-sibling)]
         [foreach-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+
               foreach-body
               (string.string-length "[i : i64 0 n]) (let [_seen : i64 ")))]
         [scan-value-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ scan-value 7))]
         [scan-body-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             scan-body)]
         [reduce-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ reduce-value 3))]
         [inner-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ inner-shadow 24))]
         [sibling-init-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
             index
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             (+ sibling-shadow (string.string-length "[shadow : i64 (+ ")))]
         [sibling-body-query : sem.CompilerSemanticVisibleBindingQuery
           (compiler-semantic-test-query-at
@@ -2579,7 +2545,7 @@
   (let
     [path : String "src/tests/semantic_spmd_state.tl"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       source
       (svec.new))
       [(Ok _ index)
@@ -2726,8 +2692,8 @@
 (define (main) : i64
   (+ (deep 1) (pattern-resource (ScopeSome 2)) (macro-use 3) (spmd-scope 4) (spmd-domain 5)))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ index)
         (let
@@ -2784,7 +2750,7 @@
                   (compiler-semantic-source-index-find-name-occurrence
                     (& index)
                     path
-                    "macro-local"
+                    (& "macro-local")
                     Definition
                     0)
                   0)
@@ -2887,8 +2853,8 @@
 (define (later [same : i64]) : i64 (+ same good))"]
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view invalid-source)
+      (string.copy (& path))
+      (string.copy (& invalid-source))
       (svec.new))
       [(Partial diagnostics partial)
         (let
@@ -2942,7 +2908,7 @@
               (& partial)
               partial-same-local-index)]
           (match (compiler-check-source-index-with-roots
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             valid-source
             (svec.new))
             [(Ok _ complete)
@@ -2984,7 +2950,7 @@
                     (sem.compiler-semantic-source-index-complete? (& complete))
                     (match (sem.compiler-semantic-source-index-query
                       (& partial)
-                      (owned_view.compiler-owned-shared-view path)
+                      (string.copy (& path))
                       partial-same-local.span.end-byte)
                       [(Some query)
                         (>
@@ -3067,8 +3033,8 @@
 (define (uses-anchor) : i64 (+ partial-anchor 1))
 (define unfinished : i64 (+ partial-anchor 2))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view invalid-source)
+      (string.copy (& path))
+      (string.copy (& invalid-source))
       (svec.new))
       [(Partial diagnostics partial)
         (let
@@ -3098,7 +3064,7 @@
               (& partial)
               partial-use-index)]
           (match (compiler-check-source-index-with-roots
-            (owned_view.compiler-owned-shared-view path)
+            (string.copy (& path))
             valid-source
             (svec.new))
             [(Ok _ complete)
@@ -3157,8 +3123,8 @@
     [source : String "(define)
 (define later : i64 missing-value)"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Partial diagnostics partial)
         (let
@@ -3204,7 +3170,7 @@
   [expected-name : String]
   [expected-present : bool]) : bool
   (match (compiler-check-source-index-with-roots
-    (owned_view.compiler-owned-shared-view path)
+    (string.copy (& path))
     source
     (svec.new))
     [(Partial diagnostics partial)
@@ -3234,20 +3200,20 @@
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
     [before-first : bool
       (compiler-check-semantic-index-partial-edge-result-ok?
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& path))
         ")\n(define later : i64 1)"
         "later"
         true)]
     [bad-import : bool
       (compiler-check-semantic-index-partial-edge-result-ok?
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& path))
         "(import semantic.index.definitely_missing as missing)\n(define local : i64 1)"
         "local"
         false)]
     [bounded : bool true]
     (for [iteration (iterator.range 0 8)]
       (if (compiler-check-semantic-index-partial-edge-result-ok?
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy (& path))
         "(define current : i64 true)"
         "current"
         true)
@@ -3313,7 +3279,7 @@
 (define (pair-value [pair : ChosenPair]) : i64 pair.value)"]
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view first-path)
+      (string.copy (& first-path))
       first-source
       (svec.new))
       [(Ok _ first)
@@ -3327,7 +3293,7 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& first)
               first-path
-              "shared-value"
+              (& "shared-value")
               Use
               1)]
           [first-noise-index : i64
@@ -3372,8 +3338,8 @@
               shared-path
               "SharedPair")]
           (match (compiler-check-source-index-with-roots
-            (owned_view.compiler-owned-shared-view second-path)
-            (owned_view.compiler-owned-shared-view second-source)
+            (string.copy (& second-path))
+            (string.copy (& second-source))
             (svec.new))
             [(Ok _ second)
               (let
@@ -3386,21 +3352,21 @@
                   (compiler-semantic-source-index-find-name-occurrence
                     (& second)
                     second-path
-                    "shared-value"
+                    (& "shared-value")
                     Use
                     0)]
                 [second-shared-alias-definition-index : i64
                   (compiler-semantic-source-index-find-name-occurrence
                     (& second)
                     second-path
-                    "shared-value"
+                    (& "shared-value")
                     Definition
                     0)]
                 [second-shared-alias-use-index : i64
                   (compiler-semantic-source-index-find-name-occurrence
                     (& second)
                     second-path
-                    "shared-value"
+                    (& "shared-value")
                     Use
                     1)]
                 [second-local-index : i64
@@ -3677,12 +3643,12 @@
 
 (define steady : i64 1)"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       first-source
       (svec.new))
       [(Ok _ first)
         (match (compiler-check-source-index-with-roots
-          (owned_view.compiler-owned-shared-view path)
+          (string.copy (& path))
           second-source
           (svec.new))
           [(Ok _ second)
@@ -3736,7 +3702,7 @@
 (define (left [local : i64]) : i64 local)
 (define (right [local : i64]) : i64 local)"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       source
       (svec.new))
       [(Ok _ index)
@@ -3745,28 +3711,28 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "Same"
+              (& "Same")
               Definition
               0)]
           [type-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "Same"
+              (& "Same")
               Definition
               1)]
           [left-local-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "local"
+              (& "local")
               Definition
               0)]
           [right-local-index : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "local"
+              (& "local")
               Definition
               1)]
           [value : sem.CompilerSemanticRecord
@@ -3806,12 +3772,12 @@
   (let
     [path : String "src/tests/semantic_canonical_rename.tl"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
+      (string.copy (& path))
       "(module semantic.canonical.rename)\n(define before : i64 1)"
       (svec.new))
       [(Ok _ first)
         (match (compiler-check-source-index-with-roots
-          (owned_view.compiler-owned-shared-view path)
+          (string.copy (& path))
           "(module semantic.canonical.rename)\n(define after : i64 1)"
           (svec.new))
           [(Ok _ second)
@@ -3899,8 +3865,8 @@
     [imported-path : String "src/tests/semantic/index/nominal_dep.tl"]
     [build-start : i64 (compiler-semantic-index-smoke-timing-start)]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ index)
         (let
@@ -3914,63 +3880,63 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "left"
+              (& "left")
               Definition
               0)]
           [other-left-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "left"
+              (& "left")
               Definition
               1)]
           [right-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "right"
+              (& "right")
               Definition
               0)]
           [full-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Definition
               0)]
           [other-full-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Definition
               1)]
           [left-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "left"
+              (& "left")
               Use
               0)]
           [right-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "right"
+              (& "right")
               Use
               0)]
           [full-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Use
               0)]
           [other-full-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Use
               2)]
           ;; The expected OtherChoice resolves the second enum's variant; the
@@ -3979,133 +3945,133 @@
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Use
               3)]
           [other-full-qualified-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticFull"
+              (& "SemanticFull")
               Use
               4)]
           [pair-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "SemanticPair"
+              (& "SemanticPair")
               Use
               0)]
           [left-write-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "left"
+              (& "left")
               Use
               2)]
           [dispatch-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "dispatch-scalar"
+              (& "dispatch-scalar")
               Definition
               0)]
           [dispatch-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "dispatch-scalar"
+              (& "dispatch-scalar")
               Use
               0)]
           [alias-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "nd"
+              (& "nd")
               Definition
               0)]
           [alias-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "nd"
+              (& "nd")
               Use
               0)]
           [imported-box-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               imported-path
-              "ImportedBox"
+              (& "ImportedBox")
               Definition
               0)]
           [imported-box-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ImportedBox"
+              (& "ImportedBox")
               Use
               0)]
           [imported-choice-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               imported-path
-              "ImportedChoice"
+              (& "ImportedChoice")
               Definition
               0)]
           [imported-choice-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ImportedChoice"
+              (& "ImportedChoice")
               Use
               0)]
           [imported-some-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               imported-path
-              "ImportedSome"
+              (& "ImportedSome")
               Definition
               0)]
           [imported-some-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ImportedSome"
+              (& "ImportedSome")
               Use
               0)]
           [imported-some-pattern-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ImportedSome"
+              (& "ImportedSome")
               Use
               1)]
           [imported-none-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               imported-path
-              "ImportedNone"
+              (& "ImportedNone")
               Definition
               0)]
           [imported-none-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "ImportedNone"
+              (& "ImportedNone")
               Use
               0)]
           [imported-field-def-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               imported-path
-              "value"
+              (& "value")
               Definition
               0)]
           [imported-field-use-i : i64
             (compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "value"
+              (& "value")
               Use
               0)]
           [selection-timing-ok : bool
@@ -4545,8 +4511,8 @@
       (+ inner n)]
     [(None) n]))"]
     (match (compiler-check-source-index-with-roots
-      (owned_view.compiler-owned-shared-view path)
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& path))
+      source
       (svec.new))
       [(sem.ResultCompilerCheckWithSemanticIndex.Ok _ index)
         (let

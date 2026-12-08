@@ -48,16 +48,6 @@
 (define (ast-lit-string-text [string-id : i64]) : String
   (ci.intern-str string-id))
 
-(define (ast-spmd-param-class-list-box-shared-view
-  [value : (Box ast.AstSpmdParamClassList)]) : ast.AstSpmdParamClassList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (cast address : u64) : (Ptr ast.AstSpmdParamClassList))))))
-
 (define (ast-expr-node-pool-state-mark
   [pool : (& pool ast.AstExprNodePoolState)]) : i64
   (ast.ast-expr-node-pool-state-len pool))
@@ -649,7 +639,7 @@
             [item : ast.AstSpmdSpecialization
               (ast.ast-spmd-specialization-list-get (& copied-items) 0 fallback)]
             [copied-classes : ast.AstSpmdParamClassList
-              (ast-spmd-param-class-list-box-shared-view item.args)]
+              (__tl-box-place item.args)]
             (and
               (= (ast.ast-spmd-specialization-list-len (& copied-items)) 1)
               (= item.lanes 8)
@@ -806,7 +796,7 @@
         (& (ast.ast-ty-ptr (& (ast.ast-ty-array (& (I64)) 4)))))]
     [fn-ty : ast.AstType (ast.ast-ty-func arg-tys (& ret-ty))]
     [nested-ty-ok? : bool
-      (match (ast.ast-place-shared-view fn-ty)
+      (match (& fn-ty)
         [(Func _ ret)
           (match (ast.ty-node-get ret)
             [(Ref region ptr)
@@ -904,19 +894,19 @@
           (ast.ast-field-def-list-new))]
       [marked : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view unmarked)
+          (ast.clone-ast-decl (& unmarked))
           1)]
       [comptime-decl : ast.AstDecl
-        (ast.ast-decl-comptime-decl (ast.ast-place-shared-view marked))]
+        (ast.ast-decl-comptime-decl (ast.clone-ast-decl (& marked)))]
       [generated-decl : ast.AstDecl
         (ast.ast-decl-comptime-decl-with-meta
           No
-          (ast.ast-place-shared-view marked))]
+          (ast.clone-ast-decl (& marked)))]
       [unsafe-decl : ast.AstDecl
-        (ast.ast-decl-unsafe (ast.ast-place-shared-view comptime-decl))]
+        (ast.ast-decl-unsafe (ast.clone-ast-decl (& comptime-decl)))]
       [cleared-comptime : ast.AstDecl
         (ast.ast-decl-with-aggregate-markers
-          (ast.ast-place-shared-view generated-decl)
+          (ast.clone-ast-decl (& generated-decl))
           0)]
       [before : arena.ArenaMark (arena.mark)]
       [same-runtime : ast.AstDecl

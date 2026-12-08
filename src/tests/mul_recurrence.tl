@@ -42,7 +42,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
-(import compiler_owned_view as view)
 
 (define (check-rewrite [mode : i64]) : unit
   (let
@@ -77,7 +76,7 @@
                   (Var 3)
                   body
                   (& (ir.compiler-ir-phi-input-seq-empty)))))
-            (view.compiler-owned-shared-view ty))
+            (ast.clone-ast-type (& ty)))
           (ir.CompilerIrInstr.Phi
             2
             (ir.compiler-ir-phi-input-seq-prepend
@@ -99,12 +98,12 @@
             3
             (Mul)
             (if (= mode 1)
-              (view.compiler-owned-shared-view factor)
-              (view.compiler-owned-shared-view source))
+              (ir.compiler-ir-clone-value (& factor))
+              (ir.compiler-ir-clone-value (& source)))
             (if (= mode 1)
               source
               factor)
-            (view.compiler-owned-shared-view ty))
+            (ast.clone-ast-type (& ty)))
           (ir.CompilerIrInstr.BinOp 5 (Add) (Var 2) (I64 1) (I64))
           (ir.CompilerIrInstr.Jump header))
         3)]
@@ -138,10 +137,7 @@
         (ci.intern "recurrence_test")
         (ir.CompilerIrParamSeq
           (__tl_make-array
-            (ir.CompilerIrParam.Param
-              "seed"
-              (view.compiler-owned-shared-view ty)
-              0)
+            (ir.CompilerIrParam.Param "seed" (ast.clone-ast-type (& ty)) 0)
             (ir.CompilerIrParam.Param "count" (I64) 6))
           2)
         ty
@@ -176,9 +172,7 @@
               rewritten
               (begin
                 (test.assert-true
-                  (match (ir.compiler-ir-instr-seq-ref
-                    (view.compiler-owned-shared-view instrs)
-                    0)
+                  (match (ir.compiler-ir-instr-seq-borrow instrs 0)
                     [(BinOp 7 (ShlI64) (Var 1) (I64 5) (I64)) true]
                     [_ false])
                   "shift the recurrence source into the fresh temporary")

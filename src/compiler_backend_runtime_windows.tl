@@ -1678,11 +1678,8 @@ tl_backtrace_string_end:
 (define (compiler-backend-runtime-memcpy-functions) : String
   "    .globl tl_memcpy
 tl_memcpy:
-    cmpq $1, %r8
-    jne .Ltl_memcpy_setup
-    movzbl (%rdx), %eax
-    movb %al, (%rcx)
-    ret
+    cmpq $64, %r8
+    jbe .Ltl_memcpy_small
 .Ltl_memcpy_setup:
     movq %rdi, %rax
     movq %rsi, %r10
@@ -1773,13 +1770,62 @@ tl_memcpy:
     movq %rax, %rdi
     movq %r10, %rsi
     ret
-    .globl tl_memcpy_fresh
-tl_memcpy_fresh:
+.Ltl_memcpy_small:
     cmpq $1, %r8
-    jne .Ltl_memcpy_fresh_setup
+    je .Ltl_memcpy_one
+    cmpq $16, %r8
+    ja .Ltl_memcpy_above_16
+    cmpq $8, %r8
+    jae .Ltl_memcpy_small_16
+    cmpq $4, %r8
+    jae .Ltl_memcpy_small_8
+    cmpq $2, %r8
+    jb .Ltl_memcpy_small_done
+.Ltl_memcpy_small_4:
+    movzwl (%rdx), %eax
+    movzwl -2(%rdx,%r8), %r9d
+    movw %ax, (%rcx)
+    movw %r9w, -2(%rcx,%r8)
+    ret
+.Ltl_memcpy_one:
     movzbl (%rdx), %eax
     movb %al, (%rcx)
+.Ltl_memcpy_small_done:
     ret
+.Ltl_memcpy_small_8:
+    movl (%rdx), %eax
+    movl -4(%rdx,%r8), %r9d
+    movl %eax, (%rcx)
+    movl %r9d, -4(%rcx,%r8)
+    ret
+.Ltl_memcpy_small_16:
+    movq (%rdx), %rax
+    movq -8(%rdx,%r8), %r9
+    movq %rax, (%rcx)
+    movq %r9, -8(%rcx,%r8)
+    ret
+.Ltl_memcpy_small_32:
+    movups (%rdx), %xmm0
+    movups -16(%rdx,%r8), %xmm1
+    movups %xmm0, (%rcx)
+    movups %xmm1, -16(%rcx,%r8)
+    ret
+.Ltl_memcpy_above_16:
+    cmpq $32, %r8
+    jbe .Ltl_memcpy_small_32
+    movups (%rdx), %xmm0
+    movups 16(%rdx), %xmm1
+    movups -32(%rdx,%r8), %xmm2
+    movups -16(%rdx,%r8), %xmm3
+    movups %xmm0, (%rcx)
+    movups %xmm1, 16(%rcx)
+    movups %xmm2, -32(%rcx,%r8)
+    movups %xmm3, -16(%rcx,%r8)
+    ret
+    .globl tl_memcpy_fresh
+tl_memcpy_fresh:
+    cmpq $64, %r8
+    jbe .Ltl_memcpy_small
 .Ltl_memcpy_fresh_setup:
     movq %rdi, %rax
     movq %rsi, %r10
@@ -1907,7 +1953,6 @@ tl_tlci_call_macro_entry:
       (& (compiler-backend-current-arena-load "%r8"))
       (& (compiler-backend-runtime-usable-end-offset))
       (& "%rcx")
-      true
       true
       profile
       (& ".L_tl_alloc_zeroed_slow")

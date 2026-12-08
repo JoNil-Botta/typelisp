@@ -83,7 +83,7 @@
         0
         0
         0)]
-    [names : (Array String 10)
+    [names : (Array String 11)
       (array
         ""
         ".text"
@@ -94,8 +94,9 @@
         ".tbss"
         "tl_backtrace_map_data"
         "tl_backtrace_string_data"
-        ".eh_frame")]
-    [flags : (Array i64 10) (array 0 6 2 2 3 3 1027 2 2 2)]
+        ".eh_frame"
+        ".eh_frame_hdr")]
+    [flags : (Array i64 11) (array 0 6 2 2 3 3 1027 2 2 2 2)]
     [first-global : i64 0]
     (buf.byte-buf-builder-push (&mut t.names) (cast 0 : u8))
     (obj.compiler-object-layout-push-zeroes! (&mut t.headers) 64)

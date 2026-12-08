@@ -551,7 +551,9 @@
   (CleanupOwner)
   (OrdinaryArenaOwner)
   (AtomicArenaOwner)
-  (Other))
+  (Other)
+  (SignatureLifetime)
+  (BinderShadow))
 
 ;; Small capability for mutable scoped-environment state owned by one compiler
 ;; job. The typed cell is allocated lazily because its dense lookup lanes are
@@ -645,7 +647,16 @@
   ;; is positive an unbound name gets no near-miss scan: the suggestion would be
   ;; thrown away with the error (see `tc-unbound-suggestions-suppress-push!`).
   (unbound-suggestion-suppress-depth i64)
-  (semantic-observer TcSemanticObserver))
+  (semantic-observer TcSemanticObserver)
+  ;; Sidecar indices of lifetime-introducing and binder-shadow markers on the
+  ;; currently synced stack epoch, kept out of `TcTypeEnvScopedStack` so value
+  ;; copies of the carrier stay small.
+  (lifetime-marker-slots (__tl_dyn-array i64))
+  (lifetime-marker-count i64)
+  (lifetime-marker-epoch i64)
+  (shadow-slots (__tl_dyn-array i64))
+  (shadow-count i64)
+  (shadow-epoch i64))
 
 (defenum TcTypeEnvScopedLookup
   (Missing)
@@ -2573,7 +2584,7 @@
           (__tl_make-array TcTypeEnvScopedSlot 1)
           0
           (box (tc_i64_i64_map.with-capacity 1))
-          1
+          2
           (__tl_make-array TcTypeEnvScopedMark 1)
           0
           0
@@ -2600,12 +2611,18 @@
           carrier-address
           dense-indices
           dense-epochs
-          2
+          4
           (tc-type-env-scoped-bool-cache-alloc)
           (tc-type-env-scoped-bool-cache-alloc)
           (tc-type-env-scoped-bool-cache-alloc)
           0
-          (TcSemanticObserver 0)))
+          (TcSemanticObserver 0)
+          (__tl_make-array i64 64)
+          0
+          -1
+          (__tl_make-array i64 32)
+          0
+          -1))
       state)))
 
 (define (tc-job-state-type-env-scoped-state [job-state : TcJobState]) : TcTypeEnvScopedState
@@ -9391,15 +9408,21 @@
     ;; Skip binder-lifetime alias markers pushed beneath a shadowed value slot
     ;; (#8890) so pattern registration lands on the value binder itself.
     [_skip-shadow-markers : unit
-      (while (and
-        (< slot carrier.sidecar.stack.slot-count)
-        (let
-          [candidate : i64
-            (__tl-project-field
-              (array-ref carrier.sidecar.stack.slots slot)
-              name-id)]
-          (or (< candidate 0) (tc-binder-lifetime-id? candidate))))
-        (set! slot (+ slot 1)))]
+      (when
+        (and
+          tc-shadowed-binder-seen?
+          (>
+            (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))
+            0))
+        (while (and
+          (< slot carrier.sidecar.stack.slot-count)
+          (let
+            [candidate : i64
+              (__tl-project-field
+                (array-ref carrier.sidecar.stack.slots slot)
+                name-id)]
+            (or (< candidate 0) (tc-binder-lifetime-id? candidate))))
+          (set! slot (+ slot 1))))]
     [entry : TcTypeEnvScopedSlot
       (if (and (>= slot 0) (< slot carrier.sidecar.stack.slot-count))
         (tc-type-env-scoped-stack-slot-at (& carrier.sidecar.stack) slot)
@@ -26274,9 +26297,12 @@
       [(LookupFound mask) (Known body-id mask)]
       [(LookupMissing) (Unknown body-id)])))
 
+(define tc-any-body-shadowed-binder? : bool
+  false)
+
 ;; Negative keys `(- -1 body-id)` in `param-facts` record bodies whose
-;; typecheck saw a shadowed local binder (#8890), so lowering enables matching
-;; persistent binder-lifetime shadowing only for those bodies.
+;; typecheck used a shadowed binder's lifetime (#8890), so lowering enables
+;; matching persistent binder-lifetime shadowing only for those bodies.
 (define (tc-body-shadowed-binder-note! [state : TcBodyState] [body-id : i64]) : unit
   (let
     [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
@@ -26286,6 +26312,7 @@
         (deref view).param-write-arena)]
     (when
       (and (!= arena-id 0) (>= body-id 0))
+      (set! tc-any-body-shadowed-binder? true)
       (in-arena
         (unsafe
           (arena.from-raw-handle arena-id))
@@ -26298,7 +26325,7 @@
             (set! (deref ptr).param-facts facts)))))))
 
 (define (tc-body-shadowed-binder? [state : TcBodyState] [body-id : i64]) : bool
-  (if (< body-id 0)
+  (if (or (not tc-any-body-shadowed-binder?) (< body-id 0))
     false
     (let
       [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
@@ -31598,16 +31625,7 @@
               false)
             (set! carrier.dirty true)
             (tc-type-env-scoped-state-carrier-set! state carrier))
-          (when
-            (and
-              tc-persistent-shadowed-binder-seen?
-              (= tc-shadow-memo-epoch tc-type-env-store-epoch)
-              (= tc-shadow-memo-store env.store)
-              (= tc-shadow-memo-head env.head))
-            (set! tc-shadow-memo-head next-env.head)
-            (when
-              (= name-id (tc-binder-lifetime-active-marker-id))
-              (set! tc-shadow-memo-value true))))
+          unit)
         next-env))))
 
 (define (tc-env-after-prefix [env : TcTypeEnv] [remaining : i64]) : TcTypeEnv
@@ -31809,40 +31827,49 @@
 ;; Nonnegative interned marker for fast O(1) dense scoped-stack check (#8890).
 (define tc-shadowed-binder-seen? : bool
   false)
+(define tc-shadowed-binder-lifetime-used? : bool
+  false)
 (define tc-persistent-shadowed-binder-seen? : bool
   false)
-(define tc-persistent-shadow-tracking-active? : bool
-  false)
+
+;; Persistent shadow tracking mode for lowering:
+;;   0 = default (outside `lower-function`)
+;;   1 = active (inside a function whose typecheck saw a shadowed binder)
+;;  -1 = disabled (inside a function whose typecheck saw no shadowed binder)
+(define tc-persistent-shadow-tracking-mode : i64
+  0)
 
 (define (tc-persistent-shadow-tracking-enabled?) : bool
-  tc-persistent-shadow-tracking-active?)
+  (> tc-persistent-shadow-tracking-mode 0))
 
 (define (tc-persistent-shadow-tracking-enter! [active? : bool]) : i64
   (let
-    [already-active? : bool tc-persistent-shadow-tracking-active?]
+    [prev-mode : i64 tc-persistent-shadow-tracking-mode]
     [saved : i64
       (+
-        (if already-active?
-          1
-          0)
+        (+ prev-mode 1)
         (+
           (if tc-shadowed-binder-seen?
-            2
+            4
             0)
           (if tc-persistent-shadowed-binder-seen?
-            4
+            8
             0)))]
-    (set! tc-persistent-shadow-tracking-active? active?)
+    (set!
+      tc-persistent-shadow-tracking-mode
+      (if active?
+        1
+        -1))
     (when
-      (and active? (not already-active?))
+      (or (and active? (<= prev-mode 0)) (and (not active?) (= prev-mode 0)))
       (set! tc-shadowed-binder-seen? false)
       (set! tc-persistent-shadowed-binder-seen? false))
     saved))
 
 (define (tc-persistent-shadow-tracking-restore! [saved : i64]) : unit
-  (set! tc-persistent-shadow-tracking-active? (!= (bit-and saved 1) 0))
-  (set! tc-shadowed-binder-seen? (!= (bit-and saved 2) 0))
-  (set! tc-persistent-shadowed-binder-seen? (!= (bit-and saved 4) 0)))
+  (set! tc-persistent-shadow-tracking-mode (- (bit-and saved 3) 1))
+  (set! tc-shadowed-binder-seen? (!= (bit-and saved 4) 0))
+  (set! tc-persistent-shadowed-binder-seen? (!= (bit-and saved 8) 0)))
 
 (define tc-shadow-memo-epoch : i64
   -1)
@@ -31852,9 +31879,21 @@
   -1)
 (define tc-shadow-memo-value : bool
   false)
+(define tc-binder-lifetime-active-gen : i64
+  -1)
+(define tc-binder-lifetime-active-id : i64
+  -1)
 
 (define (tc-binder-lifetime-active-marker-id) : i64
-  (tc-intern-cached-marker-id 5 "\n__typelisp_binder_lifetime_active"))
+  (let
+    [generation : i64 (ci.intern-generation)]
+    (if (= tc-binder-lifetime-active-gen generation)
+      tc-binder-lifetime-active-id
+      (let
+        [marker-id : i64 (ci.intern "\n__typelisp_binder_lifetime_active")]
+        (set! tc-binder-lifetime-active-id marker-id)
+        (set! tc-binder-lifetime-active-gen generation)
+        marker-id))))
 
 ;; Negative ids form an allocation-free binder-lifetime alias namespace (#8890):
 ;; - Non-structural ids (< 2^62): negative even ids in (-2^62, -4], disjoint
@@ -31920,60 +31959,37 @@
   [stack : (& stack TcTypeEnvScopedStack)]
   [session : cis.InternStructuralSessionHandle]
   [name-id : i64]) : bool
-  (if (and
-    (< (tc-type-env-scoped-stack-lookup-index stack name-id) 0)
-    (<
-      (tc-type-env-scoped-stack-lookup-index
-        stack
-        (tc-signature-lifetime-marker-id))
-      0)
-    (< (tc-type-env-scoped-stack-lookup-index stack (tc-region-marker-id)) 0)
-    (<
-      (tc-type-env-scoped-stack-lookup-index
-        stack
-        (tc-ordinary-arena-owner-marker-id))
-      0)
-    (<
-      (tc-type-env-scoped-stack-lookup-index
-        stack
-        (tc-atomic-arena-owner-marker-id))
-      0))
-    false
-    (>= (tc-type-env-scoped-stack-find-lifetime-index stack session name-id) 0)))
+  (when
+    (>= (tc-type-env-scoped-stack-find-ordinary-lifetime-index stack name-id) 0)
+    (return true))
+  (let
+    [count : i64 (tc-type-env-scoped-state-sync-lifetime-markers! stack)]
+    (when
+      (> count 0)
+      (let
+        [marker-slots : (__tl_dyn-array i64)
+          (tc-type-env-scoped-state-lifetime-marker-slots stack.state-address)]
+        [m : i64 (- count 1)]
+        (while (>= m 0)
+          (when
+            (tc-type-env-scoped-stack-marker-slot-matches-lifetime?
+              stack
+              session
+              (array-ref marker-slots m)
+              name-id)
+            (return true))
+          (-= m 1)))))
+  false)
 
 (define (tc-lifetime-bound-above-module-persistent-id?
   [env : TcTypeEnv]
   [lifetime-id : i64]) : bool
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc-type-env-structural-session env)]
-    [signature-marker-id : i64 (tc-signature-lifetime-marker-id)]
-    [cur : TcTypeEnv env]
-    (while true
-      (match (tc-type-env-view cur)
-        [(Nil) (return false)]
-        [(Cache _ scan-through _ rest _)
-          (if scan-through
-            (set! cur rest)
-            (return false))]
-        [(Bind key ty rest)
-          (when
-            (and
-              (not
-                (and
-                  (= key lifetime-id)
-                  (tc-env-head-is-key?
-                    rest
-                    (tc-binder-lifetime-marker-id lifetime-id))))
-              (tc-env-binding-matches-lifetime-id?
-                session
-                key
-                ty
-                lifetime-id
-                signature-marker-id))
-            (return true))
-          (set! cur rest)])))
-  false)
+  (tc-lifetime-scan-id?
+    env
+    (tc-type-env-structural-session env)
+    lifetime-id
+    (tc-signature-lifetime-marker-id)
+    false))
 
 (define (tc-lifetime-bound-in-local-env? [env : TcTypeEnv] [lifetime-id : i64]) : bool
   (if (< lifetime-id 0)
@@ -32007,11 +32023,7 @@
       (let
         [carrier : TcTypeEnvScopedCarrier
           (tc-type-env-scoped-runtime-current env)]
-        (>=
-          (tc-type-env-scoped-stack-lookup-index
-            (& carrier.sidecar.stack)
-            (tc-binder-lifetime-active-marker-id))
-          0))]
+        (> (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack)) 0))]
     [(or
         (not tc-persistent-shadowed-binder-seen?)
         (!=
@@ -32040,12 +32052,19 @@
         (set! tc-shadow-memo-value found)
         found)]))
 
-(define (tc-lookup-binder-lifetime-alias [env : TcTypeEnv] [name-id : i64]) : i64
+(define (tc-lookup-binder-lifetime-alias-slow [env : TcTypeEnv] [name-id : i64]) : i64
   (if (or (< name-id 0) (not (tc-env-has-shadowed-binder-lifetime? env)))
     name-id
     (match (tc-lookup-marker-type env (tc-binder-lifetime-marker-id name-id))
-      [(Some (Var alias-id)) alias-id]
+      [(Some (Var alias-id))
+        (set! tc-shadowed-binder-lifetime-used? true)
+        alias-id]
       [_ name-id])))
+
+(define (tc-lookup-binder-lifetime-alias [env : TcTypeEnv] [name-id : i64]) : i64
+  (if tc-shadowed-binder-seen?
+    (tc-lookup-binder-lifetime-alias-slow env name-id)
+    name-id))
 
 (define (tc-env-binder-lifetime-subst-persistent
   [env : TcTypeEnv]
@@ -32078,52 +32097,153 @@
         [carrier : TcTypeEnvScopedCarrier
           (tc-type-env-scoped-runtime-current env)]
         [subst : TcLifetimeSubst TcLifetimeSubst.Nil]
-        [index : i64 (- carrier.sidecar.stack.slot-count 1)]
-        (while (>= index 0)
+        [count : i64
+          (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack))]
+        (when
+          (> count 0)
           (let
-            [key : i64
-              (__tl-project-field
-                (array-ref carrier.sidecar.stack.slots index)
-                name-id)]
-            [orig : i64 (tc-binder-lifetime-marker-origin-id key)]
-            (when
-              (>= orig 0)
-              (match (tc-lifetime-subst-lookup subst orig)
-                [(Some _) unit]
-                [(No)
-                  (match (&
-                    (__tl-project-field
-                      (array-ref carrier.sidecar.stack.slots index)
-                      ty))
-                    [(Var alias-id)
-                      (set! subst (tc-lifetime-subst-push subst orig alias-id))]
-                    [_ unit])])))
-          (set! index (- index 1)))
-        (tc-env-binder-lifetime-subst-persistent
-          (TcTypeEnv
-            carrier.sidecar.persistent.store
-            carrier.sidecar.persistent.head
-            carrier.sidecar.persistent.abi-pad)
+            [shadow-slots : (__tl_dyn-array i64)
+              (tc-type-env-scoped-state-field
+                (TcTypeEnvScopedState carrier.sidecar.stack.state-address)
+                shadow-slots
+                (__tl_dyn-array i64))]
+            [s : i64 (- count 1)]
+            (while (>= s 0)
+              (let
+                [index : i64 (array-ref shadow-slots s)]
+                (when
+                  (and
+                    (< index carrier.sidecar.stack.slot-count)
+                    (=
+                      (__tl-project-field
+                        (array-ref carrier.sidecar.stack.slots index)
+                        marker-kind-tag)
+                      11))
+                  (let
+                    [key : i64
+                      (__tl-project-field
+                        (array-ref carrier.sidecar.stack.slots index)
+                        name-id)]
+                    [orig : i64 (tc-binder-lifetime-marker-origin-id key)]
+                    (when
+                      (>= orig 0)
+                      (match (tc-lifetime-subst-lookup subst orig)
+                        [(Some _) unit]
+                        [(No)
+                          (match (&
+                            (__tl-project-field
+                              (array-ref carrier.sidecar.stack.slots index)
+                              ty))
+                            [(Var alias-id)
+                              (set!
+                                subst
+                                (tc-lifetime-subst-push subst orig alias-id))]
+                            [_ unit])])))))
+              (-= s 1))))
+        (if tc-persistent-shadowed-binder-seen?
+          (tc-env-binder-lifetime-subst-persistent
+            (TcTypeEnv
+              carrier.sidecar.persistent.store
+              carrier.sidecar.persistent.head
+              carrier.sidecar.persistent.abi-pad)
+            subst)
           subst))
       (tc-env-binder-lifetime-subst-persistent env TcLifetimeSubst.Nil))))
+
+(define (tc-type-list-uses-lifetime-subst?
+  [subst : TcLifetimeSubst]
+  [types : (& types ast.AstTypeList)]) : bool
+  (for [i (iterator.range 0 (ast.ast-type-list-len types))]
+    (let
+      [elem : ast.AstType
+        (ast.ty-node-get
+          (ast.ast-type-list-get types i (ast.ast-type-id-fallback)))]
+      (when (tc-type-uses-lifetime-subst? subst (& elem)) (return true))))
+  false)
+
+(define (tc-type-uses-lifetime-subst?
+  [subst : TcLifetimeSubst]
+  [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(or (Ref life inner) (MutRef life inner) (Region life inner)
+         (Invalidate life inner))
+      (or
+        (!= life (tc-lifetime-subst-apply subst life))
+        (let
+          [child : ast.AstType (ast.ty-node-get inner)]
+          (tc-type-uses-lifetime-subst? subst (& child))))]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem))
+      (let
+        [child : ast.AstType (ast.ty-node-get elem)]
+        (tc-type-uses-lifetime-subst? subst (& child)))]
+    [(Func args ret)
+      (or
+        (tc-type-list-uses-lifetime-subst? subst args)
+        (let
+          [child : ast.AstType (ast.ty-node-get ret)]
+          (tc-type-uses-lifetime-subst? subst (& child))))]
+    [(Tuple elems) (tc-type-list-uses-lifetime-subst? subst elems)]
+    [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
+      (tc-lifetime-subst-list-changes? subst (deref lifetimes) 0)]
+    [_ false]))
+
+(define (tc-params-use-lifetime-subst?
+  [subst : TcLifetimeSubst]
+  [params : (& params ast.AstParamList)]) : bool
+  (for [i (iterator.range 0 (ast.ast-param-list-len params))]
+    (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+      [(Param _ ty _)
+        (when (tc-type-uses-lifetime-subst? subst (& ty)) (return true))]))
+  false)
+
+(define (tc-resolve-shadowed-lifetimes-in-type-slow
+  [env : TcTypeEnv]
+  [ty : ast.AstType]) : ast.AstType
+  ;; Plain scalars/nominals carry no lifetimes, so skip env lookup altogether.
+  (match (& ty)
+    [(or (Ref _ _) (MutRef _ _) (Region _ _) (Invalidate _ _) (Array _ _)
+         (DynArray _) (Slice _) (Box _) (Ptr _) (MutPtr _) (Func _ _) (Tuple _)
+         (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
+      (let
+        [subst : TcLifetimeSubst (tc-env-binder-lifetime-subst env)]
+        (match (& subst)
+          [(Nil) ty]
+          [_
+            (if (tc-type-uses-lifetime-subst? subst (& ty))
+              (begin
+                (set! tc-shadowed-binder-lifetime-used? true)
+                (tc-lifetime-subst-type subst ty))
+              ty)]))]
+    [_ ty]))
 
 (define (tc-resolve-shadowed-lifetimes-in-type
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (let
-    [subst : TcLifetimeSubst (tc-env-binder-lifetime-subst env)]
-    (match (& subst)
-      [(Nil) ty]
-      [_ (tc-lifetime-subst-type subst ty)])))
+  (if tc-shadowed-binder-seen?
+    (tc-resolve-shadowed-lifetimes-in-type-slow env ty)
+    ty))
 
-(define (tc-resolve-shadowed-lifetimes-in-params
+(define (tc-resolve-shadowed-lifetimes-in-params-slow
   [env : TcTypeEnv]
   [params : ast.AstParamList]) : ast.AstParamList
   (let
     [subst : TcLifetimeSubst (tc-env-binder-lifetime-subst env)]
     (match (& subst)
       [(Nil) params]
-      [_ (tc-lifetime-subst-params subst (& params))])))
+      [_
+        (if (tc-params-use-lifetime-subst? subst (& params))
+          (begin
+            (set! tc-shadowed-binder-lifetime-used? true)
+            (tc-lifetime-subst-params subst (& params)))
+          params)])))
+
+(define (tc-resolve-shadowed-lifetimes-in-params
+  [env : TcTypeEnv]
+  [params : ast.AstParamList]) : ast.AstParamList
+  (if tc-shadowed-binder-seen?
+    (tc-resolve-shadowed-lifetimes-in-params-slow env params)
+    params))
 
 (define (tc-bind-plain-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
   (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty)))
@@ -32152,11 +32272,34 @@
 ;; (#8890): keep `name-id` at the top slot for `tc-selected-binding-note-id!`,
 ;; with its alias marker directly below so lifetime scans skip this value slot
 ;; and resolve written/borrowed lifetimes to `alias-id`.
+;; 1024-bit bloom filter of binder `name-id`s that ever shadowed a local
+;; lifetime during typechecking (#8890). Persistent lowering only turns on
+;; shadow tracking for bodies already checked in scoped mode, so names absent
+;; from this filter skip `tc-lifetime-bound-above-module-persistent-id?`.
+(define tc-ever-shadowed-name-bits : (Array i64 16)
+  (array 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0))
+
+(define (tc-ever-shadowed-name-note! [name-id : i64]) : unit
+  (let
+    [word : i64 (bit-and (shr name-id 6) 15)]
+    [mask : i64 (shl 1 (bit-and name-id 63))]
+    (set!
+      (array-ref tc-ever-shadowed-name-bits word)
+      (bit-or (array-ref tc-ever-shadowed-name-bits word) mask))))
+
+(define (tc-ever-shadowed-name-maybe? [name-id : i64]) : bool
+  (!=
+    (bit-and
+      (array-ref tc-ever-shadowed-name-bits (bit-and (shr name-id 6) 15))
+      (shl 1 (bit-and name-id 63)))
+    0))
+
 (define (tc-bind-shadowed-value-id
   [env : TcTypeEnv]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
   (set! tc-shadowed-binder-seen? true)
+  (tc-ever-shadowed-name-note! name-id)
   (unless
     (tc-type-env-scoped-runtime-active? env)
     (set! tc-persistent-shadowed-binder-seen? true))
@@ -32176,16 +32319,17 @@
         e2
         (tc-binder-lifetime-marker-id name-id)
         (ast.AstType.Var alias-id)
-        Other)]
+        BinderShadow)]
     (tc-env-compact-local-if-threshold (tc-bind-raw-id e3 name-id ty))))
 
 (define (tc-bind-value-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
   (if (and
-    (not (tc-internal-marker-name-id? name-id))
+    (>= name-id 0)
+    (tc-lifetime-bound-in-local-env? env name-id)
     (not (tc-type-carries-own-lifetime? (& ty) name-id))
-    (tc-lifetime-bound-in-local-env? env name-id))
+    (not (tc-internal-marker-name-id? name-id)))
     (tc-bind-shadowed-value-id env name-id ty)
-    (tc-bind-plain-id env name-id ty)))
+    (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty))))
 
 (define (tc-env-head-is-own-arena-marker? [env : TcTypeEnv] [name-id : i64]) : bool
   (if (tc-type-env-scoped-runtime-active? env)
@@ -32218,20 +32362,103 @@
             [_ false]))]
       [_ false])))
 
-(define (tc-bind-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
+(define (tc-bind-id-persistent-slow
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [ty : ast.AstType]) : TcTypeEnv
   (if (and
     (or
-      (tc-type-env-scoped-runtime-active? env)
-      tc-persistent-shadow-tracking-active?
       (and
+        (> tc-persistent-shadow-tracking-mode 0)
+        (tc-ever-shadowed-name-maybe? name-id))
+      (and
+        (= tc-persistent-shadow-tracking-mode 0)
         tc-persistent-shadowed-binder-seen?
         (tc-env-has-shadowed-binder-lifetime? env)))
-    (not (tc-internal-marker-name-id? name-id))
-    (not (tc-env-head-is-own-arena-marker? env name-id))
+    (tc-lifetime-bound-above-module-persistent-id? env name-id)
     (not (tc-type-carries-own-lifetime? (& ty) name-id))
-    (tc-lifetime-bound-in-local-env? env name-id))
+    (not (tc-internal-marker-name-id? name-id))
+    (not (tc-env-head-is-own-arena-marker? env name-id)))
     (tc-bind-shadowed-value-id env name-id ty)
-    (tc-bind-plain-id env name-id ty)))
+    (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty))))
+
+(define (tc-bind-id-scoped-slow
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [ty : ast.AstType]) : TcTypeEnv
+  (let
+    [carrier : TcTypeEnvScopedCarrier (tc-type-env-scoped-runtime-current env)]
+    (if (and
+      (tc-scoped-stack-has-lifetime?
+        (& carrier.sidecar.stack)
+        (tc-type-env-structural-session carrier.env)
+        name-id)
+      (not (tc-type-carries-own-lifetime? (& ty) name-id))
+      (not (tc-internal-marker-name-id? name-id))
+      (not (tc-env-head-is-own-arena-marker? env name-id)))
+      (tc-bind-shadowed-value-id env name-id ty)
+      (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty)))))
+
+(define (tc-bind-id [env : TcTypeEnv] [name-id : i64] [ty : ast.AstType]) : TcTypeEnv
+  (if (< name-id 0)
+    (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty))
+    (let
+      [state : TcTypeEnvScopedState (tc-type-env-scoped-state env)]
+      (cond
+        [(tc-type-env-scoped-state-active? state)
+          (let
+            [carrier-addr : i64
+              (tc-type-env-scoped-state-field state runtime-carrier-address i64)]
+            [epoch : i64
+              (unsafe
+                (ptr-read
+                  (ptr-cast
+                    (ptr-offset
+                      (int->ptr (cast carrier-addr : u64) : (Ptr u8))
+                      (+
+                        (comptime
+                          (offset-of (type TcTypeEnvScopedCarrier) sidecar))
+                        (+
+                          (comptime
+                            (offset-of (type TcTypeEnvScopedSidecar) stack))
+                          (comptime
+                            (offset-of (type TcTypeEnvScopedStack) lookup-epoch)))))
+                    : (Ptr i64))))]
+            [maybe-bound? : bool
+              (if (and
+                (> epoch 0)
+                (< name-id tc-type-env-scoped-dense-lookup-capacity))
+                (let
+                  [entry : i64
+                    (array-ref
+                      (tc-type-env-scoped-state-field
+                        state
+                        dense-lookup-epochs
+                        (__tl_dyn-array i64))
+                      name-id)]
+                  (cond
+                    [(< (cast entry : u64) (cast epoch : u64)) false]
+                    [(=
+                        (+ epoch 2)
+                        (tc-type-env-scoped-state-field
+                          state
+                          next-lookup-epoch
+                          i64))
+                      (or (= (bit-and entry -2) epoch) (= entry (- 0 epoch)))]
+                    [else true]))
+                true)]
+            (if maybe-bound?
+              (tc-bind-id-scoped-slow env name-id ty)
+              (tc-env-compact-local-if-threshold
+                (tc-bind-raw-id env name-id ty))))]
+        [(or
+            (> tc-persistent-shadow-tracking-mode 0)
+            (and
+              (= tc-persistent-shadow-tracking-mode 0)
+              tc-persistent-shadowed-binder-seen?))
+          (tc-bind-id-persistent-slow env name-id ty)]
+        [else
+          (tc-env-compact-local-if-threshold (tc-bind-raw-id env name-id ty))]))))
 
 ;; Environment keys are either interner ids or packed nonnegative composite
 ;; ids. Negative odd ids form an allocation-free unsafe declaration marker namespace.
@@ -32281,7 +32508,9 @@
     [(CleanupOwner) 6]
     [(OrdinaryArenaOwner) 7]
     [(AtomicArenaOwner) 8]
-    [(Other) 9]))
+    [(Other) 9]
+    [(SignatureLifetime) 10]
+    [(BinderShadow) 11]))
 
 (define (tc-type-env-scoped-marker-kind-from-tag [tag : i64]) : TcTypeEnvScopedMarkerKind
   (cond
@@ -32293,7 +32522,12 @@
     [(= tag 6) CleanupOwner]
     [(= tag 7) OrdinaryArenaOwner]
     [(= tag 8) AtomicArenaOwner]
+    [(= tag 10) SignatureLifetime]
+    [(= tag 11) BinderShadow]
     [else Other]))
+
+(define (tc-type-env-scoped-marker-tag-lifetime-source? [tag : i64]) : bool
+  (or (= tag 4) (= tag 7) (= tag 8) (= tag 10)))
 
 (define (tc-type-env-scoped-marker-kind-same?
   [left : TcTypeEnvScopedMarkerKind]
@@ -32315,16 +32549,24 @@
       [data : (MutPtr TcTypeEnvScopedStateData)
         (tc-type-env-scoped-state-ptr state)]
       [epoch : i64 (deref data).next-lookup-epoch]
-      ;; Zero is a permanent exhausted state. It is never reused as a cache
-      ;; epoch or as selected binding identity, including after another call.
+      ;; Zero is a permanent exhausted state. Epochs advance by 2 (always even)
+      ;; so `epoch + 1` tags lifetime-only dense entries without multiplying.
       (set!
         (deref data).next-lookup-epoch
-        (if (or (<= epoch 0) (= epoch 9223372036854775807))
+        (if (or (<= epoch 0) (>= epoch 9223372036854775804))
           0
-          (+ epoch 1)))
+          (+ epoch 2)))
+      (set! (deref data).lifetime-marker-count 0)
+      (set! (deref data).shadow-count 0)
       (if (> epoch 0)
-        epoch
-        0))))
+        (begin
+          (set! (deref data).lifetime-marker-epoch epoch)
+          (set! (deref data).shadow-epoch epoch)
+          epoch)
+        (begin
+          (set! (deref data).lifetime-marker-epoch -1)
+          (set! (deref data).shadow-epoch -1)
+          0)))))
 
 (define (tc-type-env-scoped-state-dense-lookup-indices [state-address : i64]) : (__tl_dyn-array
     i64)
@@ -32340,12 +32582,297 @@
     dense-lookup-epochs
     (__tl_dyn-array i64)))
 
+(define (tc-type-env-scoped-state-lifetime-marker-slots [state-address : i64]) : (__tl_dyn-array
+    i64)
+  (tc-type-env-scoped-state-field
+    (TcTypeEnvScopedState state-address)
+    lifetime-marker-slots
+    (__tl_dyn-array i64)))
+
+(define (tc-type-env-scoped-stack-name-maybe-bound?
+  [state-address : i64]
+  [epoch : i64]
+  [name-id : i64]) : bool
+  (if (and
+    (> epoch 0)
+    (< name-id tc-type-env-scoped-dense-lookup-capacity)
+    (=
+      (+ epoch 2)
+      (tc-type-env-scoped-state-field
+        (TcTypeEnvScopedState state-address)
+        next-lookup-epoch
+        i64)))
+    (let
+      [entry : i64
+        (array-ref
+          (tc-type-env-scoped-state-field
+            (TcTypeEnvScopedState state-address)
+            dense-lookup-epochs
+            (__tl_dyn-array i64))
+          name-id)]
+      (or (= (bit-and entry -2) epoch) (= entry (- 0 epoch))))
+    true))
+
+(define (tc-type-env-scoped-dense-mark-lifetime-id!
+  [dense-epochs : (&mut dense-epochs (__tl_dyn-array i64))]
+  [epoch : i64]
+  [id : i64]) : unit
+  (when
+    (and (>= id 0) (< id tc-type-env-scoped-dense-lookup-capacity))
+    (let
+      [cur : i64 (array-ref dense-epochs id)]
+      (when
+        (and (!= cur epoch) (!= cur (- 0 epoch)))
+        (set! (array-ref dense-epochs id) (+ epoch 1))))))
+
+(define (tc-type-env-scoped-dense-mark-sig-ty!
+  [dense-epochs : (&mut dense-epochs (__tl_dyn-array i64))]
+  [epoch : i64]
+  [ty : (& ty ast.AstType)]) : unit
+  (match ty
+    [(Var lt)
+      (tc-type-env-scoped-dense-mark-lifetime-id! dense-epochs epoch lt)]
+    [(VarArgs _ lifetimes)
+      (let
+        [len : i64 (ast.ast-lifetime-list-len (deref lifetimes))]
+        [i : i64 0]
+        (while (< i len)
+          (tc-type-env-scoped-dense-mark-lifetime-id!
+            dense-epochs
+            epoch
+            (ast.ast-lifetime-list-get
+              (deref lifetimes)
+              i
+              (ast.ast-lifetime-fallback)))
+          (+= i 1)))]
+    [_ unit]))
+
+(define (tc-type-env-scoped-state-mark-marker-lifetimes!
+  [state-address : i64]
+  [epoch : i64]
+  [marker-tag : i64]
+  [ty : (& ty ast.AstType)]) : unit
+  (when
+    (> epoch 0)
+    (let
+      [dense-epochs : (__tl_dyn-array i64)
+        (tc-type-env-scoped-state-dense-lookup-epochs state-address)]
+      (cond
+        [(= marker-tag 10)
+          (match ty
+            [(Invalidate _ inner)
+              (let
+                [inner-ty : ast.AstType (ast.ty-node-get inner)]
+                (tc-type-env-scoped-dense-mark-sig-ty!
+                  (&mut dense-epochs)
+                  epoch
+                  (& inner-ty)))]
+            [_
+              (tc-type-env-scoped-dense-mark-sig-ty!
+                (&mut dense-epochs)
+                epoch
+                ty)])]
+        [(or (= marker-tag 4) (= marker-tag 7) (= marker-tag 8))
+          (match ty
+            [(Var lt)
+              (tc-type-env-scoped-dense-mark-lifetime-id!
+                (&mut dense-epochs)
+                epoch
+                lt)]
+            [_ unit])]
+        [else unit]))))
+
+(define (tc-type-env-scoped-state-grow-i64-array!
+  [owner-arena : i64]
+  [slots : (&mut slots (__tl_dyn-array i64))]
+  [min-len : i64]) : unit
+  (when
+    (< (array-length slots) min-len)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner-arena))
+      (while (< (array-length slots) min-len)
+        (__tl_array-push! slots 0)))))
+
+(define (tc-type-env-scoped-state-record-lifetime-marker!
+  [state-address : i64]
+  [epoch : i64]
+  [slot-index : i64]) : unit
+  (when
+    (> epoch 0)
+    (unsafe
+      (let
+        [data : (MutPtr TcTypeEnvScopedStateData)
+          (tc-type-env-scoped-state-ptr (TcTypeEnvScopedState state-address))]
+        (when
+          (= (deref data).lifetime-marker-epoch epoch)
+          (let
+            [slots : (__tl_dyn-array i64) (deref data).lifetime-marker-slots]
+            [count : i64 (deref data).lifetime-marker-count]
+            (while (and
+              (> count 0)
+              (>= (array-ref slots (- count 1)) slot-index))
+              (-= count 1))
+            (tc-type-env-scoped-state-grow-i64-array!
+              (deref data).owner-arena
+              (&mut slots)
+              (+ count 1))
+            (set! (array-ref slots count) slot-index)
+            (set! (deref data).lifetime-marker-slots slots)
+            (set! (deref data).lifetime-marker-count (+ count 1))))))))
+
+(define (tc-type-env-scoped-state-record-shadow!
+  [state-address : i64]
+  [epoch : i64]
+  [slot-index : i64]) : unit
+  (when
+    (> epoch 0)
+    (unsafe
+      (let
+        [data : (MutPtr TcTypeEnvScopedStateData)
+          (tc-type-env-scoped-state-ptr (TcTypeEnvScopedState state-address))]
+        (when
+          (= (deref data).shadow-epoch epoch)
+          (let
+            [slots : (__tl_dyn-array i64) (deref data).shadow-slots]
+            [count : i64 (deref data).shadow-count]
+            (while (and
+              (> count 0)
+              (>= (array-ref slots (- count 1)) slot-index))
+              (-= count 1))
+            (tc-type-env-scoped-state-grow-i64-array!
+              (deref data).owner-arena
+              (&mut slots)
+              (+ count 1))
+            (set! (array-ref slots count) slot-index)
+            (set! (deref data).shadow-slots slots)
+            (set! (deref data).shadow-count (+ count 1))))))))
+
+(define (tc-type-env-scoped-state-rebuild-lifetime-markers!
+  [stack : (& stack TcTypeEnvScopedStack)]) : i64
+  (unsafe
+    (let
+      [data : (MutPtr TcTypeEnvScopedStateData)
+        (tc-type-env-scoped-state-ptr
+          (TcTypeEnvScopedState stack.state-address))]
+      [slots : (__tl_dyn-array i64) (deref data).lifetime-marker-slots]
+      [count : i64 0]
+      [i : i64 0]
+      (while (< i stack.slot-count)
+        (when
+          (tc-type-env-scoped-marker-tag-lifetime-source?
+            (__tl-project-field (array-ref stack.slots i) marker-kind-tag))
+          (tc-type-env-scoped-state-grow-i64-array!
+            (deref data).owner-arena
+            (&mut slots)
+            (+ count 1))
+          (set! (array-ref slots count) i)
+          (+= count 1))
+        (+= i 1))
+      (set! (deref data).lifetime-marker-slots slots)
+      (set! (deref data).lifetime-marker-count count)
+      (set!
+        (deref data).lifetime-marker-epoch
+        (if (> stack.lookup-epoch 0)
+          stack.lookup-epoch
+          -1))
+      count)))
+
+(define (tc-type-env-scoped-state-sync-lifetime-markers!
+  [stack : (& stack TcTypeEnvScopedStack)]) : i64
+  (unsafe
+    (let
+      [data : (MutPtr TcTypeEnvScopedStateData)
+        (tc-type-env-scoped-state-ptr
+          (TcTypeEnvScopedState stack.state-address))]
+      (if (and
+        (> stack.lookup-epoch 0)
+        (= (deref data).lifetime-marker-epoch stack.lookup-epoch))
+        (let
+          [count : i64 (deref data).lifetime-marker-count]
+          (when
+            (> count 0)
+            (let
+              [slots : (__tl_dyn-array i64) (deref data).lifetime-marker-slots]
+              (while (and
+                (> count 0)
+                (>= (array-ref slots (- count 1)) stack.slot-count))
+                (-= count 1))
+              (set! (deref data).lifetime-marker-count count)))
+          count)
+        (tc-type-env-scoped-state-rebuild-lifetime-markers! stack)))))
+
+(define (tc-type-env-scoped-state-shadow-count
+  [stack : (& stack TcTypeEnvScopedStack)]) : i64
+  (if (not tc-shadowed-binder-seen?)
+    0
+    (unsafe
+      (let
+        [data : (MutPtr TcTypeEnvScopedStateData)
+          (tc-type-env-scoped-state-ptr
+            (TcTypeEnvScopedState stack.state-address))]
+        (if (and
+          (> stack.lookup-epoch 0)
+          (= (deref data).shadow-epoch stack.lookup-epoch))
+          (let
+            [count : i64 (deref data).shadow-count]
+            (if (= count 0)
+              0
+              (let
+                [slots : (__tl_dyn-array i64) (deref data).shadow-slots]
+                (while (and
+                  (> count 0)
+                  (let
+                    [idx : i64 (array-ref slots (- count 1))]
+                    (or
+                      (>= idx stack.slot-count)
+                      (!=
+                        (__tl-project-field
+                          (array-ref stack.slots idx)
+                          marker-kind-tag)
+                        11))))
+                  (-= count 1))
+                (set! (deref data).shadow-count count)
+                count)))
+          (let
+            [slots : (__tl_dyn-array i64) (deref data).shadow-slots]
+            [count : i64 0]
+            [i : i64 0]
+            (while (< i stack.slot-count)
+              (when
+                (=
+                  (__tl-project-field (array-ref stack.slots i) marker-kind-tag)
+                  11)
+                (tc-type-env-scoped-state-grow-i64-array!
+                  (deref data).owner-arena
+                  (&mut slots)
+                  (+ count 1))
+                (set! (array-ref slots count) i)
+                (+= count 1))
+              (+= i 1))
+            (set! (deref data).shadow-slots slots)
+            (set! (deref data).shadow-count count)
+            (set!
+              (deref data).shadow-epoch
+              (if (> stack.lookup-epoch 0)
+                stack.lookup-epoch
+                -1))
+            count))))))
+
 (define (tc-type-env-scoped-stack-with-capacity-for-state
   [state : TcTypeEnvScopedState]
   [slot-capacity : i64]
   [mark-capacity : i64]) : TcTypeEnvScopedStack
   (let
     [lookup-epoch : i64 (tc-type-env-scoped-state-next-lookup-epoch! state)]
+    (when
+      (> lookup-epoch 0)
+      (unsafe
+        (let
+          [data : (MutPtr TcTypeEnvScopedStateData)
+            (tc-type-env-scoped-state-ptr state)]
+          (set! (deref data).lifetime-marker-epoch lookup-epoch)
+          (set! (deref data).lifetime-marker-count 0))))
     ;; The state owns only the fixed carrier, dense lanes, and memo cells.
     ;; Scoped stacks are transient pass data and must follow the caller's
     ;; current scratch arena; retaining every function's stack in the state
@@ -32389,14 +32916,16 @@
   [marker-kind : TcTypeEnvScopedMarkerKind]) : unit
   (let
     [index : i64 stack.slot-count]
+    [marker-tag : i64 (tc-type-env-scoped-marker-kind-tag marker-kind)]
     [dense-indices : (__tl_dyn-array i64)
       (tc-type-env-scoped-state-dense-lookup-indices stack.state-address)]
     [dense-epochs : (__tl_dyn-array i64)
       (tc-type-env-scoped-state-dense-lookup-epochs stack.state-address)]
     (begin
       (tc-type-env-scoped-stack-reserve-slots! stack (+ index 1))
-      ;; A restored stack reuses array storage. Invalidate the overwritten
-      ;; name's cached index so an in-range hit always names this slot.
+      ;; A restored stack reuses array storage. Mark the overwritten name's
+      ;; dense entry with `-lookup-epoch` so a later lookup refreshes instead
+      ;; of treating it as never-pushed.
       (let
         [old-name-id : i64
           (__tl-project-field (array-ref stack.slots index) name-id)]
@@ -32406,7 +32935,7 @@
           (if (and
             (= (array-ref dense-epochs old-name-id) stack.lookup-epoch)
             (= (array-ref dense-indices old-name-id) index))
-            (set! (array-ref dense-epochs old-name-id) 0)
+            (set! (array-ref dense-epochs old-name-id) (- 0 stack.lookup-epoch))
             unit)
           (match (tc_i64_i64_map.get
             (& (__tl-box-place stack.lookup-cache))
@@ -32425,7 +32954,7 @@
           name-id
           ty
           flags
-          (tc-type-env-scoped-marker-kind-tag marker-kind)
+          marker-tag
           stack.scope-depth
           stack.cache-generation))
       (if (and
@@ -32438,6 +32967,25 @@
           (&mut (__tl-box-place stack.lookup-cache))
           name-id
           index))
+      (when
+        (>= marker-tag 4)
+        (if (tc-type-env-scoped-marker-tag-lifetime-source? marker-tag)
+          (begin
+            (tc-type-env-scoped-state-mark-marker-lifetimes!
+              stack.state-address
+              stack.lookup-epoch
+              marker-tag
+              (& (__tl-project-field (array-ref stack.slots index) ty)))
+            (tc-type-env-scoped-state-record-lifetime-marker!
+              stack.state-address
+              stack.lookup-epoch
+              index))
+          (when
+            (= marker-tag 11)
+            (tc-type-env-scoped-state-record-shadow!
+              stack.state-address
+              stack.lookup-epoch
+              index))))
       (cfg compile-profile (counters.bump! tc-profile-env-scoped-binds))
       (set! stack.slot-count (+ index 1))
       unit)))
@@ -32705,29 +33253,53 @@
       (>= name-id 0)
       (< name-id tc-type-env-scoped-dense-lookup-capacity))
       (let
-        [dense-indices : (__tl_dyn-array i64)
-          (tc-type-env-scoped-state-dense-lookup-indices stack.state-address)]
         [dense-epochs : (__tl_dyn-array i64)
           (tc-type-env-scoped-state-dense-lookup-epochs stack.state-address)]
-        (if (= (array-ref dense-epochs name-id) stack.lookup-epoch)
-          (let
-            [index : i64 (array-ref dense-indices name-id)]
-            (if (< index 0)
-              (begin
-                (cfg
-                  compile-profile
-                  (counters.bump! tc-profile-env-scoped-cache-hits))
-                -1)
-              (if (< index stack.slot-count)
+        [entry-epoch : i64 (array-ref dense-epochs name-id)]
+        (cond
+          [(= entry-epoch stack.lookup-epoch)
+            (let
+              [dense-indices : (__tl_dyn-array i64)
+                (tc-type-env-scoped-state-dense-lookup-indices
+                  stack.state-address)]
+              [index : i64 (array-ref dense-indices name-id)]
+              (if (< index 0)
                 (begin
                   (cfg
                     compile-profile
                     (counters.bump! tc-profile-env-scoped-cache-hits))
-                  index)
-                (tc-type-env-scoped-stack-dense-lookup-id-refresh
-                  (& stack)
-                  name-id))))
-          (tc-type-env-scoped-stack-dense-lookup-id-refresh (& stack) name-id)))
+                  -1)
+                (if (< index stack.slot-count)
+                  (begin
+                    (cfg
+                      compile-profile
+                      (counters.bump! tc-profile-env-scoped-cache-hits))
+                    index)
+                  (tc-type-env-scoped-stack-dense-lookup-id-refresh
+                    (& stack)
+                    name-id))))]
+          ;; Monotonic epochs mean `0 <= entry-epoch < stack.lookup-epoch`
+          ;; (checked in one unsigned compare) proves `name-id` was never
+          ;; touched in this epoch without reading `next-lookup-epoch` or
+          ;; `dense-indices`. Otherwise, when no newer epoch has run, any value
+          ;; other than `-lookup-epoch` (including odd `lookup-epoch + 1`
+          ;; lifetime-only markers) also proves no ordinary slot exists.
+          [(or
+            (< (cast entry-epoch : u64) (cast stack.lookup-epoch : u64))
+            (and
+              (!= entry-epoch (- 0 stack.lookup-epoch))
+              (=
+                (+ stack.lookup-epoch 2)
+                (tc-type-env-scoped-state-field
+                  (TcTypeEnvScopedState stack.state-address)
+                  next-lookup-epoch
+                  i64))))
+            (cfg
+              compile-profile
+              (counters.bump! tc-profile-env-scoped-cache-hits))
+            -1]
+          [else
+            (tc-type-env-scoped-stack-dense-lookup-id-refresh (& stack) name-id)]))
       (tc-type-env-scoped-stack-map-lookup-id stack name-id))))
 
 (define (tc-type-env-scoped-stack-lookup-id
@@ -32765,50 +33337,105 @@
       index
       (tc-type-env-scoped-stack-find-id-index-from stack name-id (- index 1)))))
 
-(define (tc-type-env-scoped-stack-find-lifetime-index-from
+(define (tc-type-env-scoped-stack-find-ordinary-lifetime-index
+  [stack : (& stack TcTypeEnvScopedStack)]
+  [lifetime-id : i64]) : i64
+  (let
+    [idx : i64 (tc-type-env-scoped-stack-lookup-index stack lifetime-id)]
+    (while (>= idx 0)
+      (let
+        [shadowed-value? : bool
+          (and
+            tc-shadowed-binder-seen?
+            (> idx 0)
+            (=
+              (__tl-project-field (array-ref stack.slots (- idx 1)) name-id)
+              (tc-binder-lifetime-marker-id lifetime-id)))]
+        (when shadowed-value? (set! tc-shadowed-binder-lifetime-used? true))
+        (if (and
+          (not shadowed-value?)
+          (not
+            (tc-type-carries-own-lifetime?
+              (& (__tl-project-field (array-ref stack.slots idx) ty))
+              lifetime-id)))
+          (return idx)
+          (set!
+            idx
+            (tc-type-env-scoped-stack-find-id-index-from
+              stack
+              lifetime-id
+              (- idx 1))))))
+    -1))
+
+(define (tc-type-env-scoped-stack-marker-slot-matches-lifetime?
   [stack : (& stack TcTypeEnvScopedStack)]
   [session : cis.InternStructuralSessionHandle]
-  [lifetime-id : i64]
-  [signature-marker-id : i64]
-  [index : i64]) : i64
-  (if (< index 0)
-    -1
-    (let
-      [slot : TcTypeEnvScopedSlot
-        (tc-global-array-element-shared-view stack.slots index)]
-      [shadowed-value? : bool
-        (and
-          (= slot.name-id lifetime-id)
-          (> index 0)
-          (=
-            (__tl-project-field (array-ref stack.slots (- index 1)) name-id)
-            (tc-binder-lifetime-marker-id lifetime-id)))]
-      (if (and
-        (not shadowed-value?)
-        (tc-env-binding-matches-lifetime-id?
-          session
-          slot.name-id
-          slot.ty
-          lifetime-id
-          signature-marker-id))
-        index
-        (tc-type-env-scoped-stack-find-lifetime-index-from
-          stack
-          session
-          lifetime-id
-          signature-marker-id
-          (- index 1))))))
+  [slot-index : i64]
+  [lifetime-id : i64]) : bool
+  (let
+    [slot : (& stack TcTypeEnvScopedSlot)
+      (& (array-ref stack.slots slot-index))]
+    [tag : i64 slot.marker-kind-tag]
+    (cond
+      [(= tag 10)
+        (match (& slot.ty)
+          [(Var lifetime) (= lifetime lifetime-id)]
+          [(VarArgs _ lifetimes)
+            (tc-lifetime-list-contains-at? (deref lifetimes) lifetime-id 0)]
+          [(Invalidate _ inner)
+            (let
+              [inner-ty : ast.AstType (ast.ty-node-get inner)]
+              (match (& inner-ty)
+                [(Var lifetime) (= lifetime lifetime-id)]
+                [(VarArgs _ lifetimes)
+                  (tc-lifetime-list-contains-at?
+                    (deref lifetimes)
+                    lifetime-id
+                    0)]
+                [_ false]))]
+          [_ false])]
+      [(= tag 4)
+        (match (& slot.ty)
+          [(Var region) (= region lifetime-id)]
+          [_ false])]
+      [(or (= tag 7) (= tag 8))
+        (match (& slot.ty)
+          [(Var owner)
+            (tc-arena-region-owned-by-id-for-session? session owner lifetime-id)]
+          [_ false])]
+      [else false])))
 
 (define (tc-type-env-scoped-stack-find-lifetime-index
   [stack : (& stack TcTypeEnvScopedStack)]
   [session : cis.InternStructuralSessionHandle]
   [lifetime-id : i64]) : i64
-  (tc-type-env-scoped-stack-find-lifetime-index-from
-    stack
-    session
-    lifetime-id
-    (tc-signature-lifetime-marker-id)
-    (- (tc-type-env-scoped-stack-len stack) 1)))
+  (let
+    [ord-idx : i64
+      (tc-type-env-scoped-stack-find-ordinary-lifetime-index stack lifetime-id)]
+    (when
+      (>= lifetime-id 0)
+      (let
+        [count : i64 (tc-type-env-scoped-state-sync-lifetime-markers! stack)]
+        (when
+          (> count 0)
+          (let
+            [marker-slots : (__tl_dyn-array i64)
+              (tc-type-env-scoped-state-lifetime-marker-slots
+                stack.state-address)]
+            [m : i64 (- count 1)]
+            (while (>= m 0)
+              (let
+                [slot-idx : i64 (array-ref marker-slots m)]
+                (when (<= slot-idx ord-idx) (return ord-idx))
+                (when
+                  (tc-type-env-scoped-stack-marker-slot-matches-lifetime?
+                    stack
+                    session
+                    slot-idx
+                    lifetime-id)
+                  (return slot-idx)))
+              (-= m 1))))))
+    ord-idx))
 
 (define (tc-type-env-scoped-stack-signature-lifetime-index?
   [stack : (& stack TcTypeEnvScopedStack)]
@@ -32829,16 +33456,19 @@
   [name-id : i64]
   [ty : (& ty ast.AstType)]) : TcTypeEnvScopedMarkerKind
   (cond
-    [(< name-id 0) Other]
+    [(< name-id 0)
+      (if (>= (tc-binder-lifetime-marker-origin-id name-id) 0)
+        BinderShadow
+        Other)]
     [(= name-id (tc-unsafe-marker-id)) UnsafeContext]
     [(= name-id (tc-return-type-id)) Other]
     [(= name-id (tc-loop-target-id)) Other]
     [(= name-id (tc-default-boundary-id)) DefaultBoundary]
     [(= name-id (tc-region-marker-id)) Region]
-    [(= name-id (tc-signature-lifetime-marker-id)) Other]
+    [(= name-id (tc-signature-lifetime-marker-id)) SignatureLifetime]
     [(= name-id (tc-lambda-level-marker-id)) Other]
     [(= name-id (tc-binder-lifetime-active-marker-id)) Other]
-    [(tc-binder-lifetime-id? name-id) Other]
+    [(and tc-shadowed-binder-seen? (tc-binder-lifetime-id? name-id)) Other]
     [(tc-cleanup-owner-marker-entry? name-id ty) CleanupOwner]
     [(tc-ordinary-arena-owner-marker-entry? name-id ty) OrdinaryArenaOwner]
     [(tc-atomic-arena-owner-marker-entry? name-id ty) AtomicArenaOwner]
@@ -33383,21 +34013,27 @@
 
 ;; This private marker is stable only within an intern generation.  Remember its
 ;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
+(define tc-intern-marker-generations : (Array i64 5)
+  (array -1 -1 -1 -1 -1))
+(define tc-intern-marker-caches : (Array i64 5)
+  (array -1 -1 -1 -1 -1))
 
-(define (tc-intern-cached-marker-id [slot : i64] [text : String]) : i64
+(define (tc-intern-cached-marker-id-fill
+  [slot : i64]
+  [text : String]
+  [generation : i64]) : i64
   (let
+    [marker-id : i64 (ci.intern text)]
+    (set! (array-ref tc-intern-marker-caches slot) marker-id)
+    (set! (array-ref tc-intern-marker-generations slot) generation)
+    marker-id))
+
+(defmacro (tc-intern-cached-marker-id [slot : Expr] [text : Expr]) : Expr
+  `(let
     [generation : i64 (ci.intern-generation)]
-    (if (= (array-ref tc-intern-marker-generations slot) generation)
-      (array-ref tc-intern-marker-caches slot)
-      (let
-        [marker-id : i64 (ci.intern text)]
-        (set! (array-ref tc-intern-marker-caches slot) marker-id)
-        (set! (array-ref tc-intern-marker-generations slot) generation)
-        marker-id))))
+    (if (= (array-ref tc-intern-marker-generations ,slot) generation)
+      (array-ref tc-intern-marker-caches ,slot)
+      (tc-intern-cached-marker-id-fill ,slot ,text generation))))
 
 ;; Set when a call argument is typed as a borrowed temporary, so the call can
 ;; check its temporaries afterwards without classifying every argument
@@ -33522,18 +34158,41 @@
       (>= index 0)
       (= (__tl-project-field (array-ref stack.slots index) name-id) name-id))
       (let
-        [slot : (&mut stack TcTypeEnvScopedSlot)
-          (&mut (array-ref stack.slots index))]
-        (set!
-          slot.flags
-          (bit-or
+        [new-tag : i64 (tc-type-env-scoped-marker-kind-tag marker-kind)]
+        [old-tag : i64
+          (__tl-project-field (array-ref stack.slots index) marker-kind-tag)]
+        (let
+          [slot : (&mut stack TcTypeEnvScopedSlot)
+            (&mut (array-ref stack.slots index))]
+          (set!
             slot.flags
-            (if (tc-type-env-scoped-marker-kind-same? marker-kind None)
-              0
-              tc-type-env-scoped-flag-marker)))
-        (set!
-          slot.marker-kind-tag
-          (tc-type-env-scoped-marker-kind-tag marker-kind)))
+            (bit-or
+              slot.flags
+              (if (= new-tag 0)
+                0
+                tc-type-env-scoped-flag-marker)))
+          (set! slot.marker-kind-tag new-tag))
+        (when
+          (>= new-tag 4)
+          (if (and
+            (tc-type-env-scoped-marker-tag-lifetime-source? new-tag)
+            (not (tc-type-env-scoped-marker-tag-lifetime-source? old-tag)))
+            (begin
+              (tc-type-env-scoped-state-mark-marker-lifetimes!
+                stack.state-address
+                stack.lookup-epoch
+                new-tag
+                (& (__tl-project-field (array-ref stack.slots index) ty)))
+              (tc-type-env-scoped-state-record-lifetime-marker!
+                stack.state-address
+                stack.lookup-epoch
+                index))
+            (when
+              (and (= new-tag 11) (!= old-tag 11))
+              (tc-type-env-scoped-state-record-shadow!
+                stack.state-address
+                stack.lookup-epoch
+                index)))))
       unit)))
 
 (define (tc-type-env-scoped-runtime-enter-env! [env : TcTypeEnv]) : TcTypeEnvScopedRuntimeSave
@@ -41798,12 +42457,14 @@
       (and
         (>= ordinary-index 0)
         (or
-          (>=
-            (tc_i64_i64_map.get-value-or
-              (& ids)
-              (tc-binder-lifetime-marker-id lifetime-id)
-              -1)
-            0)
+          (and
+            tc-shadowed-binder-seen?
+            (>=
+              (tc_i64_i64_map.get-value-or
+                (& ids)
+                (tc-binder-lifetime-marker-id lifetime-id)
+                -1)
+              0))
           (tc-type-carries-own-lifetime?
             (& (array-ref values ordinary-index))
             lifetime-id)))
@@ -41850,7 +42511,10 @@
     [(Bind key ty rest)
       (if (and
         (= key name-id)
-        (not (tc-env-head-is-key? rest (tc-binder-lifetime-marker-id name-id)))
+        (not
+          (and
+            tc-shadowed-binder-seen?
+            (tc-env-head-is-key? rest (tc-binder-lifetime-marker-id name-id))))
         (not (tc-type-carries-own-lifetime? ty key)))
         base
         (tc-ordinary-binding-rank-id-from rest name-id (+ base 1)))]
@@ -41872,12 +42536,14 @@
           (match (tc_i64_i64_map.get (& ids) name-id)
             [(LookupFound index)
               (if (or
-                (>=
-                  (tc_i64_i64_map.get-value-or
-                    (& ids)
-                    (tc-binder-lifetime-marker-id name-id)
-                    -1)
-                  0)
+                (and
+                  tc-shadowed-binder-seen?
+                  (>=
+                    (tc_i64_i64_map.get-value-or
+                      (& ids)
+                      (tc-binder-lifetime-marker-id name-id)
+                      -1)
+                    0))
                 (tc-type-carries-own-lifetime?
                   (& (array-ref values index))
                   name-id))
@@ -41933,6 +42599,7 @@
           (if (and
             (not
               (and
+                tc-shadowed-binder-seen?
                 (= key lifetime-id)
                 (tc-env-head-is-key?
                   rest
@@ -42032,6 +42699,7 @@
         (and
           (not
             (and
+              tc-shadowed-binder-seen?
               (= key lifetime-id)
               (tc-env-head-is-key?
                 rest
@@ -42182,6 +42850,7 @@
           (and
             (not
               (and
+                tc-shadowed-binder-seen?
                 (= key value-lifetime-id)
                 (tc-env-head-is-key?
                   rest
@@ -42209,6 +42878,7 @@
                 (and
                   (not
                     (and
+                      tc-shadowed-binder-seen?
                       (= key target-lifetime-id)
                       (tc-env-head-is-key?
                         rest
@@ -42685,6 +43355,12 @@
           (tc-type-collect-names-into type-bases (& child) mode bound acc))))
     acc))
 
+;; Set during `tc-type-collect-names-into` mode 4 whenever a `Func` node is
+;; skipped, so `tc-signature-lifetime-marker-type` only runs its mode-5 pass
+;; on parameter types that actually contain a callable (#8890).
+(define tc-collect-saw-func? : bool
+  false)
+
 (define (tc-type-collect-names-into
   [type-bases : i64]
   [ty : (& ty ast.AstType)]
@@ -42694,7 +43370,10 @@
   (match ty
     [(Func args ret)
       (cond
-        [(or (= mode 0) (= mode 2) (= mode 4)) out]
+        [(or (= mode 0) (= mode 2)) out]
+        [(= mode 4)
+          (set! tc-collect-saw-func? true)
+          out]
         [(= mode 3)
           (let
             [inner : TcNameIdList
@@ -55075,6 +55754,7 @@
             (when
               (>= brand 0)
               (set! lifetimes (tc-name-id-list-add lifetimes brand))))
+          (set! tc-collect-saw-func? false)
           (set!
             lifetimes
             (tc-type-collect-names-into -1 (& ty) 4 Nil lifetimes))
@@ -55082,17 +55762,19 @@
           ;; matches a parameter name is fixed to the caller's lifetime, not
           ;; owned by the callable (#9098, #8890): bind a caller marker so the
           ;; by-value parameter shadows it instead of aliasing it.
-          (let
-            [all : TcNameIdList
-              (tc-type-collect-names-into -1 (& ty) 1 Nil Nil)]
-            [cursor : TcNameIdList all]
-            (while (not (tc-name-id-list-empty? cursor))
-              (let
-                [lt : i64 (tc-name-id-list-head cursor)]
-                (when
-                  (tc-param-list-contains-name? params lt)
-                  (set! lifetimes (tc-name-id-list-add lifetimes lt))))
-              (set! cursor (tc-name-id-list-rest cursor))))]))
+          (when
+            tc-collect-saw-func?
+            (let
+              [fn-lifetimes : TcNameIdList
+                (tc-type-collect-names-into -1 (& ty) 5 Nil Nil)]
+              [cursor : TcNameIdList fn-lifetimes]
+              (while (not (tc-name-id-list-empty? cursor))
+                (let
+                  [lt : i64 (tc-name-id-list-head cursor)]
+                  (when
+                    (tc-param-list-contains-name? params lt)
+                    (set! lifetimes (tc-name-id-list-add lifetimes lt))))
+                (set! cursor (tc-name-id-list-rest cursor)))))]))
     (tc-signature-lifetime-marker-type-for params lifetimes carriers)))
 
 ;; The signature-marker entry type for LIFETIMES of PARAMS, whose self-named
@@ -55174,7 +55856,7 @@
         env
         (tc-signature-lifetime-marker-id)
         marker
-        Other)]
+        SignatureLifetime)]
     [(ast.AstMaybeType.No) env]))
 
 (define (tc-type-env-scoped-carrier-bind-signature-lifetime-markers
@@ -55188,8 +55870,59 @@
           carrier.sidecar
           (tc-signature-lifetime-marker-id)
           marker
-          Other))]
+          SignatureLifetime))]
     [(ast.AstMaybeType.No) carrier]))
+
+(define (tc-env-has-persistent-locals? [env : TcTypeEnv]) : bool
+  (let
+    [head : i64 env.head]
+    (cond
+      [(= head -1) false]
+      [(< head -1)
+        (tc-type-env-cache-field-at
+          (tc-type-env-cache-ptr env.store (tc-type-env-cache-index head))
+          scan-through
+          bool)]
+      [else true])))
+
+(define (tc-bind-plain-params
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [params : (& params ast.AstParamList)]) : TcTypeEnv
+  (tc-bind-params-at
+    ctx
+    (tc-bind-signature-lifetime-markers
+      env
+      (tc-signature-lifetime-marker-type ctx (& params)))
+    (& params)
+    0
+    0
+    -1))
+
+(define (tc-bind-top-params
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [params : (& params ast.AstParamList)]) : TcTypeEnv
+  ;; Top-level function parameters sit directly above module scope (no outer
+  ;; local lifetimes), so only the function's own signature marker can be
+  ;; shadowed by a parameter.
+  (let
+    [sig-marker : ast.AstMaybeType
+      (tc-signature-lifetime-marker-type ctx (& params))]
+    [has-sig? : bool
+      (match (& sig-marker)
+        [(ast.AstMaybeType.Some _) true]
+        [(ast.AstMaybeType.No) false])]
+    [shadow-mode : i64
+      (if (and has-sig? (>= tc-persistent-shadow-tracking-mode 0))
+        1
+        0)]
+    [marked-env : TcTypeEnv (tc-bind-signature-lifetime-markers env sig-marker)]
+    [sig-head : i64
+      (if (= shadow-mode 1)
+        marked-env.head
+        -1)]
+    (tc-bind-params-at ctx marked-env (& params) 0 shadow-mode sig-head)))
 
 (define (tc-bind-params
   [ctx : TcContext]
@@ -55199,19 +55932,35 @@
   ;; bound outside the parameters (#8998). A by-value arena parameter's brand
   ;; is such a caller region too: the caller's arena outlives the call, unless
   ;; the call invalidates it (#9604).
-  (tc-bind-params-at
-    ctx
-    (tc-bind-signature-lifetime-markers
-      env
-      (tc-signature-lifetime-marker-type ctx (& params)))
-    (& params)
-    0))
+  (let
+    [scoped? : bool (tc-type-env-scoped-runtime-active? env)]
+    [sig-marker : ast.AstMaybeType
+      (tc-signature-lifetime-marker-type ctx (& params))]
+    [has-sig? : bool
+      (match (& sig-marker)
+        [(ast.AstMaybeType.Some _) true]
+        [(ast.AstMaybeType.No) false])]
+    [shadow-mode : i64
+      (cond
+        [scoped? 2]
+        [(< tc-persistent-shadow-tracking-mode 0) 0]
+        [(tc-env-has-persistent-locals? env) 2]
+        [has-sig? 1]
+        [else 0])]
+    [marked-env : TcTypeEnv (tc-bind-signature-lifetime-markers env sig-marker)]
+    [sig-head : i64
+      (if (= shadow-mode 1)
+        marked-env.head
+        -1)]
+    (tc-bind-params-at ctx marked-env (& params) 0 shadow-mode sig-head)))
 
 (define (tc-bind-params-at
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : (& params ast.AstParamList)]
-  [index : i64]) : TcTypeEnv
+  [index : i64]
+  [shadow-mode : i64]
+  [sig-head : i64]) : TcTypeEnv
   (if (>= index (ast.ast-param-list-len params))
     (tc-bind-invalidate-marker
       (tc-bind-signature-lifetime-markers
@@ -55227,11 +55976,46 @@
               (tc-type-strip-invalidate resolved-ty)
               resolved-ty)]
           [resolved : ast.AstType (tc-param-binding-type name binding-ty)]
+          [next-env : TcTypeEnv
+            (cond
+              [(= shadow-mode 0) (tc-bind-plain-id env name resolved)]
+              [(= shadow-mode 1)
+                (let
+                  [sig-marker-id : i64 (tc-signature-lifetime-marker-id)]
+                  [matches-sig? : bool
+                    (if (>= name 0)
+                      (if (>= sig-head 0)
+                        (let
+                          [sig-ptr : (Ptr TcTypeEnvBinding)
+                            (tc-type-env-binding-ptr env.store sig-head)]
+                          (tc-signature-lifetime-marker-entry-id?
+                            (tc-type-env-binding-name-at sig-ptr)
+                            (& (tc-type-env-binding-type-at sig-ptr))
+                            name
+                            sig-marker-id))
+                        (match (tc-env-marker-type-scan env sig-marker-id)
+                          [(Some marker-ty)
+                            (tc-signature-lifetime-marker-entry-id?
+                              sig-marker-id
+                              (& marker-ty)
+                              name
+                              sig-marker-id)]
+                          [(No) false]))
+                      false)]
+                  (if (and
+                    matches-sig?
+                    (not (tc-type-carries-own-lifetime? (& resolved) name))
+                    (not (tc-internal-marker-name-id? name)))
+                    (tc-bind-shadowed-value-id env name resolved)
+                    (tc-bind-plain-id env name resolved)))]
+              [else (tc-bind-value-id env name resolved)])]
           (tc-bind-params-at
             ctx
-            (tc-bind-value-id env name resolved)
+            next-env
             params
-            (+ index 1)))])))
+            (+ index 1)
+            shadow-mode
+            sig-head))])))
 
 ;; --- `(:invalidate r T)` parameters (#6670) --------------------------------
 ;;
@@ -55371,64 +56155,74 @@
     bindings
     source))
 
+(define (tc-type-env-scoped-carrier-bind-shadowed-value-id
+  [carrier : TcTypeEnvScopedCarrier]
+  [name-id : i64]
+  [ty : ast.AstType]) : TcTypeEnvScopedCarrier
+  (if (and
+    (tc-scoped-stack-has-lifetime?
+      (& carrier.sidecar.stack)
+      (tc-type-env-structural-session carrier.env)
+      name-id)
+    (not (tc-type-carries-own-lifetime? (& ty) name-id))
+    (not (tc-internal-marker-name-id? name-id)))
+    (let
+      [_seen : unit
+        (begin
+          (set! tc-shadowed-binder-seen? true)
+          (set! tc-shadowed-binder-lifetime-used? true)
+          (tc-ever-shadowed-name-note! name-id))]
+      [prev : i64
+        (match (tc-type-env-scoped-carrier-marker-type
+          (& carrier)
+          (tc-binder-lifetime-marker-id name-id))
+          [(Some (Var alias-id)) alias-id]
+          [_ name-id])]
+      [alias-id : i64
+        (tc-binder-lifetime-id-at-depth
+          name-id
+          (+ (tc-binder-lifetime-depth prev) 1))]
+      [has-active? : bool
+        (> (tc-type-env-scoped-state-shadow-count (& carrier.sidecar.stack)) 0)]
+      [env : TcTypeEnv
+        (TcTypeEnv carrier.env.store carrier.env.head carrier.env.abi-pad)]
+      [s1 : TcTypeEnvScopedSidecar
+        (tc-type-env-scoped-sidecar-bind-marker-id
+          carrier.sidecar
+          alias-id
+          ast.AstType.Unit
+          Other)]
+      [s2 : TcTypeEnvScopedSidecar
+        (if has-active?
+          s1
+          (tc-type-env-scoped-sidecar-bind-marker-id
+            s1
+            (tc-binder-lifetime-active-marker-id)
+            ast.AstType.Unit
+            Other))]
+      [s3 : TcTypeEnvScopedSidecar
+        (tc-type-env-scoped-sidecar-bind-marker-id
+          s2
+          (tc-binder-lifetime-marker-id name-id)
+          (ast.AstType.Var alias-id)
+          BinderShadow)]
+      [s4 : TcTypeEnvScopedSidecar
+        (tc-type-env-scoped-sidecar-bind-id s3 name-id ty)]
+      (TcTypeEnvScopedCarrier env s4 true))
+    (tc-type-env-scoped-carrier-bind-id carrier name-id ty)))
+
 (define (tc-type-env-scoped-carrier-bind-value-id
   [carrier : TcTypeEnvScopedCarrier]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnvScopedCarrier
-  (let
-    [shadows? : bool
-      (and
-        (not (tc-internal-marker-name-id? name-id))
-        (not (tc-type-carries-own-lifetime? (& ty) name-id))
-        (tc-scoped-stack-has-lifetime?
-          (& carrier.sidecar.stack)
-          (tc-type-env-structural-session carrier.env)
-          name-id))]
-    (if shadows?
-      (let
-        [_seen : unit (set! tc-shadowed-binder-seen? true)]
-        [prev : i64
-          (match (tc-type-env-scoped-carrier-marker-type
-            (& carrier)
-            (tc-binder-lifetime-marker-id name-id))
-            [(Some (Var alias-id)) alias-id]
-            [_ name-id])]
-        [alias-id : i64
-          (tc-binder-lifetime-id-at-depth
-            name-id
-            (+ (tc-binder-lifetime-depth prev) 1))]
-        [has-active? : bool
-          (>=
-            (tc-type-env-scoped-stack-lookup-index
-              (& carrier.sidecar.stack)
-              (tc-binder-lifetime-active-marker-id))
-            0)]
-        [env : TcTypeEnv
-          (TcTypeEnv carrier.env.store carrier.env.head carrier.env.abi-pad)]
-        [s1 : TcTypeEnvScopedSidecar
-          (tc-type-env-scoped-sidecar-bind-marker-id
-            carrier.sidecar
-            alias-id
-            ast.AstType.Unit
-            Other)]
-        [s2 : TcTypeEnvScopedSidecar
-          (if has-active?
-            s1
-            (tc-type-env-scoped-sidecar-bind-marker-id
-              s1
-              (tc-binder-lifetime-active-marker-id)
-              ast.AstType.Unit
-              Other))]
-        [s3 : TcTypeEnvScopedSidecar
-          (tc-type-env-scoped-sidecar-bind-marker-id
-            s2
-            (tc-binder-lifetime-marker-id name-id)
-            (ast.AstType.Var alias-id)
-            Other)]
-        [s4 : TcTypeEnvScopedSidecar
-          (tc-type-env-scoped-sidecar-bind-id s3 name-id ty)]
-        (TcTypeEnvScopedCarrier env s4 true))
-      (tc-type-env-scoped-carrier-bind-id carrier name-id ty))))
+  (if (and
+    (>= name-id 0)
+    (tc-type-env-scoped-stack-name-maybe-bound?
+      carrier.sidecar.stack.state-address
+      carrier.sidecar.stack.lookup-epoch
+      name-id))
+    (tc-type-env-scoped-carrier-bind-shadowed-value-id carrier name-id ty)
+    (tc-type-env-scoped-carrier-bind-id carrier name-id ty)))
 
 (define (tc-type-env-scoped-carrier-bind-params-at
   [ctx : TcContext]
@@ -57592,38 +58386,54 @@
 (define tc-unconstrained-hint-depth : i64
   0)
 
-(define (tc-type-contains-unconstrained-lifetime? [ty : (& ty ast.AstType)]) : bool
-  (if (= tc-unconstrained-hint-depth 0)
-    false
-    (tc-name-id-list-contains
-      (tc-type-collect-names-into 0 ty 1 Nil Nil)
-      (tc-unconstrained-lifetime-id))))
+(define (tc-type-contains-unconstrained-lifetime-slow?
+  [ty : (& ty ast.AstType)]) : bool
+  (tc-name-id-list-contains
+    (tc-type-collect-names-into 0 ty 1 Nil Nil)
+    (tc-unconstrained-lifetime-id)))
+
+(defmacro (tc-type-contains-unconstrained-lifetime? [ty : Expr]) : Expr
+  `(and
+    (!= tc-unconstrained-hint-depth 0)
+    (tc-type-contains-unconstrained-lifetime-slow? ,ty)))
+
+(define (tc-contextual-result-type-preserve-regions
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : ast.AstType
+  (if (tc-type-compatible-ref? (& expected) (& actual))
+    actual
+    (let
+      [tags : TcNameIdList (tc-type-collect-names-into 0 (& actual) 2 Nil Nil)]
+      [present : TcNameIdList
+        (tc-type-collect-names-into 0 (& expected) 2 Nil Nil)]
+      [out : ast.AstType expected]
+      [cursor : TcNameIdList tags]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [region : i64 (tc-name-id-list-head cursor)]
+          (unless
+            (tc-name-id-list-contains present region)
+            (set! out (ast.ast-ty-region region (& out)))
+            (set! present (tc-name-id-list-add present region))))
+        (set! cursor (tc-name-id-list-rest cursor)))
+      out)))
+
+(defmacro (tc-contextual-result-type-inline [expected : Expr] [actual : Expr]) : Expr
+  `(let
+    [__tc_ctx_expected : ast.AstType ,expected]
+    [__tc_ctx_actual : ast.AstType ,actual]
+    (if (tc-type-contains-region-tag-ref? (& __tc_ctx_actual))
+      (tc-contextual-result-type-preserve-regions
+        __tc_ctx_expected
+        __tc_ctx_actual)
+      __tc_ctx_expected)))
 
 (define (tc-contextual-result-type
   [expected : ast.AstType]
   [actual : ast.AstType]) : ast.AstType
   ;; Preserve active allocation-owner/view tags while letting a successful
   ;; checker-only lifetime coercion expose the required shorter lifetime.
-  (if (tc-type-contains-region-tag-ref? (& actual))
-    (if (tc-type-compatible-ref? (& expected) (& actual))
-      actual
-      (let
-        [tags : TcNameIdList
-          (tc-type-collect-names-into 0 (& actual) 2 Nil Nil)]
-        [present : TcNameIdList
-          (tc-type-collect-names-into 0 (& expected) 2 Nil Nil)]
-        [out : ast.AstType expected]
-        [cursor : TcNameIdList tags]
-        (while (not (tc-name-id-list-empty? cursor))
-          (let
-            [region : i64 (tc-name-id-list-head cursor)]
-            (unless
-              (tc-name-id-list-contains present region)
-              (set! out (ast.ast-ty-region region (& out)))
-              (set! present (tc-name-id-list-add present region))))
-          (set! cursor (tc-name-id-list-rest cursor)))
-        out))
-    expected))
+  (tc-contextual-result-type-inline expected actual))
 
 (define (tc-float-literal-non-finite-message [ty-name : String]) : String
   (str_cat.str-cat
@@ -57663,7 +58473,7 @@
     (let
       [actual (try (tc-float-literal-f64-type text))]
       (if (tc-type-compatible-ref? (& expected) (& actual))
-        (Ok (tc-contextual-result-type expected actual))
+        (Ok (tc-contextual-result-type-inline expected actual))
         (Ok actual)))))
 
 (define (tc-literal-type-checked [lit : ast.AstLiteral]) : ResultTcType
@@ -58722,7 +59532,7 @@
                     (tc-selected-publish-binary
                       (if (tc-type-compatible-ref? (& expected) (& result-ty))
                         (ResultTcType.Ok
-                          (tc-contextual-result-type expected result-ty))
+                          (tc-contextual-result-type-inline expected result-ty))
                         (ResultTcType.Ok result-ty))
                       syntax
                       source
@@ -58885,7 +59695,7 @@
                     (tc-selected-publish-unary
                       (if (tc-type-compatible-ref? (& want) (& result-ty))
                         (ResultTcType.Ok
-                          (tc-contextual-result-type want result-ty))
+                          (tc-contextual-result-type-inline want result-ty))
                         (ResultTcType.Ok result-ty))
                       syntax
                       source
@@ -58959,7 +59769,7 @@
               (ast.clone-ast-type (& got))
               (tc-type-join-regions
                 env
-                (tc-contextual-result-type got joined)
+                (tc-contextual-result-type-inline got joined)
                 (& elem-ty))
               false)
             (Err message))]))))
@@ -59332,7 +60142,7 @@
           (&
             (if unconstrained?
               got
-              (tc-contextual-result-type want got)))))
+              (tc-contextual-result-type-inline want got)))))
       (tc-tuple-contextual-elements ctx env exprs types (+ index 1) out))))
 
 (define (tc-tuple-literal-type
@@ -59794,7 +60604,7 @@
           [(tc-type-compatible?
               (ast.clone-ast-type (& want))
               (ast.clone-ast-type (& actual)))
-            (ResultTcType.Ok (tc-contextual-result-type want actual))]
+            (ResultTcType.Ok (tc-contextual-result-type-inline want actual))]
           [else (ResultTcType.Ok actual)])]
       [(No) (ResultTcType.Ok actual)])))
 
@@ -59846,7 +60656,7 @@
     (cond
       [(tc-type-contains-unconstrained-lifetime? (& expected)) (Ok actual)]
       [(tc-type-coercible? ctx env (& expected) (& actual))
-        (Ok (tc-contextual-result-type expected actual))]
+        (Ok (tc-contextual-result-type-inline expected actual))]
       [(and
           allow-mut-by-value-borrow
           (tc-call-string-temporary-ref-compatible? ctx (& expected) (& actual)))
@@ -59858,7 +60668,7 @@
           (tc-global-shared-view actual)
           (tc-global-shared-view expected))
           [(Compatible matched)
-            (Ok (tc-contextual-result-type expected matched))]
+            (Ok (tc-contextual-result-type-inline expected matched))]
           [(Mismatch _) (Ok actual)])])))
 
 ;; An unlocated error from checking the expanded node EXPANDED takes that
@@ -63581,65 +64391,75 @@
 ;; For literal-bearing aggregate formals (Tuple/Array/DynArray), still-unsolved
 ;; formals become unconstrained so they guide nested literal shapes without
 ;; demanding a caller lifetime of the same spelling (#8890).
+(define (tc-call-want-region-inferred-aggregate
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [chains : (&mut chains TcCallLifetimeChains)]
+  [log : (& log TcLifetimeSubst)]
+  [want : ast.AstType]
+  [count : i64]) : ast.AstType
+  (let
+    [_ (tc-call-lifetime-chains-extend! chains lifetimes log)]
+    [subst : TcLifetimeSubst TcLifetimeSubst.Nil]
+    [index : i64 0]
+    [unconstrained : i64 (tc-unconstrained-lifetime-id)]
+    (while (< index count)
+      (let
+        [formal : i64
+          (ast.ast-lifetime-list-get
+            lifetimes
+            index
+            (ast.ast-lifetime-fallback))]
+        [slot : i64 (tc_i64_i64_map.get-value-or (& chains.slots) formal -1)]
+        [replacement : i64
+          (match (if (< slot 0)
+            TcMaybeNameId.No
+            (tc-call-lifetime-solve-formal
+              env
+              (& chains.entries)
+              (array-ref chains.heads slot)))
+            [(Some instance) instance]
+            [(No) unconstrained])]
+        (set! subst (tc-lifetime-subst-push subst formal replacement)))
+      (+= index 1))
+    (match (& want)
+      [(Region region inner)
+        (let
+          [inner-subst : ast.AstType
+            (tc-lifetime-subst-type subst (ast.ty-node-get inner))]
+          [mapped : i64
+            (match (tc-lifetime-subst-lookup subst region)
+              [(Some resolved)
+                (if (= resolved unconstrained)
+                  region
+                  resolved)]
+              [(No) region])]
+          (ast.ast-ty-region mapped (& inner-subst)))]
+      [_ (tc-lifetime-subst-type subst want)])))
+
 (define (tc-call-want-region-inferred
   [env : TcTypeEnv]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [chains : (&mut chains TcCallLifetimeChains)]
   [log : (& log TcLifetimeSubst)]
   [want : ast.AstType]) : ast.AstType
-  (let
-    [count : i64 (ast.ast-lifetime-list-len lifetimes)]
-    (if (= count 0)
-      want
+  (match (& want)
+    [(Region region inner)
       (let
-        [aggregate-literal-formal? : bool
-          (match (tc-type-strip-region-ref (& want))
+        [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+        (if (= count 0)
+          want
+          (match (tc-type-strip-region-ref (& (ast.ty-node-get inner)))
             [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _)
                  (ast.AstType.DynArray _))
-              true]
-            [_ false])]
-        (if aggregate-literal-formal?
-          (let
-            [_ (tc-call-lifetime-chains-extend! chains lifetimes log)]
-            [subst : TcLifetimeSubst TcLifetimeSubst.Nil]
-            [index : i64 0]
-            [unconstrained : i64 (tc-unconstrained-lifetime-id)]
-            (while (< index count)
-              (let
-                [formal : i64
-                  (ast.ast-lifetime-list-get
-                    lifetimes
-                    index
-                    (ast.ast-lifetime-fallback))]
-                [slot : i64
-                  (tc_i64_i64_map.get-value-or (& chains.slots) formal -1)]
-                [replacement : i64
-                  (match (if (< slot 0)
-                    TcMaybeNameId.No
-                    (tc-call-lifetime-solve-formal
-                      env
-                      (& chains.entries)
-                      (array-ref chains.heads slot)))
-                    [(Some instance) instance]
-                    [(No) unconstrained])]
-                (set! subst (tc-lifetime-subst-push subst formal replacement)))
-              (+= index 1))
-            (match (& want)
-              [(Region region inner)
-                (let
-                  [inner-subst : ast.AstType
-                    (tc-lifetime-subst-type subst (ast.ty-node-get inner))]
-                  [mapped : i64
-                    (match (tc-lifetime-subst-lookup subst region)
-                      [(Some resolved)
-                        (if (= resolved unconstrained)
-                          region
-                          resolved)]
-                      [(No) region])]
-                  (ast.ast-ty-region mapped (& inner-subst)))]
-              [_ (tc-lifetime-subst-type subst want)]))
-          (match (& want)
-            [(Region region inner)
+              (tc-call-want-region-inferred-aggregate
+                env
+                lifetimes
+                chains
+                log
+                want
+                count)]
+            [_
               (let
                 [_ (tc-call-lifetime-chains-extend! chains lifetimes log)]
                 [slot : i64
@@ -63652,8 +64472,20 @@
                     (array-ref chains.heads slot)))
                   [(Some instance)
                     (ast.ast-ty-region instance (& (ast.ty-node-get inner)))]
-                  [(No) want]))]
-            [_ want]))))))
+                  [(No) want]))])))]
+    [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _) (ast.AstType.DynArray _))
+      (let
+        [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+        (if (= count 0)
+          want
+          (tc-call-want-region-inferred-aggregate
+            env
+            lifetimes
+            chains
+            log
+            want
+            count)))]
+    [_ want]))
 
 (define (tc-call-lifetime-chains-new) : TcCallLifetimeChains
   (TcCallLifetimeChains
@@ -64024,13 +64856,20 @@
                     (ast.ast-type-id-fallback))))]
             [unconstrained-hint? : bool
               (and
-                (ast.ast-type-list-empty? context-params)
-                (not (ast.ast-lifetime-list-empty? (& lifetimes)))
-                (match (tc-type-strip-region-ref (& want))
+                (match (& want)
                   [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _)
                        (ast.AstType.DynArray _))
                     true]
-                  [_ false]))]
+                  [(ast.AstType.Region _ inner)
+                    (match (tc-type-strip-region-ref
+                      (& (ast.ty-node-get inner)))
+                      [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _)
+                           (ast.AstType.DynArray _))
+                        true]
+                      [_ false])]
+                  [_ false])
+                (ast.ast-type-list-empty? context-params)
+                (not (ast.ast-lifetime-list-empty? (& lifetimes))))]
             [_enter-hint : unit
               (when unconstrained-hint? (+= tc-unconstrained-hint-depth 1))]
             [typed : ResultTcType
@@ -72310,11 +73149,16 @@
       [(TcSelectedResult.Ok ty occurrence next)
         (if (tc-name-id-list-overlaps?
           (tc-type-collect-regions (& ty))
-          (tc-let-binding-list-add-bound-lifetime-ids-at
-            env
-            bindings
-            TcNameIdList.Nil
-            0))
+          (if tc-shadowed-binder-seen?
+            (tc-let-binding-list-add-bound-lifetime-ids-at
+              env
+              bindings
+              TcNameIdList.Nil
+              0)
+            (tc-let-binding-list-add-bound-name-ids-at
+              bindings
+              TcNameIdList.Nil
+              0)))
           (TcSelectedResult.Err
             (tc-kind-message
               (RegionEscape)
@@ -85036,7 +85880,10 @@
                       (& expected)
                       "typecheck: pattern binding type mismatch"))]
                 (Ok
-                  (tc-bind-id env name (tc-contextual-result-type expected ty))))]))]
+                  (tc-bind-id
+                    env
+                    name
+                    (tc-contextual-result-type-inline expected ty))))]))]
       [(Binding name)
         (let
           [_ (try (tc-payload-binder-variant-check ctx name (& ty)))]
@@ -85382,7 +86229,7 @@
                 (tc-bind-id
                   env
                   name
-                  (tc-contextual-result-type expected actual))))]))]
+                  (tc-contextual-result-type-inline expected actual))))]))]
     [(Or alternatives-box)
       (tc-bind-or-pattern
         ctx
@@ -89506,7 +90353,7 @@
               (if (tc-type-compatible?
                 (ast.clone-ast-type (& want))
                 (ast.clone-ast-type (& projected)))
-                (tc-contextual-result-type want projected)
+                (tc-contextual-result-type-inline want projected)
                 projected)]
             [_ projected])]
         [use : String
@@ -125156,7 +126003,7 @@
                                 (tc-context-type-get ctx ret-id)]
                               [body-env : TcTypeEnv
                                 (tc-bind-return-type
-                                  (tc-bind-params
+                                  (tc-bind-plain-params
                                     ctx
                                     (tc-clear-unsafe-context
                                       (tc-clear-loop-target env))
@@ -126985,14 +127832,14 @@
                 (match (tc-clone-ast-maybe-type (& body-expected))
                   [(Some ret)
                     (tc-bind-return-type
-                      (tc-bind-params
+                      (tc-bind-plain-params
                         ctx
                         (tc-clear-unsafe-context (tc-clear-loop-target env))
                         params)
                       ret)]
                   [(No)
                     (tc-bind-return-type
-                      (tc-bind-params
+                      (tc-bind-plain-params
                         ctx
                         (tc-clear-unsafe-context (tc-clear-loop-target env))
                         params)
@@ -127410,7 +128257,13 @@
           [macro-state : TcMacroState (tc-context-macro-state ctx)]
           [scratch-mark : i64
             (tc-macro-scratch-without-expected-count macro-state)]
-          [params-env : TcTypeEnv (tc-bind-params ctx global-env params)]
+          [saved-shadow : bool tc-shadowed-binder-seen?]
+          [saved-persistent-shadow : bool tc-persistent-shadowed-binder-seen?]
+          [_reset-shadow : unit
+            (begin
+              (set! tc-shadowed-binder-seen? false)
+              (set! tc-persistent-shadowed-binder-seen? false))]
+          [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
           [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
           [body-env : TcTypeEnv
             (tc-bind-return-type
@@ -127425,9 +128278,12 @@
               body-box
               (ast.AstMaybeType.Some resolved-ret))]
           [_restore : unit
-            (tc-macro-scratch-without-expected-restore!
-              macro-state
-              scratch-mark)]
+            (begin
+              (set! tc-shadowed-binder-seen? saved-shadow)
+              (set! tc-persistent-shadowed-binder-seen? saved-persistent-shadow)
+              (tc-macro-scratch-without-expected-restore!
+                macro-state
+                scratch-mark))]
           [nbody : i64 (try nbody-result)]
           (Ok
             (ast.ast-decl-def-fn-metadata-id
@@ -139711,7 +140567,7 @@
     ;; environment for lifetime-outlives queries at that boundary.
     [comparison-env : TcTypeEnv
       (tc-bind-return-type
-        (tc-bind-params ctx global-env registered-params)
+        (tc-bind-top-params ctx global-env registered-params)
         (tc-global-shared-view resolved-ret))]
     [scoped-save : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-enter! carrier)]
@@ -139985,11 +140841,13 @@
                 [(typed.TypedStoreResult.Ok store)
                   (let
                     [saved-shadow : bool tc-shadowed-binder-seen?]
+                    [saved-shadow-used : bool tc-shadowed-binder-lifetime-used?]
                     [saved-persistent-shadow : bool
                       tc-persistent-shadowed-binder-seen?]
                     [_reset-shadow : unit
                       (begin
                         (set! tc-shadowed-binder-seen? false)
+                        (set! tc-shadowed-binder-lifetime-used? false)
                         (set! tc-persistent-shadowed-binder-seen? false))]
                     [body-result : ResultTcUnit
                       (tc-check-fn-decl-body-in-store
@@ -140003,11 +140861,12 @@
                         (& lease))]
                     [_note-shadow : unit
                       (when
-                        tc-shadowed-binder-seen?
+                        tc-shadowed-binder-lifetime-used?
                         (tc-body-shadowed-binder-note!
                           (tc-context-body-state ctx)
                           body-box))]
                     (set! tc-shadowed-binder-seen? saved-shadow)
+                    (set! tc-shadowed-binder-lifetime-used? saved-shadow-used)
                     (set!
                       tc-persistent-shadowed-binder-seen?
                       saved-persistent-shadow)

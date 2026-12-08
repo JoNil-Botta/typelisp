@@ -60172,7 +60172,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           ctx
           (tc_core.tc-hygiene-global-env top-env)
           params)
@@ -60599,7 +60599,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -60739,7 +60739,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -64690,7 +64690,7 @@
               helper-ctx
               function-state
               (sym_i64_env.sym-i64-empty)
-              (tc_core.tc-bind-params helper-ctx helper-env params)
+              (tc_core.tc-bind-top-params helper-ctx helper-env params)
               scan
               body)))]
       [_ unit])))
@@ -72078,7 +72078,7 @@
       [sret-var : i64 ret-slot.sret-var]
       [type-env : tc_core.TcTypeEnv
         (tc_core.tc-bind-return-type
-          (tc_core.tc-bind-params
+          (tc_core.tc-bind-top-params
             ctx
             (tc_core.tc-hygiene-global-env top-env)
             params)

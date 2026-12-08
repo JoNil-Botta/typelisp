@@ -548,9 +548,10 @@
           (set!
             (array-ref w.state.type-references type-count)
             (array-ref w.state.classes index).reference)
-          (set!
-            (array-ref w.state.type-cleanups type-count)
-            (array-ref w.state.classes index).cleanup?)
+          (let
+            [cleanup? : bool (array-ref w.state.classes index).cleanup?]
+            (set! (array-ref w.state.type-cleanups type-count) cleanup?)
+            (when cleanup? (set! normalize-body-has-cleanup? true)))
           (set! w.state.type-count (+ type-count 1)))))
     (Ok (array-ref w.state.class-types key))))
 
@@ -1263,6 +1264,12 @@
         [_ unit])
       (set! index (+ index 1)))
     found))
+
+;; Set while normalizing a body once any type class in the body has a cleanup
+;; hook, so `normalize-call!` skips per-argument cleanup checks in bodies with
+;; no cleanup types (#10838).
+(define normalize-body-has-cleanup? : bool
+  false)
 
 (define (normalize-cleanup-type?
   [state : (& state NormalizeState)]
@@ -9287,8 +9294,8 @@
     [active : i64 block]
     ;; One operand per child: every one is evaluated unless one diverges
     ;; (and then they are not used).
-    [operands : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length node.children))]
+    [child-count : i64 (array-length node.children)]
+    [operands : (__tl_dyn-array i64) (__tl_make-array i64 child-count)]
     [index : i64 0]
     [mark : i64 w.state.reserved-count]
     [owner-mark : i64 w.state.owner-count]
@@ -9321,7 +9328,7 @@
     [selection : NormalizeMaybeSelection NormalizeMaybeSelection.No]
     ;; An operand diverged: the call is never made.
     [exited? : bool false]
-    (while (< index (array-length node.children))
+    (while (< index child-count)
       (let
         [value : NormalizeValue
           (cond
@@ -9421,7 +9428,8 @@
             ;; #10838): track it as an active owner until the call consumes it.
             (when
               (and
-                (< (+ index 1) (array-length node.children))
+                normalize-body-has-cleanup?
+                (< (+ index 1) child-count)
                 (normalize-cleanup-type? (& w.state) value.type))
               (try
                 (normalize-owner-bind!
@@ -9431,7 +9439,9 @@
                   10
                   (& node.source))))))
         (set! index (+ index 1))))
-    (set! w.state.owner-count owner-mark)
+    (when
+      (and normalize-body-has-cleanup? (!= w.state.owner-count owner-mark))
+      (set! w.state.owner-count owner-mark))
     ;; Reservations the evaluated operands made are never activated, and a
     ;; store's receiver formed before the exit is never reserved. An implicit
     ;; reborrow's child loan exists from its reservation, so it is issued
@@ -20248,6 +20258,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [root : typed.TypedOccurrenceId]
   [return-type : typed.TypedTypeId]) : NormalizeLenderLane
+  (set! normalize-body-has-cleanup? false)
   (let
     [w : (NormalizeWalk state store lease intern)
       (NormalizeWalk state store lease)]

@@ -5,7 +5,8 @@
 ;; (%r12-%r15/%rbx/%rsi/%rdi) are all occupied, so the eighth value must use
 ;; %rbp. The backend shape test checks that churn8 is frame-pointer-free while
 ;; preserving %rbp with SEH push/pop unwind metadata.
-(define (probe8 [x : i64]) : i64
+(define (probe8 [x : i64])
+  (:export-symbol "tl_win64_rbp_eighth_csr_probe8") : i64
   (if (<= x 0)
     0
     (+ 1 (probe8 (- x 1)))))

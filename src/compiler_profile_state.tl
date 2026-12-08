@@ -197,14 +197,7 @@
     [metrics : CompilerProfileMetrics]
     [metric : i64]
     [value : i64]) : unit
-    (let
-      [next : i64
-        (+
-          (compiler-profile-metrics-value
-            (compiler-profile-state-shared-view metrics)
-            metric)
-          value)]
-      (compiler-profile-metrics-set! metrics metric next))))
+    (+= (array-ref metrics.values metric) value)))
 
 (cfg
   (any compile-profile test)
@@ -213,10 +206,7 @@
     [start : i64]
     [end : i64]) : unit
     (for [metric (iterator.range start end)]
-      (compiler-profile-metrics-set!
-        (compiler-profile-state-shared-view metrics)
-        metric
-        0))))
+      (set! (array-ref metrics.values metric) 0))))
 
 (cfg
   (any compile-profile test)

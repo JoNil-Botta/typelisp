@@ -1,0 +1,4 @@
+# Safety corpus cases: an expression nested past the parser's 4096-level limit is a parse diagnostic, not a stack overflow (#10913).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+parse_depth_over_limit_reject|check-fail|tests/safety/parse_depth_over_limit_reject.tl|-|error[E0103]: parse: expression nesting exceeds the limit of 4096 levels

@@ -19617,7 +19617,8 @@
 
 ;: The provider of a source no physical path names: a synthetic `<...>` path,
 ;: a `tli:` catalog name, or none. It is the provider of no other source, not
-;: even itself (#8733).
+;: even itself (#8733); the (:opaque) check keys such a source by its own
+;: source instead (`tc-opaque-provider-key`, #9293).
 (define (compiler-load-provider-unknown) : i64
   -1)
 

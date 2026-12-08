@@ -31,6 +31,11 @@ extern:stdlib.thread/thread-linux-backtrace-stack-set	data-race-ordering	-	-
 extern:stdlib.thread/thread-linux-backtrace-stack-set	lifetime-ownership	-	-
 extern:stdlib.thread/thread-linux-backtrace-stack-set	memory-validity	-	-
 extern:stdlib.thread/thread-linux-backtrace-stack-set	resource-state	-	-
+extern:stdlib.thread/thread-linux-clone	abi-callback	-	-
+extern:stdlib.thread/thread-linux-clone	data-race-ordering	-	-
+extern:stdlib.thread/thread-linux-clone	lifetime-ownership	-	-
+extern:stdlib.thread/thread-linux-clone	memory-validity	-	-
+extern:stdlib.thread/thread-linux-clone	resource-state	-	-
 extern:stdlib.thread/thread-linux-runtime-init	abi-callback	-	-
 extern:stdlib.thread/thread-linux-runtime-init	data-race-ordering	-	-
 extern:stdlib.thread/thread-linux-runtime-init	lifetime-ownership	-	-
@@ -158,6 +163,12 @@ function:stdlib.thread/join-string	data-race-ordering	-	-
 function:stdlib.thread/join-string	lifetime-ownership	fixture|tests/integration/thread_safe_string.tl|  (match (thread.join-string worker)	-
 function:stdlib.thread/join-string	memory-validity	-	-
 function:stdlib.thread/join-string	resource-state	-	-
+function:stdlib.thread/linux-child-entry	abi-callback	-	-
+function:stdlib.thread/linux-child-entry	aliasing	-	-
+function:stdlib.thread/linux-child-entry	data-race-ordering	-	-
+function:stdlib.thread/linux-child-entry	lifetime-ownership	-	-
+function:stdlib.thread/linux-child-entry	memory-validity	-	-
+function:stdlib.thread/linux-child-entry	resource-state	-	-
 function:stdlib.thread/linux-child-main	abi-callback	-	-
 function:stdlib.thread/linux-child-main	data-race-ordering	-	-
 function:stdlib.thread/linux-child-main	lifetime-ownership	-	-

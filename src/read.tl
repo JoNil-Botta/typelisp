@@ -55,6 +55,7 @@
   (Float String))
 
 (defenum ResultSexpr
+  (:must-use)
   (Ok SpannedSexpr)
   (Err String))
 
@@ -77,6 +78,7 @@
   (BracketList (& program (Slice SpannedSexpr)) token.SourceSpan))
 
 (defenum ResultSpannedSexpr
+  (:must-use)
   (Ok SpannedSexpr)
   (Err token.SourceError))
 

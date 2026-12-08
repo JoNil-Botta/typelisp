@@ -23,8 +23,16 @@ case "$jobs" in
     *) die "TYPELISP_PROOF_LEDGER_JOBS must be an integer from 1 to 4: $jobs" ;;
 esac
 
+# Noclobber creates the claim with O_EXCL in bash and dash. A regular builtin
+# keeps a failed redirection non-fatal without forking a subshell, which is
+# costly under MSYS2.
 claim_task() {
-    [ ! -e "$1" ] && (set -C; : > "$1") 2>/dev/null
+    [ ! -e "$1" ] || return 1
+    set -C
+    _ct_rc=0
+    true 2>/dev/null > "$1" || _ct_rc=$?
+    set +C
+    return "$_ct_rc"
 }
 
 # Run a worker function across up to $jobs parallel subshells.
@@ -98,8 +106,12 @@ write_policy_authority() (
     ' "$1"/*.rows | sort -u
 )
 
+# Usage: compare_snapshot TRACKED GENERATED MESSAGE [same]
+# "same" means snapshot_trees_match already proved the trees equal, so only
+# the regular-file check remains.
 compare_snapshot() {
     [ -f "$1" ] && [ ! -L "$1" ] || die "$3: missing or nonregular file $1"
+    [ "${4:-}" = same ] && return 0
     if ! diff -u "$1" "$2" > "$w/drift"; then
         sed -n '1,30p' "$w/drift" >&2
         die "$3: $1"
@@ -154,6 +166,13 @@ measure() {
     status=0
     "$w/$phase$suffix" "$@" 2>"${measure_sample:-$w/sample}" || status=$?
     record_measure "$phase" "${measure_sample:-$w/sample}" "$status"
+}
+
+# Trees whose entries already match need one recursive diff instead of one
+# per file (compare_snapshot ... same); a mismatch compares each file again
+# for its message.
+snapshot_trees_match() {
+    diff -r -q -- "$1" "$2" > /dev/null 2>&1
 }
 
 build_tools_worker() {
@@ -374,14 +393,31 @@ inline_list_worker() {
         printf '%s\n' "$_ilw_rc" > "$_ilw_work/rc.$_ilw_idx" || return 1
     done < "$w/inline-pairs"
 }
-prewarm_inline_evidence() {
+# A fixture request is every fixture value check_evidence reads a result for,
+# in the order check_pair visits them. Other values reach the same check
+# before any result is read.
+is_fixture_request() {
+    case "$path" in */../*|*/./*|*//*|*\\*|*/..|*/.) return 1;; esac
+    [ -n "$selector" ] && [ -z "$extra" ] || return 1
+    case "$kind:$path" in
+        fixture:tests/integration/*.tl|fixture:tests/safety/*.tl) ;;
+        *) return 1 ;;
+    esac
+    [ "$value" = "$kind|$path|$selector" ]
+}
+fixture_results_in_order=0
+prewarm_evidence() {
     : > "$w/inline-pairs.raw"
+    : > "$w/fixture-requests"
     while IFS="$tab" read -r _pie_owner _pie_risk _pie_pos _pie_adv; do
         for value in "$_pie_pos" "$_pie_adv"; do
             [ "$value" != - ] || continue
             IFS='|' read -r kind path selector variant extra <<END
 $value
 END
+            if is_fixture_request; then
+                printf '%s|%s\n' "$path" "$selector" >> "$w/fixture-requests"
+            fi
             [ "$kind" = inline ] || continue
             case "$path" in */../*|*/./*|*//*|*\\*|*/..|*/.) die "invalid evidence path: $path";; esac
             [ -n "$selector" ] && [ -z "$extra" ] || die "invalid evidence ID: $value"
@@ -416,6 +452,126 @@ END
         mv "$_pie_work/out.$_pie_idx" "$w/inline-lists/$_pie_variant/$_pie_path.list"
     done < "$w/inline-pairs"
     rm -rf "$_pie_work"
+    resolve_fixture_evidence "$w/fixture-requests" "$w/fixture-evidence"
+}
+anchors_worker() {
+    _aw_work=$1
+    _aw_idx=0
+    while IFS= read -r _aw_path; do
+        _aw_idx=$((_aw_idx + 1))
+        claim_task "$_aw_work/claim.$_aw_idx" || continue
+        _aw_rc=0
+        "$w/anchors$suffix" "$_aw_path" </dev/null > "$w/sites/$_aw_path" 2> "$_aw_work/sample.$_aw_idx" || _aw_rc=$?
+        printf '%s\n' "$_aw_rc" > "$_aw_work/rc.$_aw_idx" || return 1
+    done < "$_aw_work/tasks"
+}
+# Resolve the fixture requests in REQUESTS (path|selector lines) with one pass
+# over the fixtures and one over their anchors instead of two processes per
+# request. Each RESULTS line is state|number|path|selector|site, where state
+# is - (no unique evidence line), nocode, site, registered or unregistered.
+# Anchors are measured once per fixture, as the lazy per-request lookup did.
+resolve_fixture_evidence() {
+    _rfe_requests=$1
+    _rfe_results=$2
+    _rfe_work=$w/anchors-work
+    rm -rf "$_rfe_work"
+    mkdir "$_rfe_work"
+    awk -F '|' '!seen[$1]++ { print $1 }' "$_rfe_requests" > "$_rfe_work/sources"
+    set --
+    while IFS= read -r _rfe_path; do
+        # A fixture awk cannot read has no evidence line, as before.
+        if [ -f "$_rfe_path" ] && [ -r "$_rfe_path" ]; then
+            set -- "$@" "$_rfe_path"
+        fi
+    done < "$_rfe_work/sources"
+    # Without a readable fixture awk must not read standard input.
+    [ "$#" -gt 0 ] || set -- /dev/null
+    awk -v requests="$_rfe_requests" -v resolved="$_rfe_work/resolved" '
+        BEGIN {
+            while ((status = getline request < requests) > 0) {
+                split(request, part, "|")
+                count++
+                request_path[count] = part[1]
+                selector[count] = part[2]
+                by_path[part[1]] = by_path[part[1]] " " count
+            }
+            if (status < 0) exit 1
+        }
+        { sub(/\r$/, "") }
+        {
+            ids = split(by_path[FILENAME], id, " ")
+            for (i = 1; i <= ids; i++) {
+                if ($0 == selector[id[i]]) { hits[id[i]]++; line[id[i]] = FNR }
+            }
+        }
+        END {
+            for (i = 1; i <= count; i++) {
+                if (hits[i] == 1) {
+                    print line[i]
+                    if (!anchored[request_path[i]]++) print request_path[i] > resolved
+                } else {
+                    print ""
+                }
+            }
+            close(resolved)
+        }
+    ' "$@" > "$_rfe_work/numbers" || die 'cannot read fixture evidence lines'
+    [ -f "$_rfe_work/resolved" ] || : > "$_rfe_work/resolved"
+    : > "$_rfe_work/tasks"
+    set --
+    _rfe_count=0
+    while IFS= read -r _rfe_path; do
+        [ ! -f "$w/sites/$_rfe_path" ] || continue
+        printf '%s\n' "$_rfe_path" >> "$_rfe_work/tasks"
+        set -- "$@" "$w/sites/${_rfe_path%/*}"
+        _rfe_count=$((_rfe_count + 1))
+    done < "$_rfe_work/resolved"
+    [ "$#" -eq 0 ] || mkdir -p -- "$@"
+    run_parallel_workers anchors_worker "$_rfe_count" "$_rfe_work" || die 'anchors worker failed'
+    _rfe_idx=0
+    while IFS= read -r _rfe_path; do
+        _rfe_idx=$((_rfe_idx + 1))
+        [ -f "$_rfe_work/rc.$_rfe_idx" ] || die "missing anchors result for $_rfe_path"
+        read -r _rfe_rc < "$_rfe_work/rc.$_rfe_idx"
+        record_measure anchors "$_rfe_work/sample.$_rfe_idx" "$_rfe_rc"
+    done < "$_rfe_work/tasks"
+    awk -v registered="$w/fixture-paths" -v numbers="$_rfe_work/numbers" -v sites="$w/sites/" '
+        BEGIN {
+            while ((status = getline path < registered) > 0) fixture[path] = 1
+            if (status < 0) exit 1
+        }
+        {
+            if ((getline number < numbers) <= 0) exit 1
+            split($0, part, "|")
+            path = part[1]
+            state = "-"
+            site = ""
+            if (number != "") {
+                if (!(path in loaded)) {
+                    loaded[path] = 0
+                    file = sites path
+                    while ((status = getline row < file) > 0) anchor[path, ++loaded[path]] = row
+                    if (status < 0) exit 1
+                    close(file)
+                }
+                code = 0
+                n = 0
+                split("", seen)
+                for (i = 1; i <= loaded[path]; i++) {
+                    split(anchor[path, i], field)
+                    if (field[1] == number) {
+                        code = 1
+                        if (field[2] && !seen[field[2]]++) { n++; site = field[2] }
+                    }
+                }
+                if (!code) state = "nocode"
+                else if (n == 1) state = "site"
+                else { site = ""; state = (path in fixture) ? "registered" : "unregistered" }
+            }
+            print state "|" number "|" $0 "|" site
+        }
+    ' "$_rfe_requests" > "$_rfe_results" || die 'cannot resolve fixture evidence'
+    rm -rf "$_rfe_work"
 }
 check_evidence() {
     value=$1
@@ -457,23 +613,31 @@ END
         ;;
       fixture:tests/integration/*.tl|fixture:tests/safety/*.tl|gate:scripts/*.sh)
         [ "$value" = "$kind|$path|$selector" ] || die "invalid evidence ID: $value"
-        number=$(SELECTOR="$selector" awk '
-            { sub(/\r$/, "") }
-            $0==ENVIRON["SELECTOR"] {n++; line=NR}
-            END {if(n==1) print line}
-        ' "$path")
-        [ -n "$number" ] || die "missing or ambiguous evidence line: $value"
-        witness=$path
         if [ "$kind" = fixture ]; then
-            anchors="$w/sites/$path"
-            if [ ! -f "$anchors" ]; then
-                mkdir -p "$(dirname "$anchors")"
-                measure anchors "$path" > "$anchors" || die "unreadable fixture: $path"
+            # The evidence loop reads its prewarmed results in order from fd 3;
+            # any other caller resolves its one request on demand.
+            if [ "$fixture_results_in_order" -eq 0 ]; then
+                printf '%s|%s\n' "$path" "$selector" > "$w/fixture-request"
+                resolve_fixture_evidence "$w/fixture-request" "$w/fixture-result"
+                exec 3< "$w/fixture-result"
             fi
-            site=$(awk -v line="$number" '$1==line {code=1; if ($2 && !seen[$2]++) {n++; site=$2}}
-                END {if (!code) exit 1; if (n==1) print site}' "$anchors") || die "no source expression at evidence line: $value"
-            [ -n "$site" ] || grep -Fxq -- "$path" "$w/fixture-paths" || die "unregistered fixture without assertion: $value"
+            IFS='|' read -r state number resolved_path resolved_selector site <&3 ||
+                die "unresolved fixture evidence: $value"
+            [ "$fixture_results_in_order" -eq 1 ] || exec 3<&-
+            [ "$resolved_path|$resolved_selector" = "$path|$selector" ] ||
+                die "fixture evidence resolved out of order: $value"
+            [ -n "$number" ] || die "missing or ambiguous evidence line: $value"
+            witness=$path
+            [ "$state" != nocode ] || die "no source expression at evidence line: $value"
+            [ "$state" != unregistered ] || die "unregistered fixture without assertion: $value"
         else
+            number=$(SELECTOR="$selector" awk '
+                { sub(/\r$/, "") }
+                $0==ENVIRON["SELECTOR"] {n++; line=NR}
+                END {if(n==1) print line}
+            ' "$path")
+            [ -n "$number" ] || die "missing or ambiguous evidence line: $value"
+            witness=$path
             # Only commands checking a result or failing a gate are anchors.
             printf '%s\n' "$selector" | grep -Eq '^[[:space:]]*(\*\)[[:space:]]+)?(assert_[[:alnum:]_]+|check_[[:alnum:]_]+|cmp|fail)[[:space:]]+[^[:space:]#]' || die "expected gate assertion: $value"
             # A command-shaped line inside a here-document or multiline
@@ -516,10 +680,12 @@ check_pair() {
             die "opposing claims require distinct witnesses: $1 / $2"
     fi
 }
-prewarm_inline_evidence
+prewarm_evidence
+fixture_results_in_order=1
 while IFS="$tab" read -r owner risk positive adversarial; do
     check_pair "$positive" "$adversarial"
-done < "$w/evidence"
+done < "$w/evidence" 3< "$w/fixture-evidence"
+fixture_results_in_order=0
 
 observe_worker() {
     _ow_work=$1
@@ -600,8 +766,31 @@ done
 printf 'repeat|linux|0\n' >> "$_obs_work/tasks"
 _obs_count=$((_obs_count + 1))
 run_parallel_workers observe_worker "$_obs_count" "$_obs_work" || die 'observe worker failed'
+# One digest pass names, for each configuration in matrix order, the first
+# configuration with the same digest. Equal facts have equal digests, so the
+# first one of a digest starts a new group and every later one is compared
+# with it by cmp. A digest collision falls back to scanning every group.
+write_observe_representatives() {
+    set --
+    while IFS='|' read -r _owr_key _owr_target _owr_mask; do
+        # A failed observation has no facts; the matrix loop reports it.
+        [ "$_owr_key" = repeat ] || [ ! -f "$_obs_work/$_owr_key.events" ] ||
+            set -- "$@" "$_owr_key.events"
+    done < "$_obs_work/tasks"
+    : > "$_obs_work/digests"
+    if [ "$#" -gt 0 ]; then
+        (cd "$_obs_work" && sha256sum -- "$@") > "$_obs_work/digests" || die 'cannot digest observed facts'
+    fi
+    awk -v OFS="$tab" '
+        { key = $2; sub(/^\*/, "", key); sub(/[.]events$/, "", key) }
+        !($1 in first) { first[$1] = key }
+        { print key, first[$1] }
+    ' "$_obs_work/digests" > "$_obs_work/representatives" || die 'cannot group observed facts'
+}
+write_observe_representatives
 : > "$w/unique-groups"
 _obs_unique_count=0
+exec 3< "$_obs_work/representatives"
 for target in linux windows; do
     mask=0
     while [ "$mask" -lt "$variants" ]; do
@@ -615,11 +804,19 @@ for target in linux windows; do
         [ -f "$_obs_work/$key.rc" ] || die "missing observe result for $key"
         read -r _obs_rc < "$_obs_work/$key.rc"
         record_measure observe "$_obs_work/$key.sample" "$_obs_rc"
+        IFS="$tab" read -r _obs_digest_key _obs_first <&3 || die "missing observe digest for $key"
+        [ "$_obs_digest_key" = "$key" ] || die "observe digest order differs at $key"
         group=
-        for sample in "$w/profiles"/*.events; do
-            [ -f "$sample" ] || continue
-            if cmp -s "$sample" "$_obs_work/$key.events"; then group=${sample##*/}; group=${group%.events}; break; fi
-        done
+        if [ "$_obs_first" != "$key" ]; then
+            if cmp -s "$w/profiles/$_obs_first.events" "$_obs_work/$key.events"; then
+                group=$_obs_first
+            else
+                for sample in "$w/profiles"/*.events; do
+                    [ -f "$sample" ] || continue
+                    if cmp -s "$sample" "$_obs_work/$key.events"; then group=${sample##*/}; group=${group%.events}; break; fi
+                done
+            fi
+        fi
         if [ -z "$group" ]; then
             group=$key
             cp "$_obs_work/$key.events" "$w/profiles/$group.events"
@@ -630,6 +827,7 @@ for target in linux windows; do
         mask=$((mask+1))
     done
 done
+exec 3<&-
 [ -f "$_obs_work/repeat.rc" ] || die 'missing observe result for repeat'
 read -r _obs_rc < "$_obs_work/repeat.rc"
 record_measure observe "$_obs_work/repeat.sample" "$_obs_rc"
@@ -696,8 +894,13 @@ check_profiles() (
     while IFS="$tab" read -r profile shared; do
         sort -m "$decoded/$shared" "$decoded/$profile" > "$decoded/$profile.graph"
     done < "$decoded/refs"
+    # Configurations sharing a profile compare the same pair of files; the
+    # first configuration of a differing profile names the failure.
+    checked=
     while IFS="$tab" read -r tag config platform flags profile; do
+        case " $checked " in *" $profile "*) continue ;; esac
         cmp "$decoded/$profile.graph" "$graphs/$profile.graph" || die "profile differs for $config"
+        checked="$checked $profile"
     done < "$matrix"
     sort -mu "$decoded"/*.graph > "$decoded/union"
     cmp "$expected_union" "$decoded/union" || die 'profile union differs'
@@ -803,8 +1006,10 @@ if [ "$mode" != --policy ]; then
         --verify|--emit-ledger)
             compare_snapshot "$tool/ledger.tsv" "$w/ledger-index.tsv" 'checked ledger drift'
             compare_snapshot_entries "$tool/ledger.d" "$w/ledger.d" 'missing or orphan graph shard'
+            ledger_same=
+            if snapshot_trees_match "$tool/ledger.d" "$w/ledger.d"; then ledger_same=same; fi
             while IFS= read -r name; do
-                compare_snapshot "$tool/ledger.d/${name#./}" "$w/ledger.d/${name#./}" 'checked graph drift'
+                compare_snapshot "$tool/ledger.d/${name#./}" "$w/ledger.d/${name#./}" 'checked graph drift' $ledger_same
             done < "$w/generated-shards"
             ;;
     esac

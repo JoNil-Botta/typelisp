@@ -1,0 +1,2 @@
+# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
+stdlib.crypto_aes128_gcm/new	1	fixed	expr	stdlib/tests/crypto_aes128_gcm_parity.tl	ok	default	assembly

@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: JoNil-Botta/typelisp
+          repository: JoNil/typelisp
           path: target/toolchain
       - shell: bash
         run: |

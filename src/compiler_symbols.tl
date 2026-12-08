@@ -130,6 +130,7 @@
   `(owned_view.compiler-owned-reference-shared-view ,symbols))
 
 (defenum ResultCompilerSymbols
+  (:must-use)
   (Ok CompilerSymbols)
   (Err String))
 
@@ -137,6 +138,7 @@
 ;; source-facing adapter for callers that have declaration paths. Symbol
 ;; construction itself is deliberately used by small internal probes too.
 (defenum ResultCompilerSymbolsDiagnostic
+  (:must-use)
   (Ok CompilerSymbols)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -203,10 +205,12 @@
   `(owned_view.compiler-owned-reference-shared-view ,registries))
 
 (defenum ResultCompilerRegistries
+  (:must-use)
   (Ok CompilerRegistries)
   (Err String))
 
 (defenum ResultCompilerRegistriesDiagnostic
+  (:must-use)
   (Ok CompilerRegistries)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -1185,10 +1189,10 @@
         (compiler-symbol-name-id-key name-id))
         [(Some existing)
           (if (= existing handle)
-            (if (compiler-symbol-map-remove-id!
-              (&mut macros)
-              (compiler-symbol-name-id-key name-id))
-              (CompilerSymbols values types macros decls owner-names decl-count)
+            (begin
+              (compiler-symbol-map-remove-id!
+                (&mut macros)
+                (compiler-symbol-name-id-key name-id))
               (CompilerSymbols values types macros decls owner-names decl-count))
             (CompilerSymbols values types macros decls owner-names decl-count))]
         [(None)

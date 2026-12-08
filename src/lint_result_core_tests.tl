@@ -4,6 +4,7 @@
 (import stdlib.io)
 (import stdlib.string)
 (import compiler_ast_types as ast)
+(import compiler_diagnostic as cdiag)
 (import lint_core)
 (import lint_policy_core as policy)
 (import lint_policy_core_tests as policy_tests)
@@ -13,7 +14,7 @@
   (unless condition (io.panic message)))
 
 (define (lint-result-test-finding [rule-id : String] [line : i64]) : lint_core.LintFinding
-  (lint_core.LintFinding
+  (lint_core.lint-finding-new
     ""
     "message"
     rule-id
@@ -163,11 +164,59 @@
           [_ false]))
       "lint result: diagnostic severity and code must come from the decision")))
 
+;: A finding's secondary labels become the diagnostic's, in order, on the
+;: reported path.
+(define (lint-result-test-secondary-labels) : unit
+  (let
+    [labels : cdiag.CompilerDiagnosticLabelList
+      (cdiag.compiler-diagnostic-label-list-prepend
+        (lint-result-test-label 2 "first")
+        (cdiag.compiler-diagnostic-label-list-prepend
+          (lint-result-test-label 3 "second")
+          (cdiag.compiler-diagnostic-label-list-empty)))]
+    [diag : cdiag.CompilerDiagnostic
+      (lint_result.lint-result-finding-diagnostic
+        "labels.tl"
+        (&
+          (lint_core.LintFinding
+            ""
+            "message"
+            "identical-if-branches"
+            0
+            (ast.AstSourceSpan 1 1 1 4)
+            (lint_core.lint-fix-unproven)
+            labels))
+        false)]
+    [first : cdiag.CompilerDiagnosticLabel
+      (cdiag.compiler-diagnostic-label-list-get (& diag.secondary) 0)]
+    [second : cdiag.CompilerDiagnosticLabel
+      (cdiag.compiler-diagnostic-label-list-get (& diag.secondary) 1)]
+    (lint-result-test-expect
+      (and
+        (= diag.secondary.len 2)
+        (string.eq first.span.path "labels.tl")
+        (= first.span.start-line 2)
+        (= second.span.start-line 3)
+        (match (& first.label)
+          [(CompilerDiagnosticSomeString text) (string.eq text "first")]
+          [_ false])
+        (match (& second.label)
+          [(CompilerDiagnosticSomeString text) (string.eq text "second")]
+          [_ false]))
+      "lint result: secondary labels must reach the diagnostic in order")))
+
+(define (lint-result-test-label [line : i64] [text : String]) : cdiag.CompilerDiagnosticLabel
+  (cdiag.CompilerDiagnosticLabel
+    (cdiag.CompilerDiagnosticSpan "" line 5 line 9)
+    (CompilerDiagnosticSomeString text)
+    CompilerDiagnosticNoString))
+
 (define (compiler-lint-result-self-test) : i64
   (lint-result-test-compose)
   (lint-result-test-suppression)
   (lint-result-test-warn-only)
   (lint-result-test-diagnostic-level)
+  (lint-result-test-secondary-labels)
   42)
 
 (test

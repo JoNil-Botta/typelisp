@@ -47,7 +47,26 @@
   (rule-id String)
   (depth i64)
   (span ast.AstSourceSpan)
-  (fix LintFixDecision))
+  (fix LintFixDecision)
+  ;; Secondary source labels; their spans carry no path (the report's path).
+  (secondary cdiag.CompilerDiagnosticLabelList))
+
+;: A finding with no secondary label; rules build findings through this.
+(define (lint-finding-new
+  [subject : String]
+  [message : String]
+  [rule-id : String]
+  [depth : i64]
+  [span : ast.AstSourceSpan]
+  [fix : LintFixDecision]) : LintFinding
+  (LintFinding
+    subject
+    message
+    rule-id
+    depth
+    span
+    fix
+    (cdiag.compiler-diagnostic-label-list-empty)))
 
 (define (clone-lint-finding [source : (& LintFinding)]) : LintFinding
   (LintFinding
@@ -64,7 +83,8 @@
       [(LintFixUnavailable code message)
         (LintFixUnavailable (string.copy code) (string.copy message))]
       [(LintFixAvailable fix)
-        (LintFixAvailable (cdiag.clone-compiler-diagnostic-fix fix))])))
+        (LintFixAvailable (cdiag.clone-compiler-diagnostic-fix fix))])
+    (cdiag.compiler-diagnostic-copy-label-list-ref (& source.secondary))))
 
 (define (lint-rule-nested-if-ladder-value-message) : String
   "nested if-ladder: value dispatch chain; prefer bracket-arm cond or match")
@@ -846,7 +866,7 @@
   [else-branch : (& ast.AstExpr)]
   [depth : i64]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-if-ladder-message then-branch else-branch)
     (lint-rule-nested-if-ladder-id)
@@ -855,7 +875,7 @@
     (lint-fix-unproven)))
 
 (define (lint-nested-let-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-nested-let-id))
     (lint-rule-nested-let-id)
@@ -864,7 +884,7 @@
     (lint-fix-unproven)))
 
 (define (lint-single-begin-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-single-begin-id))
     (lint-rule-single-begin-id)
@@ -875,7 +895,7 @@
 (define (lint-return-path-chain-finding
   [depth : i64]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-return-path-chain-id))
     (lint-rule-return-path-chain-id)
@@ -886,7 +906,7 @@
 (define (lint-unit-if-guard-finding
   [then-unit : bool]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (if then-unit
       "unit guard if: unit then-branch; prefer when/unless"
@@ -897,7 +917,7 @@
     (lint-fix-unproven)))
 
 (define (lint-no-effect-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-no-effect-id))
     (lint-rule-no-effect-id)
@@ -906,7 +926,7 @@
     (lint-fix-unproven)))
 
 (define (lint-unreachable-code-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-unreachable-code-id))
     (lint-rule-unreachable-code-id)
@@ -915,7 +935,7 @@
     (lint-fix-unproven)))
 
 (define (lint-redundant-divergence-padding-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-redundant-divergence-padding-id))
     (lint-rule-redundant-divergence-padding-id)
@@ -924,7 +944,7 @@
     (lint-fix-unproven)))
 
 (define (lint-dead-code-finding [name : (& str)] [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat
       "dead code: top-level declaration "
@@ -938,7 +958,7 @@
 (define (lint-unused-assignment-finding
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat
       "unused assignment: value assigned to "
@@ -953,7 +973,7 @@
   [name : (& str)]
   [field : String]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat
       "copy-on-update struct mutation: "
@@ -969,7 +989,7 @@
 (define (lint-single-element-array-cell-finding
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat
       "single-element array scalar cell: "
@@ -983,7 +1003,7 @@
 (define (lint-prefer-dynamic-array-literal-finding
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat
       "hand-filled private dynamic buffer: "
@@ -997,7 +1017,7 @@
 (define (lint-unused-variable-finding
   [name : (& str)]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (str_cat.str-cat "unused variable: " (string.copy name) " is never used")
     (lint-rule-unused-variable-id)
@@ -1006,7 +1026,7 @@
     (lint-fix-unproven)))
 
 (define (lint-unused-unsafe-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-unused-unsafe-id))
     (lint-rule-unused-unsafe-id)
@@ -1015,7 +1035,7 @@
     (lint-fix-unproven)))
 
 (define (lint-raw-arena-op-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-message (lint-rule-raw-arena-op-id))
     (lint-rule-raw-arena-op-id)
@@ -1034,7 +1054,7 @@
       (if (> name-len (+ module-len 1))
         (string.substring name (+ module-len 1) (- name-len (+ module-len 1)))
         (string.copy name))]
-    (LintFinding
+    (lint-finding-new
       (string.copy (& name))
       (str_cat.str-cat
         "redundant function name: "
@@ -1360,7 +1380,7 @@
   [rule-id : String]
   [suggested : String]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& name))
     (lint-name-case-message
       (lint-rule-message (owned_view.compiler-owned-shared-view rule-id))
@@ -1506,7 +1526,7 @@
   [in-loop : bool]
   [in-chain : bool]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (if in-loop
       "deprecated string concatenation in loop: use text_buf for incremental building"
@@ -1566,7 +1586,7 @@
   [qualified : String]
   [bare : String]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (str_cat.str-cat
       "transitional core macro qualifier: use "
@@ -1771,7 +1791,7 @@
   [callee : String]
   [args : (& ast.AstExprList)]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (str_cat.str-cat
       "cascading "
@@ -1786,7 +1806,7 @@
     (lint-fix-unproven)))
 
 (define (lint-nested-str-cat-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-nested-str-cat-message)
     (lint-rule-nested-str-cat-id)
@@ -2187,7 +2207,7 @@
         close-col
         close-line
         (+ close-col 1)))
-    (LintFinding
+    (lint-finding-new
       ""
       (lint-rule-redundant-begin-message)
       (lint-rule-redundant-begin-id)
@@ -3171,7 +3191,7 @@
   [module-name : String]
   [subject : String]
   [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     (string.copy (& subject))
     (str_cat.str-cat
       "unused import: "
@@ -3185,7 +3205,7 @@
     (lint-fix-unproven)))
 
 (define (lint-redundant-import-alias-finding [span : ast.AstSourceSpan]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (lint-rule-redundant-import-alias-message)
     (lint-rule-redundant-import-alias-id)
@@ -6498,13 +6518,19 @@
   [start : i64]) : bool
   (for [index (iterator.range start items.len)]
     (match (& (array-ref items.slots index).fix)
-      [(LintFixAvailable _) (return true)]
+      [(LintFixAvailable fix)
+        (match (& fix.applicability)
+          [(CompilerDiagnosticMachineApplicable) (return true)]
+          [_ unit])]
       [_ unit]))
   false)
 
-;; `covered?` is true below a finding that already carries an edit: a nested
-;; finding is still reported, but its overlapping edit is withheld so one
-;; batch stays publishable; the next fix run offers it.
+;; `covered?` is true below a finding that already carries a machine-applicable
+;; edit: a nested finding is still reported, but its overlapping edit is
+;; withheld so one batch stays publishable; the next fix run offers it. A
+;; less certain enclosing suggestion covers nothing, so machine-only runs keep
+;; the nested edits; the planner withholds the suggestion when both are
+;; admitted.
 (define (lint-boolean-if-forms-in-id
   [source : (& source str)]
   [id : i64]
@@ -6719,19 +6745,127 @@
             (options.branches-equal? then-id else-id)
             (not (lint-if-branches-spell-cfg? source span cond-id)))
             (lint-findings-add
-              (LintFinding
-                ""
-                (lint-rule-identical-if-branches-message)
-                (lint-rule-identical-if-branches-id)
-                0
-                span
-                (LintFixUnavailable
-                  "condition-still-evaluated"
-                  "the condition may have effects; sequence it by hand before one body"))
+              (lint-identical-if-finding source span cond-id then-id covered?)
               with-boolean)
             with-boolean))
         acc)]
     [_ acc]))
+
+;: The `identical-if-branches` finding for `(if c a a)` at `span`. A label on
+;: the condition says it still runs. The fix keeps its single evaluation: an
+;: atomic condition, which has no effect to lose, is dropped by a
+;: machine-applicable edit to the shared branch; any other condition is
+;: sequenced before that branch, `(begin c a)`, as a maybe-incorrect
+;: suggestion a human confirms. A comment the edit would drop, an enclosing
+;: edit, or a form with no editable text withholds the fix.
+(define (lint-identical-if-finding
+  [source : (& source str)]
+  [span : ast.AstSourceSpan]
+  [cond-id : i64]
+  [then-id : i64]
+  [covered? : bool]) : LintFinding
+  (let
+    [cond-text : String (lint-expr-id-text source cond-id)]
+    [then-text : String (lint-expr-id-text source then-id)]
+    [original : String (lint-source-span-text source span)]
+    [atomic? : bool (lint-if-condition-atomic? cond-id (& cond-text))]
+    [label : cdiag.CompilerDiagnosticLabelList
+      (lint-identical-if-condition-label cond-id (& cond-text))]
+    [replacement : String
+      (if atomic?
+        (string.copy (& then-text))
+        (str_cat.str-cat
+          "(begin "
+          (string.copy (& cond-text))
+          " "
+          (string.copy (& then-text))
+          ")"))]
+    (LintFinding
+      ""
+      (lint-rule-identical-if-branches-message)
+      (lint-rule-identical-if-branches-id)
+      0
+      span
+      (cond
+        [(or
+            (string.eq cond-text "")
+            (string.eq then-text "")
+            (string.eq original ""))
+          (LintFixUnavailable
+            "condition-still-evaluated"
+            "the form has no editable source; sequence the condition by hand before one body")]
+        [(>
+            (lint-source-semicolon-count (& original))
+            (lint-source-semicolon-count (& replacement)))
+          (LintFixUnavailable
+            "comment-in-replaced-region"
+            "the replaced region holds a comment; rewrite it by hand")]
+        [covered?
+          (LintFixUnavailable
+            "overlaps-enclosing-fix"
+            "an enclosing finding's edit replaces this region; rerun the fix afterwards")]
+        [else
+          (LintFixAvailable
+            (cdiag.compiler-diagnostic-fix-new
+              (if atomic?
+                "drop the condition, which has no effect, and keep one branch"
+                "evaluate the condition once, then the single branch")
+              (if atomic?
+                CompilerDiagnosticMachineApplicable
+                CompilerDiagnosticMaybeIncorrect)
+              (cdiag.CompilerDiagnosticTextEditSeq
+                (__tl_make-array
+                  (cdiag.compiler-diagnostic-text-edit-new
+                    (cdiag.CompilerDiagnosticSpan
+                      ""
+                      (ast.ast-source-span-start-line span)
+                      (ast.ast-source-span-start-col span)
+                      (ast.ast-source-span-end-line span)
+                      (+ (ast.ast-source-span-end-col span) 1))
+                    replacement))
+                1)))])
+      label)))
+
+;: Whether dropping the `if` condition `id` (source `text`) is provably safe:
+;: a boolean literal or an unqualified variable read. Reading a `bool` copies
+;: it, so no call, mutation, check, panic, move or borrow is removed.
+(define (lint-if-condition-atomic? [id : i64] [text : (& text str)]) : bool
+  (match (ast.ast-expr-unspan (& (ast.ast-node-get id)))
+    [(Literal (Bool _)) true]
+    [(Var _) (not (string.contains text "."))]
+    [_ false]))
+
+;: The secondary label on the condition of an `identical-if-branches` finding,
+;: or no label when the condition has no source span. An atom's point span
+;: is widened over its single-line `text`.
+(define (lint-identical-if-condition-label [id : i64] [text : (& text str)]) : cdiag.CompilerDiagnosticLabelList
+  (let
+    [span : ast.AstSourceSpan (lint-expr-id-span id)]
+    [start-line : i64 (ast.ast-source-span-start-line span)]
+    [start-col : i64 (ast.ast-source-span-start-col span)]
+    [point? : bool
+      (and
+        (= start-line (ast.ast-source-span-end-line span))
+        (= start-col (ast.ast-source-span-end-col span)))]
+    (if (<= start-line 0)
+      (cdiag.compiler-diagnostic-label-list-empty)
+      (cdiag.compiler-diagnostic-label-list-prepend
+        (cdiag.CompilerDiagnosticLabel
+          (cdiag.CompilerDiagnosticSpan
+            ""
+            start-line
+            start-col
+            (ast.ast-source-span-end-line span)
+            (if (and point? (> (string.string-length text) 0))
+              (+ start-col (- (string.string-length text) 1))
+              (ast.ast-source-span-end-col span)))
+          (CompilerDiagnosticSomeString
+            (lint-identical-if-condition-label-text))
+          CompilerDiagnosticNoString)
+        (cdiag.compiler-diagnostic-label-list-empty)))))
+
+(define (lint-identical-if-condition-label-text) : String
+  "this condition is still evaluated even though both branches are the same")
 
 ;: Whether the branches of the `if` at `span` (the source after condition
 ;: `cond-id`) spell a `(cfg` form. Branches are compared after cfg resolution,
@@ -6790,7 +6924,7 @@
           [else (str_cat.str-cat head " " first " " second ")")])]
       [original : String (lint-source-span-text source span)]
       (lint-findings-add
-        (LintFinding
+        (lint-finding-new
           ""
           (str_cat.str-cat
             "noncanonical boolean expression: replace with "
@@ -9052,7 +9186,7 @@
   [span : ast.AstSourceSpan]
   [cover : i64]
   [cover-line : i64]) : LintFinding
-  (LintFinding
+  (lint-finding-new
     ""
     (str_cat.str-cat
       "unreachable match arm: arm "

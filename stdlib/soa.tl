@@ -117,6 +117,8 @@
           ;; Each scalar kind has one literal core-vector import, shared by
           ;; every field of that kind, and the literal alias spelling of its
           ;; `Vec` type: a dotted type name built at comptime does not resolve.
+          ;; The last item is the kind's `size-of` in bytes, a literal so the
+          ;; template carries no type literal the native macro image rejects.
           [kind-forms : Expr
             (match kind
               ["i64"
@@ -126,7 +128,8 @@
                   vec_i64.with-capacity
                   vec_i64.push-ref!
                   vec_i64.view
-                  vec_i64.view-mut)]
+                  vec_i64.view-mut
+                  8)]
               ["i32"
                 `(begin
                   (import (vector_mod.vector i32 core) as vec_i32)
@@ -134,7 +137,8 @@
                   vec_i32.with-capacity
                   vec_i32.push-ref!
                   vec_i32.view
-                  vec_i32.view-mut)]
+                  vec_i32.view-mut
+                  4)]
               ["i16"
                 `(begin
                   (import (vector_mod.vector i16 core) as vec_i16)
@@ -142,7 +146,8 @@
                   vec_i16.with-capacity
                   vec_i16.push-ref!
                   vec_i16.view
-                  vec_i16.view-mut)]
+                  vec_i16.view-mut
+                  2)]
               ["i8"
                 `(begin
                   (import (vector_mod.vector i8 core) as vec_i8)
@@ -150,7 +155,8 @@
                   vec_i8.with-capacity
                   vec_i8.push-ref!
                   vec_i8.view
-                  vec_i8.view-mut)]
+                  vec_i8.view-mut
+                  1)]
               ["u64"
                 `(begin
                   (import (vector_mod.vector u64 core) as vec_u64)
@@ -158,7 +164,8 @@
                   vec_u64.with-capacity
                   vec_u64.push-ref!
                   vec_u64.view
-                  vec_u64.view-mut)]
+                  vec_u64.view-mut
+                  8)]
               ["u32"
                 `(begin
                   (import (vector_mod.vector u32 core) as vec_u32)
@@ -166,7 +173,8 @@
                   vec_u32.with-capacity
                   vec_u32.push-ref!
                   vec_u32.view
-                  vec_u32.view-mut)]
+                  vec_u32.view-mut
+                  4)]
               ["u16"
                 `(begin
                   (import (vector_mod.vector u16 core) as vec_u16)
@@ -174,7 +182,8 @@
                   vec_u16.with-capacity
                   vec_u16.push-ref!
                   vec_u16.view
-                  vec_u16.view-mut)]
+                  vec_u16.view-mut
+                  2)]
               ["u8"
                 `(begin
                   (import (vector_mod.vector u8 core) as vec_u8)
@@ -182,7 +191,8 @@
                   vec_u8.with-capacity
                   vec_u8.push-ref!
                   vec_u8.view
-                  vec_u8.view-mut)]
+                  vec_u8.view-mut
+                  1)]
               ["f64"
                 `(begin
                   (import (vector_mod.vector f64 core) as vec_f64)
@@ -190,7 +200,8 @@
                   vec_f64.with-capacity
                   vec_f64.push-ref!
                   vec_f64.view
-                  vec_f64.view-mut)]
+                  vec_f64.view-mut
+                  8)]
               ["f32"
                 `(begin
                   (import (vector_mod.vector f32 core) as vec_f32)
@@ -198,7 +209,8 @@
                   vec_f32.with-capacity
                   vec_f32.push-ref!
                   vec_f32.view
-                  vec_f32.view-mut)]
+                  vec_f32.view-mut
+                  4)]
               ["bool"
                 `(begin
                   (import (vector_mod.vector bool core) as vec_bool)
@@ -206,7 +218,8 @@
                   vec_bool.with-capacity
                   vec_bool.push-ref!
                   vec_bool.view
-                  vec_bool.view-mut)]
+                  vec_bool.view-mut
+                  1)]
               ["char"
                 `(begin
                   (import (vector_mod.vector char core) as vec_char)
@@ -214,7 +227,8 @@
                   vec_char.with-capacity
                   vec_char.push-ref!
                   vec_char.view
-                  vec_char.view-mut)]
+                  vec_char.view-mut
+                  1)]
               [_
                 (comptime-error
                   (comptime.string-append
@@ -240,22 +254,24 @@
           [vec-push : Expr (comptime.expr-list-nth kind-items 3)]
           [vec-view : Expr (comptime.expr-list-nth kind-items 4)]
           [vec-view-mut : Expr (comptime.expr-list-nth kind-items 5)]
+          [field-bytes : Expr (comptime.expr-list-nth kind-items 6)]
           [import-seen? : bool false]
           [seen-index : i64 0]
           (while (< seen-index (comptime.expr-list-length seen-kinds))
-            (when
-              (string-eq
-                kind
-                (comptime.expr-string-value
-                  (comptime.expr-list-nth seen-kinds seen-index)))
-              (set! import-seen? true))
+            (if (string-eq
+              kind
+              (comptime.expr-string-value
+                (comptime.expr-list-nth seen-kinds seen-index)))
+              (set! import-seen? true)
+              unit)
             (set! seen-index (+ seen-index 1)))
-          (unless
-            import-seen?
-            (set!
-              seen-kinds
-              (comptime.expr-list-cons (comptime.expr-string kind) seen-kinds))
-            (set! imports (comptime.expr-list-cons import-form imports)))
+          (if import-seen?
+            unit
+            (begin
+              (set!
+                seen-kinds
+                (comptime.expr-list-cons (comptime.expr-string kind) seen-kinds))
+              (set! imports (comptime.expr-list-cons import-form imports))))
           (let
             [field : Expr (expr-var field-name)]
             [soa-field : Expr (comptime.expr-struct-get `s field-name)]
@@ -324,9 +340,7 @@
                       (Slice ,field-type))
                     (,vec-view-mut (&mut ,soa-field)))
                   views)))
-            (set!
-              record-bytes
-              `(+ (comptime (size-of (type ,field-type))) ,record-bytes))
+            (set! record-bytes `(+ ,field-bytes ,record-bytes))
             (set! first-view vec-view)
             (set! index (- index 1)))))
       (let

@@ -1,0 +1,52 @@
+# Inline test sources that import two or more compiler hubs, with the Linux
+# peak RSS (MiB) of each run alone, measured with
+#   scripts/run-memory-bounded.sh --limit-mib 8192 --report <file> -- \
+#     <stage2> test --batch <one-source list> --target linux-x86_64 \
+#     --stdlib-root stdlib --stdlib-root src
+# scripts/verify-inline-tests.sh plans their chunks from these weights.
+# path	peak MiB
+src/build_cli_core_tests.tl	1989
+src/build_run_core_tests.tl	1712
+src/cli_core_tests.tl	1743
+src/compiler_backend_final_tests.tl	2521
+src/compiler_backend_peephole.tl	916
+src/compiler_backend_source_tests.tl	2466
+src/compiler_backend_tests.tl	3139
+src/compiler_check_tests.tl	1632
+src/compiler_ctfe_tests.tl	2372
+src/compiler_driver_smoke_tests.tl	1119
+src/compiler_lower.tl	768
+src/compiler_lower_tests.tl	2515
+src/compiler_runtime_bindings_tests.tl	2515
+src/compiler_tlci_native_producer_tests.tl	3156
+src/compiler_tli_extract_tests.tl	1766
+src/compiler_tli_hydrate_tests.tl	2167
+src/config_cli_core.tl	1815
+src/lsp_frame_core_tests.tl	2603
+src/lsp_semantic_cache_tests.tl	2446
+src/test_cli_core_tests.tl	3473
+src/tests/backend_factored_addresses.tl	1154
+src/tests/c_function_pointer_host_externs.tl	1880
+src/tests/compile_cli_batch_vector_smoke.tl	1793
+src/tests/compiler_driver_state_smoke.tl	3434
+src/tests/compiler_module_name_tests.tl	2039
+src/tests/compiler_package_discovery_lifetime_tests.tl	3728
+src/tests/compiler_package_export_lifetime_tests.tl	3563
+src/tests/compiler_package_runtime_lifetime_tests.tl	3273
+src/tests/compiler_semantic_lint_facts_tests.tl	2363
+src/tests/compiler_tlci_native_producer_smoke.tl	3451
+src/tests/compiler_typecheck_canon_eq.tl	1697
+src/tests/compiler_typecheck_core_tests.tl	1764
+src/tests/compiler_typecheck_smoke.tl	923
+src/tests/compiler_typecheck_walk_stamps.tl	1712
+src/tests/lint_baseline_tests.tl	815
+src/tests/resolved_config_tests.tl	1747
+src/tests/test_cli_abs_entry_qualified_macro_smoke.tl	1767
+src/tests/test_cli_nested_generated_result_helper_smoke.tl	2128
+src/tests/test_cli_nested_module_macro_vector_smoke.tl	2197
+src/tests/test_cli_package_integration_filter_smoke.tl	1767
+src/tests/test_cli_spawn_error_smoke.tl	1767
+src/tests/test_cli_stdlib_env_smoke.tl	1767
+tests/inline/compiler_complete_tails.tl	930
+tests/inline/compiler_lower_body_index_cache.tl	1791
+tests/inline/windows_param_preassign_backend.tl	1746

@@ -1,0 +1,7 @@
+# Net, DNS, HTTP and crypto fixtures compiled against the embedded stdlib payload
+# only; tests/cli/public-installed-stdlib.cases runs them from a copied compiler.
+installed_stdlib_tcp|all|-|tests/integration/installed_stdlib_tcp.tl|42|-|-|-|-
+installed_stdlib_udp|all|-|tests/integration/installed_stdlib_udp.tl|42|-|-|-|-
+installed_stdlib_dns|all|-|tests/integration/installed_stdlib_dns.tl|42|-|-|-|-
+installed_stdlib_crypto|all|-|tests/integration/installed_stdlib_crypto.tl|42|-|-|-|-
+installed_stdlib_http_loopback|all|-|tests/integration/installed_stdlib_http_loopback.tl|42|-|-|-|-

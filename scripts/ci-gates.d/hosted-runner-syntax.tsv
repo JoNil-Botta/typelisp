@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+hosted-runner-syntax	1016	all	hosted runner shell and jq syntax	-	-	256	-	scripts/check-hosted-runner-syntax.sh	linux-1	windows-1	-	Parses tracked shell scripts and compiles jq filters with the hosted runner tools; no compiler, stdlib or corpus input.

@@ -618,6 +618,24 @@ sc_pr_page_ends() {
         length < $n or ([.[].updated_at | fromdateiso8601] | min) < $since' "$1" >/dev/null
 }
 
+# sc_same_repository RECORDED EXPECTED  ->  succeeds when a record's
+# run.repository names EXPECTED. The repository moved from
+# JoNil-Botta/typelisp to JoNil/typelisp on 2026-12-07 (#10940): records
+# produced before the move carry that one old slug.
+sc_same_repository() {
+    [ "$1" = "$2" ] ||
+        { [ "$1" = JoNil-Botta/typelisp ] && [ "$2" = JoNil/typelisp ]; }
+}
+
+# sc_same_workflow_ref RECORDED EXPECTED_REPO  ->  succeeds when a record's
+# run.workflow_ref is the reference workflow on main of EXPECTED_REPO
+# (sc_same_repository).
+sc_same_workflow_ref() {
+    _sswr_repo=${1%%/.github/*}
+    sc_same_repository "$_sswr_repo" "$2" &&
+        [ "${1#"$_sswr_repo"}" = "/$SC_REFERENCE_WORKFLOW@refs/heads/main" ]
+}
+
 # sc_reference_record_provenance_check REF REPO RUN_ID ATTEMPT COMMIT EXPECT_ROLE
 #   Structural and producer-provenance validation of a downloaded reference
 #   record, independent of runner/procedure identity comparability. Prints
@@ -634,7 +652,7 @@ sc_reference_record_provenance_check() {
         echo "record authority is $(sc_record_get "$_srrc_ref" authority), not hosted"
         _srrc_status=1
     }
-    [ "$(sc_record_get "$_srrc_ref" run.repository 2>/dev/null || true)" = "$2" ] || {
+    sc_same_repository "$(sc_record_get "$_srrc_ref" run.repository 2>/dev/null || true)" "$2" || {
         echo "record repository $(sc_record_get "$_srrc_ref" run.repository 2>/dev/null || true) is not $2"
         _srrc_status=1
     }
@@ -650,13 +668,10 @@ sc_reference_record_provenance_check() {
         echo "record event $(sc_record_get "$_srrc_ref" run.event 2>/dev/null || true) is not push"
         _srrc_status=1
     }
-    case "$(sc_record_get "$_srrc_ref" run.workflow_ref 2>/dev/null || true)" in
-        "$2/$SC_REFERENCE_WORKFLOW@refs/heads/main") ;;
-        *)
-            echo "record workflow $(sc_record_get "$_srrc_ref" run.workflow_ref 2>/dev/null || true) is not $2/$SC_REFERENCE_WORKFLOW@refs/heads/main"
-            _srrc_status=1
-            ;;
-    esac
+    sc_same_workflow_ref "$(sc_record_get "$_srrc_ref" run.workflow_ref 2>/dev/null || true)" "$2" || {
+        echo "record workflow $(sc_record_get "$_srrc_ref" run.workflow_ref 2>/dev/null || true) is not $2/$SC_REFERENCE_WORKFLOW@refs/heads/main"
+        _srrc_status=1
+    }
     return "$_srrc_status"
 }
 
@@ -1094,10 +1109,12 @@ sc_account_valid() {
 #   commit<TAB>workflow<TAB>account<TAB>entry<TAB>checkpoint
 # workflow: yes when the commit's tree carries the reference workflow.
 # account:  complete when its ledger run produced a verified complete account.
-# entry:    present, pending, zero-run (confirmed empty listing), or missing.
+# entry:    present, pending, zero-run (confirmed empty listing), missing, or
+#           listed (in the reviewed gap list, reconstructed by this ledger).
 # checkpoint: yes when the reviewed checkpoint file names this commit.
 # Prints `base<TAB>anchor|account|checkpoint<TAB>commit` followed by one
-# `gap<TAB>commit` per merge to apply, oldest first, and an optional
+# `gap<TAB>commit` per merge to apply (`listed<TAB>commit` for a listed one),
+# oldest first, and an optional
 # `backfill<TAB>commit` for the one gap that requires a reconstructed entry; or
 # `outcome<TAB>pending|continuity-failure<TAB>detail`. The first commit lacking
 # the workflow is p0, the anchor's parent: earlier history is not reconstructed.
@@ -1131,11 +1148,12 @@ sc_chain_plan() {
                         }
                         print "base\t" kind "\t" commit[i]
                         if (backfill != "") print "backfill\t" backfill
-                        for (j = i - 1; j >= 1; j--) print "gap\t" commit[j]
+                        for (j = i - 1; j >= 1; j--) print (entry[j] == "listed" ? "listed" : "gap") "\t" commit[j]
                         exit
                     }
                 }
-                if (entry[i] == "pending") {
+                if (entry[i] == "listed") {
+                } else if (entry[i] == "pending") {
                     if (pending == "") pending = commit[i] " ledger entry is pending"
                 } else if (entry[i] == "zero-run") {
                     if (backfill != "") {

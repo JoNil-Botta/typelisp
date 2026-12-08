@@ -310,6 +310,18 @@
         2
         count
         false)]
+    [(cli-eq? command "expand")
+      (cli_option.cli-message-arguments!
+        expand_cli_core.selfhost-expand-cli-options
+        2
+        count
+        false)]
+    [(cli-eq? command "inspect")
+      (cli_option.cli-message-arguments!
+        inspect_cli_core.tlci-inspect-cli-options
+        2
+        count
+        false)]
     [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 

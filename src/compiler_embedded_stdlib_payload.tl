@@ -196,6 +196,126 @@
 
 (include-str-lzss payload-debug "../stdlib/debug.tl")
 
+(include-str-lzss payload-debug-unordered "../stdlib/debug_unordered.tl")
+
+(include-str-lzss
+  payload-debug-unordered-hook
+  "../stdlib/debug_unordered_hook.tl")
+
+(include-str-lzss payload-crypto-random "../stdlib/crypto_random.tl")
+
+(include-str-lzss payload-local-ipc-slots "../stdlib/local_ipc_slots.tl")
+
+(include-str-lzss payload-net-connect "../stdlib/net/connect.tl")
+
+(include-str-lzss payload-net-http-auth "../stdlib/net/http_auth.tl")
+
+(include-str-lzss payload-net-http-auth-wire "../stdlib/net/http_auth_wire.tl")
+
+(include-str-lzss
+  payload-net-http-body-decode
+  "../stdlib/net/http_body_decode.tl")
+
+(include-str-lzss
+  payload-net-http-body-encode
+  "../stdlib/net/http_body_encode.tl")
+
+(include-str-lzss
+  payload-net-http-body-source
+  "../stdlib/net/http_body_source.tl")
+
+(include-str-lzss payload-net-http-collect "../stdlib/net/http_collect.tl")
+
+(include-str-lzss payload-net-http-connector "../stdlib/net/http_connector.tl")
+
+(include-str-lzss payload-net-http-exchange "../stdlib/net/http_exchange.tl")
+
+(include-str-lzss
+  payload-net-http-origin-auth
+  "../stdlib/net/http_origin_auth.tl")
+
+(include-str-lzss payload-net-http-pool "../stdlib/net/http_pool.tl")
+
+(include-str-lzss
+  payload-net-http-redirect-chain
+  "../stdlib/net/http_redirect_chain.tl")
+
+(include-str-lzss payload-net-http-redirect "../stdlib/net/http_redirect.tl")
+
+(include-str-lzss payload-net-linux-core "../stdlib/net_linux_core.tl")
+
+(include-str-lzss payload-net-linux-sys "../stdlib/net_linux_sys.tl")
+
+(include-str-lzss payload-net-linux "../stdlib/net_linux.tl")
+
+(include-str-lzss payload-net-resolver-cache "../stdlib/net/resolver_cache.tl")
+
+(include-str-lzss
+  payload-net-resolver-config-adapters-windows
+  "../stdlib/net/resolver_config/adapters_windows.tl")
+
+(include-str-lzss
+  payload-net-resolver-config-windows
+  "../stdlib/net/resolver_config_windows.tl")
+
+(include-str-lzss
+  payload-net-resolver-hosts-windows
+  "../stdlib/net/resolver_hosts_windows.tl")
+
+(include-str-lzss
+  payload-net-resolver-iphelper-windows
+  "../stdlib/net/resolver_iphelper_windows.tl")
+
+(include-str-lzss payload-net-resolver-linux "../stdlib/net/resolver_linux.tl")
+
+(include-str-lzss
+  payload-net-resolver-policy
+  "../stdlib/net/resolver_policy.tl")
+
+(include-str-lzss payload-net-resolver-query "../stdlib/net/resolver_query.tl")
+
+(include-str-lzss
+  payload-net-resolver-socket
+  "../stdlib/net/resolver_socket.tl")
+
+(include-str-lzss payload-net-resolver "../stdlib/net/resolver.tl")
+
+(include-str-lzss
+  payload-net-resolver-windows
+  "../stdlib/net/resolver_windows.tl")
+
+(include-str-lzss payload-net-url "../stdlib/net/url.tl")
+
+(include-str-lzss payload-net-windows-socket "../stdlib/net_windows_socket.tl")
+
+(include-str-lzss payload-net-windows-tcp "../stdlib/net_windows_tcp.tl")
+
+(include-str-lzss payload-net-windows "../stdlib/net_windows.tl")
+
+(include-str-lzss payload-net-windows-udp "../stdlib/net_windows_udp.tl")
+
+(include-str-lzss
+  payload-net-windows-winsock
+  "../stdlib/net_windows_winsock.tl")
+
+(include-str-lzss payload-crypto-aes256-ctr "../stdlib/crypto_aes256_ctr.tl")
+
+(include-str-lzss
+  payload-crypto-bcrypt-pbkdf
+  "../stdlib/crypto_bcrypt_pbkdf.tl")
+
+(include-str-lzss
+  payload-crypto-known-hosts-hmac-sha1
+  "../stdlib/crypto_known_hosts_hmac_sha1.tl")
+
+(include-str-lzss
+  payload-crypto-operation-poll
+  "../stdlib/crypto_operation_poll.tl")
+
+(include-str-lzss
+  payload-ssh-known-hosts-parse
+  "../stdlib/ssh_known_hosts_parse.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -283,6 +403,10 @@
       (compiler-embedded-stdlib-payload-copy payload-fs-rooted-windows)]
     [(string.eq suffix "debug.tl")
       (compiler-embedded-stdlib-payload-copy payload-debug)]
+    [(string.eq suffix "debug_unordered.tl")
+      (compiler-embedded-stdlib-payload-copy payload-debug-unordered)]
+    [(string.eq suffix "debug_unordered_hook.tl")
+      (compiler-embedded-stdlib-payload-copy payload-debug-unordered-hook)]
     [(string.eq suffix "format.tl")
       (compiler-embedded-stdlib-payload-copy payload-format)]
     [(string.eq suffix "format_writer_core.tl")
@@ -395,10 +519,94 @@
       (compiler-embedded-stdlib-payload-copy payload-process-harness)]
     [(string.eq suffix "process_harness_record.tl")
       (compiler-embedded-stdlib-payload-copy payload-process-harness-record)]
+    [(string.eq suffix "crypto_random.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-random)]
+    [(string.eq suffix "local_ipc_slots.tl")
+      (compiler-embedded-stdlib-payload-copy payload-local-ipc-slots)]
+    [(string.eq suffix "net/connect.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-connect)]
+    [(string.eq suffix "net/http_auth.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-auth)]
+    [(string.eq suffix "net/http_auth_wire.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-auth-wire)]
+    [(string.eq suffix "net/http_body_decode.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-body-decode)]
+    [(string.eq suffix "net/http_body_encode.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-body-encode)]
+    [(string.eq suffix "net/http_body_source.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-body-source)]
+    [(string.eq suffix "net/http_collect.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-collect)]
+    [(string.eq suffix "net/http_connector.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-connector)]
+    [(string.eq suffix "net/http_exchange.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-exchange)]
+    [(string.eq suffix "net/http_origin_auth.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-origin-auth)]
+    [(string.eq suffix "net/http_pool.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-pool)]
+    [(string.eq suffix "net/http_redirect_chain.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-redirect-chain)]
+    [(string.eq suffix "net/http_redirect.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-http-redirect)]
+    [(string.eq suffix "net_linux_core.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-linux-core)]
+    [(string.eq suffix "net_linux_sys.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-linux-sys)]
+    [(string.eq suffix "net_linux.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-linux)]
+    [(string.eq suffix "net/resolver_cache.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-cache)]
+    [(string.eq suffix "net/resolver_config/adapters_windows.tl")
+      (compiler-embedded-stdlib-payload-copy
+        payload-net-resolver-config-adapters-windows)]
+    [(string.eq suffix "net/resolver_config_windows.tl")
+      (compiler-embedded-stdlib-payload-copy
+        payload-net-resolver-config-windows)]
+    [(string.eq suffix "net/resolver_hosts_windows.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-hosts-windows)]
+    [(string.eq suffix "net/resolver_iphelper_windows.tl")
+      (compiler-embedded-stdlib-payload-copy
+        payload-net-resolver-iphelper-windows)]
+    [(string.eq suffix "net/resolver_linux.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-linux)]
+    [(string.eq suffix "net/resolver_policy.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-policy)]
+    [(string.eq suffix "net/resolver_query.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-query)]
+    [(string.eq suffix "net/resolver_socket.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-socket)]
+    [(string.eq suffix "net/resolver.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver)]
+    [(string.eq suffix "net/resolver_windows.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-resolver-windows)]
+    [(string.eq suffix "net/url.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-url)]
+    [(string.eq suffix "net_windows_socket.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-windows-socket)]
+    [(string.eq suffix "net_windows_tcp.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-windows-tcp)]
+    [(string.eq suffix "net_windows.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-windows)]
+    [(string.eq suffix "net_windows_udp.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-windows-udp)]
+    [(string.eq suffix "net_windows_winsock.tl")
+      (compiler-embedded-stdlib-payload-copy payload-net-windows-winsock)]
+    [(string.eq suffix "crypto_aes256_ctr.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-aes256-ctr)]
+    [(string.eq suffix "crypto_bcrypt_pbkdf.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-bcrypt-pbkdf)]
+    [(string.eq suffix "crypto_known_hosts_hmac_sha1.tl")
+      (compiler-embedded-stdlib-payload-copy
+        payload-crypto-known-hosts-hmac-sha1)]
+    [(string.eq suffix "crypto_operation_poll.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-operation-poll)]
+    [(string.eq suffix "ssh_known_hosts_parse.tl")
+      (compiler-embedded-stdlib-payload-copy payload-ssh-known-hosts-parse)]
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  90)
+  132)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -492,4 +700,46 @@
     [87 "process_harness.tl"]
     [88 "process_harness_record.tl"]
     [89 "debug.tl"]
+    [90 "debug_unordered.tl"]
+    [91 "debug_unordered_hook.tl"]
+    [92 "crypto_random.tl"]
+    [93 "local_ipc_slots.tl"]
+    [94 "net/connect.tl"]
+    [95 "net/http_auth.tl"]
+    [96 "net/http_auth_wire.tl"]
+    [97 "net/http_body_decode.tl"]
+    [98 "net/http_body_encode.tl"]
+    [99 "net/http_body_source.tl"]
+    [100 "net/http_collect.tl"]
+    [101 "net/http_connector.tl"]
+    [102 "net/http_exchange.tl"]
+    [103 "net/http_origin_auth.tl"]
+    [104 "net/http_pool.tl"]
+    [105 "net/http_redirect_chain.tl"]
+    [106 "net/http_redirect.tl"]
+    [107 "net_linux_core.tl"]
+    [108 "net_linux_sys.tl"]
+    [109 "net_linux.tl"]
+    [110 "net/resolver_cache.tl"]
+    [111 "net/resolver_config/adapters_windows.tl"]
+    [112 "net/resolver_config_windows.tl"]
+    [113 "net/resolver_hosts_windows.tl"]
+    [114 "net/resolver_iphelper_windows.tl"]
+    [115 "net/resolver_linux.tl"]
+    [116 "net/resolver_policy.tl"]
+    [117 "net/resolver_query.tl"]
+    [118 "net/resolver_socket.tl"]
+    [119 "net/resolver.tl"]
+    [120 "net/resolver_windows.tl"]
+    [121 "net/url.tl"]
+    [122 "net_windows_socket.tl"]
+    [123 "net_windows_tcp.tl"]
+    [124 "net_windows.tl"]
+    [125 "net_windows_udp.tl"]
+    [126 "net_windows_winsock.tl"]
+    [127 "crypto_aes256_ctr.tl"]
+    [128 "crypto_bcrypt_pbkdf.tl"]
+    [129 "crypto_known_hosts_hmac_sha1.tl"]
+    [130 "crypto_operation_poll.tl"]
+    [131 "ssh_known_hosts_parse.tl"]
     [_ ""]))

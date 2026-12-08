@@ -51,6 +51,7 @@
 (import inspect_cli_core)
 (import repl_cli_core)
 (import scaffold_cli_core)
+(import toolchain_profile_cli as toolchain_cli)
 (import lsp_frame_core)
 (import stdlib.string)
 
@@ -234,6 +235,7 @@
     [(cli-eq? command "fmt") (format_cli_core.fmt-run-from 2 count)]
     [(cli-eq? command "lint") (lint_driver_core.selfhost-lint-run-from 2 count)]
     [(cli-eq? command "test") (test_cli_core.tltest-run-from 2 count)]
+    [(cli-eq? command "toolchain") (toolchain_cli.toolchain-run-from 2 count)]
     [(cli-eq? command "doc") (doc_cli_core.doc-run-from 2 count)]
     [(cli-eq? command "compile") (compile_cli_core.compile-cli-run count)]
     [(cli-eq? command "expand")

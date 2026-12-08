@@ -669,6 +669,25 @@ Summary:
     ""
     ""))
 
+(define (cli-toolchain-page) : CommandPage
+  (CommandPage
+    "toolchain"
+    "Discover an installed toolchain for explicit import"
+    "discover-linux"
+    "Usage:
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+
+Summary:
+    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
+    Clang driver and print the discovered import request. PATH is never
+    searched and no command the driver emits is executed.
+"
+    "    --driver <path>\t                Absolute path of the driver to probe
+    --dialect <gcc|clang>\t          Declared driver command-line dialect
+    --scratch <dir>\t                Existing absolute working directory for the probes
+"
+    ""))
+
 (define (page-at [index : i64]) : CommandPage
   (match index
     [0 (cli-assemble-page)]
@@ -691,9 +710,10 @@ Summary:
     [17 (cli-repl-page)]
     [18 (cli-run-page)]
     [19 (cli-test-page)]
-    [20 (cli-help-page)]
-    [21 (cli-completions-page)]
-    [22 (cli-reference-page)]
+    [20 (cli-toolchain-page)]
+    [21 (cli-help-page)]
+    [22 (cli-completions-page)]
+    [23 (cli-reference-page)]
     [_ (CommandPage "" "" "" "" "" "")]))
 
 (define (page [name : (& str)]) : CommandPage

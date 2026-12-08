@@ -29,6 +29,7 @@ Commands:
     typelisp repl           Start minimal stdio REPL
     typelisp run            Compile, link, and run a source file or package
     typelisp test           Run or check inline tests
+    typelisp toolchain      Discover an installed toolchain for explicit import
     typelisp help           Look up command, language, and diagnostic topics
     typelisp completions    Generate completion scripts for interactive shells
     typelisp reference      Generate the command reference or man page
@@ -593,6 +594,23 @@ Options:
     --stdlib-root <dir>            Search root for stdlib/... imports
     --sysroot <dir>                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib           Skip prebuilt stdlib discovery
+```
+
+## typelisp toolchain
+
+```text
+Usage:
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir>
+
+Summary:
+    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
+    Clang driver and print the discovered import request. PATH is never
+    searched and no command the driver emits is executed.
+
+Options:
+    --driver <path>                Absolute path of the driver to probe
+    --dialect <gcc|clang>          Declared driver command-line dialect
+    --scratch <dir>                Existing absolute working directory for the probes
 ```
 
 ## typelisp help

@@ -23469,6 +23469,26 @@
         (& (Var saved-name))
         (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new))))))))
 
+(define (lower-type-env-push-escape-exit
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [saved-name : i64]
+  [mark-name : i64]
+  [alias-name : i64]) : tc_core.TcTypeEnv
+  (tc_core.tc-bind-id
+    type-env
+    (cis.intern-lower-private-identity-raw (lower-region-reset-marker-id state))
+    (ast.ast-ty-tuple
+      (ast.ast-type-cons
+        (& (Var saved-name))
+        (&
+          (ast.ast-type-cons
+            (& (Var mark-name))
+            (&
+              (ast.ast-type-cons
+                (& (Var alias-name))
+                (& (ast.ast-type-list-new))))))))))
+
 (define (lower-cleanup-name-id-from-expr [cleanup : (& ast.AstExpr)]) : tc_core.ResultTcExprId
   (match (ast.ast-expr-unspan cleanup)
     [(Var name) (Ok name)]
@@ -23772,8 +23792,56 @@
         (match destroyed
           [(Expr done _ _) (Ok done)]))]))
 
-;; A one-element tuple restores a saved arena. The scratch marker also
-;; destroys the active scratch arena after restoring the saved one.
+(define (lower-emit-escape-exit
+  [state : LowerState]
+  [env : sym_i64_env.SymI64Env]
+  [saved-name : i64]
+  [mark-name : i64]
+  [alias-name : i64]) : ResultLowerState
+  (let
+    [alias-var : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        env
+        alias-name
+        (csym.compiler-symbols-missing-handle))]
+    (if (not (csym.compiler-symbols-handle-found? alias-var))
+      (Err (lower-err "lower: missing escape alias binding"))
+      (match (lower-state-fresh-label state "escape_exit_alias")
+        [(Label alias-label-state alias-label)
+          (match (lower-state-fresh-label
+            alias-label-state
+            "escape_exit_normal")
+            [(Label normal-label-state normal-label)
+              (match (lower-state-fresh-label
+                normal-label-state
+                "escape_exit_done")
+                [(Label labels-state done-label)
+                  (let
+                    [alias-entry : LowerState
+                      (lower-state-finish-block
+                        (lower-state-emit
+                          labels-state
+                          (Branch (Var alias-var) alias-label normal-label))
+                        alias-label)]
+                    [alias-done : LowerState
+                      (try (lower-emit-scratch-exit alias-entry env saved-name))]
+                    [normal-entry : LowerState
+                      (lower-state-finish-block
+                        (lower-state-emit alias-done (Jump done-label))
+                        normal-label)]
+                    [normal-rewound : LowerState
+                      (try (lower-emit-region-reset normal-entry env mark-name))]
+                    [normal-done : LowerState
+                      (try
+                        (lower-emit-arena-restore normal-rewound env saved-name))]
+                    (Ok
+                      (lower-state-finish-block
+                        (lower-state-emit normal-done (Jump done-label))
+                        done-label)))])])]))))
+
+;; A one-element tuple restores a saved arena. A two-element scratch marker
+;; destroys the active scratch arena after restoring the saved one. A
+;; three-element escape marker branches on its runtime-alias flag (#10923).
 (define (lower-emit-arena-restore-marker-tuple
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -23786,6 +23854,23 @@
       (match (ast.ast-type-list-len (& types))
         [1 (lower-emit-arena-restore state env hidden-name)]
         [2 (lower-emit-scratch-exit state env hidden-name)]
+        [3
+          (match (tc_core.tc-context-type-get
+            ctx
+            (ast.ast-type-list-get (& types) 1 (ast.ast-type-id-fallback)))
+            [(Var mark-name)
+              (match (tc_core.tc-context-type-get
+                ctx
+                (ast.ast-type-list-get (& types) 2 (ast.ast-type-id-fallback)))
+                [(Var alias-name)
+                  (lower-emit-escape-exit
+                    state
+                    env
+                    hidden-name
+                    mark-name
+                    alias-name)]
+                [_ (Ok state)])]
+            [_ (Ok state)])]
         [_ (Ok state)])]
     [_ (Ok state)]))
 
@@ -45984,58 +46069,150 @@
   [body : ast.AstExprList]) : ResultLowerExpr
   (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
 
+;; Whether the lowered module graph contains any `in-arena` form (#10928).
+;; Programs without `in-arena` cannot enter `with-arena` with a first-class
+;; arena active and keep the zero-allocation `tl_region_mark`/`tl_region_reset`
+;; fast path.
+(define (lower-program-has-in-arena? [ctx : tc_core.TcContext]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [count : i64 (ast.ast-node-pool-context-expr-len pools)]
+    [found : bool false]
+    (for [idx (iterator.range 0 count)]
+      (when
+        (match (tc_core.tc-context-expr-get ctx idx)
+          [(ast.AstExpr.InArena _ _) true]
+          [_ false])
+        (set! found true)
+        (break)))
+    found))
+
 (define (lower-with-arena-mode
   [scope : LowerExprScope]
   [state : LowerState]
   [region : i64]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
-  (match (lower-state-alloc-var state)
-    [(LowerAlloc.Alloc mark-allocated mark-var)
-      (let
-        [hidden-name-id : i64
-          (cis.intern-lower-private-identity-raw
-            (lower-region-hidden-name-id mark-allocated mark-var))]
-        [marked-state : LowerState
-          (lower-state-emit
-            mark-allocated
-            (ir.CompilerIrInstr.Call
-              mark-var
-              (lower-tl-region-mark-symbol)
-              (ir.CompilerIrCallArgs.Nil)
-              (ast.AstType.U64)))]
-        [region-env : sym_i64_env.SymI64Env
-          (sym_i64_env.sym-i64-bind-id scope.env hidden-name-id mark-var)]
-        [region-type-env : tc_core.TcTypeEnv
-          (lower-type-env-push-region-reset
-            marked-state
-            (tc_core.tc-push-region scope.type-env region)
-            hidden-name-id)]
-        [lowered : LowerExpr
-          (try
-            (lower-begin-mode
-              (LowerExprScope scope.ctx region-env region-type-env)
+  (if (lower-program-has-in-arena? scope.ctx)
+    (match (try
+      (lower-runtime-call-values
+        state
+        (lower-tl-arena-current-symbol)
+        (ir.compiler-ir-value-seq-empty)
+        (& (I64))))
+      [(Expr enclosing-state (Var enclosing-var) _)
+        (match (try
+          (lower-runtime-call-values
+            enclosing-state
+            (lower-tl-arena-make-symbol)
+            (ir.compiler-ir-value-seq-empty)
+            (& (I64))))
+          [(Expr arena-state arena-value _)
+            (match (try
+              (lower-runtime-call-values
+                arena-state
+                (lower-tl-arena-set-symbol)
+                (ir.compiler-ir-value-seq1 arena-value)
+                (& (Unit))))
+              [(Expr set-state _ _)
+                (let
+                  [saved-name : i64
+                    (cis.intern-lower-private-identity-raw
+                      (lower-arena-restore-hidden-name-id
+                        set-state
+                        enclosing-var))]
+                  [region-env : sym_i64_env.SymI64Env
+                    (sym_i64_env.sym-i64-bind-id
+                      scope.env
+                      saved-name
+                      enclosing-var)]
+                  [region-type-env : tc_core.TcTypeEnv
+                    (lower-type-env-push-scratch-exit
+                      set-state
+                      (tc_core.tc-push-region scope.type-env region)
+                      saved-name)]
+                  [lowered : LowerExpr
+                    (try
+                      (lower-begin-mode
+                        (LowerExprScope scope.ctx region-env region-type-env)
+                        set-state
+                        body
+                        mode))]
+                  (match lowered
+                    [(LowerExpr.Expr body-state value body-ty)
+                      (if (lower-never-type? (& body-ty))
+                        (ResultLowerExpr.Ok
+                          (LowerExpr.Expr body-state value body-ty))
+                        (match (try
+                          (lower-runtime-call-values
+                            body-state
+                            (lower-tl-arena-current-symbol)
+                            (ir.compiler-ir-value-seq-empty)
+                            (& (I64))))
+                          [(Expr cur-state cur-value _)
+                            (match (try
+                              (lower-runtime-call-values
+                                cur-state
+                                (lower-tl-arena-set-symbol)
+                                (ir.compiler-ir-value-seq1 (Var enclosing-var))
+                                (& (Unit))))
+                              [(Expr restore-state _ _)
+                                (match (try
+                                  (lower-runtime-call-values
+                                    restore-state
+                                    (lower-tl-arena-destroy-symbol)
+                                    (ir.compiler-ir-value-seq1 cur-value)
+                                    (& (Unit))))
+                                  [(Expr done-state _ _)
+                                    (ResultLowerExpr.Ok
+                                      (LowerExpr.Expr done-state value body-ty))])])]))]))])])]
+      [_ (Err (lower-err "lower: missing enclosing arena"))])
+    (match (lower-state-alloc-var state)
+      [(LowerAlloc.Alloc mark-allocated mark-var)
+        (let
+          [hidden-name-id : i64
+            (cis.intern-lower-private-identity-raw
+              (lower-region-hidden-name-id mark-allocated mark-var))]
+          [marked-state : LowerState
+            (lower-state-emit
+              mark-allocated
+              (ir.CompilerIrInstr.Call
+                mark-var
+                (lower-tl-region-mark-symbol)
+                (ir.CompilerIrCallArgs.Nil)
+                (ast.AstType.U64)))]
+          [region-env : sym_i64_env.SymI64Env
+            (sym_i64_env.sym-i64-bind-id scope.env hidden-name-id mark-var)]
+          [region-type-env : tc_core.TcTypeEnv
+            (lower-type-env-push-region-reset
               marked-state
-              body
-              mode))]
-        (match lowered
-          [(LowerExpr.Expr body-state value body-ty)
-            (if (lower-never-type? (& body-ty))
-              (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
-              (match (lower-state-alloc-var body-state)
-                [(LowerAlloc.Alloc reset-allocated reset-var)
-                  (ResultLowerExpr.Ok
-                    (LowerExpr.Expr
-                      (lower-state-emit
-                        reset-allocated
-                        (ir.CompilerIrInstr.Call
-                          reset-var
-                          (lower-tl-region-reset-symbol)
-                          (ir.CompilerIrCallArgs.One
-                            (ir.CompilerIrValue.Var mark-var))
-                          (ast.AstType.Unit)))
-                      value
-                      body-ty))]))]))]))
+              (tc_core.tc-push-region scope.type-env region)
+              hidden-name-id)]
+          [lowered : LowerExpr
+            (try
+              (lower-begin-mode
+                (LowerExprScope scope.ctx region-env region-type-env)
+                marked-state
+                body
+                mode))]
+          (match lowered
+            [(LowerExpr.Expr body-state value body-ty)
+              (if (lower-never-type? (& body-ty))
+                (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
+                (match (lower-state-alloc-var body-state)
+                  [(LowerAlloc.Alloc reset-allocated reset-var)
+                    (ResultLowerExpr.Ok
+                      (LowerExpr.Expr
+                        (lower-state-emit
+                          reset-allocated
+                          (ir.CompilerIrInstr.Call
+                            reset-var
+                            (lower-tl-region-reset-symbol)
+                            (ir.CompilerIrCallArgs.One
+                              (ir.CompilerIrValue.Var mark-var))
+                            (ast.AstType.Unit)))
+                        value
+                        body-ty))]))]))])))
 
 (define (lower-arena-handle
   [scope : LowerExprScope]
@@ -46178,8 +46355,9 @@
 
 (define (lower-with-scratch-or-escape-cleanup
   [state : LowerState]
-  [scratch-head-value : ir.CompilerIrValue]
+  [scratch-head-var : i64]
   [mark-var : i64]
+  [alias-var : i64]
   [escaped-value : ir.CompilerIrValue]
   [escaped-ty : ast.AstType]) : ResultLowerExpr
   (match (try
@@ -46191,28 +46369,87 @@
     [(Expr new-enclosing-state new-enclosing-value _)
       (let
         [after-cleanup-state : LowerState
-          (if (>= mark-var 0)
-            (match (try
-              (lower-runtime-call-values
+          (cond
+            [(< mark-var 0)
+              (match (try
+                (lower-runtime-call-values
+                  new-enclosing-state
+                  (lower-tl-arena-destroy-symbol)
+                  (ir.compiler-ir-value-seq1 (Var scratch-head-var))
+                  (& (Unit))))
+                [(Expr destroy-state _ _) destroy-state])]
+            [(>= alias-var 0)
+              (match (lower-state-fresh-label
                 new-enclosing-state
-                (lower-tl-arena-set-symbol)
-                (ir.compiler-ir-value-seq1 scratch-head-value)
-                (& (Unit))))
-              [(Expr restore-scratch-state _ _)
-                (match (try
-                  (lower-runtime-call-values
-                    restore-scratch-state
-                    (lower-tl-region-reset-symbol)
-                    (ir.compiler-ir-value-seq1 (Var mark-var))
-                    (& (Unit))))
-                  [(Expr rewind-state _ _) rewind-state])])
-            (match (try
-              (lower-runtime-call-values
-                new-enclosing-state
-                (lower-tl-arena-destroy-symbol)
-                (ir.compiler-ir-value-seq1 scratch-head-value)
-                (& (Unit))))
-              [(Expr destroy-state _ _) destroy-state]))]
+                "escape_cleanup_destroy")
+                [(Label destroy-label-state destroy-label)
+                  (match (lower-state-fresh-label
+                    destroy-label-state
+                    "escape_cleanup_rewind")
+                    [(Label rewind-label-state rewind-label)
+                      (match (lower-state-fresh-label
+                        rewind-label-state
+                        "escape_cleanup_done")
+                        [(Label labels-state done-label)
+                          (let
+                            [destroy-entry : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  labels-state
+                                  (Branch
+                                    (Var alias-var)
+                                    destroy-label
+                                    rewind-label))
+                                destroy-label)]
+                            [destroy-done : LowerState
+                              (match (try
+                                (lower-runtime-call-values
+                                  destroy-entry
+                                  (lower-tl-arena-destroy-symbol)
+                                  (ir.compiler-ir-value-seq1
+                                    (Var scratch-head-var))
+                                  (& (Unit))))
+                                [(Expr next _ _) next])]
+                            [rewind-entry : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  destroy-done
+                                  (Jump done-label))
+                                rewind-label)]
+                            [rewind-done : LowerState
+                              (match (try
+                                (lower-runtime-call-values
+                                  rewind-entry
+                                  (lower-tl-arena-set-symbol)
+                                  (ir.compiler-ir-value-seq1
+                                    (Var scratch-head-var))
+                                  (& (Unit))))
+                                [(Expr restore-scratch-state _ _)
+                                  (match (try
+                                    (lower-runtime-call-values
+                                      restore-scratch-state
+                                      (lower-tl-region-reset-symbol)
+                                      (ir.compiler-ir-value-seq1 (Var mark-var))
+                                      (& (Unit))))
+                                    [(Expr rewind-state _ _) rewind-state])])]
+                            (lower-state-finish-block
+                              (lower-state-emit rewind-done (Jump done-label))
+                              done-label))])])])]
+            [else
+              (match (try
+                (lower-runtime-call-values
+                  new-enclosing-state
+                  (lower-tl-arena-set-symbol)
+                  (ir.compiler-ir-value-seq1 (Var scratch-head-var))
+                  (& (Unit))))
+                [(Expr restore-scratch-state _ _)
+                  (match (try
+                    (lower-runtime-call-values
+                      restore-scratch-state
+                      (lower-tl-region-reset-symbol)
+                      (ir.compiler-ir-value-seq1 (Var mark-var))
+                      (& (Unit))))
+                    [(Expr rewind-state _ _) rewind-state])])])]
         (match (try
           (lower-runtime-call-values
             after-cleanup-state
@@ -46262,6 +46499,7 @@
   [state : LowerState]
   [enclosing-var : i64]
   [mark-var : i64]
+  [alias-var : i64]
   [body : ast.AstExprList]
   [step : i64]
   [expected-ty : ast.AstType]) : ResultLowerExpr
@@ -46276,23 +46514,40 @@
         (cis.intern-lower-private-identity-raw
           (lower-region-hidden-name-id state mark-var))
         0)]
+    [alias-name : i64
+      (if (>= alias-var 0)
+        (cis.intern-lower-private-identity-raw
+          (lower-region-hidden-name-id state alias-var))
+        0)]
     [body-env : sym_i64_env.SymI64Env
       (let
         [with-saved : sym_i64_env.SymI64Env
           (sym_i64_env.sym-i64-bind-id scope.env saved-name enclosing-var)]
-        (if (>= mark-var 0)
-          (sym_i64_env.sym-i64-bind-id with-saved mark-name mark-var)
-          with-saved))]
+        [with-mark : sym_i64_env.SymI64Env
+          (if (>= mark-var 0)
+            (sym_i64_env.sym-i64-bind-id with-saved mark-name mark-var)
+            with-saved)]
+        (if (>= alias-var 0)
+          (sym_i64_env.sym-i64-bind-id with-mark alias-name alias-var)
+          with-mark))]
     [region-type-env : tc_core.TcTypeEnv
       (let
         [pushed : tc_core.TcTypeEnv
           (tc_core.tc-push-region scope.type-env result-region)]
-        (if (>= mark-var 0)
-          (lower-type-env-push-region-reset
-            state
-            (lower-type-env-push-arena-restore state pushed saved-name)
-            mark-name)
-          (lower-type-env-push-scratch-exit state pushed saved-name)))]
+        (cond
+          [(>= alias-var 0)
+            (lower-type-env-push-escape-exit
+              state
+              pushed
+              saved-name
+              mark-name
+              alias-name)]
+          [(>= mark-var 0)
+            (lower-type-env-push-region-reset
+              state
+              (lower-type-env-push-arena-restore state pushed saved-name)
+              mark-name)]
+          [else (lower-type-env-push-scratch-exit state pushed saved-name)]))]
     (match (try
       (lower-begin-expected
         (LowerExprScope scope.ctx body-env region-type-env)
@@ -46311,7 +46566,7 @@
             (lower-tl-arena-current-symbol)
             (ir.compiler-ir-value-seq-empty)
             (& (I64))))
-          [(Expr scratch-head-state scratch-head-value _)
+          [(Expr scratch-head-state (Var scratch-head-var) _)
             (match (try
               (lower-runtime-call-values
                 scratch-head-state
@@ -46337,10 +46592,132 @@
                   [(Expr escaped-state escaped-value escaped-ty)
                     (lower-with-scratch-or-escape-cleanup
                       escaped-state
-                      scratch-head-value
+                      scratch-head-var
                       mark-var
+                      alias-var
                       escaped-value
-                      escaped-ty)])])])])))
+                      escaped-ty)])])]
+          [_ (Err (lower-err "lower: missing scratch head arena"))])])))
+
+;; Enter `with-escape` after switching to `scratch`: compare its canonical root
+;; against `enclosing-var`, and when they alias (#10923), allocate a fresh
+;; one-shot scratch arena so clone-out into `enclosing-var` is never rewound.
+(define (lower-with-escape-enter
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [enclosing-var : i64]
+  [body : ast.AstExprList]
+  [step : i64]
+  [expected-ty : ast.AstType]) : ResultLowerExpr
+  (let
+    [canonical : LowerExpr
+      (try
+        (lower-runtime-call-values
+          state
+          (lower-tl-arena-current-symbol)
+          (ir.compiler-ir-value-seq-empty)
+          (& (I64))))]
+    (match canonical
+      [(Expr canonical-state canonical-value _)
+        (match (lower-state-alloc-var canonical-state)
+          [(LowerAlloc.Alloc eq-alloc alias-var)
+            (let
+              [eq-state : LowerState
+                (lower-state-emit
+                  eq-alloc
+                  (ir.CompilerIrInstr.BinOp
+                    alias-var
+                    ir.CompilerIrBinOp.Eq
+                    canonical-value
+                    (ir.CompilerIrValue.Var enclosing-var)
+                    (ast.AstType.I64)))]
+              (match (lower-state-fresh-label eq-state "escape_entry_alias")
+                [(Label alias-label-state alias-label)
+                  (match (lower-state-fresh-label
+                    alias-label-state
+                    "escape_entry_normal")
+                    [(Label normal-label-state normal-label)
+                      (match (lower-state-fresh-label
+                        normal-label-state
+                        "escape_entry_merge")
+                        [(Label labels-state merge-label)
+                          (let
+                            [normal-entry : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  labels-state
+                                  (Branch
+                                    (Var alias-var)
+                                    alias-label
+                                    normal-label))
+                                normal-label)]
+                            [normal-mark : LowerExpr
+                              (try
+                                (lower-runtime-call-values
+                                  normal-entry
+                                  (lower-tl-region-mark-symbol)
+                                  (ir.compiler-ir-value-seq-empty)
+                                  (& (U64))))]
+                            (match normal-mark
+                              [(Expr normal-mark-state normal-mark-val _)
+                                (let
+                                  [alias-entry : LowerState
+                                    (lower-state-finish-block
+                                      (lower-state-emit
+                                        normal-mark-state
+                                        (Jump merge-label))
+                                      alias-label)]
+                                  [temp-made : LowerExpr
+                                    (try
+                                      (lower-runtime-call-values
+                                        alias-entry
+                                        (lower-tl-arena-make-symbol)
+                                        (ir.compiler-ir-value-seq-empty)
+                                        (& (I64))))]
+                                  (match temp-made
+                                    [(Expr temp-state temp-value _)
+                                      (let
+                                        [set-temp : LowerExpr
+                                          (try
+                                            (lower-runtime-call-values
+                                              temp-state
+                                              (lower-tl-arena-set-symbol)
+                                              (ir.compiler-ir-value-seq1
+                                                temp-value)
+                                              (& (Unit))))]
+                                        (match set-temp
+                                          [(Expr set-temp-state _ _)
+                                            (let
+                                              [merge-entry : LowerState
+                                                (lower-state-finish-block
+                                                  (lower-state-emit
+                                                    set-temp-state
+                                                    (Jump merge-label))
+                                                  merge-label)]
+                                              (match (lower-store-value-phi
+                                                merge-entry
+                                                normal-mark-val
+                                                normal-label
+                                                (ir.CompilerIrValue.I64 0)
+                                                alias-label
+                                                (& (ast.AstType.U64)))
+                                                [(Expr
+                                                    mark-state
+                                                    (Var mark-var)
+                                                    _)
+                                                  (lower-with-scratch-or-escape-body
+                                                    scope
+                                                    mark-state
+                                                    enclosing-var
+                                                    mark-var
+                                                    alias-var
+                                                    body
+                                                    step
+                                                    expected-ty)]
+                                                [_
+                                                  (Err
+                                                    (lower-err
+                                                      "lower: missing escape arena mark"))]))]))]))]))])])]))])])))
 
 (define (lower-with-escape
   [scope : LowerExprScope]
@@ -46366,22 +46743,13 @@
               (ir.compiler-ir-value-seq1 scratch-value)
               (& (Unit))))
             [(Expr set-scratch-state _ _)
-              (match (try
-                (lower-runtime-call-values
-                  set-scratch-state
-                  (lower-tl-region-mark-symbol)
-                  (ir.compiler-ir-value-seq-empty)
-                  (& (U64))))
-                [(Expr mark-state (Var mark-var) _)
-                  (lower-with-scratch-or-escape-body
-                    scope
-                    mark-state
-                    enclosing-var
-                    mark-var
-                    body
-                    step
-                    expected-ty)]
-                [_ (Err (lower-err "lower: missing escape arena mark"))])])])]
+              (lower-with-escape-enter
+                scope
+                set-scratch-state
+                enclosing-var
+                body
+                step
+                expected-ty)])])]
     [_ (Err (lower-err "lower: missing enclosing arena"))]))
 
 (define (lower-with-scratch
@@ -46415,6 +46783,7 @@
                 scope
                 set-scratch-state
                 enclosing-var
+                -1
                 -1
                 body
                 step

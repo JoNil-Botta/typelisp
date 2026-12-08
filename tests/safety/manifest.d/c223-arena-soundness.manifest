@@ -21,3 +21,15 @@ c223_escape_in_arena_same_store_vec_reject|check-fail|tests/safety/c223_escape_i
 c223_escape_in_arena_current_store_binding_reject|check-fail|tests/safety/c223_escape_in_arena_current_store_binding_reject.tl|-|assignment type mismatch
 c223_escape_nested_in_arena_outer_store_reject|check-fail|tests/safety/c223_escape_nested_in_arena_outer_store_reject.tl|-|assignment type mismatch
 c223_escape_nested_same_in_arena_store_reject|check-fail|tests/safety/c223_escape_nested_same_in_arena_store_reject.tl|-|assignment type mismatch
+c223_escape_same_arena_in_arena_ok|run-exit|tests/safety/c223_escape_same_arena_in_arena_ok.tl|42|-
+c223_escape_same_arena_current_ok|run-exit|tests/safety/c223_escape_same_arena_current_ok.tl|42|-
+c223_escape_same_arena_callee_ok|run-exit|tests/safety/c223_escape_same_arena_callee_ok.tl|42|-
+c223_escape_nested_same_arena_ok|run-exit|tests/safety/c223_escape_nested_same_arena_ok.tl|42|-
+c223_escape_default_current_ok|run-exit|tests/safety/c223_escape_default_current_ok.tl|42|-
+c223_escape_alias_early_return_ok|run-exit|tests/safety/c223_escape_alias_early_return_ok.tl|42|-
+c223_with_arena_in_arena_same_ok|run-exit|tests/safety/c223_with_arena_in_arena_same_ok.tl|42|-
+c223_with_arena_in_arena_callee_ok|run-exit|tests/safety/c223_with_arena_in_arena_callee_ok.tl|42|-
+c223_with_arena_in_arena_box_vec_ref_ok|run-exit|tests/safety/c223_with_arena_in_arena_box_vec_ref_ok.tl|42|-
+c223_with_arena_in_arena_with_owner_ok|run-exit|tests/safety/c223_with_arena_in_arena_with_owner_ok.tl|42|-
+c223_with_arena_in_arena_atomic_ok|run-exit|tests/safety/c223_with_arena_in_arena_atomic_ok.tl|42|-
+c223_with_arena_in_arena_inner_leak_reject|check-fail|tests/safety/c223_with_arena_in_arena_inner_leak_reject.tl|-|region-tagged value cannot escape with-arena 'r'

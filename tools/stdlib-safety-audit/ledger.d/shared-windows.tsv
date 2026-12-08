@@ -1204,7 +1204,9 @@ call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-copy-bytes!
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-bytes-copy!	function:stdlib.ffi/c-bytes-required-bytes
+call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/bytes-ref
+call	function:stdlib.ffi/c-bytes-copy-bytes!	function:stdlib.byte_buf/check-range
 call	function:stdlib.ffi/c-bytes-interior-nul?	function:stdlib.byte_buf/bytes-length
 call	function:stdlib.ffi/c-bytes-interior-nul?	function:stdlib.byte_buf/bytes-ref
 call	function:stdlib.ffi/c-bytes-required-bytes	function:stdlib.byte_buf/bytes-length
@@ -1218,13 +1220,16 @@ call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.byte_buf/str-as-
 call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.ffi/c-bytes-required-bytes
+call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort
 call	function:stdlib.ffi/cbytes	function:stdlib.ffi/c-bytes-alloc
-call	function:stdlib.ffi/cstr	function:stdlib.ffi/c-string-alloc
+call	function:stdlib.ffi/cstr	function:stdlib.byte_buf/str-as-bytes
+call	function:stdlib.ffi/cstr	function:stdlib.ffi/cbytes
 call	function:stdlib.ffi/test-assert-copy-ok	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-interior-nul	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-too-small	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
+call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format/arguments-string-write-raw
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.format/arguments-string-write-capability	function:stdlib.format_writer_core/format-writer-release
@@ -5545,7 +5550,7 @@ decl	enum:stdlib.crypto_random/ResultFillRandom	enum	stdlib/crypto_random.tl	46	
 decl	enum:stdlib.env/EnvMaybeString	enum	stdlib/env.tl	683	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringList	enum	stdlib/env.tl	697	1	ordinary	-	-	-
 decl	enum:stdlib.env/EnvMaybeStringVec	enum	stdlib/env.tl	704	1	ordinary	-	-	-
-decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	28	1	ordinary	-	-	-
+decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugBuilderKind	enum	stdlib/format.tl	2426	1	ordinary	-	-	-
 decl	enum:stdlib.format/DebugIntegerMode	enum	stdlib/format.tl	314	1	ordinary	-	-	-
 decl	enum:stdlib.format/FormatLayout	enum	stdlib/format.tl	616	1	ordinary	-	-	-
@@ -6219,27 +6224,27 @@ decl	function:stdlib.eq.generated.String/eq	function	stdlib/env.tl	20	1	ordinary
 decl	function:stdlib.eq.generated.String/eq?	function	stdlib/env.tl	20	1	ordinary	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_String)
 decl	function:stdlib.eq.generated.i64/eq	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq	stdlib.eq:stdlib.eq/eq(type_i64)
 decl	function:stdlib.eq.generated.i64/eq?	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_i64)
-decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	98	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	74	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	54	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	38	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	34	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	153	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	143	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	132	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	124	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	120	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	116	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	157	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	190	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	208	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	199	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	179	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	168	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	162	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	214	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	174	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	103	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	79	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	58	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	41	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	37	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	167	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	157	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	146	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	137	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	220	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	205	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	200	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	178	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	192	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-renderer-call-at	function	stdlib/format.tl	6483	3	unsafe	-	-	-
 decl	function:stdlib.format/arguments-string-write-capability	function	stdlib/format.tl	412	1	ordinary	-	-	-
 decl	function:stdlib.format/arguments-string-write-raw	function	stdlib/format.tl	359	3	unsafe	-	-	-
@@ -9972,11 +9977,13 @@ operation	function:stdlib.ffi/c-bytes-copy!	surface:<
 operation	function:stdlib.ffi/c-bytes-copy!	surface:begin
 operation	function:stdlib.ffi/c-bytes-copy!	surface:cast
 operation	function:stdlib.ffi/c-bytes-copy!	surface:if
+operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-null?
 operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-offset
 operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-write!
 operation	function:stdlib.ffi/c-bytes-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:+
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:<
+operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:begin
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:ptr-offset
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:ptr-write!
 operation	function:stdlib.ffi/c-bytes-copy-bytes!	surface:unsafe
@@ -9992,6 +9999,8 @@ operation	function:stdlib.ffi/c-bytes-interior-nul?	surface:while
 operation	function:stdlib.ffi/c-bytes-required-bytes	surface:+
 operation	function:stdlib.ffi/c-string-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-string-copy-bytes!	surface:unsafe
+operation	function:stdlib.ffi/cbytes	surface:if
+operation	function:stdlib.ffi/cbytes	surface:ptr-null?
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:=
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:if
 operation	function:stdlib.ffi/test-assert-too-small	surface:=
@@ -10013,7 +10022,11 @@ operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
+operation	function:stdlib.ffi/test-write-u8!	surface:<
+operation	function:stdlib.ffi/test-write-u8!	surface:>
+operation	function:stdlib.ffi/test-write-u8!	surface:begin
 operation	function:stdlib.ffi/test-write-u8!	surface:cast
+operation	function:stdlib.ffi/test-write-u8!	surface:if
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
 operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
@@ -19964,6 +19977,7 @@ reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:begin
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:cast
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:if
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:not
+reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-read
 reaches-operation	function:stdlib.ffi/c-bytes-copy!	surface:ptr-write!
@@ -20029,6 +20043,7 @@ reaches-operation	function:stdlib.ffi/c-string-copy!	surface:begin
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:cast
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:if
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:not
+reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-read
 reaches-operation	function:stdlib.ffi/c-string-copy!	surface:ptr-write!
@@ -20080,6 +20095,7 @@ reaches-operation	function:stdlib.ffi/cbytes	surface:cast
 reaches-operation	function:stdlib.ffi/cbytes	surface:if
 reaches-operation	function:stdlib.ffi/cbytes	surface:not
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-cast
+reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-read
 reaches-operation	function:stdlib.ffi/cbytes	surface:ptr-write!
@@ -20099,6 +20115,7 @@ reaches-operation	function:stdlib.ffi/cstr	surface:cast
 reaches-operation	function:stdlib.ffi/cstr	surface:if
 reaches-operation	function:stdlib.ffi/cstr	surface:not
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-cast
+reaches-operation	function:stdlib.ffi/cstr	surface:ptr-null?
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-read
 reaches-operation	function:stdlib.ffi/cstr	surface:ptr-write!
@@ -20129,16 +20146,23 @@ reaches-operation	function:stdlib.ffi/test-read-const-u8	surface:unsafe
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:ptr-read
 reaches-operation	function:stdlib.ffi/test-read-u8	surface:unsafe
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:<
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:>
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_make-array
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:cast
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:if
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-write!
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:<
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:>
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:begin
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:cast
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:if
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:unsafe

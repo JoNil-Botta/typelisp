@@ -9,6 +9,7 @@
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
+(import linker_explain as explain)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.io)
@@ -48,7 +49,16 @@
   [raw : (__tl_dyn-array u8)]) : graph.Status
   (let
     [first g.sections.len]
+    (explain.open-input!
+      (&mut g.explain)
+      (if (< origin.member.ordinal 0)
+        -1
+        (cast origin.member.archive.input : i64))
+      origin.member.ordinal
+      ""
+      first)
     (try (input.object! g keys (& raw) (& origin) inspect.enabled libraries))
+    (explain.close-input! (&mut g.explain) g.sections.len)
     (when
       inspect.enabled
       (objects.push-ref! (&mut inspect.objects) (Object origin first raw)))
@@ -315,6 +325,9 @@
   [inspect : (&mut Inspection)]) : graph.Status
   (let
     [replaceable (names.with-capacity 8)]
+    ;; Ledger files follow `libs.files`, so a member names its archive.
+    (for [i (iterator.range 0 libs.files.len)]
+      (explain.file! (&mut g.explain) (& (array-ref libs.files.slots i).path)))
     (try (graph.flush-roots! g))
     (let
       [start (graph.global g (& runtime.windows-process-entry))]
@@ -344,13 +357,40 @@
                       (SymbolHint -1 0 0))]
                   [first g.symbols.len]
                   (if (>= hint.member 0)
-                    (try (extract! g libs s inspect hint))
+                    (let
+                      [file (array-ref libs.members.slots hint.member).file]
+                      [ordinal
+                        (array-ref libs.members.slots hint.member).id.ordinal]
+                      (try (extract! g libs s inspect hint))
+                      (explain.note!
+                        (&mut g.explain)
+                        explain.member-loaded
+                        (& name)
+                        file
+                        ordinal))
                     (if (string.eq (& name) "_tls_index")
                       (let
                         [sec g.sections.len]
                         (imp.section! g ".data" input.data 4 4 (gc.Tls))
                         (try (imp.symbol! g name sec 0 true)))
-                      (try (imp.builtin! g s (& name)))))
+                      (let
+                        [section (gc.subject (& g.gc) node)]
+                        (match (imp.builtin! g s (& name))
+                          [(Ok)
+                            (explain.note!
+                              (&mut g.explain)
+                              explain.symbol-builtin
+                              (& name)
+                              section
+                              -1)]
+                          [(Err why)
+                            (explain.note!
+                              (&mut g.explain)
+                              explain.symbol-unresolved
+                              (& name)
+                              section
+                              -1)
+                            (return (Err why))]))))
                   ;; Only the new symbols can have displaced a visited winner.
                   (unless
                     (names.is-empty? (& replaceable))

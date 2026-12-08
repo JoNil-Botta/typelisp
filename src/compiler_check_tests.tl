@@ -16,7 +16,6 @@
 (import compiler_typecheck_core as tc_core)
 (import stdlib.io)
 (import compiler_ast_types as ast)
-(import compiler_owned_view as owned_view)
 (import compiler_symbols as csym)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_parse_core as parser)
@@ -542,8 +541,8 @@
 (define (main) : i64
   (render-vaule 42))"]
     (match (check_core.compiler-check-source
-      (tc_core.tc-global-shared-view path)
-      (tc_core.tc-global-shared-view source))
+      (string.copy (& path))
+      (string.copy (& source)))
       [(Ok _ _) false]
       [(Err diag-box _)
         (let
@@ -558,11 +557,11 @@
                 (tc_core.tc-global-array-element-shared-view fixes.slots 0)]
               [edits : cdiag.CompilerDiagnosticTextEditSeq
                 (cdiag.compiler-diagnostic-fix-edits
-                  (cdiag.compiler-diagnostic-place-shared-view fix))]
+                  (cdiag.clone-compiler-diagnostic-fix (& fix)))]
               (and
                 (string.eq
                   (cdiag.compiler-diagnostic-fix-title
-                    (cdiag.compiler-diagnostic-place-shared-view fix))
+                    (cdiag.clone-compiler-diagnostic-fix (& fix)))
                   "Replace misspelled name")
                 (match (cdiag.compiler-diagnostic-fix-applicability fix)
                   [CompilerDiagnosticMachineApplicable true]
@@ -616,14 +615,11 @@
   [col : i64]
   [end-line : i64]
   [end-col : i64]) : bool
-  (match (check_core.compiler-check-source
-    (tc_core.tc-global-shared-view path)
-    source)
+  (match (check_core.compiler-check-source (string.copy (& path)) source)
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [diagnostic : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         (and
@@ -823,8 +819,7 @@
     [(Ok _) false]
     [(Err diagnostics-box)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [diagnostic : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         [fixes : cdiag.CompilerDiagnosticFixSeq
@@ -840,7 +835,7 @@
               (tc_core.tc-global-array-element-shared-view fixes.slots 0)]
             [edits : cdiag.CompilerDiagnosticTextEditSeq
               (cdiag.compiler-diagnostic-fix-edits
-                (cdiag.compiler-diagnostic-place-shared-view fix))]
+                (cdiag.clone-compiler-diagnostic-fix (& fix)))]
             (and
               (string.eq
                 (cdiag.compiler-diagnostic-fix-title fix)
@@ -864,8 +859,7 @@
     [(Ok _) false]
     [(Err diagnostics-box)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [diagnostic : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         (and
@@ -908,8 +902,7 @@
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get diagnostics 0)]
         [second : cdiag.CompilerDiagnostic
@@ -937,8 +930,7 @@
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get diagnostics 0)]
         [second : cdiag.CompilerDiagnostic
@@ -974,8 +966,8 @@
     (and
       (compiler-check-parser-recovery-result-ok?
         (check_core.compiler-check-source
-          (tc_core.tc-global-shared-view path)
-          (tc_core.tc-global-shared-view source)))
+          (string.copy (& path))
+          (string.copy (& source))))
       (compiler-check-parser-recovery-result-ok?
         (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
           path
@@ -1000,8 +992,7 @@
     [(Ok _ _) false]
     [(Err diagnostics-box _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diagnostics-box)]
+        [diagnostics (& (__tl-box-place diagnostics-box))]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         (and
@@ -1063,8 +1054,8 @@
       (set! shadowed (+ shadowed 1))
       shadowed)))"]
     (match (sem_tests.compiler-check-source-index-with-roots
-      (tc_core.tc-global-shared-view path)
-      (tc_core.tc-global-shared-view source)
+      (string.copy (& path))
+      (string.copy (& source))
       (svec.new))
       [(Ok _ index)
         (let
@@ -1072,14 +1063,14 @@
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "slot"
+              (& "slot")
               Definition
               0)]
           [slot-write : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "slot"
+              (& "slot")
               Use
               0)]
           [slot-write-record : semantic_index.CompilerSemanticRecord
@@ -1090,56 +1081,56 @@
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "slot"
+              (& "slot")
               Use
               1)]
           [slot-result-read : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "slot"
+              (& "slot")
               Use
               2)]
           [shadow-param-definition : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Definition
               0)]
           [shadow-local-definition : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Definition
               1)]
           [shadow-param-read : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Use
               0)]
           [shadow-local-write : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Use
               1)]
           [shadow-local-read : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Use
               2)]
           [shadow-local-result-read : i64
             (sem_tests.compiler-semantic-source-index-find-name-occurrence
               (& index)
               path
-              "shadowed"
+              (& "shadowed")
               Use
               3)]
           [bump-read : i64
@@ -1188,7 +1179,7 @@
                       (sem_tests.compiler-semantic-source-index-find-name-occurrence
                         (& partial)
                         "src/tests/semantic_access_unknown.tl"
-                        "unresolved-name"
+                        (& "unresolved-name")
                         Use
                         0)
                       0)]
@@ -1498,8 +1489,7 @@
     [(Ok _ _) false]
     [(Err diag _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diag)]
+        [diagnostics (& (__tl-box-place diag))]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         (string.eq (cdiag.compiler-diagnostic-message first) want))]))
@@ -1517,7 +1507,7 @@
   (check_core.compiler-check-reset-pools!)
   (tc_core.tc-job-state-reset-advisories! (tc_core.tc-serial-job-state))
   (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
-    (owned_view.compiler-owned-shared-view path)
+    (string.copy (& path))
     (& source)
     (check_core.compiler-check-language-cfgs))
     [(Parsed program diagnostics)
@@ -1527,7 +1517,7 @@
           [(Program decls-box)
             (check_core.compiler-check-program
               path
-              (ast.ast-decl-list-box-shared-view decls-box)
+              (__tl-box-place decls-box)
               (ast.ast-decl-path-list-new)
               (svec.new)
               (check_core.compiler-check-language-cfgs)
@@ -1680,8 +1670,7 @@
     [(Ok _ _) false]
     [(Err diag _)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diag)]
+        [diagnostics (& (__tl-box-place diag))]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
         (if (string.eq
@@ -1764,7 +1753,7 @@
     (ast.ty-node-pool-reset!)
     (match (check_core.compiler-check-source
       "tests/pool_reset_a.tl"
-      (owned_view.compiler-owned-shared-view source))
+      (string.copy (& source)))
       [(Ok _ _)
         (let
           [first-len : i64 (ast.ty-node-pool-len)]
@@ -1790,11 +1779,11 @@
     (and
       (match (check_core.compiler-check-source-with-roots-and-cfg
         "tests/check_cfg_linux.tl"
-        (owned_view.compiler-owned-shared-view source)
+        (string.copy (& source))
         (svec.new)
         (target_cfg.compiler-target-cfgs-with-names
           Linux
-          (owned_view.compiler-owned-shared-view names)))
+          (svec.clone-vec (& names))))
         [(Ok _ _) true]
         [(Err _ _) false])
       (match (check_core.compiler-check-source-with-roots-and-cfg

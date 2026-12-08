@@ -535,13 +535,13 @@
     (& src)
     (parser.compiler-cfg-empty)))
 
-(define (ast-decl-list-tag-sum [decls : ast.AstDeclList]) : i64
+(define (ast-decl-list-tag-sum [decls : (& ast.AstDeclList)]) : i64
   (match (ast.ast-decl-list-step decls)
     [(Nil) 0]
     [(Cons decl rest)
       (let
         [rest : ast.AstDeclList rest]
-        (+ (ast_tests.ast-decl-tag decl) (ast-decl-list-tag-sum rest)))]))
+        (+ (ast_tests.ast-decl-tag decl) (ast-decl-list-tag-sum (& rest))))]))
 
 (define (compiler-parse-expr-list-count [exprs : (& exprs ast.AstExprList)]) : i64
   exprs.len)
@@ -1185,7 +1185,7 @@
     (compiler-parse-default-dispatch-owner-tests-ok?)
     "default dispatch refreshes after intern reset and owner changes"))
 
-(define (ast-main-body-tag [decls : ast.AstDeclList]) : i64
+(define (ast-main-body-tag [decls : (& ast.AstDeclList)]) : i64
   (match (ast.ast-decl-list-step decls)
     [(Nil) 0]
     [(Cons decl rest)
@@ -1197,8 +1197,8 @@
               [body : ast.AstExpr (ast.ast-node-get body-box)]
               (if (= name cbi.compiler-builtin-id-fix-main)
                 (ast-expr-inner-tag body)
-                (ast-main-body-tag rest)))]
-          [_ (ast-main-body-tag rest)]))]))
+                (ast-main-body-tag (& rest))))]
+          [_ (ast-main-body-tag (& rest))]))]))
 
 (define (compiler-parse-nested-expr-span-ok?) : bool
   (match (parser.parse-ast-source "(define (main) : i64 (+ 1 (* 2 3)))")
@@ -1273,9 +1273,7 @@
   [want : String]
   [line : i64]
   [col : i64]) : bool
-  (match (parser.parse-ast-source-diagnostic
-    (parser.compiler-parse-place-shared-view path)
-    (& src))
+  (match (parser.parse-ast-source-diagnostic (string.copy (& path)) (& src))
     [(Err diag)
       (and
         (string.eq (cdiag.compiler-diagnostic-path (__tl-box-place diag)) path)
@@ -1389,11 +1387,9 @@
         (+
           (parser.ast-decl-list-count (& decls))
           (+
-            (ast-decl-list-tag-sum
-              (parser.compiler-parse-place-shared-view decls))
+            (ast-decl-list-tag-sum (& decls))
             (+
-              (ast-main-body-tag
-                (parser.compiler-parse-place-shared-view decls))
+              (ast-main-body-tag (& decls))
               (if (ast-first-import-ok? decls)
                 1
                 0)))))]))
@@ -4562,8 +4558,7 @@
   (let
     [source-id : i64 (reader.stable-symbol-id (& text))]
     [generated-id : i64
-      (ci.intern-generated-canonical-name
-        (parser.compiler-parse-place-shared-view text))]
+      (ci.intern-generated-canonical-name (string.copy (& text)))]
     (and
       (= source-id fixed-id)
       (not (= generated-id fixed-id))
@@ -4718,9 +4713,7 @@
                         (& specializations)
                         0
                         fallback)]
-                    [args : ast.AstSpmdParamClassList
-                      (ast_tests.ast-spmd-param-class-list-box-shared-view
-                        specialization.args)]
+                    [args (& (__tl-box-place specialization.args))]
                     (and
                       (=
                         (ast.ast-spmd-specialization-list-len

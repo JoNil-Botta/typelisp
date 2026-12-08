@@ -265,7 +265,7 @@
           [(ir.CompilerIrReturnStorageAuthority.Captured boxed)
             (let
               [data : ir.CompilerIrReturnStorageAuthorityData
-                (ir.compiler-ir-box-shared-view boxed)]
+                (__tl-box-place boxed)]
               (cond
                 [(= mode 3)
                   (set! data.intern-generation (+ data.intern-generation 1))]
@@ -428,8 +428,7 @@
                 (= after.len 1)
                 (= (string.string-length after.problem) 0)
                 (let
-                  [declaration : ir.CompilerIrReturnStorageDeclaration
-                    (ir.compiler-ir-array-shared-view after.declarations 0)]
+                  [declaration (& (array-ref after.declarations 0))]
                   (match declaration.storage
                     [(ir.CompilerIrReturnStorage.Some _) true]
                     [_ false]))))]))]

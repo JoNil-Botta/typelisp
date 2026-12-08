@@ -34,6 +34,7 @@
 (clone.gen-clone Object)
 
 (defenum ResultObject
+  (:must-use)
   (Ok Object)
   (Err String))
 
@@ -45,12 +46,14 @@
 (clone.gen-clone Member)
 
 (defenum ResultMember
+  (:must-use)
   (Ok Member)
   (Err String))
 
 (clone.gen-clone ResultMember)
 
 (defenum ResultExport
+  (:must-use)
   (Ok)
   (Err String))
 

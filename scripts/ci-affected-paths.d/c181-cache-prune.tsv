@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/package_cache_prune.tl	stage2-inline-typelisp-tests,stage2-public-tool-cli-transcripts-4	@compiler	Cache prune, restore, purge and journal recovery behind the cache CLI.
+src/package_cache_prune_tests.tl	stage2-inline-typelisp-tests	@corpus	Inline prune lease, recovery and ownership tests.

@@ -28,7 +28,7 @@
   [module-id : i64]
   [type-name-id : i64]
   [field-name-id : i64]) : option_i64.Option
-  (match (csym.compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries _ fields _)
       (csym.compiler-symbol-map-lookup-id
         (& fields)
@@ -85,7 +85,7 @@
   [registries : csym.CompilerRegistries]
   [insertion-index : i64]
   [delta : i64]) : csym.CompilerRegistries
-  (match (csym.compiler-registries-shared-view registries)
+  (match registries
     [(CompilerRegistries variants fields identity)
       (compiler-registry-shift-map-owner-indices!
         (&mut variants)

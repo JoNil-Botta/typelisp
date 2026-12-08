@@ -152,9 +152,7 @@
     [formatted : String
       (format-rules-render-source-width (fmt-or-pattern-source) 80)]
     [fixpoint : String
-      (format-rules-render-source-width
-        (owned_view.compiler-owned-shared-view formatted)
-        80)]
+      (format-rules-render-source-width (string.copy (& formatted)) 80)]
     (unless
       (string.eq formatted (fmt-or-pattern-expected))
       (io.panic formatted))
@@ -194,9 +192,7 @@
     [formatted : String
       (format-rules-render-source-width (fmt-or-pattern-multi-form-source) 80)]
     [fixpoint : String
-      (format-rules-render-source-width
-        (owned_view.compiler-owned-shared-view formatted)
-        80)]
+      (format-rules-render-source-width (string.copy (& formatted)) 80)]
     (unless
       (string.eq formatted (fmt-or-pattern-multi-form-expected))
       (io.panic formatted))
@@ -473,13 +469,9 @@
       (__tl_make-array cst.FormatCst 3)]
     [offset-slots : (__tl_dyn-array cst.FormatCst)
       (__tl_make-array cst.FormatCst 5)]
-    (set!
-      (array-ref dense-slots 0)
-      (owned_view.compiler-owned-shared-view head))
-    (set!
-      (array-ref dense-slots 1)
-      (owned_view.compiler-owned-shared-view colon))
-    (set! (array-ref dense-slots 2) (owned_view.compiler-owned-shared-view typ))
+    (set! (array-ref dense-slots 0) (Atom (Symbol "x")))
+    (set! (array-ref dense-slots 1) (Atom (Colon)))
+    (set! (array-ref dense-slots 2) (Atom (Symbol "i64")))
     (set! (array-ref offset-slots 1) head)
     (set! (array-ref offset-slots 2) colon)
     (set! (array-ref offset-slots 3) typ)
@@ -507,15 +499,11 @@
         "(define (main [x : i64]) : i64 (begin (let ([y : i64 1]) (if (< x y) (while (< x 10) (set! x (+ x 1))) x)) (match (Some x) [(Some v) v] [None 0])))"
         80)]
     [flow-fixpoint : String
-      (format-rules-render-source-width
-        (owned_view.compiler-owned-shared-view flow)
-        80)]
+      (format-rules-render-source-width (string.copy (& flow)) 80)]
     [empty-let : String
       (format-rules-render-source-width "(define (main) : i64 (let () 1 2))" 80)]
     [empty-let-fixpoint : String
-      (format-rules-render-source-width
-        (owned_view.compiler-owned-shared-view empty-let)
-        80)]
+      (format-rules-render-source-width (string.copy (& empty-let)) 80)]
     [comments : String
       (format-rules-render-source-width
         ";; module header

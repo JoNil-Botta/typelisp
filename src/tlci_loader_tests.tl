@@ -862,7 +862,7 @@
             false
             "tlci pages: code page protection failed; cleanup/release: tlci pages: page release failed")
           (tlci-loader-test-rollback-case?
-            (owned_view.compiler-owned-shared-view bytes)
+            bytes
             (tlci_core_tests.tlci-test-host-callback-table)
             false
             false

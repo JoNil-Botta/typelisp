@@ -41701,7 +41701,7 @@
         (tc-type-collect-names-into 0 value-ty 3 Nil Nil)))
       Ok
       (Err
-        (match (match (tc-type-strip-region (ast.clone-ast-type value-ty))
+        (match (match (tc-type-strip-region-ref value-ty)
           [(or (StructArgs _ lifetimes) (EnumArgs _ lifetimes))
             (tc-lifetime-list-first-invisible env (& (deref lifetimes)) 0)]
           [_ TcMaybeNameId.No])
@@ -43071,7 +43071,9 @@
     context
     "; region value would escape"))
 
-(define (tc-resolve-type-list [ctx : TcContext] [types : ast.AstTypeList]) : ast.AstTypeList
+(define (tc-resolve-type-list-ref
+  [ctx : TcContext]
+  [types : (& types ast.AstTypeList)]) : ast.AstTypeList
   (let
     [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
     (if (tc-type-list-needs-resolution-for-job-and-pools?
@@ -43080,7 +43082,7 @@
       (ast.ast-node-pool-context-type-segment-bases pools)
       types)
       (let
-        [count : i64 (ast.ast-type-list-len (& types))]
+        [count : i64 (ast.ast-type-list-len types)]
         [out : ast.AstTypeList (ast.ast-type-list-with-capacity count)]
         ;; The source list is immutable. Reserve once instead of copying each
         ;; suffix; children retain the resolver's existing reader/pusher owner.
@@ -43093,10 +43095,21 @@
                   ctx
                   (ast.ty-node-get
                     (ast.ast-type-list-get
-                      (& types)
+                      types
                       index
                       (ast.ast-type-id-fallback))))))))
         out)
+      (tc-type-list-copy-ref types))))
+
+(define (tc-resolve-type-list [ctx : TcContext] [types : ast.AstTypeList]) : ast.AstTypeList
+  (let
+    [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
+    (if (tc-type-list-needs-resolution-for-job-and-pools?
+      (tc-context-job-state ctx)
+      pools
+      (ast.ast-node-pool-context-type-segment-bases pools)
+      (& types))
+      (tc-resolve-type-list-ref ctx (& types))
       types)))
 
 ;; Per-type-node memo for the resolution predicate: type nodes are immutable
@@ -43277,7 +43290,7 @@
   [job-state : TcJobState]
   [pools : ast.AstNodePoolContext]
   [type-bases : i64]
-  [ty : ast.AstType]) : bool
+  [ty : (& ty ast.AstType)]) : bool
   (let
     [state : TcTypeResolutionCacheState
       (tc-job-state-type-resolution-cache job-state)]
@@ -43285,7 +43298,7 @@
       state
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
-    (tc-type-needs-resolution-for-state? state (& ty))))
+    (tc-type-needs-resolution-for-state? state ty)))
 
 (define (tc-type-needs-resolution-for-context?
   [ctx : TcContext]
@@ -43297,7 +43310,7 @@
       (tc-context-job-state ctx)
       pools
       type-bases
-      (ast.clone-ast-type ty))))
+      ty)))
 
 ;; The ordinary resolver reads and appends through the installed reader rather
 ;; than through an explicit `AstNodePoolContext`. Bind the job-owned memo to
@@ -47735,8 +47748,8 @@
         (if (and
           (> module-len 0)
           (> name-len base-start)
-          (string.eq (string.substring name 0 module-len) module)
-          (string.char-eq (string.string-ref name module-len) '.'))
+          (string.char-eq (string.string-ref name module-len) '.')
+          (string.is-string-prefix-at (& name) (& module) 0))
           (let
             [base-id : i64 (ci.intern-dotted-final-id name-id)]
             (if (< base-id 0)
@@ -48109,11 +48122,9 @@
   (match (& ty)
     [(Func args ret)
       (ast.ast-ty-func
-        (tc-resolve-type-list ctx (tc-type-list-copy-ref args))
+        (tc-resolve-type-list-ref ctx args)
         (& (tc-resolve-type ctx (ast.ty-node-get ret))))]
-    [(Tuple elems)
-      (ast.ast-ty-tuple
-        (tc-resolve-type-list ctx (tc-type-list-copy-ref elems)))]
+    [(Tuple elems) (ast.ast-ty-tuple (tc-resolve-type-list-ref ctx elems))]
     [(or (CFunc elem _) (Array elem _) (DynArray elem) (Slice elem) (Box elem)
          (Ptr elem) (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
          (Invalidate _ elem))

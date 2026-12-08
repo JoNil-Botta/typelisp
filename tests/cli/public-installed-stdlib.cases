@@ -1,0 +1,36 @@
+# Installed compiler (#10768, #10405): only the built compiler is copied into an
+# empty directory, with no checkout stdlib, stdlib root or sysroot, so every
+# stdlib import resolves from the embedded payload alone. Each TCP, UDP, DNS,
+# crypto and HTTP fixture checks and builds for both targets; the loopback HTTP
+# GET and the AES-256-CTR SP 800-38A vector also run on the host.
+do none
+target -
+opt -
+
+case installed-stdlib-check-build
+each tcp udp dns crypto http_loopback
+sh mkdir -p "{{dir}}/installed" && cp "{{compiler}}" "{{dir}}/installed/typelisp{{exe}}" && cp "{{root}}/tests/integration/installed_stdlib_{{each}}.tl" "{{dir}}/installed/{{each}}.tl"
+sh test ! -e "{{dir}}/installed/stdlib"
+cwd {{dir}}/installed
+step linux-check
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp{{exe}}" check {{each}}.tl --target linux-x86_64
+stderr empty
+step windows-check
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp{{exe}}" check {{each}}.tl --target windows-x86_64
+stderr empty
+step linux-build
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp{{exe}}" build {{each}}.tl --target linux-x86_64 -o {{each}}-linux
+stderr empty
+step windows-build
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp{{exe}}" build {{each}}.tl --target windows-x86_64 -o {{each}}-windows.exe
+stderr empty
+
+case installed-stdlib-run
+each http_loopback crypto
+sh mkdir -p "{{dir}}/installed" && cp "{{compiler}}" "{{dir}}/installed/typelisp{{exe}}" && cp "{{root}}/tests/integration/installed_stdlib_{{each}}.tl" "{{dir}}/installed/{{each}}.tl"
+sh test ! -e "{{dir}}/installed/stdlib"
+cwd {{dir}}/installed
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{dir}}/installed/typelisp{{exe}}" build {{each}}.tl --target {{host-target}} -o "{{dir}}/installed/{{each}}{{exe}}"
+stderr empty
+exec "{{dir}}/installed/{{each}}{{exe}}"
+exit 42

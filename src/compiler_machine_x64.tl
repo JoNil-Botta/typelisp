@@ -39,6 +39,7 @@
   (MovRI MachineWidth i64 i64))
 
 (defenum MachineCheck
+  (:must-use)
   (Ok)
   (Err String))
 

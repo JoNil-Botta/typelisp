@@ -1,7 +1,6 @@
 ;; doc_test_tests.tl - White-box tests for documentation tests: example
 ;; extraction, malformed and runnable examples, run reports and the session cache.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.vector)
@@ -849,13 +848,13 @@ typecheck: return type mismatch"))]
 "))
 
 (define (doc-test-package-walk-numbered-path
-  [root : String]
+  [root : (& str)]
   [prefix : String]
   [index : i64]) : String
   (str_cat.str-cat root "/" prefix (string.int->string index) ".tl"))
 
 (define (doc-test-package-walk-write-empty-paths
-  [root : String]
+  [root : (& str)]
   [count : i64]
   [paths : ast.AstDeclPathList]) : ast.AstDeclPathList
   (let
@@ -863,10 +862,7 @@ typecheck: return type mismatch"))]
     (for [i (iterator.range 0 count)]
       (let
         [path : String
-          (doc-test-package-walk-numbered-path
-            (owned_view.compiler-owned-shared-view root)
-            "empty_"
-            i)]
+          (doc-test-package-walk-numbered-path (& root) "empty_" i)]
         (let
           [contents : String ";; no doctest fence
 "]
@@ -883,20 +879,11 @@ typecheck: return type mismatch"))]
   (let
     [root : String "target/doc_test_package_walk"]
     [example-a : String
-      (doc-test-package-walk-numbered-path
-        (owned_view.compiler-owned-shared-view root)
-        "example_"
-        1)]
+      (doc-test-package-walk-numbered-path (& root) "example_" 1)]
     [example-b : String
-      (doc-test-package-walk-numbered-path
-        (owned_view.compiler-owned-shared-view root)
-        "example_"
-        2)]
+      (doc-test-package-walk-numbered-path (& root) "example_" 2)]
     [example-c : String
-      (doc-test-package-walk-numbered-path
-        (owned_view.compiler-owned-shared-view root)
-        "example_"
-        3)]
+      (doc-test-package-walk-numbered-path (& root) "example_" 3)]
     (compiler_load.compiler-load-test-mkdir "target")
     (compiler_load.compiler-load-test-mkdir (& root))
     (let
@@ -909,10 +896,10 @@ typecheck: return type mismatch"))]
     (let
       [paths : ast.AstDeclPathList
         (doc-test-package-walk-write-empty-paths
-          (owned_view.compiler-owned-shared-view root)
+          (& root)
           128
           (ast.ast-decl-root-path-cons
-            (owned_view.compiler-owned-shared-view example-a)
+            (string.copy (& example-a))
             (ast.ast-decl-root-path-cons
               example-a
               (ast.ast-decl-root-path-cons

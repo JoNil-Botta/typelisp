@@ -155,22 +155,27 @@
   (total-bytes i64))
 
 (defenum ResultCompilerSframeV3Image
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok CompilerSframeV3Image))
 
 (defenum ResultCompilerSframeV3Plan
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok CompilerSframeV3Plan))
 
 (defenum ResultCompilerSframeV3Bytes
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok (__tl_dyn-array u8)))
 
 (defenum ResultCompilerSframeV3Rule
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok CompilerSframeV3Rule))
 
 (defenum ResultCompilerSframeV3RowIndex
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok i64))
 
@@ -959,6 +964,7 @@
   (encoded-size i64))
 
 (defenum ResultCompilerSframeV3RowPlan
+  (:must-use)
   (Err CompilerSframeV3Error)
   (Ok CompilerSframeV3RowPlan))
 

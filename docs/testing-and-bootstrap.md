@@ -133,6 +133,12 @@ including the rule ID accepted by `;; lint-allow: <rule-id>` and a suggested
 remedy. Scripts that parse lint output can select the stable
 `path:line:column: message` form with `--format flat`.
 
+The default `unknown-string-escape` rule warns at each string-literal escape
+other than `\n`, `\t`, `\r`, `\\` and `\"`: such an escape denotes the
+literal next character (SPEC section 2.3), so `"\0"` is the character `0`. It
+reads only the lexer's string tokens, so comments and character literals,
+where an unknown escape is error E0102, are never reported.
+
 The default `raw-arena-op` rule rejects direct calls to the raw arena
 set/destroy/rewind helpers and their unsafe `arena` wrappers outside the
 checked-in audited module allowlist. New code should use `in-arena`,

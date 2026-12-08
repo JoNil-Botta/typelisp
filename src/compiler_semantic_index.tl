@@ -6314,12 +6314,20 @@
       (tc.tc-checked-let-binding-facts-begin! let-facts true)
       (tc.tc-macro-call-site-state-set-enabled! macro-sites true)
       (cfg compile-profile (check_core.compiler-check-profile-start))
-      (match (tc_api.typecheck-compiler-program-with-paths-checked-cache
-        (ast.ast-program decls)
-        paths
-        stdlib-roots
-        cfgs
-        cache-scope)
+      ;; An observer the caller installed on the job sees this check.
+      (match (tc_api.typecheck-compiler-request-checked
+        (let
+          [request : tc_api.TypecheckRequest
+            (tc_api.typecheck-request-serial
+              (ast.ast-program decls)
+              paths
+              stdlib-roots
+              cfgs
+              cache-scope)]
+          (set!
+            request.semantic-observer
+            (tc.tc-job-state-semantic-observer job-state))
+          request))
         [(Ok summary ctx env checked-paths)
           (let
             [_let-check-count-before : i64
@@ -6557,10 +6565,18 @@
   [source : String]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& check_core.CompilerCheckSourceProject)]) : ResultCompilerCheckWithSemanticIndex
+  [project : (& check_core.CompilerCheckSourceProject)]
+  [observer : check_core.CompilerCheckObserver]) : ResultCompilerCheckWithSemanticIndex
   (check_core.compiler-check-reset-pools!)
   (cfg compile-profile (check_core.compiler-check-profile-start))
   (let
+    ;; An observer sees this one check. The check keeps its plain cfgs, so its
+    ;; parse records origins in the default parse state the typecheck reads and
+    ;; the session's program caches still hit.
+    [observing : check_core.CompilerCheckObserverState
+      (check_core.compiler-check-observer-begin!
+        (tc.tc-serial-job-state)
+        observer)]
     [scope : check_core.CompilerCheckProjectScope
       (check_core.compiler-check-source-project-begin! project cfgs)]
     [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
@@ -6603,6 +6619,7 @@
               (cdiag.compiler-diagnostic-list-box-single diag)
               false))])]
     (check_core.compiler-check-source-project-finish! scope)
+    (check_core.compiler-check-observer-finish! observing)
     result))
 
 (define (compiler-check-source-index-with-roots-and-cfg
@@ -6616,7 +6633,8 @@
     source
     stdlib-roots
     cfgs
-    (& (check_core.CompilerCheckSourceProject.File))))
+    (& (check_core.CompilerCheckSourceProject.File))
+    check_core.CompilerCheckObserver.Unobserved))
 
 (define (compiler-semantic-source-index-find-editable-record-at
   [index : (& index CompilerSemanticSourceIndex)]

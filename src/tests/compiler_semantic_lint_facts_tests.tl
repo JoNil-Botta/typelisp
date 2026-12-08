@@ -151,8 +151,10 @@
     (> semantic-facts-test-growth-line 0)
     (set!
       semantic-facts-test-persistent-binding-count
-      (facts.compiler-semantic-fact-recorder-data
-        (facts.CompilerSemanticFactRecorder snapshot.address)).persistent-bindings.len))
+      (array-ref
+        (facts.compiler-semantic-fact-recorder-slot
+          (facts.CompilerSemanticFactRecorder snapshot.address))
+        0).persistent-bindings.len))
   (set! semantic-facts-test-unreliable 0)
   (set! semantic-facts-test-poisoned 0)
   (set! semantic-facts-test-unresolved 0)

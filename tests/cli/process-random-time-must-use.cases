@@ -94,10 +94,12 @@ case process-must-use-public-and-runtime
 cwd {{dir}}
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 9 must-use findings from its own check (#7351).
+stderr count-fixed = 9 unused must-use value of type
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target {{host-target}}
 exit 0
-stderr empty
+# check publishes lint's 9 must-use findings from its own check (#7351).
+stderr count-fixed = 9 unused must-use value of type
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
 exit 1
 stderr empty
@@ -121,10 +123,12 @@ case process-must-use-linux
 cwd {{dir}}
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 16 must-use findings from its own check (#7351).
+stderr count-fixed = 16 unused must-use value of type
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe
 exit 0
-stderr empty
+# check publishes lint's 16 must-use findings from its own check (#7351).
+stderr count-fixed = 16 unused must-use value of type
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
 exit 1
 stderr empty
@@ -155,10 +159,14 @@ case random-time-must-use
 cwd {{dir}}
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/random-time-must-use.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 6 must-use findings from its own check (#7351).
+stderr count-fixed = 6 unused must-use value of type
+stderr contains random-time-must-use.tl:10:3
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/random-time-must-use.tl" --target {{host-target}}
 exit 0
-stderr empty
+# check publishes lint's 6 must-use findings from its own check (#7351).
+stderr count-fixed = 6 unused must-use value of type
+stderr contains random-time-must-use.tl:10:3
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/random-time-must-use.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
 exit 1
 stderr empty
@@ -212,7 +220,9 @@ end-file
 cwd {{dir}}
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check crypto-random-must-use.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 0
-stderr empty
+# check publishes lint's 4 must-use findings from its own check (#7351).
+stderr count-fixed = 4 unused must-use value of type
+stderr contains crypto-random-must-use.tl:8:3
 exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint crypto-random-must-use.tl --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
 exit 1
 stderr empty

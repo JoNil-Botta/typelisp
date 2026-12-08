@@ -2298,8 +2298,8 @@
               (lint-redundant-begin-unit-safe? toks close-of open true))))))))
 
 ;: Report every redundant `(begin ...)` in `source`, as described above.
-(define (lint-redundant-begin-scan [source : String] [acc : LintFindings]) : LintFindings
-  (match (lexer.spanned-result (& source))
+(define (lint-redundant-begin-scan [source : (& str)] [acc : LintFindings]) : LintFindings
+  (match (lexer.spanned-result source)
     [(Err _) acc]
     [(Ok toks)
       (let
@@ -2310,7 +2310,7 @@
           [close-of : (__tl_dyn-array i64)
             (lint-token-close-indexes (& toks) count)]
           [line-starts : (__tl_dyn-array i64)
-            (source_text.source-text-line-starts (& source))]
+            (source_text.source-text-line-starts source)]
           [frames : i64 (+ count 2)]
           ;; Open frames: the open token, its head name, the children seen
           ;; so far, its child position in the enclosing frame, and whether
@@ -2364,7 +2364,7 @@
                         findings
                         (lint-findings-add
                           (lint-redundant-begin-finding
-                            (& source)
+                            source
                             (& line-starts)
                             (& toks)
                             index

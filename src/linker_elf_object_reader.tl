@@ -754,7 +754,11 @@
             (BadSection)
             (+ at 44)))
         (unless check.ok (return counts))
-        (when (= kind 9) (require! check false (UnsupportedRelFormat) (+ at 4)))
+        ;; SHT_REL and SHT_CREL stay typed rejections until the reader
+        ;; decodes them; keeping either opaque would drop its relocations.
+        (when
+          (or (= kind 9) (= kind 1073741844))
+          (require! check false (UnsupportedRelFormat) (+ at 4)))
         (when
           (flag? section.flags 2048)
           (require!

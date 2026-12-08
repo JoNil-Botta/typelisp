@@ -261,13 +261,17 @@
     [prior : i64 (graph.global g (& name))]
     (when
       (and (>= prior 0) (!= (plan.boundary-class boundary) input.abort-rows))
-      (return (Err "conflicting backtrace table boundary definition")))
+      (return
+        (Err (cat.str-cat "conflicting linker boundary definition: " name))))
     (if (or
       (= prior graph.undefined)
       (= prior graph.weak-undefined)
+      ;; Only the backtrace tables define their boundaries unreferenced.
       (and
         (= prior graph.absent)
-        (!= (plan.boundary-class boundary) input.abort-rows)))
+        (or
+          (= (plan.boundary-class boundary) input.backtrace-map)
+          (= (plan.boundary-class boundary) input.backtrace-strings))))
       (graph.add-symbol!
         g
         (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
@@ -300,6 +304,25 @@
           g
           "__stop_tl_backtrace_string_data"
           input.past-string)))
+    ;; Start code walks each array between its boundaries, which exist (equal
+    ;; when the array is empty) whenever an input refers to them.
+    (for [kind (iterator.range 0 3)]
+      (let
+        [prefix : String
+          (match kind
+            [0 "__preinit_array_"]
+            [1 "__init_array_"]
+            [_ "__fini_array_"])]
+        (try
+          (provide-boundary!
+            g
+            (cat.str-cat (string.copy prefix) "start")
+            (input.array-first kind)))
+        (try
+          (provide-boundary!
+            g
+            (cat.str-cat prefix "end")
+            (- (input.array-first kind) 1)))))
     (try (dwarf.prepare! g (&mut p)))
     ;; Boundary definitions are the last symbols of the link.
     (graph.resolve-winners! g)

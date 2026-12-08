@@ -958,6 +958,22 @@
           (i64_map.insert-ref! (&mut out.call-set-slots) node slot)
           slot)))))
 
+;; Whether a union node of the arena-store graph calls declaration `index`:
+;; its value escapes, so a call through a function value may reach it.
+(define (tli-extract-arena-callback?
+  [graph : (& graph effects.Graph)]
+  [index : i64])
+  (:cold) : bool
+  (let
+    [cursor : i64 (array-ref graph.callers index)]
+    [found : bool false]
+    (while (and (not found) (!= cursor 0))
+      (let
+        [edge : effects.Edge (effects.link-at (& graph.links) (- cursor 1))]
+        (when (>= edge.node graph.indirect) (set! found true))
+        (set! cursor edge.next)))
+    found))
+
 (define (tli-extract-summary
   [facts : (& facts TliExtractEffects)]
   [index : i64]
@@ -1017,7 +1033,10 @@
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
           (!= (array-ref facts.arena-any index) 0)
-          tli.tli-fn-arena-calls-any))
+          tli.tli-fn-arena-calls-any)
+        (tli-extract-flag
+          (tli-extract-arena-callback? (& facts.arena-graph) index)
+          tli.tli-fn-arena-callback))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
@@ -1106,7 +1125,11 @@
             (set! all-flags (bit-and all-flags row.effect-flags))
             (set!
               any-flags
-              (bit-or any-flags (bit-and row.effect-flags (bit-not 12))))
+              (bit-or
+                any-flags
+                (bit-and
+                  row.effect-flags
+                  (bit-not (bit-or 12 tli.tli-fn-arena-callback)))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
             (let
               [buckets : indices.Vec (indices.new)]

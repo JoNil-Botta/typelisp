@@ -257,8 +257,13 @@
 ;; buckets that `arena-call-set` names.
 (define tli-fn-arena-calls-any : i64
   16384)
+
+;; The function's value escapes in its module: a call through a function
+;; value of its parameter types may reach it.
+(define tli-fn-arena-callback : i64
+  32768)
 (define tli-fn-effect-flags-mask : i64
-  32767)
+  65535)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

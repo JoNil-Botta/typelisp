@@ -628,3 +628,71 @@ step source-untyped-call-whole-union
 run compile "{{dir}}/use/fallback.tl" --target {{host-target}} -o "{{dir}}/fallback.s"
 exit nonzero
 stderr contains cannot call `apply-picked!` here: it allocates in the active arena and may store an allocation into a global
+
+# A prebuilt function returned as a value is a callback of its parameter
+# types' bucket, as its source reference makes it: a call through a value of
+# that type that may store into a global stays E0205 (#11063).
+case arena-escaping-function-value-extra-tli
+file lib/escape_lib.tl
+(import stdlib.string)
+
+(define lib-kept : String "")
+
+(define (lib-store! [n : i64]) : unit
+  (set! lib-kept (string.concat "x" "!")))
+
+(define (get-lib-store) : (-> i64 unit)
+  lib-store!)
+end-file
+file lib/root.tl
+(import escape_lib)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import escape_lib)
+
+(define (noop [n : i64]) : unit
+  unit)
+
+(define saved : (-> i64 unit) noop)
+
+(define (main) : i64
+  (set! saved (escape_lib.get-lib-store))
+  (with-arena scratch (saved 1))
+  0)
+end-file
+file use/ok.tl
+(import escape_lib)
+
+(define (noop [b : bool]) : unit
+  unit)
+
+(define saved : (-> bool unit) noop)
+
+(define (main) : i64
+  ((escape_lib.get-lib-store) 1)
+  (with-arena scratch (saved true))
+  0)
+end-file
+step emit-escape-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/escape.tli"
+exit 0
+stderr empty
+step prebuilt-escaping-value-stores
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/escape.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-other-bucket
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/escape.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-escaping-value-stores
+sh cp "{{dir}}/lib/escape_lib.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step source-other-bucket
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty

@@ -226,7 +226,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    described in SPEC 5.15, bit13 `SPMD_LANE_SAFE` for an ordinary runtime
    TypeLisp definition with scalar lane parameters and result, a lane-safe
    call graph and an empty global write list, bit14 `ARENA_CALLS_ANY` when
-   the arena-store graph reaches the whole callable union). The producer checks the same
+   the arena-store graph reaches the whole callable union, bit15
+   `ARENA_CALLBACK` when the function's value escapes in its module, so a
+   consumer makes it a callback of its parameter types' arena-store bucket
+   as a source reference does; never set on a dispatch). The producer checks the same
    transitive body property as a source consumer. A caller can use a
    lane-safe callee as part of its own proof. `SPMD_SCALAR` additionally
    requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs

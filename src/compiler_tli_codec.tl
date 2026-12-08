@@ -2778,7 +2778,9 @@
           tli.tli-fn-effect-flags-mask
           (bit-or
             (bit-or tli.tli-fn-spmd-scalar tli.tli-fn-spmd-lane-safe)
-            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
+            (bit-or
+              (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable)
+              tli.tli-fn-arena-callback))))
       directory)))
 
 (define (tli-read-dispatches!

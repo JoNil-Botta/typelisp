@@ -57,6 +57,84 @@
 (define past-rows : i64
   -5)
 
+;; Boundaries of the preinit (0), init (1) and fini (2) arrays: kind K starts
+;; at `(array-first K)` and ends at one less.
+(define first-array : i64
+  -11)
+(define last-array : i64
+  -16)
+
+(define (array-first [kind : i64]) : i64
+  (- first-array (* 2 kind)))
+
+;; SHT_PREINIT_ARRAY, SHT_INIT_ARRAY or SHT_FINI_ARRAY as kind 0, 1 or 2.
+(define (array-kind [section-type : i64]) : i64
+  (match section-type
+    [16 0]
+    [14 1]
+    [15 2]
+    [_ -1]))
+
+;; The array kind's section name, which GNU ld collects with any `.` suffix.
+(define (array-base [kind : i64]) : String
+  (match kind
+    [0 ".preinit_array"]
+    [1 ".init_array"]
+    [_ ".fini_array"]))
+
+(define (array-name? [name : (& str)] [kind : i64]) : bool
+  (let
+    [base : String (array-base kind)]
+    [size : i64 (string.string-length (& base))]
+    (and
+      (string.is-string-prefix-at name (& base) 0)
+      (or
+        (= (string.string-length name) size)
+        (= (string.string-ref name size) '.')))))
+
+;; Whether `name` is `.init_array` or `.fini_array` with an optional
+;; `.<digits>` priority, or exactly `.preinit_array`, for an array of `kind`.
+(define (array-name-fits? [name : (& str)] [kind : i64]) : bool
+  (let
+    [size : i64 (string.string-length (& (array-base kind)))]
+    [length : i64 (string.string-length name)]
+    (unless (array-name? name kind) (return false))
+    (when (= length size) (return true))
+    (when (or (= kind 0) (= length (+ size 1))) (return false))
+    (for [i (iterator.range (+ size 1) length)]
+      (let
+        [digit : i64 (- (cast (string.string-ref name i) : i64) 48)]
+        (when (or (< digit 0) (> digit 9)) (return false))))
+    true))
+
+;; A section of an array type named otherwise, or a section named like an
+;; array with another type, which GNU ld would still collect into the array.
+(define (array-mismatch? [section-type : i64] [name : (& str)]) : bool
+  (let
+    [kind : i64 (array-kind section-type)]
+    (if (< kind 0)
+      (or (array-name? name 0) (array-name? name 1) (array-name? name 2))
+      (not (array-name-fits? name kind)))))
+
+;; The numeric priority an array section's name carries, -1 without one;
+;; any priority past the graph's key limit reads as the limit.
+(define (array-priority [s : (& elf.ElfSection)]) : i64
+  (match s.priority
+    [(Priority value)
+      (if (< value (cast graph.array-priority-limit : u64))
+        (cast value : i64)
+        graph.array-priority-limit)]
+    [(NoPriority) -1]))
+
+;; GCC's legacy constructor tables run from the end in their own priority
+;; order; the static profile rejects them rather than converting them.
+(define (legacy-ctors? [name : (& str)]) : bool
+  (or
+    (string.eq name ".ctors")
+    (string.eq name ".dtors")
+    (string.is-string-prefix-at name ".ctors." 0)
+    (string.is-string-prefix-at name ".dtors." 0)))
+
 ;; `string-from-bytes` aliases the input, so the graph keeps a copy: input
 ;; bytes end with the scratch arena that read them.
 (define (span-name [bytes : (& b (__tl_dyn-array u8))] [span : (& elf.ElfSpan)]) : String
@@ -151,6 +229,8 @@
           (string.eq name "tl_abort_sites"))
         abort-rows]
       [(and (= flags 3) (= s.section-type 1)) data]
+      ;; Constructor arrays are runs at the start of `.data`; see the layout.
+      [(and (= flags 3) (>= (array-kind s.section-type) 0)) data]
       [(and (= flags 3) (= s.section-type 8)) bss]
       [(and (= flags 1027) (= s.section-type 8)) tbss]
       [else -1])))
@@ -248,6 +328,25 @@
             0
             (storage s (& name) strip-debug))]
         (when
+          (legacy-ctors? (& name))
+          (return
+            (Err
+              (cat.str-cat "legacy .ctors/.dtors section is unsupported: " name))))
+        (when
+          (array-mismatch? s.section-type (& name))
+          (return
+            (Err
+              (cat.str-cat
+                "constructor array section name and type disagree: "
+                name))))
+        (when
+          (= (array-priority s) graph.array-priority-limit)
+          (return
+            (Err
+              (cat.str-cat
+                "constructor array priority exceeds 536870911: "
+                name))))
+        (when
           (>= class dwarf.first)
           (let
             [slot (- class dwarf.first)]
@@ -335,7 +434,19 @@
             ;; GNU ld keeps an SHF_GNU_RETAIN section of a selected input.
             (when
               (retain-root? s.flags class)
-              (graph.root! g (- g.sections.len 1) (gc.Retain)))))))
+              (graph.root! g (- g.sections.len 1) (gc.Retain)))
+            ;; Every array contribution of a selected input runs.
+            (when
+              (and (= class data) (>= (array-kind s.section-type) 0))
+              (when
+                (> g.sections.len 2147483648)
+                (return
+                  (Err (graph.capacity! g "too many ELF sections to order"))))
+              (graph.add-init-array!
+                g
+                (- g.sections.len 1)
+                (array-kind s.section-type)
+                (array-priority s)))))))
     (when
       (> debug-count 0)
       (unless
@@ -1115,3 +1226,37 @@
                             ordinal))])
                     (arena.rewind-safe! phase))]))))
         (Ok))]))
+
+(cfg test (import stdlib.test))
+
+;; Array types need their GNU ld names, and array names need their types.
+(cfg
+  test
+  (test
+    array-section-names
+    (let
+      [types : (Array i64 15) (array 14 14 15 16 1 1 14 14 14 16 1 1 1 15 14)]
+      [names : (Array String 15)
+        (array
+          ".init_array"
+          ".init_array.65535"
+          ".fini_array.00010"
+          ".preinit_array"
+          ".data"
+          ".init_arrayx"
+          ".init_array.1.2"
+          ".init_array.foo"
+          ".init_array."
+          ".preinit_array.5"
+          ".init_array"
+          ".fini_array.5"
+          ".preinit_array"
+          ".init_array"
+          ".data")]
+      (for [i (iterator.range 0 15)]
+        (test.assert-bool-eq
+          (array-mismatch? (array-ref types i) (& (array-ref names i)))
+          (>= i 6)
+          (cat.str-cat
+            "array section rule: "
+            (string.copy (& (array-ref names i)))))))))

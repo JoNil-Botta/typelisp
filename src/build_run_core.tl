@@ -2430,7 +2430,8 @@
         mode
         opt-level
         lower-state
-        harness-entry?)
+        harness-entry?
+        (source-tool-linux-crt-entry? target link-inputs))
         [(Ok asm advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Ok (source-tool-augment-assembly-for-target asm target))]

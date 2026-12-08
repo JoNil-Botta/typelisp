@@ -82,12 +82,13 @@ here. Generated Result declaration templates belong to #7361.
 Exclude `ResultCompilerSurfaceHydrateTestPayloads` in
 `src/compiler_surface_tests.tl` because only tests use it.
 
-## Frontend parser and symbols (#7363, partial)
+## Frontend parser and symbols (#7363)
 
 Mark 81 declarations. Each carries an `Err` string, a boxed diagnostic or a
 recovered/fatal diagnostic list, so a discard loses a parse or symbol
 construction failure. The reader and lexer carriers in `src/read.tl` and
-`src/lex.tl` and `ResultCompilerTargetCfg` stay with their own rollout.
+`src/lex.tl` and `ResultCompilerTargetCfg` have their own sections below;
+together they complete #7363.
 
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
@@ -196,6 +197,37 @@ Exclusions:
 - `SpecHeldFailure` is the `held` field of `SpecSubstWalk`, never a returned
   value; the walk turns a held diagnostic into its `Err` when it ends.
 
+## Compiler driver and command frontends (#7457, partial)
+
+Mark 15 declarations in the driver, compile, clean and option cores. Each
+carries a driver diagnostic or a command configuration error, so a discard
+would drop a diagnostic or run an incomplete command. Every existing consumer
+already matches, binds, returns or passes its value, so no call site changes,
+and error precedence, exit codes and advisory lists are unchanged.
+`ResultCompilerDriverObject`, the mixed `Unavailable` carrier #7457 named, no
+longer exists. The REPL core already marked its three carriers.
+
+`compiler-driver-check-must-use-inventory!` in
+[`src/compiler_object_must_use_tests.tl`](../../src/compiler_object_must_use_tests.tl)
+holds these decisions and shares the object gate's checks.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_driver_core` | 7 | `ResultCompilerDriver`, `ResultCompilerDriverBuffer`, `ResultCompilerDriverPic`, `ResultCompilerDriverLowered`, `ResultCompilerDriverEmit`, `CompilerDriverEmitted`, `ResultCompilerDriverPackagePaths` | Preserve the driver diagnostic and the job's advisory list. `CompilerDriverEmitted` wraps an emit result with its advisories. |
+| `compile_cli_core` | 6 | `ResultCompileCliBatchEntryList`, `ResultCompileCliWindowsBatchEntryList`, `ResultCompileCliWindowsBatchEntry`, `ResultCompileCliConfig`, `ResultCompileCliBatchConfig`, `CompileCliAction` | Preserve batch-plan decoding statuses and argument errors. `CompileCliAction` carries the parsed command or its `Error`. |
+| `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
+| `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
+| `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |
+
+Exclusions:
+
+- `CacheDirectory` in `cache_cli_core` reports what a cache probe observed;
+  `Unavailable` is an observation, not a failure. The cache command has no
+  recoverable Result carrier.
+- `CliOptionMatch` reports whether an option was present.
+- `compiler_load`, `compiler_check_core`, `test_cli_core` and the check and
+  run command cores are left to the rest of #7457.
+
 ## Verification
 
 The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an
@@ -279,7 +311,7 @@ from `ssh_known_hosts_parse`, `local_ipc`, `ssh_wire_core`, `git_object_core`,
 `local_ipc` results through the embedded stdlib (the SSH modules are not
 embedded), and a discarded and a handled `LinuxIoOutcome` for the Linux target.
 
-## Lexer and reader (#7363, partial)
+## Lexer and reader (#7363)
 
 Mark 8 declarations. Each carries an `Err` string or a `token.SourceError`,
 so a discard loses a lex or read failure.
@@ -296,3 +328,20 @@ Exclusions:
 
 `tests/tlci/lex-read-must-use.cases` checks discarded and handled lexer and
 reader results through source imports.
+
+## Frontend target config (#7363)
+
+Mark 1 declaration. It carries an `Err` string, so a discard loses an
+invalid target string report.
+
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_target_cfg_core` | 1 | `ResultCompilerTargetCfg` | Preserve invalid `--target` errors. |
+
+Exclusions:
+
+- `CompilerTargetCfg` is a target value and `CompilerTargetCfgConflict`
+  classifies alias conflicts, with `None` as an ordinary outcome.
+
+`tests/tlci/target-cfg-must-use.cases` checks a discarded and a handled
+target-config result through source imports.

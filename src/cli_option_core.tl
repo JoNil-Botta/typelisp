@@ -349,6 +349,7 @@
 (clone_gen.gen-clone CliBackendMode)
 
 (defenum ResultCliBackendMode
+  (:must-use)
   (Ok CliBackendMode)
   (Err String))
 

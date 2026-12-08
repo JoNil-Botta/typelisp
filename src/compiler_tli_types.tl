@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  7)
+  8)
 (define tli-header-size : i64
   144)
 
@@ -153,6 +153,83 @@
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)) true]
     [_ false]))
 
+;; Deep clones that own every string and box of a wire type.
+(define (tli-clone-type [ty : (& TliType)]) : TliType
+  (match ty
+    [(TliType.I64) (TliType.I64)]
+    [(TliType.I32) (TliType.I32)]
+    [(TliType.I16) (TliType.I16)]
+    [(TliType.I8) (TliType.I8)]
+    [(TliType.U64) (TliType.U64)]
+    [(TliType.U32) (TliType.U32)]
+    [(TliType.U16) (TliType.U16)]
+    [(TliType.U8) (TliType.U8)]
+    [(TliType.F64) (TliType.F64)]
+    [(TliType.F32) (TliType.F32)]
+    [(TliType.Bool) (TliType.Bool)]
+    [(TliType.Char) (TliType.Char)]
+    [(TliType.String) (TliType.String)]
+    [(TliType.Str) (TliType.Str)]
+    [(TliType.Bytes) (TliType.Bytes)]
+    [(TliType.Unit) (TliType.Unit)]
+    [(TliType.Never) (TliType.Never)]
+    [(TliType.Expr) (TliType.Expr)]
+    [(TliType.ExprList) (TliType.ExprList)]
+    [(TliType.Func args ret)
+      (TliType.Func
+        (tli-clone-types args)
+        (box (tli-clone-type (& (deref ret)))))]
+    [(TliType.Tuple items) (TliType.Tuple (tli-clone-types items))]
+    [(TliType.Array elem len)
+      (TliType.Array (box (tli-clone-type (& (deref elem)))) len)]
+    [(TliType.DynArray elem)
+      (TliType.DynArray (box (tli-clone-type (& (deref elem)))))]
+    [(TliType.Box elem) (TliType.Box (box (tli-clone-type (& (deref elem)))))]
+    [(TliType.Region l inner)
+      (TliType.Region (string.copy l) (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.Ref l inner)
+      (TliType.Ref (string.copy l) (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.MutRef l inner)
+      (TliType.MutRef (string.copy l) (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.Invalidate l inner)
+      (TliType.Invalidate
+        (string.copy l)
+        (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.Enum s) (TliType.Enum (string.copy s))]
+    [(TliType.EnumArgs s ls)
+      (TliType.EnumArgs (string.copy s) (tli-clone-strings ls))]
+    [(TliType.Struct s) (TliType.Struct (string.copy s))]
+    [(TliType.StructArgs s ls)
+      (TliType.StructArgs (string.copy s) (tli-clone-strings ls))]
+    [(TliType.Var s) (TliType.Var (string.copy s))]
+    [(TliType.VarArgs s ls)
+      (TliType.VarArgs (string.copy s) (tli-clone-strings ls))]
+    [(TliType.Ptr elem) (TliType.Ptr (box (tli-clone-type (& (deref elem)))))]
+    [(TliType.MutPtr elem)
+      (TliType.MutPtr (box (tli-clone-type (& (deref elem)))))]
+    [(TliType.Slice elem)
+      (TliType.Slice (box (tli-clone-type (& (deref elem)))))]
+    [(TliType.CFunc sig mode)
+      (TliType.CFunc (box (tli-clone-type (& (deref sig)))) mode)]))
+
+(define (tli-clone-types [items : (& (__tl_dyn-array TliType))]) : (__tl_dyn-array
+    TliType)
+  (let
+    [n : i64 (array-length (deref items))]
+    [out : (__tl_dyn-array TliType) (__tl_make-array TliType n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (tli-clone-type (& (array-ref (deref items) i)))))
+    out))
+
+(define (tli-clone-strings [items : (& (__tl_dyn-array String))]) : (__tl_dyn-array
+    String)
+  (let
+    [n : i64 (array-length (deref items))]
+    [out : (__tl_dyn-array String) (__tl_make-array String n)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (string.copy (& (array-ref (deref items) i)))))
+    out))
+
 (defstruct TliGlobalWrite
   (symbol String)
   (flags u8))
@@ -175,8 +252,13 @@
   4096)
 (define tli-fn-spmd-lane-safe : i64
   8192)
+
+;; The arena-store graph reaches the whole callable union, not only the call
+;; buckets that `arena-call-set` names.
+(define tli-fn-arena-calls-any : i64
+  16384)
 (define tli-fn-effect-flags-mask : i64
-  16383)
+  32767)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -194,6 +276,9 @@
   (effect-flags i64)
   (arena-arg-store-mask i64)
   (arena-arg-store-extra (__tl_dyn-array i64))
+  ;; The module record's `arena-call-sets` row naming the arena-store call
+  ;; buckets the function reaches, else -1.
+  (arena-call-set i64)
   (global-writes (__tl_dyn-array TliGlobalWrite))
   (call-memory i64)
   (call-clean u8)
@@ -279,6 +364,11 @@
   (values (__tl_dyn-array TliValueDecl))
   (macros (__tl_dyn-array TliMacroHandle))
   (dispatches (__tl_dyn-array TliDispatchDecl))
+  ;; Each distinct `(-> params unit)` call signature of an arena-store bucket
+  ;; a summary reaches, once; a consumer recomputes each bucket from it.
+  (arena-call-types (__tl_dyn-array TliType))
+  ;; Each distinct set of `arena-call-types` indices a summary reaches, once.
+  (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
   (templates TliTemplatePayload))
 
 (defenum TliCompactValue

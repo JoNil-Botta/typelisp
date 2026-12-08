@@ -479,3 +479,152 @@ stderr empty
 in file {{dir}}/consumer.s
 contains c60_provider_report
 contains c60_provider_warm
+
+# A prebuilt callback-taking function reaches the arena-store bucket of its
+# callback's parameter types, as a source check does, not every callback
+# (#10956). Bucket callbacks that store into a global stay E0205.
+case arena-callback-bucket-extra-tli
+file lib/shapes.tl
+(defstruct Point (x i64) (y i64))
+end-file
+file lib/hof_lib.tl
+(import shapes)
+(import stdlib.option)
+(import (option.option i64) as option_i64)
+
+(define (apply-value! [value : i64] [action : (-> i64 unit)]) : unit
+  (action value))
+
+(define (apply-point!
+  [point : shapes.Point]
+  [action : (-> shapes.Point option_i64.Option unit)]) : unit
+  (action point (option_i64.some 1)))
+
+(define (apply-picked!
+  [value : i64]
+  [first? : bool]
+  [left : (-> i64 unit)]
+  [right : (-> i64 unit)]) : unit
+  (let
+    [action
+      (match first?
+        [true left]
+        [_ right])]
+    (action value)))
+end-file
+file lib/root.tl
+(import hof_lib)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import hof_lib)
+(import shapes as geometry)
+(import stdlib.option)
+(import (option.option i64) as maybe)
+(import stdlib.string)
+
+(define kept : String "")
+
+(define (remember) : (-> (& str) unit)
+  (lambda ([text : (& str)]) : unit
+    (set! kept (string.concat text "!"))))
+
+(define (main) : i64
+  (with-arena
+    scratch
+    (hof_lib.apply-value! 1 (lambda ([n : i64]) : unit unit))
+    (hof_lib.apply-point!
+      (geometry.Point 1 2)
+      (lambda ([p : geometry.Point] [m : maybe.Option]) : unit unit)))
+  0)
+end-file
+file use/neg.tl
+(import hof_lib)
+(import stdlib.string)
+
+(define kept : String "")
+
+(define (keep! [n : i64]) : unit
+  (set! kept (string.concat "kept" "!")))
+
+(define (main) : i64
+  (with-arena
+    scratch
+    (hof_lib.apply-value! 1 keep!))
+  0)
+end-file
+file use/point_neg.tl
+(import hof_lib)
+(import shapes as geometry)
+(import stdlib.option)
+(import (option.option i64) as maybe)
+(import stdlib.string)
+
+(define kept : String "")
+
+(define (keep-point! [p : geometry.Point] [m : maybe.Option]) : unit
+  (set! kept (string.concat "point" "!")))
+
+(define (main) : i64
+  (with-arena
+    scratch
+    (hof_lib.apply-point! (geometry.Point 1 2) keep-point!))
+  0)
+end-file
+file use/fallback.tl
+(import hof_lib)
+(import stdlib.string)
+
+(define kept : String "")
+
+(define (remember) : (-> (& str) unit)
+  (lambda ([text : (& str)]) : unit
+    (set! kept (string.concat text "!"))))
+
+(define (ignore! [n : i64]) : unit
+  unit)
+
+(define (main) : i64
+  (with-arena
+    scratch
+    (hof_lib.apply-picked! 1 true ignore! ignore!))
+  0)
+end-file
+step emit-callback-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/hof.tli"
+exit 0
+stderr empty
+step prebuilt-unrelated-callback
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/hof.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step prebuilt-bucket-callback-stores
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/hof.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `apply-value!` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-nominal-bucket-callback-stores
+run compile "{{dir}}/use/point_neg.tl" --extra-tli "{{dir}}/hof.tli" --target {{host-target}} -o "{{dir}}/point_neg.s"
+exit nonzero
+stderr contains cannot call `apply-point!` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-untyped-call-whole-union
+run compile "{{dir}}/use/fallback.tl" --extra-tli "{{dir}}/hof.tli" --target {{host-target}} -o "{{dir}}/fallback.s"
+exit nonzero
+stderr contains cannot call `apply-picked!` here: it allocates in the active arena and may store an allocation into a global
+step source-unrelated-callback
+sh cp "{{dir}}/lib/shapes.tl" "{{dir}}/lib/hof_lib.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-bucket-callback-stores
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot call `apply-value!` here: it allocates in the active arena and may store an allocation into a global
+step source-nominal-bucket-callback-stores
+run compile "{{dir}}/use/point_neg.tl" --target {{host-target}} -o "{{dir}}/point_neg.s"
+exit nonzero
+stderr contains cannot call `apply-point!` here: it allocates in the active arena and may store an allocation into a global
+step source-untyped-call-whole-union
+run compile "{{dir}}/use/fallback.tl" --target {{host-target}} -o "{{dir}}/fallback.s"
+exit nonzero
+stderr contains cannot call `apply-picked!` here: it allocates in the active arena and may store an allocation into a global

@@ -10,6 +10,7 @@
 ;; section and the reason.
 (import linker_static_graph as graph)
 (import linker_elf_static_input as input)
+(import linker_elf_static_layout as layout)
 (import linker_elf_object_reader as elf)
 (import linker_gc_core as gc)
 (import linker_version_map as version_map)
@@ -33,7 +34,10 @@
 (defenum Exports
   (ExportReferenced)
   (ExportAll)
-  (ExportNames (__tl_dyn-array String)))
+  (ExportNames (__tl_dyn-array String))
+  ;; Every default or protected global definition except these names: a
+  ;; VERSION map without `local: *`.
+  (ExportExcept (__tl_dyn-array String)))
 
 (defstruct Policy
   (output Output)
@@ -53,9 +57,14 @@
 (define provider-other : i64
   3)
 
-;; What one linked DSO says about a name: it defines it (`defined`), or it
-;; references it, which makes an executable definition of it dynamic. #8293's
-;; provider selection produces these rows; the first defined row wins.
+;; What one linked DSO says about a name. A `defined` row is the definition
+;; #8293's provider selection bound a reference to, named as the reference is
+;; written (`name` or `name@V`); the first defined row of a name wins. Every
+;; other row is a default or protected global of the DSO's .dynsym, defined
+;; (`section` > 0) or referenced (`section` 0): either makes an executable
+;; definition of that name dynamic, and a definition at a copied symbol's
+;; address is exported with the copy. `symbol` is the DSO's .dynsym index,
+;; `section` its st_shndx and `value` its st_value.
 (defstruct Provider
   (name String)
   (dso i64)
@@ -63,7 +72,21 @@
   (kind i64)
   (size i64)
   (weak bool)
-  (protected bool))
+  (protected bool)
+  (symbol i64)
+  (section i64)
+  (value i64))
+
+;; A DSO definition at the address of copied `symbol` other than the copied
+;; one (a weak alias such as `environ` of `__environ`): exported at the copy.
+;; `relocated` marks the alias the R_X86_64_COPY names, the first strong one
+;; when the copied definition is weak, as GNU ld does.
+(defstruct CopyAlias
+  (provider i64)
+  (symbol i64)
+  (relocated bool))
+
+(import (vector.vector CopyAlias core) as alias_vec)
 
 ;; Binding classes.
 (define local-final : i64
@@ -121,7 +144,9 @@
   ;; Per graph edge; edges of unselected sections stay `form-none`.
   (forms (__tl_dyn-array u8))
   ;; Graph symbol indices: undefined entries in symbol order, then definitions.
-  (dynsym (__tl_dyn-array i64)))
+  (dynsym (__tl_dyn-array i64))
+  ;; Exported definitions with no graph symbol, after `dynsym`.
+  (aliases alias_vec.Vec))
 
 (defenum PlanResult
   (Ok Plan)
@@ -184,8 +209,31 @@
 
 ;; Adapter from #8293's selection: the provider rows of `needed` row `row`,
 ;; whose shared object the caller read as `object`. Every reference the
-;; selection bound to that row becomes a definition; every default or
-;; protected undefined global of its .dynsym a reference into the output.
+;; selection bound to that row becomes a definition row; every default or
+;; protected global of its .dynsym a row that makes an executable definition
+;; of its name dynamic.
+(define (provider-row
+  [name : String]
+  [row : i64]
+  [defined : bool]
+  [s : (& elf.ElfSymbol)]
+  [symbol : i64]) : Provider
+  (Provider
+    name
+    row
+    defined
+    (symbol-provider-kind (& s.symbol-type))
+    (cast s.size : i64)
+    (match s.binding
+      [(elf.Weak) true]
+      [_ false])
+    (match s.visibility
+      [(elf.Protected) true]
+      [_ false])
+    symbol
+    s.raw-section
+    (cast s.value : i64)))
+
 (define (add-selected-providers!
   [out : (&mut provider_vec.Vec)]
   [selection : (& sel select.DsoSelection)]
@@ -202,31 +250,20 @@
               (= needed row)
               (> symbol 0)
               (< symbol (array-length object.symbols)))
-            (let
-              [s : (& o elf.ElfSymbol) (& (array-ref object.symbols symbol))]
-              (provider_vec.push-ref!
-                out
-                (Provider
-                  (string.copy (& binding.name))
-                  row
-                  true
-                  (symbol-provider-kind (& s.symbol-type))
-                  (cast s.size : i64)
-                  (match s.binding
-                    [(elf.Weak) true]
-                    [_ false])
-                  (match s.visibility
-                    [(elf.Protected) true]
-                    [_ false])))))]
+            (provider_vec.push-ref!
+              out
+              (provider-row
+                (string.copy (& binding.reference))
+                row
+                true
+                (& (array-ref object.symbols symbol))
+                symbol)))]
         [_ unit])))
   (for [i (iterator.range 1 (array-length object.symbols))]
     (let
       [s : (& o elf.ElfSymbol) (& (array-ref object.symbols i))]
       (when
         (and
-          (match s.section
-            [(elf.Undefined) true]
-            [_ false])
           (match s.binding
             [(or (elf.Global) (elf.Weak)) true]
             [_ false])
@@ -235,16 +272,11 @@
             [_ false]))
         (provider_vec.push-ref!
           out
-          (Provider
-            (input.span-name object.bytes (& s.name))
-            row
-            false
-            (symbol-provider-kind (& s.symbol-type))
-            0
-            false
-            false))))))
+          (provider-row (input.span-name object.bytes (& s.name)) row false s i))))))
 
-;; The exact-name global scope of a parsed VERSION map as export records.
+;; A parsed VERSION map as exports: with `local: *` in any node its exact-name
+;; global scope is the export records; without, every default global but the
+;; exact-name local scope is exported, as GNU ld does.
 (defenum ExportsResult
   (Ok Exports)
   (Err String))
@@ -255,11 +287,16 @@
     [(Ok nodes)
       (let
         [count : i64 0]
+        [local-all : bool false]
+        (for [i (iterator.range 0 nodes.len)]
+          (when (array-ref nodes.slots i).local-all (set! local-all true)))
         (for [i (iterator.range 0 nodes.len)]
           (let
             [node : (& p version_map.VersionNode) (& (array-ref nodes.slots i))]
             (for [j (iterator.range 0 node.symbols.len)]
-              (when (array-ref node.symbols.slots j).global (+= count 1)))))
+              (when
+                (= (array-ref node.symbols.slots j).global local-all)
+                (+= count 1)))))
         (let
           [out : (__tl_dyn-array String) (__tl_make-array String count)]
           [at : i64 0]
@@ -272,10 +309,13 @@
                   [s : (& p version_map.VersionSymbol)
                     (& (array-ref node.symbols.slots j))]
                   (when
-                    s.global
+                    (= s.global local-all)
                     (set! (array-ref out at) (string.copy (& s.name)))
                     (+= at 1))))))
-          (Ok (ExportNames out))))]))
+          (Ok
+            (if local-all
+              (ExportNames out)
+              (ExportExcept out)))))]))
 
 (define (executable? [output : (& Output)]) : bool
   (match output
@@ -298,9 +338,11 @@
   (g (& g graph.Graph))
   (policy (& g Policy))
   (providers (& g (Slice Provider)))
-  ;; Defined provider per name, and DSO references per name.
+  ;; Defined provider per name, names a DSO defines or references, and names
+  ;; a DSO references with a strong undefined symbol.
   (defined names.Map)
   (referenced names.Map)
+  (strong-refs names.Map)
   (exports names.Map)
   ;; Unresolved globals: the first graph symbol of each name.
   (unresolved names.Map)
@@ -360,8 +402,13 @@
     [2 2]
     [_ 3]))
 
+;; A linker boundary symbol such as `__init_array_start`: defined by this
+;; link, never exported.
+(define (boundary-symbol? [s : (& graph.LinkSymbol)]) : bool
+  (> (layout.boundary-class s.section) 0))
+
 (define (defined-symbol? [s : (& graph.LinkSymbol)]) : bool
-  (or (>= s.section 0) (= s.section graph.absolute)))
+  (or (>= s.section 0) (= s.section graph.absolute) (boundary-symbol? s)))
 
 (define (symbol-kind [s : (& graph.LinkSymbol)]) : i64
   (match (bit-and s.info 15)
@@ -377,21 +424,35 @@
     [output : (& g Output) (& b.policy.output)]
     [visibility : i64 (cast (array-ref b.visibility index) : i64)]
     [listed : bool (>= (lookup (& b.exports) (& s.name)) 0)]
+    [named : bool
+      (and
+        listed
+        (match (& b.policy.exports)
+          [(ExportNames _) true]
+          [_ false]))]
     [dso-ref : bool (>= (lookup (& b.referenced) (& s.name)) 0)]
     [row : i64 local-final]
     (cond
-      [(not s.global) unit]
+      [(or (not s.global) (boundary-symbol? s)) unit]
       [(defined-symbol? s)
         (cond
           [(or (= visibility 1) (= visibility 2))
             (when
-              listed
+              named
               (return
                 (Err
                   (cat.str-cat
                     "dynamic binding: "
                     (string.copy (& s.name))
                     ": a hidden or internal definition cannot be exported"))))
+            (when
+              (>= (lookup (& b.strong-refs) (& s.name)) 0)
+              (return
+                (Err
+                  (cat.str-cat
+                    "dynamic binding: "
+                    (string.copy (& s.name))
+                    ": hidden or internal symbol is referenced by DSO"))))
             (set! row hidden)]
           [else
             (let
@@ -399,6 +460,7 @@
                 (match (& b.policy.exports)
                   [(ExportAll) true]
                   [(ExportNames _) listed]
+                  [(ExportExcept _) (not listed)]
                   [(ExportReferenced) false])]
               [dynamic-export : bool
                 (or exported (and (executable? output) dso-ref))]
@@ -418,7 +480,7 @@
           [provider : i64 (lookup (& b.defined) (& s.name))]
           [weak : bool (= (graph.global b.g (& s.name)) graph.weak-undefined)]
           (when
-            listed
+            named
             (return
               (Err
                 (cat.str-cat
@@ -564,9 +626,11 @@
             edge.symbol
             section
             "undefined symbol with no DSO provider"))))
+    ;; Pass B decides every access to an absolute symbol.
     (when
       (and
         (dynamic-class? row)
+        (!= (array-ref b.g.symbols.slots target).section graph.absolute)
         (or
           (pc-relative? (& kind))
           (and
@@ -624,7 +688,32 @@
           [(elf.NoneRelocation) true]
           [_ false])
         (Ok form-none)]
-      [(and (defined-symbol? s) (= s.section graph.absolute)) (Ok form-direct)]
+      ;; An absolute symbol's value needs no relocation; a PC-relative
+      ;; access to it in position-independent output cannot be expressed,
+      ;; and its GOT slot holds the value, so no GOTPCRELX relaxes to `lea`.
+      [(and
+          (= s.section graph.absolute)
+          (or
+            (match kind
+              [(elf.Abs64) true]
+              [_ false])
+            (narrow-absolute? (& kind))))
+        (Ok form-direct)]
+      [(and (= s.section graph.absolute) (got-kind? (& kind))) (Ok form-got)]
+      [(and
+          (= s.section graph.absolute)
+          (position-independent? output)
+          (or
+            (pc-relative? (& kind))
+            (match kind
+              [(elf.Plt32) true]
+              [_ false])))
+        (Err
+          (fail-at
+            b
+            edge.symbol
+            section
+            "PC-relative relocation against an absolute symbol is disallowed in position-independent output"))]
       [(tls-kind? (& kind))
         (if (and (executable? output) (defined-symbol? s))
           (Ok form-direct)
@@ -746,6 +835,7 @@
         (names.with-capacity 64)
         (names.with-capacity 64)
         (names.with-capacity 64)
+        (names.with-capacity 64)
         marked
         (__tl_make-array i64 n)
         (__tl_make-array u8 g.edges.len)
@@ -757,9 +847,16 @@
           (unless
             (names.contains-borrowed? (& b.defined) (& p.name))
             (names.insert-ref! (&mut b.defined) (string.copy (& p.name)) i))
-          (names.insert-ref! (&mut b.referenced) (string.copy (& p.name)) i))))
+          (begin
+            (names.insert-ref! (&mut b.referenced) (string.copy (& p.name)) i)
+            (when
+              (and (= p.section 0) (not p.weak))
+              (names.insert-ref!
+                (&mut b.strong-refs)
+                (string.copy (& p.name))
+                i))))))
     (match (& policy.exports)
-      [(ExportNames list)
+      [(or (ExportNames list) (ExportExcept list))
         (for [i (iterator.range 0 (array-length list))]
           (names.insert-ref!
             (&mut b.exports)
@@ -838,6 +935,7 @@
             [c : i64 (canonical (& b) i)]
             (when (!= c i) (set! (array-ref b.rows i) (array-ref b.rows c)))))
         (let
+          [aliases : alias_vec.Vec (copy-aliases (& b))]
           [result : Plan
             (Plan
               (match (& policy.output)
@@ -846,13 +944,59 @@
                 [(Dso) (Dso)])
               b.rows
               b.forms
-              dynsym)]
+              dynsym
+              aliases)]
           (match (& policy.exports)
             [(ExportNames list)
               (match (check-exports (& result) g list)
                 [(Ok) (Ok result)]
                 [(Err why) (Err why)])]
             [_ (Ok result)]))))))
+
+;; Whether DSO definition row `q` shares copied row `p`'s address. A name
+;; the executable defines or references itself is not an alias: its own row
+;; decides.
+(define (alias-of? [b : (& (Builder g))] [p : (& Provider)] [q : (& Provider)]) : bool
+  (and
+    (not q.defined)
+    (= q.dso p.dso)
+    (> q.section 0)
+    (= q.section p.section)
+    (= q.value p.value)
+    (!= q.symbol p.symbol)
+    (= (graph.global b.g (& q.name)) graph.absent)))
+
+;; The exported aliases of every copied symbol, in symbol then provider order.
+(define (copy-aliases [b : (& (Builder g))]) : alias_vec.Vec
+  (let
+    [out : alias_vec.Vec (alias_vec.new)]
+    (for [i (iterator.range 0 (array-length b.rows))]
+      (let
+        [row : i64 (array-ref b.rows i)]
+        (when
+          (and (= (canonical b i) i) (!= (bit-and row bit-copy) 0))
+          (let
+            [p : (& g Provider) (& (array-ref b.providers (row-provider row)))]
+            [relocate : bool p.weak]
+            (for [j (iterator.range 0 (array-length b.providers))]
+              (let
+                [q : (& g Provider) (& (array-ref b.providers j))]
+                (when
+                  (alias-of? b p q)
+                  (alias_vec.push-ref!
+                    (&mut out)
+                    (CopyAlias j i (and relocate (not q.weak))))
+                  (when (not q.weak) (set! relocate false)))))))))
+    out))
+
+;; Whether the R_X86_64_COPY of copied `symbol` names the symbol itself
+;; rather than one of its aliases.
+(define (copy-names-symbol? [p : (& l Plan)] [symbol : i64]) : bool
+  (for [i (iterator.range 0 p.aliases.len)]
+    (let
+      [a : (& l CopyAlias) (& (array-ref p.aliases.slots i))]
+      (when (and (= a.symbol symbol) a.relocated) (return false))))
+  true)
 
 ;; A DSO's exported definitions are exactly its export records: an injected
 ;; export and a missing one each fail. Runtime symbols beyond the records have

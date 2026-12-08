@@ -29,6 +29,7 @@ gcc -O1 -fno-pie -c -x c "$SRC/dynamic-main.c.in" -o "$WORK/exec.o"
 gcc -O1 -fPIC -c -x c "$SRC/dynamic-lib.c.in" -o "$WORK/lib.o"
 gcc -O1 -fPIC -c -x c "$SRC/dynamic-hidden-ref.c.in" -o "$WORK/hidden.o"
 cp "$SRC/dynamic-lib.map.in" "$WORK/lib.map"
+cp "$SRC/dynamic-lib-open.map.in" "$WORK/lib-open.map"
 ld -pie -z now -z relro -e main --dynamic-linker "$INTERP" -rpath '$ORIGIN/lib' \
     "$WORK/main.o" "$WORK/libprov.so" -o "$WORK/pie.gnu"
 ld -no-pie -z norelro -e main --dynamic-linker "$INTERP" -rpath '$ORIGIN/lib' \
@@ -38,6 +39,9 @@ ld -shared -z now -z relro -soname libdyn.so.1 \
 ld -shared -Bsymbolic "$WORK/lib.o" "$WORK/libprov.so" -o "$WORK/dso-symbolic.gnu"
 ld -shared --version-script "$WORK/lib.map" \
     "$WORK/lib.o" "$WORK/libprov.so" -o "$WORK/dso-version.gnu"
+# Without `local: *` every global but the listed locals stays exported.
+ld -shared --version-script "$WORK/lib-open.map" \
+    "$WORK/lib.o" "$WORK/libprov.so" -o "$WORK/dso-version-open.gnu"
 ld -shared "$WORK/lib.o" "$WORK/hidden.o" "$WORK/libprov.so" -o "$WORK/dso-merged.gnu"
 
 # $1: image; $2: "loader" to project PT_INTERP, PT_DYNAMIC and loader tags.
@@ -82,6 +86,7 @@ check exec - exec.o loader
 check dso - lib.o loader
 check dso-symbolic - lib.o
 check dso-version "$WORK/lib.map" lib.o
+check dso-version-open "$WORK/lib-open.map" lib.o
 check dso-merged - "lib.o hidden.o"
 # Copy relocations are a typed choice: a profile that forbids them rejects the
 # executable's PC-relative access to DSO data with the symbol and section.
@@ -91,4 +96,20 @@ if "$WORK/oracle" --dynamic-plan pie-no-copy - "$WORK/main.o" "$WORK/libprov.so"
     exit 1
 fi
 grep -Fq 'copy relocations are forbidden by the profile' "$WORK/no-copy.err"
-echo 'ELF dynamic plan oracle: PIE, ET_EXEC and 4 DSO links match GNU ld'
+# A hidden definition the provider DSO references is an error in both linkers.
+printf '%s\n' '__attribute__((visibility("hidden"))) int exec_cb(void) { return 7; }' \
+    'int main(void) { return exec_cb(); }' > "$WORK/hidden-cb.c"
+gcc -O1 -fPIE -c "$WORK/hidden-cb.c" -o "$WORK/hidden-cb.o"
+if ld -pie -e main "$WORK/hidden-cb.o" "$WORK/libprov.so" -o "$WORK/hidden-cb.gnu" \
+    2> "$WORK/hidden-cb.gnu.err"; then
+    echo "ELF dynamic plan oracle: GNU ld accepted a hidden symbol a DSO references" >&2
+    exit 1
+fi
+grep -Fq 'is referenced by DSO' "$WORK/hidden-cb.gnu.err"
+if "$WORK/oracle" --dynamic-plan pie - "$WORK/hidden-cb.o" "$WORK/libprov.so" \
+    > "$WORK/hidden-cb.out" 2> "$WORK/hidden-cb.err"; then
+    echo "ELF dynamic plan oracle: hidden symbol referenced by a DSO accepted" >&2
+    exit 1
+fi
+grep -Fq 'is referenced by DSO' "$WORK/hidden-cb.err"
+echo 'ELF dynamic plan oracle: PIE, ET_EXEC and 5 DSO links match GNU ld'

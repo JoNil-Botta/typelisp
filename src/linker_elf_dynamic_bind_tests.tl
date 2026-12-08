@@ -12,6 +12,7 @@
 (import linker_elf_object_reader as elf)
 (import stdlib.vector)
 (import (vector.vector bind.Provider core) as provider_vec)
+(import (vector.vector bind.CopyAlias core) as alias_vec)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
@@ -87,7 +88,27 @@
   (graph.add-edge! g section (graph.LinkEdge symbol 0 kind 0 -1)))
 
 (define (provider [name : (& str)] [kind : i64] [size : i64] [protected : bool]) : bind.Provider
-  (bind.Provider (string.copy name) 0 true kind size false protected))
+  (bind.Provider (string.copy name) 0 true kind size false protected 0 1 0))
+
+;; A row for a global of DSO 0's .dynsym: defined in `section` at `value`, or
+;; referenced when `section` is 0.
+(define (dso-symbol
+  [name : (& str)]
+  [symbol : i64]
+  [section : i64]
+  [value : i64]
+  [weak : bool]) : bind.Provider
+  (bind.Provider
+    (string.copy name)
+    0
+    false
+    bind.provider-object
+    4
+    weak
+    false
+    symbol
+    section
+    value))
 
 (define (output-of [o : i64]) : bind.Output
   (match o
@@ -564,7 +585,7 @@
           "RELATIVE word")]
       [(Err why) (test.assert-owned-string-eq why "" "symbolic")])))
 
-(define (export-case [records : (__tl_dyn-array String)]) : bind.PlanResult
+(define (export-case [exports : bind.Exports]) : bind.PlanResult
   (let
     [g : graph.Graph (graph.new)]
     [text : i64 (section! (&mut g) ".text" input.code)]
@@ -573,8 +594,7 @@
     [h : i64 (symbol! (&mut g) "h" text false 2 2)]
     [providers : (__tl_dyn-array bind.Provider)
       (__tl_make-array bind.Provider 0)]
-    [pol : bind.Policy
-      (bind.Policy (bind.Dso) false true (bind.ExportNames records))]
+    [pol : bind.Policy (bind.Policy (bind.Dso) false true exports)]
     (ref! (&mut g) text x r-plt32)
     (ref! (&mut g) text y r-plt32)
     (ref! (&mut g) text h r-plt32)
@@ -598,7 +618,7 @@
 ;; The DSO's exported definitions are exactly its export records.
 (test
   dynamic-binding-export-records
-  (match (export-case (names-of "x" ""))
+  (match (export-case (bind.ExportNames (names-of "x" "")))
     [(Ok p)
       (test.assert-i64-eq (array-length p.dynsym) 1 "one export")
       (test.assert-i64-eq
@@ -623,7 +643,12 @@
         (set! (array-ref dynsym 1) 1)
         (let
           [injected : bind.Plan
-            (bind.Plan (bind.Dso) rows (__tl_make-array u8 0) dynsym)]
+            (bind.Plan
+              (bind.Dso)
+              rows
+              (__tl_make-array u8 0)
+              dynsym
+              (alias_vec.new))]
           (match (bind.check-exports (& injected) (& g) (& records))
             [(Ok) (test.assert-true false "injected export accepted")]
             [(Err why)
@@ -632,11 +657,11 @@
                 why)])))]
     [(Err why) (test.assert-owned-string-eq why "" "export records")])
   (assert-rejected
-    (export-case (names-of "x" "h"))
+    (export-case (bind.ExportNames (names-of "x" "h")))
     "cannot be exported"
     "hidden export")
   (assert-rejected
-    (export-case (names-of "x" "missing"))
+    (export-case (bind.ExportNames (names-of "x" "missing")))
     "export record has no exported definition"
     "missing export"))
 
@@ -655,7 +680,7 @@
         [(Ok (ExportNames names))
           (test.assert-i64-eq (array-length names) 1 "one global")
           (test.assert-string-eq (& (array-ref names 0)) "x" "global name")
-          (match (export-case names)
+          (match (export-case (bind.ExportNames names))
             [(Ok p)
               (test.assert-i64-eq (array-length p.dynsym) 1 "map exports")]
             [(Err why) (test.assert-owned-string-eq why "" "map plan")])]
@@ -747,9 +772,7 @@
     (set!
       (array-ref providers 1)
       (provider "unused" bind.provider-function 0 false))
-    (set!
-      (array-ref providers 2)
-      (bind.Provider "cb" 0 false bind.provider-other 0 false false))
+    (set! (array-ref providers 2) (dso-symbol "cb" 1 0 0 false))
     (ref! (&mut g) text f r-plt32)
     (ref! (&mut g) text other r-plt32)
     (graph.resolve-winners! (&mut g))
@@ -865,8 +888,9 @@
 (include-bin gcc-sysv "../tests/fixtures/elf-dso/gcc-sysv.in")
 
 ;; #8293's selection binds an object's references to the fixture DSO; the
-;; adapter turns them into definition rows with the DSO's st_type, size and
-;; visibility, and the DSO's own undefined globals into reference rows.
+;; adapter turns them into definition rows named as written, with the DSO's
+;; st_type, size and visibility, and the DSO's own globals into rows that make
+;; an executable definition dynamic.
 (test
   dynamic-binding-provider-adapter
   (let
@@ -885,6 +909,13 @@
     (select.add-symbol!
       (&mut object)
       (select.ObjectSymbol "tls_slot" false false false))
+    ;; Two versions of one name keep their own sizes.
+    (select.add-symbol!
+      (&mut object)
+      (select.ObjectSymbol "api@TL_1" false false false))
+    (select.add-symbol!
+      (&mut object)
+      (select.ObjectSymbol "api" false false false))
     (match (dso.read-dso (& data) (& read))
       [(ReadDso dynamic)
         (match (select.dso-view (& dynamic))
@@ -943,7 +974,23 @@
                     "tls_slot"
                     "second binding")
                   (test.assert-i64-eq tls.kind bind.provider-tls "TLS")
-                  (for [i (iterator.range 2 rows.len)]
+                  (test.assert-string-eq
+                    (& (array-ref rows.slots 2).name)
+                    "api@TL_1"
+                    "versioned reference")
+                  (test.assert-i64-eq
+                    (array-ref rows.slots 2).size
+                    4
+                    "TL_1 size")
+                  (test.assert-string-eq
+                    (& (array-ref rows.slots 3).name)
+                    "api"
+                    "default reference")
+                  (test.assert-i64-eq
+                    (array-ref rows.slots 3).size
+                    19
+                    "TL_2 size")
+                  (for [i (iterator.range 4 rows.len)]
                     (let
                       [row : (& rows bind.Provider)
                         (& (array-ref rows.slots i))]
@@ -952,3 +999,178 @@
                   (test.assert-true puts "the DSO's reference to puts"))))]
           [(ViewFailed _) (test.assert-true false "fixture view")])]
       [(ReadFailed _) (test.assert-true false "fixture DSO")])))
+
+;; Without `local: *` a VERSION map exports every default global but its
+;; exact-name locals, as GNU ld does.
+(test
+  dynamic-binding-version-map-without-local-all
+  (let
+    [text : String "V1 { global: x; local: y; };"]
+    [bytes : (__tl_dyn-array u8)
+      (__tl_make-array u8 (string.string-length (& text)))]
+    (for [i (iterator.range 0 (array-length bytes))]
+      (set! (array-ref bytes i) (cast (string.char-at (& text) i) : u8)))
+    (let
+      [parsed : version_map.VersionMapResult
+        (version_map.parse "map" (& bytes) (& (version_map.default-limits)))]
+      (match (bind.exports-from-version-map (& parsed))
+        [(Ok (ExportExcept names))
+          (test.assert-i64-eq (array-length names) 1 "one local")
+          (test.assert-string-eq (& (array-ref names 0)) "y" "local name")
+          (match (export-case (bind.ExportExcept names))
+            [(Ok p)
+              (test.assert-true (bind.exported? (& p) 0) "x exported")
+              (test.assert-false (bind.dynsym? (& p) 1) "y local")
+              (test.assert-false (bind.dynsym? (& p) 2) "h hidden")]
+            [(Err why) (test.assert-owned-string-eq why "" "open map plan")])]
+        [_ (test.assert-true false "open version map exports")]))))
+
+;; An executable definition a DSO defines too interposes it and is exported;
+;; one no DSO names stays local.
+(test
+  dynamic-binding-interposing-definition
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [hook : i64 (symbol! (&mut g) "hook" text false 2 0)]
+    [other : i64 (symbol! (&mut g) "other" text false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 1)]
+    [pol : bind.Policy (policy 0)]
+    (set! (array-ref providers 0) (dso-symbol "hook" 3 7 4096 false))
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok p)
+        (test.assert-true (bind.exported? (& p) hook) "hook exported")
+        (test.assert-i64-eq (bind.class-of (& p) hook) bind.local-final "local")
+        (test.assert-false (bind.dynsym? (& p) other) "other local")]
+      [(Err why) (test.assert-owned-string-eq why "" "interposition")])))
+
+;; A copied weak definition exports its strong alias at the copy address, and
+;; the copy relocation names the strong alias.
+(test
+  dynamic-binding-copy-aliases
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [pb : i64 (symbol! (&mut g) "pb" graph.undefined false 1 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 4)]
+    [pol : bind.Policy (policy 0)]
+    (set!
+      (array-ref providers 0)
+      (bind.Provider "pb" 0 true bind.provider-object 4 true false 2 12 16384))
+    (set! (array-ref providers 1) (dso-symbol "pb" 2 12 16384 true))
+    (set! (array-ref providers 2) (dso-symbol "pa" 3 12 16384 false))
+    (set! (array-ref providers 3) (dso-symbol "pc" 4 12 16388 false))
+    (ref! (&mut g) text pb r-pc32)
+    (graph.resolve-winners! (&mut g))
+    (match (plan-of (& g) (& pol) (& providers))
+      [(Ok p)
+        (test.assert-true (bind.copied? (& p) pb) "pb copied")
+        (test.assert-i64-eq p.aliases.len 1 "one alias")
+        (let
+          [a : (& p bind.CopyAlias) (& (array-ref p.aliases.slots 0))]
+          (test.assert-i64-eq a.provider 2 "pa row")
+          (test.assert-i64-eq a.symbol pb "at pb's copy")
+          (test.assert-true a.relocated "COPY names pa"))
+        (test.assert-false (bind.copy-names-symbol? (& p) pb) "not pb")]
+      [(Err why) (test.assert-owned-string-eq why "" "copy aliases")])))
+
+;; A hidden definition a DSO references strongly is an error; a weak DSO
+;; reference leaves it hidden.
+(test
+  dynamic-binding-hidden-definition-referenced-by-dso
+  (for [weak (iterator.range 0 2)]
+    (let
+      [g : graph.Graph (graph.new)]
+      [text : i64 (section! (&mut g) ".text" input.code)]
+      [cb : i64 (symbol! (&mut g) "cb" text false 2 2)]
+      [providers : (__tl_dyn-array bind.Provider)
+        (__tl_make-array bind.Provider 1)]
+      [pol : bind.Policy (policy 0)]
+      (set! (array-ref providers 0) (dso-symbol "cb" 1 0 0 (= weak 1)))
+      (graph.resolve-winners! (&mut g))
+      (if (= weak 0)
+        (assert-rejected
+          (plan-of (& g) (& pol) (& providers))
+          "hidden or internal symbol is referenced by DSO"
+          "strong DSO reference")
+        (match (plan-of (& g) (& pol) (& providers))
+          [(Ok p)
+            (test.assert-i64-eq (bind.class-of (& p) cb) bind.hidden "hidden")
+            (test.assert-false (bind.dynsym? (& p) cb) "not exported")]
+          [(Err why) (test.assert-owned-string-eq why "" "weak DSO reference")])))))
+
+;; An absolute symbol: a word or narrow absolute access is direct, a GOT access
+;; keeps its slot, and a PC-relative or PLT access is refused in
+;; position-independent output but direct in ET_EXEC.
+(test
+  dynamic-binding-absolute-symbol
+  (let
+    [check : (-> i64 i64 bind.PlanResult)
+      (lambda ([o : i64] [kind : i64]) : bind.PlanResult
+        (let
+          [g : graph.Graph (graph.new)]
+          [data : i64 (section! (&mut g) ".data" input.data)]
+          [x : i64 (symbol! (&mut g) "x" graph.absolute false 0 0)]
+          [providers : (__tl_dyn-array bind.Provider)
+            (__tl_make-array bind.Provider 0)]
+          [pol : bind.Policy (policy o)]
+          (ref! (&mut g) data x kind)
+          (graph.resolve-winners! (&mut g))
+          (plan-of (& g) (& pol) (& providers))))]
+    [form : (-> i64 i64 i64)
+      (lambda ([o : i64] [kind : i64]) : i64
+        (match (check o kind)
+          [(Ok p) (bind.edge-form (& p) 0)]
+          [(Err _) -1]))]
+    (for [o (iterator.range 0 3)]
+      (test.assert-i64-eq (form o r-64) bind.form-direct "word")
+      (test.assert-i64-eq (form o r-32) bind.form-direct "abs32")
+      (test.assert-i64-eq (form o r-gotpcrel) bind.form-got "GOTPCREL")
+      (test.assert-i64-eq (form o r-rex-gotpcrelx) bind.form-got "no lea"))
+    (for [o (iterator.range 0 3)]
+      (when
+        (!= o 1)
+        (assert-rejected
+          (check o r-pc32)
+          "against an absolute symbol is disallowed"
+          "PC32")
+        (assert-rejected
+          (check o r-plt32)
+          "against an absolute symbol is disallowed"
+          "PLT32")))
+    (test.assert-i64-eq (form 1 r-pc32) bind.form-direct "exec PC32")
+    (test.assert-i64-eq (form 1 r-plt32) bind.form-direct "exec PLT32")))
+
+;; Linker boundary symbols are definitions of this link: a PIE reaches them
+;; directly and never imports or exports them.
+(test
+  dynamic-binding-linker-boundaries
+  (for [o (iterator.range 0 3)]
+    (let
+      [g : graph.Graph (graph.new)]
+      [text : i64 (section! (&mut g) ".text" input.code)]
+      [start : i64
+        (symbol! (&mut g) "__init_array_start" (input.array-first 1) false 0 0)]
+      [rows : i64 (symbol! (&mut g) "__start_rows" input.first-row false 0 2)]
+      [providers : (__tl_dyn-array bind.Provider)
+        (__tl_make-array bind.Provider 0)]
+      [pol : bind.Policy (policy o)]
+      (ref! (&mut g) text start r-pc32)
+      (ref! (&mut g) text rows r-pc32)
+      (graph.resolve-winners! (&mut g))
+      (match (plan-of (& g) (& pol) (& providers))
+        [(Ok p)
+          (test.assert-i64-eq
+            (bind.class-of (& p) start)
+            bind.local-final
+            "boundary local")
+          (test.assert-false (bind.dynsym? (& p) start) "not exported")
+          (test.assert-false (bind.dynsym? (& p) rows) "rows not exported")
+          (test.assert-i64-eq
+            (bind.edge-form (& p) 0)
+            bind.form-direct
+            "direct")]
+        [(Err why) (test.assert-owned-string-eq why "" "boundary plan")]))))

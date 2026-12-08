@@ -271,13 +271,32 @@
     (io.print "{}\n" line)
     (Ok)))
 
-(define (print-plan [p : (& l bind.Plan)] [g : (& l graph.Graph)]) : unit
+(define (print-plan
+  [p : (& l bind.Plan)]
+  [g : (& l graph.Graph)]
+  [providers : (& l provider_vec.Vec)]) : unit
+  (for [i (iterator.range 0 p.aliases.len)]
+    (let
+      [a : (& l bind.CopyAlias) (& (array-ref p.aliases.slots i))]
+      [q : (& l bind.Provider) (& (array-ref providers.slots a.provider))]
+      (io.print
+        "Y {} DEF {} DEFAULT\n"
+        (string.copy (& q.name))
+        (if q.weak
+          "WEAK"
+          "GLOBAL"))
+      (when a.relocated (io.print "R COPY {}\n" (string.copy (& q.name))))))
   (for [i (iterator.range 0 (array-length p.dynsym))]
     (let
       [symbol : i64 (array-ref p.dynsym i)]
       [s : (& l graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
       [class : i64 (bind.class-of p symbol)]
       [defined : bool (bind.exported? p symbol)]
+      ;; A copy takes the DSO definition's binding.
+      [weak : bool
+        (if (bind.copied? p symbol)
+          (array-ref providers.slots (bind.provider-of p symbol)).weak
+          (or (= class bind.weak-import) (and defined s.weak)))]
       [dynamic : bool
         (and
           (not (bind.copied? p symbol))
@@ -291,14 +310,14 @@
         (if defined
           "DEF"
           "UND")
-        (if (or (= class bind.weak-import) (and defined s.weak))
+        (if weak
           "WEAK"
           "GLOBAL")
         (if (= class bind.protected)
           "PROTECTED"
           "DEFAULT"))
       (when
-        (bind.copied? p symbol)
+        (and (bind.copied? p symbol) (bind.copy-names-symbol? p symbol))
         (io.print "R COPY {}\n" (string.copy (& s.name))))
       (when
         (and dynamic (bind.has-form? p symbol bind.form-got))
@@ -375,7 +394,7 @@
         (& policy)
         (slice-view providers.slots 0 providers.len)
         false)
-        [(Ok p) (print-plan (& p) (& g))]
+        [(Ok p) (print-plan (& p) (& g) (& providers))]
         [(Err why) (return (Err why))]))
     (when
       (or

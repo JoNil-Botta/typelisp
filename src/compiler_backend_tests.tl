@@ -4471,13 +4471,15 @@
           (ci.intern "side_effect")
           (ir.compiler-ir-param-seq-empty)
           (Unit)
-          0
+          1
           (ir.compiler-ir-blocks
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (compiler-backend-test-instr-seq-prepend
-                (Return No)
-                (ir.compiler-ir-instr-seq-empty))))
+                (ir.CompilerIrInstr.Xgetbv 0 (ir.CompilerIrValue.I64 0))
+                (compiler-backend-test-instr-seq-prepend
+                  (Return No)
+                  (ir.compiler-ir-instr-seq-empty)))))
           Ordinary
           false))
       (&
@@ -4877,25 +4879,25 @@
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Linux)
-      1224
+      1208
       2440)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Windows)
-      1256
+      1240
       2472)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Linux)
-      264
+      248
       520)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Windows)
-      296
+      280
       552)))
 
 (define (compiler-backend-stack-only-frame-color-ok?) : bool
@@ -53700,3 +53702,535 @@ entry:
         (asm-has? far-out "    addq %rdi, %rax\n")
         (asm-lacks? far-out "    movq %rdi, %r9\n"))
       "indexed/lifted rmw label lookup resolves target > 64 lines away")))
+
+(test
+  backend-spilled-addr-of-remat-linux-and-windows
+  (let
+    [source : String
+      "(extern (ext_touch [p : (MutPtr i64)] [v : i64]) : i64)
+(define (remat_addr_multi [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64
+  (let [x : i64 (+ a b)]
+    [p : (MutPtr i64) (unsafe (ptr-addr-of x))]
+    [r0 : i64 (ext_touch p (+ c d))]
+    [r1 : i64 (ext_touch p (+ e f))]
+    [r2 : i64 (ext_touch p (+ r0 r1))]
+    [r3 : i64 (ext_touch p (+ a c))]
+    [r4 : i64 (ext_touch p (+ b d))]
+    [r5 : i64 (ext_touch p (+ c e))]
+    [r6 : i64 (ext_touch p (+ d f))]
+    (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ (+ (+ r0 r1) (+ r2 r3)) (+ (+ r4 r5) r6))))))
+(define keep0 : (-> i64 i64 i64 i64 i64 i64 i64) remat_addr_multi)
+(define (main) : i64 (remat_addr_multi 1 2 3 4 5 6))"]
+    [linux-asm : String
+      (match (compiler-backend-emit-source-opt2-for-target
+        (string.copy (& source))
+        (be_state.CompilerBackendTarget.Linux))
+        [(Ok asm) asm]
+        [(Err _) ""])]
+    [win-asm : String
+      (match (compiler-backend-emit-source-opt2-for-target
+        source
+        (be_state.CompilerBackendTarget.Windows))
+        [(Ok asm) asm]
+        [(Err _) ""])]
+    [linux-body : String
+      (compiler-backend-asm-function-body linux-asm "_tl_remat_addr_multi")]
+    [win-body : String
+      (compiler-backend-asm-function-body win-asm "_tl_remat_addr_multi")]
+    (test.assert-true
+      (and
+        (asm-has? linux-body "leaq ")
+        (asm-has? win-body "leaq " ".seh_endprologue"))
+      "multi-use AddrOf emits valid leaq remat/register code on Linux and Win64 SEH"))
+  ;; Direct IR check: a multi-use spilled AddrOf rematerialises `leaq` at each
+  ;; use and emits no spill store or reload of its own slot.
+  (for [abi (iterator.range 0 2)]
+    (let
+      [ir-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "remat_addr_ir")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          5
+          (irt.blocks
+            "entry:
+             %0 = alloc i64
+             %1 = addr_of %0
+             store_ptr %1, 10 : i64
+             %2 = load %1 : i64
+             %3 = load %1 : i64
+             %4 = add %2, %3 : i64
+             return %4")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [main-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          0
+          (irt.blocks "entry:
+          return 0")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [program : ir.CompilerIrProgram
+        (ir.CompilerIrProgram.Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-function-seq-prepend
+            (& ir-fn)
+            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))]
+      [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [backend-state : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        backend-state
+        false)
+      (match (compiler-backend-test-emit-program-with-state
+        backend-state
+        target
+        program
+        spans
+        true)
+        [(Ok asm)
+          (let
+            [body : String
+              (compiler-backend-asm-function-body asm "_tl_remat_addr_ir")]
+            (test.assert-true
+              (and
+                (asm-has? body "leaq ")
+                (asm-lacks? body "    movq %r8, -16(%rbp)\n"))
+              "stack-only multi-use AddrOf rematerializes leaq without spilling address"))]
+        [(Err _)
+          (test.assert-true
+            false
+            "expected multi-use AddrOf IR emission to succeed")])))
+  ;; Regression: multi-use spilled AddrOf of a 4-word vector where
+  ;; frame-slots >= vars must rematerialize cleanly via regalloc's explicit
+  ;; remat set without colliding with vector sub-slots.
+  (for [abi (iterator.range 0 2)]
+    (let
+      [ir-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "stdlib_crypto_v")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          4
+          (irt.blocks
+            "entry:
+             %0 = vector_load 0, 0 lanes 4 : i64
+             %1 = addr_of %0
+             store_ptr %1, 10 : i64
+             %2 = load %1 : i64
+             %3 = load %1 : i64
+             return %2")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [main-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          0
+          (irt.blocks "entry:
+          return 0")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [program : ir.CompilerIrProgram
+        (ir.CompilerIrProgram.Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-function-seq-prepend
+            (& ir-fn)
+            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))]
+      [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [backend-state : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        backend-state
+        false)
+      (match (compiler-backend-test-emit-program-with-state
+        backend-state
+        target
+        program
+        spans
+        true)
+        [(Ok asm)
+          (let
+            [body : String
+              (compiler-backend-asm-function-body asm "_tl_stdlib_crypto_v")]
+            (test.assert-true
+              (if (= abi 0)
+                (and
+                  (asm-has? body "    vmovdqu %ymm14, -48(%rsp)\n")
+                  (asm-has? body "    leaq -48(%rsp), %r10\n")
+                  (asm-lacks? body "    movq %r8, -48(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -40(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -32(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, -24(%rsp)\n"))
+                (and
+                  (asm-has? body "    vmovdqu %ymm14, 0(%rsp)\n")
+                  (asm-has? body "    leaq 0(%rsp), %r10\n")
+                  (asm-lacks? body "    movq %r8, 0(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 8(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 16(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 24(%rsp)\n")))
+              "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
+        [(Err _)
+          (test.assert-true
+            false
+            "expected vector remat AddrOf IR emission to succeed")]))))
+
+(test
+  backend-direct-stack-param-over-16-uses-linux-and-windows
+  ;; Direct IR function with >16 vars and >16 body uses of stack-homed incoming
+  ;; stack param %6: must still read directly from caller incoming slot without
+  ;; a prologue copy into a local spill slot.
+  (for [abi (iterator.range 0 2)]
+    (let
+      [ir-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "dsp_hot_ir")
+          (compiler-backend-direct-stack-params-ir-params8 false)
+          (ast.AstType.I64)
+          28
+          (irt.blocks
+            "entry:
+             %8 = call ext_sink(%0, %1, %2, %3, %4, %5) : i64
+             %9 = add %8, %6 : i64
+             %10 = add %9, %6 : i64
+             %11 = add %10, %6 : i64
+             %12 = add %11, %6 : i64
+             %13 = add %12, %6 : i64
+             %14 = add %13, %6 : i64
+             %15 = add %14, %6 : i64
+             %16 = add %15, %6 : i64
+             %17 = add %16, %6 : i64
+             %18 = add %17, %6 : i64
+             %19 = add %18, %6 : i64
+             %20 = add %19, %6 : i64
+             %21 = add %20, %6 : i64
+             %22 = add %21, %6 : i64
+             %23 = add %22, %6 : i64
+             %24 = add %23, %6 : i64
+             %25 = add %24, %6 : i64
+             %26 = add %25, %6 : i64
+             %27 = add %26, %7 : i64
+             return %27")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [main-fn : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (ci.intern "main")
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          0
+          (irt.blocks "entry:
+          return 0")
+          ir.CompilerIrFunctionAbi.Ordinary
+          false)]
+      [program : ir.CompilerIrProgram
+        (ir.CompilerIrProgram.Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-function-seq-prepend
+            (& ir-fn)
+            (& (ir.compiler-ir-function-seq1 (& main-fn))))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))]
+      [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [backend-state : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        backend-state
+        true)
+      (match (compiler-backend-test-emit-program-with-state
+        backend-state
+        target
+        program
+        spans
+        true)
+        [(Ok asm)
+          (let
+            [body : String
+              (compiler-backend-asm-function-body asm "_tl_dsp_hot_ir")]
+            (test.assert-true
+              (and
+                (not (string.eq (& body) ""))
+                (or (= abi 0) (asm-has? body ".seh_endprologue")))
+              "immutable incoming stack param with >16 uses emits cleanly on Linux and Win64 SEH"))]
+        [(Err _)
+          (test.assert-true false "expected dsp_hot_ir emission to succeed")]))))
+
+(test
+  backend-ipra-asm-scanner-soundness
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [leaf-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "_tl_leaf:\n    .cfi_startproc\n    movl $1, %eax\n    addq %rdi, %r10\n    xorps %xmm2, %xmm2\n    movq %r10, -8(%rsp)\n    ret\n    .cfi_endproc\n"
+        false
+        state)]
+    [idiv-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    cqto\n    idivq %rcx\n    ret\n"
+        false
+        state)]
+    [imul2-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    imulq %rdi, %rsi\n    ret\n"
+        false
+        state)]
+    [imul1-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    imulq %rcx\n    ret\n"
+        false
+        state)]
+    [abort-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    cmpq %rsi, %rdi\n    jb .Lok\n    call .L_tl_abort_tl_oob_abort_at\n.Lok:\n    movq %rdi, %rax\n    ret\n"
+        false
+        state)]
+    [syscall-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    syscall\n    ret\n"
+        false
+        state)]
+    [unknown-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    foobarq %rdi, %rax\n    ret\n"
+        false
+        state)]
+    [vgather-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    vgatherdps %ymm2, (%rdi,%ymm1,4), %ymm0\n    ret\n"
+        false
+        state)]
+    [switch-ok-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    jmp *(%r10)\n"
+        false
+        state)]
+    [tail-ind-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    jmp *%r11\n"
+        true
+        state)]
+    [movsq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsq\n    ret\n"
+        false
+        state)]
+    [movsb-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsb\n    ret\n"
+        false
+        state)]
+    [movsbq-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    movsbq (%rdi), %r8\n    ret\n"
+        false
+        state)]
+    [semi-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    nop; movq $1, %r8\n    ret\n"
+        false
+        state)]
+    [semi-label-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "foo: movq $1, %r8; bar:\n    ret\n"
+        false
+        state)]
+    [jcc-local-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je .Ldone\n    jne 1f\n1:\n.Ldone:\n    ret\n"
+        false
+        state)]
+    [jcc-nonlocal-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    je _tl_other\n    ret\n"
+        false
+        state)]
+    [jcc-tail-merge-acc : backend.CompilerBackendIpraScanAcc
+      (backend.compiler-backend-ipra-scan-text-standalone
+        "    testq %rdi, %rdi\n    jne .L_tl_tail_1\n    ret\n"
+        false
+        state)]
+    (test.assert-true
+      (and (not leaf-acc.fail-closed?) (= leaf-acc.gp 1025) (= leaf-acc.xmm 4))
+      "leaf asm scanner extracts exact GP {rax,r10} and XMM {xmm2} masks")
+    (test.assert-true
+      (and (not idiv-acc.fail-closed?) (= idiv-acc.gp 5))
+      "idivq clobbers implicit {rax,rdx}")
+    (test.assert-true
+      (and (not imul2-acc.fail-closed?) (= imul2-acc.gp 64))
+      "2-op imulq writes only destination register")
+    (test.assert-true
+      (and (not imul1-acc.fail-closed?) (= imul1-acc.gp 5))
+      "1-op imulq writes implicit {rax,rdx}")
+    (test.assert-true
+      (and (not abort-acc.fail-closed?) (= abort-acc.gp 1) (= abort-acc.xmm 0))
+      "noreturn abort call does not fail closed")
+    (test.assert-true
+      (and
+        syscall-acc.fail-closed?
+        unknown-acc.fail-closed?
+        vgather-acc.fail-closed?)
+      "syscall, unrecognized mnemonics, and vgather fail closed")
+    (test.assert-true
+      (and (not switch-ok-acc.fail-closed?) tail-ind-acc.fail-closed?)
+      "jmp * fails closed iff function contains TailCallIndirect")
+    (test.assert-true
+      (and
+        (not movsq-acc.fail-closed?)
+        (= movsq-acc.gp 192)
+        (not movsb-acc.fail-closed?)
+        (= movsb-acc.gp 192)
+        (not movsbq-acc.fail-closed?)
+        (= movsbq-acc.gp 256))
+      "non-rep movsb/movsq clobber {rsi,rdi} while movsbq writes only dst")
+    (test.assert-true
+      (and semi-acc.fail-closed? semi-label-acc.fail-closed?)
+      "semicolon statement separator fails closed anywhere on a non-comment line")
+    (test.assert-true
+      (and
+        (not jcc-local-acc.fail-closed?)
+        (= jcc-local-acc.gp 0)
+        (= jcc-local-acc.xmm 0)
+        jcc-nonlocal-acc.fail-closed?
+        jcc-tail-merge-acc.fail-closed?)
+      "conditional jumps require intra-function local target; non-local and .L_tl_tail_ fail closed")))
+
+(test
+  backend-ipra-end-to-end-linux-and-win64
+  (let
+    [source : String
+      "(define (use_leaf [a : i64] [b : i64]) : i64
+  (let [k : i64 (+ b 7)]
+    (let [r : i64 (add1 a)]
+      (+ (+ r b) k))))
+(define (use_leaf_f64 [a : i64] [b : i64] [x : f64]) : f64
+  (let [y : f64 (+ x 1.0)]
+    (let [r : i64 (add1 a)]
+      (+ y (+ x (cast (+ r b) : f64))))))
+(define (add1 [x : i64]) : i64
+  (if (<= x 0)
+    1
+    (+ (bit-xor x 3) (add1 (- x 1)))))"]
+    [linux-res
+      (compiler-backend-emit-source-opt2-for-target-and-entry
+        (string.copy (& source))
+        (be_state.CompilerBackendTarget.Linux)
+        false)]
+    [win-res
+      (compiler-backend-emit-source-opt2-for-target-and-entry
+        (string.copy (& source))
+        (be_state.CompilerBackendTarget.Windows)
+        false)]
+    (match linux-res
+      [(Ok linux-asm)
+        (let
+          [fn-use : String
+            (compiler-backend-asm-function-body
+              (string.copy (& linux-asm))
+              "_tl_use_leaf")]
+          [fn-flt : String
+            (compiler-backend-asm-function-body
+              (string.copy (& linux-asm))
+              "_tl_use_leaf_f64")]
+          [pos-add1 : i64
+            (backend.compiler-backend-string-find-from
+              (string.copy (& linux-asm))
+              "_tl_add1:\n"
+              0)]
+          [pos-use : i64
+            (backend.compiler-backend-string-find-from
+              (string.copy (& linux-asm))
+              "_tl_use_leaf:\n"
+              0)]
+          (test.assert-true
+            (and (>= pos-add1 0) (>= pos-use 0) (< pos-add1 pos-use))
+            "bottom-up SCC emits callee _tl_add1 before caller _tl_use_leaf on Linux")
+          (test.assert-true
+            (and
+              (asm-has? fn-use "    call _tl_add1\n")
+              (asm-lacks? fn-use "    pushq %rbx\n")
+              (asm-lacks? fn-use "    pushq %r12\n")
+              (asm-lacks? fn-use "    pushq %r13\n"))
+            "Linux use_leaf keeps live params in untouched caller-saved regs with zero CSR saves")
+          (test.assert-true
+            (and
+              (asm-has? fn-flt "    call _tl_add1\n")
+              (asm-lacks? fn-flt "    movsd %xmm0, -")
+              (asm-lacks? fn-flt "    pushq %rbx\n"))
+            "Linux use_leaf_f64 keeps live f64 in %xmm0 across int-only add1 call with zero spills"))]
+      [(Err _) (test.assert-true false "IPRA emit failed")])
+    (match win-res
+      [(Ok win-asm)
+        (let
+          [fn-use : String
+            (compiler-backend-asm-function-body
+              (string.copy (& win-asm))
+              "_tl_use_leaf")]
+          [fn-flt : String
+            (compiler-backend-asm-function-body
+              (string.copy (& win-asm))
+              "_tl_use_leaf_f64")]
+          (test.assert-true
+            (and
+              (asm-has? fn-use "    call _tl_add1\n")
+              (asm-lacks? fn-use "    pushq %rbx\n")
+              (asm-lacks? fn-use "    pushq %r12\n")
+              (asm-lacks? fn-use "    pushq %r13\n"))
+            "Win64 use_leaf keeps live params in untouched caller-saved regs with zero CSR saves")
+          (test.assert-true
+            (and
+              (asm-has? fn-flt "    call _tl_add1\n")
+              (asm-lacks? fn-flt ".seh_savexmm")
+              (asm-lacks? fn-flt "    movsd %xmm0, -"))
+            "Win64 use_leaf_f64 keeps live f64 in volatile %xmm0 across int-only add1 without .seh_savexmm"))]
+      [(Err _) (test.assert-true false "IPRA emit failed")])))
+
+(test
+  backend-ipra-peephole-keeps-live-r11-across-call
+  (let
+    [live-in : String
+      "_tl_ipra_r11_live:\n.Lf0_entry:\n    call _tl_alloc\n    movq %rax, %r11\n    movq %r11, %rdi\n    call _tl_leaf\n    movq (%r11), %rax\n    ret\n"]
+    [live-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        live-in
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [dead-in : String
+      "_tl_ipra_r11_dead:\n.Lf0_entry:\n    call _tl_alloc\n    movq %rax, %r11\n    movq %r11, %rdi\n    call _tl_leaf\n    ret\n"]
+    [dead-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        dead-in
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has? live-out "    movq %rax, %r11\n")
+      "opt2 GP-move fusion preserves movq %rax, %r11 when %r11 is read after call _tl_leaf")
+    (test.assert-true
+      (and
+        (asm-has? dead-out "    movq %rax, %rdi\n")
+        (asm-lacks? dead-out "    movq %rax, %r11\n"))
+      "opt2 GP-move fusion still folds movq %rax, %r11 when %r11 is dead after call _tl_leaf")))

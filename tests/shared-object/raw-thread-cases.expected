@@ -9,6 +9,7 @@ concurrency_contract_observers
 env_thread_sync
 fatal_backtrace_thread
 format_writer_capabilities
+installed_stdlib_http_loopback
 null_arena_sentinel
 runtime_arena_tls_jobs
 runtime_atomic_joined_cells

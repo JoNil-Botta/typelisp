@@ -40,6 +40,7 @@
 (import compiler_ctfe as ctfe)
 (import lint_manual_result)
 (import lint_match_coverage)
+(import lint_string_escape)
 (import lint_config_core as lint_config)
 (import config_cli_core as config_cli)
 (import lint_baseline_cli as baseline)
@@ -867,6 +868,8 @@
             "redundant-function-name")]
         [redundant-begin-enabled
           (lint_policy.lint-policy-rule-enabled? policy "redundant-begin")]
+        [string-escape-enabled
+          (lint_policy.lint-policy-rule-enabled? policy "unknown-string-escape")]
         [name-case-enabled
           (or
             (lint_policy.lint-policy-rule-enabled? policy "global-name-case")
@@ -909,10 +912,14 @@
           (if redundant-begin-enabled
             (lint_core.lint-redundant-begin-scan (& source) with-redundant)
             with-redundant)]
+        [with-escapes : lint_core.LintFindings
+          (if string-escape-enabled
+            (lint_string_escape.lint-string-escape-scan (& source) with-begin)
+            with-begin)]
         [active
           (if (or deprecated-enabled redundant-begin-enabled)
-            (selfhost-lint-active-findings (& source) cfgs with-begin)
-            with-begin)]
+            (selfhost-lint-active-findings (& source) cfgs with-escapes)
+            with-escapes)]
         (selfhost-lint-filter-derived-origins path source active))]))
 
 ;: Structural equality of two `if` branches for `identical-if-branches`:

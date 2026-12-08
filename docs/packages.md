@@ -334,8 +334,9 @@ match the commit. Orphan entries are listed with unverified integrity. Verify
 reports unavailable if the published directory changes during the check.
 Size is best effort and can be unavailable for a verified checkout.
 
-All three commands run without invoking Git, accessing the network, acquiring
-a writer lock, creating directories, repairing entries, or changing files.
+Location, status and verify run without invoking Git, accessing the network,
+acquiring a writer lock, creating directories, repairing entries, or changing
+files.
 They accept `--message-format <human|json>`. JSON uses the schema-1
 [CLI event stream](cli-events.md). Unavailable observations, inventory or lock
 errors, missing or non-regular selected manifests, and invalid arguments yield
@@ -345,6 +346,44 @@ nonzero, and succeeds with no locked references when the inventory is readable.
 Run `typelisp cache --help` for the supported commands and options. The CLI
 rejects unknown commands or options, positional arguments, missing or duplicate
 option values, and unsupported message formats.
+
+### Pruning the package cache
+
+`typelisp cache prune` lists cache slots that no row of the selected
+package's `typelisp.lock` references. Every declared row protects its slot,
+including rows for other targets, tests or inactive dependencies. Without
+`--apply` the command only reads, and repeated runs print the same sorted
+`candidate` rows. Nothing is pruned implicitly: builds, fetches and queries
+never prune.
+
+`typelisp cache prune --apply` holds the package-lock writer lock, rereads the
+lock, and takes the cache namespace lock `prune.lock` in the cache directory.
+It then recomputes the candidates, so an earlier dry run authorizes nothing.
+Each candidate is checked again under its slot lock. An entry that a lock row
+now references is reported as `skipped ... referenced`, and one that changed
+is reported as `skipped ... changed`. A pruned entry is renamed in place to
+`<slot>.pruned.<token>` and reported as `pruned <slot> <token>`.
+
+Builds pin each cache entry they use through `<slot>.lease` next to the slot.
+The pin is taken before the entry is looked up or published and lasts until
+the build process exits, so it covers compiler, TLCI and native-input reads.
+Dependency workers pin the entries they receive. On Linux, child processes
+inherit the pin and keep it after their parent exits. Prune never waits for a
+pin: a pinned entry is reported as `skipped ... in-use`. A build that starts
+while prune moves its entry waits for the move and then fetches the entry
+again. Lease and slot lock files are coordination files and are never
+deleted, including by purge.
+
+`typelisp cache restore <token>` verifies the quarantined entry against its
+own metadata and slot, then renames it back. It refuses to replace an
+occupied slot. `typelisp cache purge <token>` deletes only the recorded
+quarantined tree, without following links. Each prune writes a journal record
+under `prune/<token>/` in the cache directory before it moves anything. The
+record names the slot and token, never a remote URL. If a prune, restore or
+purge is interrupted, the next command that takes the namespace lock completes
+or rolls back the recorded step. Records are the only proof of ownership: age
+and modification times are never used. None of these commands contacts a
+remote.
 
 To enable Bash completion for these commands, run
 `source scripts/typelisp-cache-completion.sh` from the repository checkout.

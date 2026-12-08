@@ -63,11 +63,23 @@
       [sh : i64 (le.read-u64 image 40)]
       [note : i64 (+ 64 (* p.headers 56))]
       [last-end : i64 0]
-      [kinds : (Array i64 7) (array 6 1 1 1 1685382481 4 7)]
-      [permissions : (Array i64 7) (array 4 4 5 6 6 4 4)]
+      [tls? : bool (> (array-ref p.ranges input.tbss).alignment 0)]
+      [index? : bool (> (array-ref p.ranges input.unwind-index).alignment 0)]
+      [kinds : (Array i64 8) (array 6 1 1 1 1685382481 4 7 layout.gnu-eh-frame)]
+      [permissions : (Array i64 8) (array 4 4 5 6 6 4 4 4)]
       (unless
         (and
-          (or (= p.headers 6) (= p.headers 7))
+          (=
+            p.headers
+            (+
+              6
+              (+
+                (if tls?
+                  1
+                  0)
+                (if index?
+                  1
+                  0))))
           (reader.range-present? n note build_id.note-size)
           (=
             sh
@@ -75,9 +87,14 @@
           (>= sh (+ note build_id.note-size))
           (= (% sh 8) 0))
         (return (Err "invalid static ELF header table span")))
-      (for [i (iterator.range 0 p.headers)]
+      (for [h (iterator.range 0 p.headers)]
         (let
-          [at : i64 (+ 64 (* i 56))]
+          [at : i64 (+ 64 (* h 56))]
+          ;; Role 7 is PT_GNU_EH_FRAME, written after the optional PT_TLS.
+          [i : i64
+            (if (and index? (= h (- p.headers 1)))
+              7
+              h)]
           [offset : i64 (le.read-u64 image (+ at 8))]
           [addr : i64 (le.read-u64 image (+ at 16))]
           [file : i64 (le.read-u64 image (+ at 32))]
@@ -132,6 +149,18 @@
                   (= file build_id.note-size)
                   (= mem build_id.note-size))
                 (return (Err "invalid build ID note segment")))]
+            [(= i 7)
+              (let
+                [r : (& p layout.Range)
+                  (& (array-ref p.ranges input.unwind-index))]
+                (unless
+                  (and
+                    (= offset r.start)
+                    (= addr (+ layout.image-base r.start))
+                    (= file (- r.end r.start))
+                    (= mem file)
+                    (= a r.alignment))
+                  (return (Err "invalid PT_GNU_EH_FRAME"))))]
             [else
               (let
                 [tls : (& p layout.Range) (& (array-ref p.ranges input.tbss))]
@@ -156,7 +185,7 @@
               r.alignment
               1)]
           [file-backed : bool (and (!= i input.bss) (!= i input.tbss))]
-          [perms : (Array i64 10) (array 0 6 2 2 3 3 1027 2 2 2)]
+          [perms : (Array i64 11) (array 0 6 2 2 3 3 1027 2 2 2 2)]
           (unless
             (and
               (=

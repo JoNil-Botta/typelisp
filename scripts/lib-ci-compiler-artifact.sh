@@ -328,17 +328,27 @@ scripts/expand-integration-manifest.awk
 $_ci_manifests
 EOF
 }
+# The scripts the bootstrap runs, closed under sourcing; the envelope binds
+# their hashes. verify-ci-compiler-artifacts.sh rejects a sourced lib not listed.
 cica_recipes() {
     cica_hash_map <<'PATHS'
 scripts/ci-verify.sh
+scripts/lib-ci-local.sh
+scripts/lib-ci-bootstrap-transport.sh
+scripts/lib-ci-timing.sh
+scripts/lib-benchmark.sh
 scripts/check-bootstrap-fixpoint.sh
+scripts/lib-bootstrap-fixpoint-control.sh
+scripts/lib-stage0.sh
 scripts/lib-native-link.sh
+scripts/lib-gate.sh
 scripts/lib-linux-entry.sh
 scripts/lib-manifest.sh
 scripts/lib-ci-gates.sh
 scripts/lib-build-provenance.sh
 scripts/check-build-invariance.sh
 scripts/lib-build-invariance-batch.sh
+scripts/lib-src-core-tli.sh
 scripts/lib-bounded-pool.sh
 scripts/run-memory-bounded.sh
 scripts/lib-linux-memory-limit.sh
@@ -347,6 +357,8 @@ scripts/lib-windows-native-argument.ps1
 scripts/ci-compiler-artifact.sh
 scripts/lib-ci-compiler-artifact.sh
 scripts/ci-lane.sh
+scripts/lib-simd-execution.sh
+scripts/lib-self-compile.sh
 PATHS
 }
 

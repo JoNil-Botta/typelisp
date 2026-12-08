@@ -11,6 +11,9 @@ file discarded.tl
 (import tlci_pages as pages)
 (import compiler_surface_hydrate as hydrate)
 (import compiler_embedded_stdlib_tlci_codec as codec)
+(import compiler_parse_core as parse)
+(import compiler_symbols as symbols)
+(import sym_i64_env)
 
 (define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (ctfe.compiler-ctfe-eval expr env 1)
@@ -39,6 +42,18 @@ file discarded.tl
 (define (discard-codec-model [payload : (& (__tl_dyn-array u8))])
   (codec.compiler-embedded-stdlib-tlci-codec-model payload)
   unit)
+
+(define (discard-parse [src : (& str)])
+  (parse.parse-ast-source src)
+  unit)
+
+(define (discard-parse-recovery [src : (& str)] [cfgs : sym_i64_env.SymI64Env])
+  (parse.parse-ast-source-recovery-diagnostic "input.tl" src cfgs 8)
+  unit)
+
+(define (discard-symbols [program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)])
+  (symbols.build-compiler-symbols-diagnostic-with-paths program paths)
+  unit)
 end-file
 file handled.tl
 (import compiler_ast_types as ast)
@@ -46,6 +61,8 @@ file handled.tl
 (import tlci_core as tlci)
 (import compiler_surface_hydrate as hydrate)
 (import compiler_embedded_stdlib_tlci_codec as codec)
+(import compiler_parse_core as parse)
+(import compiler_symbols as symbols)
 
 (define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
   (let [_eval-result (ctfe.compiler-ctfe-eval expr env 1)]
@@ -72,6 +89,19 @@ file handled.tl
 (define (discard-pattern-observation [observe : (-> ctfe.CtfePatternMatch)])
   (observe)
   unit)
+
+(define (check-parse [src : (& str)]) : i64
+  (match (parse.parse-ast-source src)
+    [(Ok _) 1]
+    [(Err _) -1]))
+
+(define (acknowledge-symbols [program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)])
+  (let [_symbols (symbols.build-compiler-symbols-diagnostic-with-paths program paths)]
+    unit))
+
+(define (discard-span-observation [observe : (-> ast.AstExprSpanOracleResult)])
+  (observe)
+  unit)
 end-file
 step source-lint
 run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
@@ -83,7 +113,10 @@ stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatc
 stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
 stdout contains unused must-use value of type compiler_surface_hydrate/ResultCompilerSurfaceKey
 stdout contains unused must-use value of type compiler_embedded_stdlib_tlci_codec/ResultCompilerEmbeddedStdlibTlciCodecModel
-stdout contains lint: 6 finding(s)
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgram
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgramRecovery
+stdout contains unused must-use value of type compiler_symbols/ResultCompilerSymbolsDiagnostic
+stdout contains lint: 9 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 
@@ -102,7 +135,10 @@ stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatc
 stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
 stdout contains unused must-use value of type compiler_surface_hydrate/ResultCompilerSurfaceKey
 stdout contains unused must-use value of type compiler_embedded_stdlib_tlci_codec/ResultCompilerEmbeddedStdlibTlciCodecModel
-stdout contains lint: 6 finding(s)
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgram
+stdout contains unused must-use value of type compiler_parse_core/ResultAstProgramRecovery
+stdout contains unused must-use value of type compiler_symbols/ResultCompilerSymbolsDiagnostic
+stdout contains lint: 9 finding(s)
 stdout contains lint: 0 finding(s)
 stdout not-contains handled.tl:
 

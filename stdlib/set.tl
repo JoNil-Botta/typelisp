@@ -27,6 +27,9 @@
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
+(import stdlib.debug_unordered_hook)
+
+;; lint-allow: unused-import
 (import stdlib.string)
 
 ;: Emit a generated hash set module for key type `T`.
@@ -147,6 +150,14 @@
             `(define (hash-key [key : (& key ,T)]) : i64
               (key_hash.hash key))])]
       [unit-type : comptime.Expr (comptime.type-expr T)]
+      ;; Debug prints values ordered by their rendered bytes, never by bucket.
+      ;; A program that never loads stdlib.format never expands the hook.
+      [debug-decls : comptime.ExprList
+        (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+          (comptime.expr-list-cons
+            `(stdlib.debug_unordered_hook.debug-hook ,T ,T "set")
+            (comptime.expr-list-empty))
+          (comptime.expr-list-empty))]
       [string-imports : comptime.ExprList
         (match key-kind
           [1
@@ -232,6 +243,7 @@
       `(begin
         (module ,module-name)
         ,@string-imports
+        ,@debug-decls
         (defenum Slot
           (Empty)
           (Tombstone)

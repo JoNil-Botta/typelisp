@@ -1,0 +1,522 @@
+;; Native fake-tool coverage for the bounded probe runner. The program is its
+;; own fake tool: a probe sets TYPELISP_PROBE_FIXTURE in the exact child
+;; environment and `main` then behaves as the selected mode.
+(import toolchain_profile_probe as probe)
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.process)
+(import stdlib.string)
+(import stdlib.str_cat)
+(import stdlib.test)
+(import stdlib.time)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+
+(cfg
+  windows
+  (unsafe
+    (extern (current-process) : i64 (:symbol "GetCurrentProcess"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (get-handle-count [process : i64] [count : (MutPtr i32)]) : i32 (:symbol "GetProcessHandleCount"))))
+
+(define fixture-name : String
+  "TYPELISP_PROBE_FIXTURE")
+(define inherited-name : String
+  "TYPELISP_PROBE_INHERITED")
+
+(define (handle-count) : i64
+  (cfg
+    windows
+    (unsafe
+      (let
+        [count : i32 0]
+        (test.assert-true
+          (!= (get-handle-count (current-process) (ptr-addr-of count)) 0)
+          "count handles")
+        (cast count : i64)))
+    (string.string-length (& (fs.read-dir "/proc/self/fd")))))
+
+;; ---- fake tool modes -------------------------------------------------------
+(define (filled [byte : i64] [count : i64]) : String
+  (let
+    [buf : byte_buf.ByteBuf (byte_buf.with-capacity count)]
+    (for [_i (iterator.range 0 count)]
+      (set! buf (byte_buf.push buf (cast byte : u8))))
+    (byte_buf.to-string buf)))
+
+(define (out [text : (& str)]) : unit
+  (io.stdout-write (byte_buf.str-as-bytes text)))
+
+(define (report-env [name : (& str)]) : unit
+  (out
+    (&
+      (str_cat.str-cat
+        "env "
+        name
+        "="
+        (if (env.var-exists? name)
+          (env.var-value name)
+          "absent")
+        "\n"))))
+
+(define (mode-echo) : i64
+  (out (& (str_cat.str-cat "argv0=" (io.arg 0) "\n")))
+  (for [i (iterator.range 1 (io.arg-count))]
+    (out (& (str_cat.str-cat "arg=" (io.arg i) "\n"))))
+  (report-env "PATH")
+  (report-env "HOME")
+  (report-env (& inherited-name))
+  (report-env "LC_ALL")
+  (report-env (& fixture-name))
+  (out "stdin=")
+  (while (not (io.stdin-eof?))
+    (let
+      [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 4096)]
+      (io.stdout-write (byte_buf.as-bytes (& chunk)))))
+  (out "\n")
+  0)
+
+(define (mode-flood [stderr? : bool]) : i64
+  (let
+    [chunk : String (filled 121 65536)]
+    (while true
+      (if stderr?
+        (io.stderr-write (byte_buf.str-as-bytes (& chunk)))
+        (io.stdout-write (byte_buf.str-as-bytes (& chunk))))))
+  0)
+
+(define (mode-exact [count : i64]) : i64
+  (out (& (filled 120 count)))
+  0)
+
+(define (byte-text [values : (& (Slice i64))]) : String
+  (let
+    [buf : byte_buf.ByteBuf (byte_buf.new)]
+    (for [i (iterator.range 0 (length values))]
+      (set! buf (byte_buf.push buf (cast (array-ref values i) : u8))))
+    (byte_buf.to-string buf)))
+
+;; NUL, non-UTF-8 and response-file-looking bytes.
+(define (binary-payload) : String
+  (let
+    [values : (Array i64 12) (array 0 255 254 10 64 97 114 103 115 46 114 0)]
+    (byte-text (& values))))
+
+(define (mode-binary) : i64
+  (out (& (binary-payload)))
+  (io.stderr-write (byte_buf.str-as-bytes "@response.rsp"))
+  0)
+
+(define (mode-sleep) : i64
+  (let
+    [_slept : time.ResultTimeUnit (time.sleep-ms 60000)]
+    0))
+
+;; Replace this running image's selected path with a prepared sibling.
+(define (mode-replace) : i64
+  (if (= (fs.rename-status (& (io.arg 1)) (& (io.arg 2))) 0)
+    0
+    3))
+
+(define (fixture-main [mode : (& str)]) : i64
+  (cond
+    [(string.eq mode "echo") (mode-echo)]
+    [(string.eq mode "flood-stdout") (mode-flood false)]
+    [(string.eq mode "flood-stderr") (mode-flood true)]
+    [(string.eq mode "exact") (mode-exact (string.>int (& (io.arg 1))))]
+    [(string.eq mode "binary") (mode-binary)]
+    [(string.eq mode "sleep") (mode-sleep)]
+    [(string.eq mode "exit") 7]
+    [(string.eq mode "replace") (mode-replace)]
+    [else 99]))
+
+;; ---- parent checks ---------------------------------------------------------
+(define (strings [items : (& (Slice String))]) : svec.Vec
+  (let
+    [v : svec.Vec (svec.new)]
+    (for [i (iterator.range 0 (length items))]
+      (svec.push-ref! (&mut v) (string.copy (& (array-ref items i)))))
+    v))
+
+(define (self-path) : String
+  (let
+    [arg : String (io.arg 0)]
+    [absolute : String
+      (if (fs.path-absolute? (& arg))
+        arg
+        (fs.path-join (& (fs.current-dir)) (& arg)))]
+    (cfg
+      windows
+      (if (io.file-exists? (string.copy (& absolute)))
+        absolute
+        (str_cat.str-cat absolute ".exe"))
+      absolute)))
+
+(define (scratch-dir) : String
+  (str_cat.str-cat (self-path) ".probe-scratch"))
+
+(define (fixture-names) : svec.Vec
+  (let
+    [names : (Array String 1) (array "TYPELISP_PROBE_FIXTURE")]
+    (strings (& names))))
+
+(define (open [executable : (& str)] [limits : probe.ProbeLimits]) : probe.ProbeSession
+  (match (probe.open-session
+    (probe.setup-discovery-authority)
+    executable
+    (& (scratch-dir))
+    limits
+    (fixture-names))
+    [(OkProbeSession session) session]
+    [(ErrProbeSession failure)
+      (io.panic (& (probe.failure-message (& failure))))]))
+
+(define (mode-request [mode : (& str)] [argv : svec.Vec] [stdin : String]) : probe.ProbeRequest
+  (let
+    [names : (Array String 2) (array "LC_ALL" "TYPELISP_PROBE_FIXTURE")]
+    [values : (Array String 2) (array "C" (string.copy mode))]
+    (probe.request argv (strings (& names)) (strings (& values)) stdin)))
+
+(define (no-args) : svec.Vec
+  (svec.new))
+
+(define (one-arg [value : (& str)]) : svec.Vec
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) (string.copy value))
+    v))
+
+(define (result-kind [result : (& probe.ProbeResult)]) : String
+  (match result
+    [(ProbeOk _) "ok"]
+    [(ProbeErr failure) (probe.failure-kind failure)]))
+
+(define (expect-kind
+  [result : (& probe.ProbeResult)]
+  [kind : (& str)]
+  [label : (& str)]) : unit
+  (test.assert-true
+    (string.eq (& (result-kind result)) kind)
+    (str_cat.str-cat label ": got " (result-kind result))))
+
+(define (check-echo [session : (&mut probe.ProbeSession)] [exe : (& str)]) : unit
+  (let
+    [argv : (Array String 3) (array "plain" "two words" "@file.rsp")]
+    [result : probe.ProbeResult
+      (probe.run
+        session
+        (& (mode-request "echo" (strings (& argv)) "stdin bytes")))]
+    [expected : String
+      (str_cat.str-cat
+        "argv0="
+        exe
+        "\narg=plain\narg=two words\narg=@file.rsp\n"
+        "env PATH=absent\nenv HOME=absent\nenv TYPELISP_PROBE_INHERITED=absent\n"
+        "env LC_ALL=C\nenv TYPELISP_PROBE_FIXTURE=echo\nstdin=stdin bytes\n")]
+    (match result
+      [(ProbeOk transcript)
+        (test.assert-true
+          (string.eq (& (byte_buf.to-string transcript.stdout)) (& expected))
+          "exact argv[0], argv, environment and stdin")
+        (test.assert-true (= transcript.stderr-observed 0) "empty stderr")]
+      [(ProbeErr failure)
+        (io.panic
+          (& (str_cat.str-cat "echo: " (probe.failure-message (& failure)))))])))
+
+(define (check-timeout [exe : (& str)]) : unit
+  (let
+    [limits : probe.ProbeLimits (probe.default-limits)]
+    (set! limits.timeout-ms 300)
+    (let
+      [session : probe.ProbeSession (open exe limits)]
+      [before : i64 (time.ms-or (time.monotonic-ms) -1)]
+      [result : probe.ProbeResult
+        (probe.run (&mut session) (& (mode-request "sleep" (no-args) "")))]
+      (expect-kind (& result) "timeout" "deadline")
+      (test.assert-true
+        (< (- (time.ms-or (time.monotonic-ms) -1) before) 20000)
+        "the deadline terminated the tree"))))
+
+(define (check-flood [exe : (& str)] [mode : (& str)]) : unit
+  (let
+    [limits : probe.ProbeLimits (probe.default-limits)]
+    (set! limits.stdout-bytes 4096)
+    (set! limits.stderr-bytes 4096)
+    (let
+      [session : probe.ProbeSession (open exe limits)]
+      (match (probe.run (&mut session) (& (mode-request mode (no-args) "")))
+        [(ProbeErr (ProbeOutputLimit transcript))
+          (test.assert-true
+            (<= (byte_buf.len (& transcript.stdout)) 4096)
+            "stdout prefix within cap")
+          (test.assert-true
+            (<= (byte_buf.len (& transcript.stderr)) 4096)
+            "stderr prefix within cap")
+          (test.assert-true
+            (or
+              (> transcript.stdout-observed 4096)
+              (> transcript.stderr-observed 4096))
+            "observed length exceeds the cap")]
+        [_
+          (test.assert-true
+            false
+            (str_cat.str-cat mode ": unexpected probe result"))]))))
+
+(define (check-exact-cap [exe : (& str)]) : unit
+  (let
+    [limits : probe.ProbeLimits (probe.default-limits)]
+    (set! limits.stdout-bytes 1000)
+    (let
+      [session : probe.ProbeSession (open exe limits)]
+      (match (probe.run
+        (&mut session)
+        (& (mode-request "exact" (one-arg "1000") "")))
+        [(ProbeOk transcript)
+          (test.assert-true
+            (and
+              (= (byte_buf.len (& transcript.stdout)) 1000)
+              (= transcript.stdout-observed 1000))
+            "exactly the cap is retained")]
+        [_
+          (test.assert-true
+            false
+            (str_cat.str-cat "cap" ": unexpected probe result"))])
+      (match (probe.run
+        (&mut session)
+        (& (mode-request "exact" (one-arg "1001") "")))
+        [(ProbeErr (ProbeOutputLimit transcript))
+          (test.assert-true
+            (and
+              (= (byte_buf.len (& transcript.stdout)) 1000)
+              (= transcript.stdout-observed 1001))
+            "cap + 1 keeps the cap prefix and the exact count")]
+        [_
+          (test.assert-true
+            false
+            (str_cat.str-cat "cap + 1" ": unexpected probe result"))]))))
+
+(define (check-binary-and-status [session : (&mut probe.ProbeSession)]) : unit
+  (match (probe.run session (& (mode-request "binary" (no-args) "")))
+    [(ProbeOk transcript)
+      (test.assert-true
+        (string.eq
+          (& (byte_buf.to-string transcript.stdout))
+          (& (binary-payload)))
+        "binary stdout bytes are preserved")
+      (test.assert-true
+        (string.eq (& (byte_buf.to-string transcript.stderr)) "@response.rsp")
+        "response-looking stderr is data")]
+    [_
+      (test.assert-true
+        false
+        (str_cat.str-cat "binary" ": unexpected probe result"))])
+  (match (probe.run session (& (mode-request "exit" (no-args) "")))
+    [(ProbeErr (ProbeExitStatus transcript))
+      (test.assert-true (= transcript.status 7) "nonzero status is typed")]
+    [_
+      (test.assert-true
+        false
+        (str_cat.str-cat "exit" ": unexpected probe result"))]))
+
+(define (check-budget [exe : (& str)]) : unit
+  (let
+    [limits : probe.ProbeLimits (probe.default-limits)]
+    (set! limits.probe-count 1)
+    (let
+      [session : probe.ProbeSession (open exe limits)]
+      (let
+        [first : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& first) "exit-status" "first probe"))
+      (let
+        [second : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& second) "budget-exhausted" "probe count")))))
+
+(define (child-path [name : (& str)]) : String
+  (fs.path-join (& (scratch-dir)) name))
+
+(define (copy-self [destination : (& str)]) : unit
+  (let
+    [image : byte_buf.ByteBuf (io.read-file (self-path))]
+    (io.write-file destination (byte_buf.as-bytes (& image))))
+  (cfg
+    windows
+    unit
+    (match (process.output
+      (process.command
+        "/bin/chmod"
+        (process.args-append
+          (process.args-single "755")
+          (process.args-single (string.copy destination)))))
+      [(OkProcessOutput output)
+        (test.assert-true (= output.status 0) "chmod fixture copy")]
+      [(ErrProcessOutput _) (io.panic "chmod fixture copy")])))
+
+(define (provenance-ok? [session : (& probe.ProbeSession)]) : bool
+  (match (probe.finish session)
+    [(OkProbeProvenance _) true]
+    [(ErrProbeProvenance _) false]))
+
+(define (check-mutation-before-spawn) : unit
+  (let
+    [copy : String (child-path "mutated.exe")]
+    (copy-self (& copy))
+    (let
+      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+      (let
+        [first : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& first) "exit-status" "copy runs"))
+      (let
+        [bytes : byte_buf.ByteBuf (io.read-file (string.copy (& copy)))]
+        (set! bytes (byte_buf.push bytes (cast 0 : u8)))
+        (io.write-file (& copy) (byte_buf.as-bytes (& bytes))))
+      (let
+        [changed : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& changed) "identity-changed" "in-place mutation"))
+      (let
+        [poisoned : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& poisoned) "session-poisoned" "no probe after a change"))
+      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+    (fs.remove-file-status (& copy))
+    unit))
+
+(define (check-replacement-before-spawn) : unit
+  (let
+    [copy : String (child-path "replaced.exe")]
+    [twin : String (child-path "twin.exe")]
+    (copy-self (& copy))
+    (let
+      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+      (copy-self (& twin))
+      (test.assert-true
+        (>=
+          (fs.atomic-replace-status-owned
+            (string.copy (& twin))
+            (string.copy (& copy)))
+          0)
+        "replace the selected path with identical bytes")
+      (let
+        [changed : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& changed) "identity-changed" "path replacement"))
+      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+    (fs.remove-file-status (& copy))
+    unit))
+
+;; A running image cannot be replaced on Windows; Linux covers the in-flight
+;; replacement detected after the tree settles.
+(define (check-replacement-in-flight) : unit
+  (cfg
+    windows
+    unit
+    (let
+      [copy : String (child-path "inflight.exe")]
+      [twin : String (child-path "inflight-twin.exe")]
+      (copy-self (& copy))
+      (copy-self (& twin))
+      (let
+        [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+        [argv : (Array String 2)
+          (array (string.copy (& twin)) (string.copy (& copy)))]
+        [changed : probe.ProbeResult
+          (probe.run
+            (&mut session)
+            (& (mode-request "replace" (strings (& argv)) "")))]
+        (expect-kind (& changed) "identity-changed" "in-flight replacement")
+        (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+      (fs.remove-file-status (& copy))
+      unit)))
+
+(define (session-kind [executable : (& str)] [limits : probe.ProbeLimits]) : String
+  (match (probe.open-session
+    (probe.setup-discovery-authority)
+    executable
+    (& (scratch-dir))
+    limits
+    (fixture-names))
+    [(OkProbeSession _) "ok"]
+    [(ErrProbeSession failure) (probe.failure-kind (& failure))]))
+
+(define (check-admission) : unit
+  (let
+    [script : String (child-path "tool.sh")]
+    (io.write-file (& script) (byte_buf.str-as-bytes "#!/bin/sh\nexit 0\n"))
+    (test.assert-true
+      (string.eq
+        (& (session-kind (& script) (probe.default-limits)))
+        "unsupported-executable")
+      "scripts are not native images")
+    (fs.remove-file-status (& script)))
+  (let
+    [limits : probe.ProbeLimits (probe.default-limits)]
+    (set! limits.image-bytes 16)
+    (test.assert-true
+      (string.eq
+        (& (session-kind (& (self-path)) limits))
+        "unsupported-executable")
+      "oversized images are rejected"))
+  (test.assert-true
+    (string.eq
+      (& (session-kind (& (scratch-dir)) (probe.default-limits)))
+      "unsupported-executable")
+    "a directory is not an executable")
+  (test.assert-true
+    (string.eq
+      (& (session-kind (& (child-path "missing.exe")) (probe.default-limits)))
+      "unsupported-executable")
+    "a missing executable is rejected"))
+
+(define (run-checks) : i64
+  (let
+    [exe : String (self-path)]
+    [scratch : String (scratch-dir)]
+    (fs.mkdir-status (& scratch))
+    (test.assert-true
+      (env.set! (& inherited-name) "leaked")
+      "set an inherited variable")
+    (let
+      [handles : i64 (handle-count)]
+      (let
+        [session : probe.ProbeSession (open (& exe) (probe.default-limits))]
+        (check-echo (&mut session) (& exe))
+        (check-binary-and-status (&mut session))
+        (match (probe.finish (& session))
+          [(OkProbeProvenance provenance)
+            (test.assert-true (= provenance.probes 3) "provenance probe count")
+            (test.assert-true
+              (string.eq (& provenance.path) (& exe))
+              "provenance path")
+            (test.assert-true
+              (= (string.string-length (& provenance.digest)) 64)
+              "sha256")]
+          [(ErrProbeProvenance failure)
+            (io.panic (& (probe.failure-message (& failure))))]))
+      (check-timeout (& exe))
+      (check-flood (& exe) "flood-stdout")
+      (check-flood (& exe) "flood-stderr")
+      (check-exact-cap (& exe))
+      (check-budget (& exe))
+      (check-mutation-before-spawn)
+      (check-replacement-before-spawn)
+      (check-replacement-in-flight)
+      (check-admission)
+      (test.assert-true
+        (= (handle-count) handles)
+        "every probe handle is released"))
+    (fs.remove-dir-status (& scratch))
+    42))
+
+(define (main) : i64
+  (if (env.var-exists? (& fixture-name))
+    (fixture-main (& (env.var-value (& fixture-name))))
+    (run-checks)))

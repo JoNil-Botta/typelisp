@@ -99850,10 +99850,12 @@
   (tc-context-symbols (& hygiene.use-context)))
 
 (defenum ResultMacroCallDecl
+  (:must-use)
   (Ok MacroMaybeDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCallDeclModule
+  (:must-use)
   (Ok MacroMaybeDecl String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100056,79 +100058,98 @@
           [(No) unit])))))
 
 (defenum ResultMacroExpr
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCompatCall
+  (:must-use)
   (Ok i64)
   (No)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroExprList
+  (:must-use)
   (Ok ast.AstExprList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroArms
+  (:must-use)
   (Ok ast.AstMatchArmList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroLetBindings
+  (:must-use)
   (Ok ast.AstLetBindingList TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroLetBindingsBuild
+  (:must-use)
   (Ok TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroResourceBindings
+  (:must-use)
   (Ok ast.AstResourceBindingList TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroResourceBindingsBuild
+  (:must-use)
   (Ok TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroEnv
+  (:must-use)
   (Ok ctfe_support.CtfeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCheck
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroModuleArg
+  (:must-use)
   (Ok String i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroClause
+  (:must-use)
   (Ok ast.AstExprClause)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroClauseList
+  (:must-use)
   (Ok ast.AstExprClauseList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroBindingClause
+  (:must-use)
   (Ok ast.AstExprBindingClause)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroBindingClauseList
+  (:must-use)
   (Ok ast.AstExprBindingClauseList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDecl
+  (:must-use)
   (Ok ast.AstDecl)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDeclExpansion
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroDeclsWithPaths
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroExpand
+  (:must-use)
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100137,6 +100158,7 @@
 ;; generated module inline. Carries the freshly built context + top-env so the
 ;; walk can continue over the spliced body's tail in the same pass.
 (defenum ResultMacroSpliceRebuild
+  (:must-use)
   (Ok TcContext TcTypeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100154,14 +100176,17 @@
   (Some ast.AstDeclList ast.AstDeclList))
 
 (defenum ResultMacroValue
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCapturedValue
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroCapturedOperands
+  (:must-use)
   (Ok
     (__tl_dyn-array ctfe_support.CompilerCtfeValue)
     i64
@@ -100170,14 +100195,17 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroValueEnv
+  (:must-use)
   (Ok ctfe_support.CompilerCtfeValue ctfe_support.CtfeEnv)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroTypeArg
+  (:must-use)
   (Ok ast.AstType)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultMacroSexpr
+  (:must-use)
   (Ok reader.SpannedSexpr)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100198,6 +100226,7 @@
   (cis.InternStructuralSessionHandle owner.session-address))
 
 (defenum ResultMacroParsedDecls
+  (:must-use)
   (Ok ast.AstDeclList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -100771,6 +100800,7 @@
       (ctfe_support.ctfe-env-empty))))
 
 (defenum CompilerCtfeSpliceExtensionResult
+  (:must-use)
   (Extended)
   (AlreadyCurrent)
   (NoMetadata)
@@ -104384,6 +104414,7 @@
     cur-env))
 
 (defenum ResultMacroModuleEnvWithSeen
+  (:must-use)
   (Ok TcTypeEnv tc_i64_i64_map.Map bool)
   (Err String))
 
@@ -105913,6 +105944,7 @@
 ;; pending Decls calls still need to expand when an ancestor owns the memo.
 ;; Once that ancestor finishes, independent repeats deduplicate as before.
 (defenum MacroDeclsSpliceAdmission
+  (:must-use)
   (SpliceAdmission bool bool)
   (SpliceAdmissionError (Box cdiag.CompilerDiagnostic)))
 
@@ -117412,6 +117444,7 @@
     unit))
 
 (defenum MacroNativeStdlibTlciResult
+  (:must-use)
   (No)
   (Shell)
   (Value ctfe_support.CompilerCtfeValue)
@@ -118041,6 +118074,7 @@
     unit))
 
 (defenum MacroDirectStdlibTlciResult
+  (:must-use)
   (No)
   (BoundFallback)
   (Value ctfe_support.CompilerCtfeValue)
@@ -118544,6 +118578,7 @@
     (& (ci.intern-str provenance-id))))
 
 (defenum MacroTliFallbackBody
+  (:must-use)
   ;; Not a hydrated macro: evaluate the declaration's own body.
   (Own)
   ;; A hydrated macro's body, re-read from its source, and its id.
@@ -129018,6 +129053,7 @@
 ;; generated module body importing a source file, or a generated module import
 ;; of a not-yet-loaded module) are loaded inline through the threaded loader
 (defenum ResultMacroSpliceApply
+  (:must-use)
   (Ok TcContext TcTypeEnv ast.AstDeclList bool)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -130351,6 +130387,7 @@
     ast.AstDecl))
 
 (defenum ResultMacroMaterializeImport
+  (:must-use)
   (Ok ast.AstDeclList ast.AstDeclPathList sym_i64_env.SymI64Env)
   (Err (Box cdiag.CompilerDiagnostic)))
 

@@ -32,6 +32,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_load)
+(import compiler_check_core)
 (import compiler_tli_compact_ir as tli_compact_ir)
 (import tli_cli_core as tli_cli)
 (cfg embedded-stdlib-tlci (import compiler_build_identity as build_identity))
@@ -2631,6 +2632,20 @@
       (match target
         [(Linux) (LinuxScalar)]
         [(Windows) (WindowsScalar)])]))
+
+;; The cfgs of a file's inline-test phase, which compile, run and build start
+;; after its doc-test phase. That phase must not see the doc examples' interns:
+;; it re-expands the same generated modules, and a bang macro's helper
+;; (`push-ref!`, `insert-ref!`) resolved against the old ids went unbound
+;; (#11013). So reset the interns first, then intern the cfgs.
+(define (compiler-driver-fresh-inline-test-cfgs
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names svec.Vec)])
+  (:cold) : sym_i64_env.SymI64Env
+  (compiler_check_core.compiler-check-reset-interns!)
+  (compiler-driver-target-cfgs
+    target
+    (target_cfg.compiler-target-user-cfgs cfg-names)))
 
 (define (compiler-driver-target-cfgs
   [target : be_state.CompilerBackendTarget]

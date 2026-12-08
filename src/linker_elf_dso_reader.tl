@@ -4,6 +4,7 @@
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_version_codec as versions)
 (import stdlib.clone)
+(import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as bytes)
 (import stdlib.string)
@@ -71,20 +72,6 @@
   (value u64)
   (name elf.ElfSpan))
 
-(defstruct DsoHash
-  (span elf.ElfSpan)
-  (buckets i64)
-  (symbol-offset i64)
-  (bloom-size i64)
-  (bloom-shift i64)
-  (bucket-offset i64)
-  (chain-offset i64)
-  (symbol-count i64)
-  (chain-count i64))
-
-(define (empty-hash) : DsoHash
-  (DsoHash (elf.ElfSpan 0 0) 0 0 0 0 0 0 0 0))
-
 (defenum DsoVersions
   (Unversioned)
   (Versioned versions.Versions))
@@ -100,8 +87,8 @@
   (strings elf.ElfSpan)
   (symbol-span elf.ElfSpan)
   (symbols (__tl_dyn-array elf.ElfSymbol))
-  (sysv DsoHash)
-  (gnu DsoHash)
+  (sysv dynamic.HashTable)
+  (gnu dynamic.HashTable)
   (version-spans (__tl_dyn-array elf.ElfSpan))
   (versions DsoVersions)
   (soname elf.ElfSpan)
@@ -140,6 +127,29 @@
         at)))
   unit)
 
+;; The shared dynamic codec runs on the remaining work budget. Its field names
+;; and absolute offsets are the reader's; only its resource kind is kept.
+(define (codec-check [check : (& c DsoCheck)]) : dynamic.DynamicCheck
+  (dynamic.new-check
+    (&
+      (dynamic.DynamicLimits
+        check.limits.max-dynamic-entries
+        check.limits.max-symbols
+        check.left))))
+
+(define (absorb!
+  [check : (&mut c DsoCheck)]
+  [codec : (& d dynamic.DynamicCheck)]) : unit
+  (cond
+    [codec.ok (set! check.left codec.left)]
+    [check.ok
+      (require! check false codec.error.field codec.error.offset)
+      (match codec.error.kind
+        [(ResourceLimit) (set! check.error.kind (ResourceLimit))]
+        [_ unit])]
+    [else unit])
+  unit)
+
 (define (check-dynamic-pointers!
   [segments : (& s (__tl_dyn-array DsoSegment))]
   [entries : (& e (__tl_dyn-array DsoDynamic))]
@@ -173,8 +183,8 @@
   [dynamic-span : (& d elf.ElfSpan)]
   [strings : (& t elf.ElfSpan)]
   [symbols : (& y elf.ElfSpan)]
-  [sysv : (& h DsoHash)]
-  [gnu : (& g DsoHash)]
+  [sysv : (& h dynamic.HashTable)]
+  [gnu : (& g dynamic.HashTable)]
   [spans : (& v (__tl_dyn-array elf.ElfSpan))]
   [check : (&mut c DsoCheck)]) : unit
   (let
@@ -327,9 +337,9 @@
                 (&mut check)
                 "DT_STRSZ"
                 (tag-offset (& entries) dynamic.dt-strsz))]
-            [sysv : DsoHash
+            [sysv : dynamic.HashTable
               (read-hash! data (& segments) (& entries) false (&mut check))]
-            [gnu : DsoHash
+            [gnu : dynamic.HashTable
               (read-hash! data (& segments) (& entries) true (&mut check))]
             [count : i64
               (complete-symbol-count!
@@ -338,21 +348,15 @@
                 (& sysv)
                 (&mut gnu)
                 (&mut check))]
-            (require!
-              (&mut check)
-              (> strings.size 0)
-              "DT_STRSZ-empty"
-              (tag-offset (& entries) dynamic.dt-strsz))
-            (unless
-              check.ok
-              (return (ReadFailed (clone-dso-error (& check.error)))))
-            (require!
-              (&mut check)
-              (and
-                (= (le.byte-le-at data strings.offset) 0)
-                (= (le.byte-le-at data (- (+ strings.offset strings.size) 1)) 0))
-              "dynstr-boundaries"
-              strings.offset)
+            (let
+              [codec : dynamic.DynamicCheck (codec-check (& check))]
+              (dynamic.check-dynstr!
+                data
+                strings.offset
+                strings.size
+                (tag-offset (& entries) dynamic.dt-strsz)
+                (&mut codec))
+              (absorb! (&mut check) (& codec)))
             (require!
               (&mut check)
               (and
@@ -918,44 +922,33 @@
   [span : (& s elf.ElfSpan)]
   [check : (&mut c DsoCheck)]) : (__tl_dyn-array DsoDynamic)
   (let
-    [count : i64 0]
-    [found : bool false]
-    (while (and check.ok (not found) (< count (/ span.size 16)))
-      (limit!
-        check
-        (< count check.limits.max-dynamic-entries)
-        "dynamic-limit"
-        (+ span.offset (* count 16)))
-      (charge! check 16 (+ span.offset (* count 16)))
-      (when
-        check.ok
-        (set! found (= (le.read-u64 data (+ span.offset (* count 16))) 0))
-        (set! count (+ count 1))))
-    (require! check found "DT_NULL" (+ span.offset span.size))
-    (reserve! check count (comptime (size-of (type DsoDynamic))))
+    [codec : dynamic.DynamicCheck (codec-check check)]
+    [rows : (__tl_dyn-array dynamic.DynamicEntry)
+      (dynamic.decode-dynamic data span.offset span.size (&mut codec))]
+    [count : i64 (+ (array-length rows) 1)]
+    (absorb! check (& codec))
+    (reserve!
+      check
+      count
+      (+
+        (comptime (size-of (type DsoDynamic)))
+        (comptime (size-of (type dynamic.DynamicEntry)))))
     (unless check.ok (return (__tl_make-array DsoDynamic 0)))
     (let
       [out : (__tl_dyn-array DsoDynamic) (__tl_make-array DsoDynamic count)]
-      [i : i64 0]
-      (while (and check.ok (< i count))
+      (for [i (iterator.range 0 count)]
         (let
           [at : i64 (+ span.offset (* i 16))]
-          [tag : i64 (le.read-u64 data at)]
-          [j : i64 0]
-          (when
-            (dynamic.singleton-tag? tag)
-            (while (and check.ok (< j i))
-              (charge! check 1 at)
-              (require!
-                check
-                (not (= (array-ref out j).tag tag))
-                "duplicate-DT-tag"
-                at)
-              (set! j (+ j 1))))
           (set!
             (array-ref out i)
-            (DsoDynamic i at tag (elf.word data (+ at 8)) (elf.ElfSpan 0 0))))
-        (set! i (+ i 1)))
+            (if (< i (array-length rows))
+              (DsoDynamic
+                i
+                at
+                (array-ref rows i).tag
+                (array-ref rows i).value
+                (elf.ElfSpan 0 0))
+              (DsoDynamic i at dynamic.dt-null (cast 0 : u64) (elf.ElfSpan 0 0))))))
       out)))
 
 (define (tag-index [entries : (& e (__tl_dyn-array DsoDynamic))] [tag : i64]) : i64
@@ -1354,157 +1347,40 @@
   [segments : (& s (__tl_dyn-array DsoSegment))]
   [entries : (& e (__tl_dyn-array DsoDynamic))]
   [gnu : bool]
-  [check : (&mut c DsoCheck)]) : DsoHash
+  [check : (&mut c DsoCheck)]) : dynamic.HashTable
   (let
     [tag : i64
       (if gnu
         dynamic.dt-gnu-hash
         dynamic.dt-hash)]
-    [out : DsoHash (empty-hash)]
-    (when (< (tag-index entries tag) 0) (return out))
+    (when (< (tag-index entries tag) 0) (return (dynamic.empty-hash)))
     (let
-      [field : String
-        (if gnu
-          "DT_GNU_HASH"
-          "DT_HASH")]
       [tail : elf.ElfSpan
         (mapped-tail!
           segments
           (tag-value entries tag)
           check
-          field
+          (if gnu
+            "DT_GNU_HASH"
+            "DT_HASH")
           (tag-offset entries tag))]
-      [header : i64
-        (if gnu
-          16
-          8)]
-      (require! check (>= tail.size header) field tail.offset)
-      (charge! check header tail.offset)
-      (unless check.ok (return out))
+      (unless check.ok (return (dynamic.empty-hash)))
       (let
-        [buckets : i64 (le.read-u32 data tail.offset)]
-        [second : i64 (le.read-u32 data (+ tail.offset 4))]
-        [bloom : i64
-          (if gnu
-            (le.read-u32 data (+ tail.offset 8))
-            0)]
-        [shift : i64
-          (if gnu
-            (le.read-u32 data (+ tail.offset 12))
-            0)]
-        [prefix : i64 (+ header (* bloom 8))]
-        (require!
-          check
-          (and
-            (> buckets 0)
-            (<= prefix tail.size)
-            (<= buckets (/ (- tail.size prefix) 4)))
-          field
-          tail.offset)
-        (limit!
-          check
-          (<= second check.limits.max-symbols)
-          "symbol-limit"
-          (+ tail.offset 4))
-        (when
-          gnu
-          (require!
-            check
-            (and
-              (> second 0)
-              (> bloom 0)
-              (= (bit-and bloom (- bloom 1)) 0)
-              (< shift 64))
-            "GNU-hash-header"
-            (+ tail.offset 4)))
-        (unless check.ok (return out))
-        (let
-          [bucket-at : i64 (+ tail.offset prefix)]
-          [chain-at : i64 (+ bucket-at (* buckets 4))]
-          [count : i64 second]
-          (if gnu
-            (let
-              [i : i64 0]
-              (while (and check.ok (< i buckets))
-                (charge! check 4 (+ bucket-at (* i 4)))
-                (unless check.ok (return out))
-                (let
-                  [symbol : i64 (le.read-u32 data (+ bucket-at (* i 4)))]
-                  [done : bool (= symbol 0)]
-                  (unless
-                    done
-                    (require!
-                      check
-                      (>= symbol second)
-                      "GNU-hash-bucket"
-                      (+ bucket-at (* i 4))))
-                  (while (and check.ok (not done))
-                    (limit!
-                      check
-                      (< symbol check.limits.max-symbols)
-                      "symbol-limit"
-                      (+ bucket-at (* i 4)))
-                    (let
-                      [at : i64 (+ chain-at (* (- symbol second) 4))]
-                      (require!
-                        check
-                        (bytes.range-present? (+ tail.offset tail.size) at 4)
-                        "GNU-hash-chain"
-                        at)
-                      (charge! check 4 at)
-                      (when
-                        check.ok
-                        (set!
-                          done
-                          (not (= (bit-and (le.read-u32 data at) 1) 0)))
-                        (set! count (math.i64-max count (+ symbol 1)))
-                        (set! symbol (+ symbol 1))))))
-                (set! i (+ i 1))))
-            (begin
-              (require!
-                check
-                (and
-                  (> count 0)
-                  (<= count (/ (- (+ tail.offset tail.size) chain-at) 4)))
-                "SysV-hash-chain-size"
-                (+ tail.offset 4))
-              (charge! check (* (+ count buckets) 4) chain-at)))
-          (when
-            check.ok
-            (set!
-              out
-              (DsoHash
-                (elf.ElfSpan
-                  tail.offset
-                  (+
-                    prefix
-                    (* buckets 4)
-                    (*
-                      (if gnu
-                        (- count second)
-                        count)
-                      4)))
-                buckets
-                (if gnu
-                  second
-                  0)
-                bloom
-                shift
-                bucket-at
-                chain-at
-                count
-                (if gnu
-                  (- count second)
-                  count)))))))
-    out))
+        [codec : dynamic.DynamicCheck (codec-check check)]
+        [out : dynamic.HashTable
+          (dynamic.parse-hash data tail.offset tail.size gnu (&mut codec))]
+        (absorb! check (& codec))
+        (if check.ok
+          out
+          (dynamic.empty-hash))))))
 
 ;; GNU ld writes symoffset=1 for an empty hash even when undefined symbols
 ;; follow the null row. An empty GNU table is not a total-symbol-count oracle.
 (define (complete-symbol-count!
   [sections : (& s (__tl_dyn-array elf.ElfSection))]
   [entries : (& e (__tl_dyn-array DsoDynamic))]
-  [sysv : (& h DsoHash)]
-  [gnu : (&mut g DsoHash)]
+  [sysv : (& h dynamic.HashTable)]
+  [gnu : (&mut g dynamic.HashTable)]
   [check : (&mut c DsoCheck)]) : i64
   (let
     [count : i64
@@ -1573,7 +1449,7 @@
         -1
         span.offset)]
     [local-count : i64 -1]
-    [global-seen : bool false]
+    [codec : dynamic.DynamicCheck (codec-check check)]
     [i : i64 0]
     [j : i64 0]
     (while (< j (array-length sections))
@@ -1582,6 +1458,8 @@
         (set! table-id (array-ref sections j).id)
         (set! local-count (array-ref sections j).info))
       (set! j (+ j 1)))
+    (dynamic.check-dynsym! data span.offset count (&mut codec))
+    (absorb! check (& codec))
     (while (and check.ok (< i count))
       (let
         [at : i64 (+ span.offset (* i 24))]
@@ -1592,9 +1470,6 @@
         [section : elf.ElfSymbolSection (elf.Undefined)]
         (let
           [binding : i64 (shr info 4)]
-          (if (= binding 0)
-            (require! check (not global-seen) "dynsym-local-order" (+ at 4))
-            (set! global-seen true))
           (when
             (>= local-count 0)
             (require!
@@ -1629,19 +1504,6 @@
               [65521 (elf.Absolute)]
               [65522 (elf.CommonSection)]
               [_ (elf.ReservedSection raw)])))
-        (when
-          (= i 0)
-          (require!
-            check
-            (and
-              (= name 0)
-              (= info 0)
-              (= other 0)
-              (= raw 0)
-              (= (elf.word data (+ at 8)) (cast 0 : u64))
-              (= (elf.word data (+ at 16)) (cast 0 : u64)))
-            "dynsym-zero"
-            at))
         (set!
           (array-ref out i)
           (elf.ElfSymbol
@@ -1662,118 +1524,35 @@
 
 (define (validate-hash!
   [data : (& b (__tl_dyn-array u8))]
-  [hash : (& h DsoHash)]
+  [hash : (& h dynamic.HashTable)]
   [symbols : (& y (__tl_dyn-array elf.ElfSymbol))]
   [gnu : bool]
   [check : (&mut c DsoCheck)]) : unit
   (when (= hash.span.size 0) (return unit))
   (reserve! check hash.symbol-count (comptime (size-of (type bool))))
-  (charge! check hash.symbol-count hash.span.offset)
+  (reserve!
+    check
+    (array-length symbols)
+    (comptime (size-of (type elf.ElfSpan))))
+  (charge! check (array-length symbols) hash.span.offset)
   (unless check.ok (return unit))
   (let
-    [seen : (__tl_dyn-array bool) (__tl_make-array bool hash.symbol-count)]
-    [bucket : i64 0]
-    (unless
+    [names : (__tl_dyn-array elf.ElfSpan)
+      (__tl_make-array elf.ElfSpan (array-length symbols))]
+    [codec : dynamic.DynamicCheck (codec-check check)]
+    (for [i (iterator.range 0 (array-length symbols))]
+      (set! (array-ref names i) (array-ref symbols i).name))
+    (dynamic.validate-hash
+      data
+      hash
+      data
+      (& names)
+      (if (> (array-length symbols) 0)
+        (array-ref symbols 0).id.offset
+        0)
       gnu
-      (require!
-        check
-        (= (le.read-u32 data hash.chain-offset) 0)
-        "SysV-hash-zero"
-        hash.chain-offset)
-      (let
-        [i : i64 0]
-        (while (and check.ok (< i hash.symbol-count))
-          (charge! check 1 (+ hash.chain-offset (* i 4)))
-          (require!
-            check
-            (<
-              (le.read-u32 data (+ hash.chain-offset (* i 4)))
-              hash.symbol-count)
-            "SysV-hash-chain"
-            (+ hash.chain-offset (* i 4)))
-          (set! i (+ i 1)))))
-    (while (and check.ok (< bucket hash.buckets))
-      (charge! check 1 (+ hash.bucket-offset (* bucket 4)))
-      (let
-        [index : i64 (le.read-u32 data (+ hash.bucket-offset (* bucket 4)))]
-        [done : bool (= index 0)]
-        (while (and check.ok (not done))
-          (require!
-            check
-            (and (>= index hash.symbol-offset) (< index hash.symbol-count))
-            "hash-symbol"
-            (+ hash.bucket-offset (* bucket 4)))
-          (unless check.ok (return unit))
-          (require!
-            check
-            (not (array-ref seen index))
-            "hash-cycle-or-overlap"
-            (+ hash.chain-offset (* (- index hash.symbol-offset) 4)))
-          (set! (array-ref seen index) true)
-          (let
-            [symbol : (& y elf.ElfSymbol) (& (array-ref symbols index))]
-            [at : i64 (+ hash.chain-offset (* (- index hash.symbol-offset) 4))]
-            [value : i64 (le.read-u32 data at)]
-            [name : (& y elf.ElfSpan) (& symbol.name)]
-            (charge! check (+ 1 name.size) at)
-            (unless check.ok (return unit))
-            (let
-              [name-hash : i64
-                (if gnu
-                  (dynamic.gnu-hash data name.offset (+ name.offset name.size))
-                  (versions.elf-hash data name.offset (+ name.offset name.size)))]
-              (require!
-                check
-                (= (% name-hash hash.buckets) bucket)
-                "hash-bucket-name"
-                at)
-              (if gnu
-                (let
-                  [bloom-at : i64
-                    (+
-                      hash.span.offset
-                      16
-                      (* (% (/ name-hash 64) hash.bloom-size) 8))]
-                  [bloom : u64 (elf.word data bloom-at)]
-                  [mask : u64
-                    (bit-or
-                      (shl (cast 1 : u64) (% name-hash 64))
-                      (shl
-                        (cast 1 : u64)
-                        (% (shr name-hash hash.bloom-shift) 64)))]
-                  (require!
-                    check
-                    (=
-                      (bit-and value 4294967294)
-                      (bit-and name-hash 4294967294))
-                    "GNU-hash-value"
-                    at)
-                  (require!
-                    check
-                    (= (bit-and bloom mask) mask)
-                    "GNU-hash-bloom"
-                    bloom-at)
-                  (set! done (not (= (bit-and value 1) 0)))
-                  (set! index (+ index 1)))
-                (begin
-                  (set! index value)
-                  (set! done (= value 0))))))))
-      (set! bucket (+ bucket 1)))
-    (let
-      [i : i64
-        (if gnu
-          (if (= hash.chain-count 0)
-            hash.symbol-count
-            hash.symbol-offset)
-          1)]
-      (while (and check.ok (< i hash.symbol-count))
-        (charge! check 1 hash.span.offset)
-        (require!
-          check
-          (array-ref seen i)
-          "hash-unreachable-symbol"
-          (+ (array-ref symbols i).id.offset 4))
-        (set! i (+ i 1)))))
+      (&mut codec))
+    (absorb! check (& codec)))
   unit)
 
 (defenum DsoHashKind
@@ -1917,7 +1696,7 @@
           [(PreferGnu) (> object.gnu.span.size 0)]
           [(GnuHash) true]
           [(SysvHash) false])]
-      [hash : (& o DsoHash)
+      [hash : (& o dynamic.HashTable)
         (if gnu
           (& object.gnu)
           (& object.sysv))]
@@ -1931,9 +1710,10 @@
         (return (LookupFailed (clone-dso-error (& check.error)))))
       (let
         [name-hash : i64
-          (if gnu
-            (dynamic.gnu-hash request.name 0 (array-length request.name))
-            (versions.elf-hash request.name 0 (array-length request.name)))]
+          (dynamic.name-hash
+            request.name
+            (& (elf.ElfSpan 0 (array-length request.name)))
+            gnu)]
         [bucket : i64 (% name-hash hash.buckets)]
         [index : i64
           (le.read-u32 object.bytes (+ hash.bucket-offset (* bucket 4)))]
@@ -1947,11 +1727,8 @@
                 (+
                   hash.span.offset
                   16
-                  (* (% (/ name-hash 64) hash.bloom-size) 8)))]
-            [mask : u64
-              (bit-or
-                (shl (cast 1 : u64) (% name-hash 64))
-                (shl (cast 1 : u64) (% (shr name-hash hash.bloom-shift) 64)))]
+                  (* (dynamic.gnu-bloom-word name-hash hash.bloom-size) 8)))]
+            [mask : u64 (dynamic.gnu-bloom-mask name-hash hash.bloom-shift)]
             (unless (= (bit-and bloom mask) mask) (return (Absent)))))
         (while (and check.ok (> index 0) (< steps hash.symbol-count))
           (charge!

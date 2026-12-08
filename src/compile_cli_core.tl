@@ -732,9 +732,9 @@
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 (owned_view.compiler-owned-shared-view input-path)
                 (owned_view.compiler-owned-shared-view stdlib-roots)
-                (compiler_driver_core.compiler-driver-target-cfgs
+                (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
                   target
-                  (target_cfg.compiler-target-user-cfgs cfgs))
+                  cfgs)
                 "typecheck-prefix-inline-compile")
               0)]
           [_preflight-end : unit

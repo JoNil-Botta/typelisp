@@ -1,11 +1,14 @@
 ;# Bounded streaming unified diff between two in-memory texts.
 ;#
-;# Each text is compared as its `\n`-separated segments, indexed by start
-;# offset over the caller's borrowed buffer. The segment after the last `\n`
-;# (empty when the text ends with one) is a line too, and every rendered line
-;# ends with `\n`. Joining one side's rendered lines with `\n` therefore
-;# reproduces its exact bytes: a missing final newline is the absence of that
-;# trailing empty line, and `\r` and non-ASCII bytes are ordinary content.
+;# Each text is compared as its lines under the shared line-terminator rule
+;# (`source-text-line-starts`: `\r\n`, a lone `\r` and `\n` each end one line),
+;# indexed by start offset over the caller's borrowed buffer. The segment after
+;# the last terminator (empty when the text ends with one) is a line too. A
+;# line's content is its bytes up to the next line start less a final `\n`, so
+;# the `\r` of a CRLF or lone-CR terminator stays content, and every rendered
+;# line ends with `\n`. For LF and CRLF text, joining one side's rendered lines
+;# with `\n` therefore reproduces its exact bytes: a missing final newline is
+;# the absence of that trailing empty line. Non-ASCII bytes are ordinary content.
 ;#
 ;# Resynchronization is deliberately bounded rather than a whole-file LCS.
 ;# Local edits resynchronize on a short run of equal lines, and equal runs
@@ -19,6 +22,7 @@
 (import stdlib.iterator)
 (import stdlib.byte_buf)
 (import stdlib.string)
+(import source_text_core as source_text)
 
 ;: Caller policy for one rendering. `max-bytes` and `max-lines` cap the
 ;: output, headers included; `no-limit` disables a cap. Each sink call
@@ -73,8 +77,8 @@
   (:cold) : u8
   (ascii '\n'))
 
-;; `starts[i]` is the offset of line `i` and `starts[count]` is one past the
-;; text, so every line `i` spans `[starts[i], starts[i + 1] - 1)`.
+;; `starts[i]` is the offset of line `i`; the last line runs to the end of the
+;; text and every other line to the next start, less a terminating `\n`.
 (defstruct Side
   (:lifetimes t)
   (text (& t str))
@@ -84,22 +88,9 @@
 (define (side [text : (& t str)])
   (:cold) : (Side t)
   (let
-    [count : i64 1]
-    [cursor : i64 (string.index-of-byte text 0 (newline-byte))]
-    (while (>= cursor 0)
-      (+= count 1)
-      (set! cursor (string.index-of-byte text (+ cursor 1) (newline-byte))))
-    (let
-      [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-      [line : i64 1]
-      [next : i64 (string.index-of-byte text 0 (newline-byte))]
-      (set! (array-ref starts 0) 0)
-      (while (>= next 0)
-        (set! (array-ref starts line) (+ next 1))
-        (+= line 1)
-        (set! next (string.index-of-byte text (+ next 1) (newline-byte))))
-      (set! (array-ref starts count) (+ (string.string-length text) 1))
-      (Side text starts count))))
+    [starts : (__tl_dyn-array i64) (source_text.source-text-line-starts text)]
+    [count : i64 (array-length starts)]
+    (Side text starts count)))
 
 (define (line-start [lines : (& s (Side t))] [index : i64])
   (:cold) : i64
@@ -107,7 +98,15 @@
 
 (define (line-length [lines : (& s (Side t))] [index : i64])
   (:cold) : i64
-  (- (array-ref lines.starts (+ index 1)) (+ (array-ref lines.starts index) 1)))
+  (let
+    [start : i64 (array-ref lines.starts index)]
+    (if (= (+ index 1) lines.count)
+      (- (string.string-length lines.text) start)
+      (let
+        [next : i64 (array-ref lines.starts (+ index 1))]
+        (if (= (string.string-ref lines.text (- next 1)) '\n')
+          (- next (+ start 1))
+          (- next start))))))
 
 (define (text-byte [text : (& t str)] [index : i64])
   (:cold) : i64
@@ -118,8 +117,9 @@
 ;; proportion to their work; return to `string.eq` over views once views are
 ;; allocation-free. Like `string.eq`, whole words are compared and the tail is
 ;; covered by one overlapping read. Soundness: `side` is the only producer of a
-;; `Side`, and every offset it records lies in `[0, len(text) + 1]` with
-;; `starts` nondecreasing, so each line range `[start, start + length)` is
+;; `Side`, every offset it records lies in `[0, len(text)]` with `starts`
+;; strictly increasing, and `line-length` drops at most the terminator byte
+;; before the next start, so each line range `[start, start + length)` is
 ;; inside its own text and every read below stays within both lines.
 (define (same-line?
   [old : (& o (Side a))]

@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4501.603	FFI C header generator (#7397/#8737): compiler_ffi_abi, ffi_header_core and header_cli_core plus the header CLI dispatch add ~2,040 net source lines to the compiler it compiles; CI own cost +518,365,330 Ir (M(T) 115,669,648,507 vs M(B) 115,151,283,177 from reference run 48008200109 attempt 1); no work skipped

@@ -30,6 +30,12 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import sym_i64_env)
+(import stdlib.arena)
+(import lint_driver_core)
+(import lint_config_core as lint_config)
+(import lint_policy_core as lint_policy)
+(import lint_result_core as lint_result)
+(import lint_baseline_cli as lint_baseline)
 
 (defenum SelfhostCheckConfig
   (File
@@ -131,6 +137,12 @@
           (Ok (File input-path config options.paths)))]
       [else (Ok (Package manifest-path has-manifest options))])))
 
+(define (selfhost-check-print-lint [rendered : String])
+  (:cold) : unit
+  (when
+    (> (string.string-length (& rendered)) 0)
+    (events.report-error (& rendered))))
+
 (define (selfhost-check-print-passed)
   (:cold) : i64
   (events.write-report "Type checking passed!\n")
@@ -203,9 +215,86 @@
         "Type checking passed!\n"
         (text_buf.render err-buf)))))
 
+;; The configured lint a check publishes from its own check: the resolved
+;; policy and prepared baseline run (or 0), or none for the internal batch mode.
+(defenum SelfhostCheckLint
+  (Disabled)
+  (Enabled lint_policy.LintPolicyResolution i64))
+
+;; Start the baseline `resolved` configures, reporting its configuration
+;; problems as `typelisp lint` does.
+(define (selfhost-check-start-lint
+  [resolved : (& lint_config.ResolvedLintConfig)]
+  [cwd : (& str)]
+  [root : (& str)]
+  [storage : (&mut (__tl_dyn-array lint_baseline.Run))])
+  (:cold) : lint_driver_core.LintBaselineStart
+  (lint_driver_core.selfhost-lint-start-baseline
+    resolved
+    (lint_baseline.options)
+    cwd
+    root
+    storage))
+
+(define (selfhost-check-must-use-collector
+  [lint : (& SelfhostCheckLint)]
+  [path : (& str)]
+  [source : (& str)])
+  (:cold) : lint_driver_core.SelfhostLintMustUseCollector
+  (match lint
+    [(Enabled _ run)
+      (lint_driver_core.selfhost-lint-must-use-baseline-collector
+        path
+        run
+        source)]
+    [(Disabled) (lint_driver_core.selfhost-lint-must-use-collector path)]))
+
+(define (selfhost-check-must-use-observer
+  [lint : (& SelfhostCheckLint)]
+  [collector : (& lint_driver_core.SelfhostLintMustUseCollector)]
+  [path : (& str)]
+  [facts-arena : i64])
+  (:cold) : compiler_check_core.CompilerCheckObserver
+  (match lint
+    [(Enabled policy _)
+      (if (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")
+        (compiler_check_core.CompilerCheckObserver.Observed
+          (lint_driver_core.selfhost-lint-must-use-observation
+            collector
+            path
+            facts-arena))
+        compiler_check_core.CompilerCheckObserver.Unobserved)]
+    [(Disabled) compiler_check_core.CompilerCheckObserver.Unobserved]))
+
+;; A check's composed lint findings, rendered, and whether policy denies them.
+(defstruct SelfhostCheckLintReport
+  (rendered String)
+  (denied bool))
+
+(define (selfhost-check-lint-report
+  [lint : (& SelfhostCheckLint)]
+  [collector : lint_driver_core.SelfhostLintMustUseCollector]
+  [path : (& str)]
+  [source : (& str)])
+  (:cold) : SelfhostCheckLintReport
+  (match lint
+    [(Enabled policy _)
+      (let
+        [result : lint_result.LintResult
+          (lint_driver_core.selfhost-lint-must-use-collector-result
+            collector
+            path
+            source
+            policy)]
+        (SelfhostCheckLintReport
+          (lint_driver_core.selfhost-lint-render-result path source (& result))
+          result.denied))]
+    [(Disabled) (SelfhostCheckLintReport "" false)]))
+
 (define (selfhost-check-file-outcome
   [input-path : String]
-  [options : (& options compiler_load.ResolvedCompilerConfig)])
+  [options : (& options compiler_load.ResolvedCompilerConfig)]
+  [lint : (& SelfhostCheckLint)])
   (:cold) : SelfhostCheckOutcome
   (let
     [target : target_cfg.CompilerTargetCfg
@@ -214,41 +303,83 @@
       (target_cfg.compiler-target-cfgs-with-names
         target
         (svec.clone-vec (& options.values.cfgs)))]
-    (match (compiler_check_core.compiler-check-file-with-roots-and-cfg
-      (string.copy (& input-path))
-      (svec.clone-vec (& options.stdlib-bindings))
-      check-cfgs)
+    [source : String
+      (match (events.compiler-phase
+        "read"
+        (& input-path)
+        (compiler_load.compiler-load-try-read-file-text (& input-path)))
+        [(OkIoString text) text]
+        [(ErrIoString _)
+          (return
+            (SelfhostCheckOutcome
+              1
+              ""
+              (text_buf.render
+                (selfhost-check-append-diagnostics
+                  (deref
+                    (cdiag.compiler-diagnostic-list-box-single
+                      (compiler_load.compiler-load-source-read-diagnostic
+                        (& input-path))))
+                  (text_buf.empty)))))])]
+    [collector : lint_driver_core.SelfhostLintMustUseCollector
+      (selfhost-check-must-use-collector lint (& input-path) (& source))]
+    [facts-arena : arena.Arena (arena.make)]
+    [checked : compiler_check_core.ResultCompilerCheck
+      (compiler_check_core.compiler-check-source-observed
+        (string.copy (& input-path))
+        (string.copy (& source))
+        (svec.clone-vec (& options.stdlib-bindings))
+        check-cfgs
+        (selfhost-check-must-use-observer
+          lint
+          (& collector)
+          (& input-path)
+          (arena.raw-handle facts-arena)))]
+    [_facts : unit (arena.destroy-safe! facts-arena)]
+    ;; Lint findings follow the check's advisories and primary diagnostics;
+    ;; a denied finding fails the command after its remaining preflights.
+    [report : SelfhostCheckLintReport
+      (selfhost-check-lint-report lint collector (& input-path) (& source))]
+    (match checked
       [(Ok _ advisories)
         (let
           [err-buf : text_buf.TextBuf
-            (compiler_driver_core.compiler-driver-append-advisories
-              (& advisories)
-              (text_buf.empty))]
+            (text_buf.append
+              (compiler_driver_core.compiler-driver-append-advisories
+                (& advisories)
+                (text_buf.empty))
+              report.rendered)]
           ;; The inline-test phase must not see this check's interns: it
           ;; re-expands the same generated modules, and names resolved
-          ;; against this phase's ids go unbound. Its cfgs are interned below.
-          (compiler_check_core.compiler-check-reset-interns!)
-          (match (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
-            (string.copy (& input-path))
-            (svec.clone-vec (& options.stdlib-bindings))
-            (target_cfg.compiler-target-cfgs-with-names
-              target
-              (svec.clone-vec (& options.values.cfgs)))
-            "typecheck-prefix-inline-check")
-            [(test_cli_core.ResultTlTestInlineCheck.Err message)
-              (SelfhostCheckOutcome
-                1
-                ""
-                (text_buf.render (text_buf.append err-buf message)))]
-            [(test_cli_core.ResultTlTestInlineCheck.Ok)
-              (selfhost-check-outcome-from-doctest-report
-                err-buf
-                (doc_test.doc-test-typecheck-file-with-roots-and-cfg
-                  input-path
-                  (svec.clone-vec (& options.stdlib-bindings))
-                  (target_cfg.compiler-target-cfgs-with-names
-                    target
-                    (svec.clone-vec (& options.values.cfgs)))))]))]
+          ;; against this phase's ids go unbound. Its cfgs are interned below;
+          ;; the must-use report above is already rendered.
+          [_fresh-interns : unit
+            (compiler_check_core.compiler-check-reset-interns!)]
+          [outcome : SelfhostCheckOutcome
+            (match (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
+              (string.copy (& input-path))
+              (svec.clone-vec (& options.stdlib-bindings))
+              (target_cfg.compiler-target-cfgs-with-names
+                target
+                (svec.clone-vec (& options.values.cfgs)))
+              "typecheck-prefix-inline-check")
+              [(test_cli_core.ResultTlTestInlineCheck.Err message)
+                (SelfhostCheckOutcome
+                  1
+                  ""
+                  (text_buf.render (text_buf.append err-buf message)))]
+              [(test_cli_core.ResultTlTestInlineCheck.Ok)
+                (selfhost-check-outcome-from-doctest-report
+                  err-buf
+                  (doc_test.doc-test-typecheck-file-with-roots-and-cfg
+                    input-path
+                    (svec.clone-vec (& options.stdlib-bindings))
+                    (target_cfg.compiler-target-cfgs-with-names
+                      target
+                      (svec.clone-vec (& options.values.cfgs)))))])]
+          (if report.denied
+            (SelfhostCheckOutcome 1 "" outcome.stderr)
+            outcome))]
       [(Err diag advisories)
         (let
           [err-buf : text_buf.TextBuf
@@ -257,15 +388,41 @@
               (compiler_driver_core.compiler-driver-append-advisories
                 (& advisories)
                 (text_buf.empty)))]
-          (SelfhostCheckOutcome 1 "" (text_buf.render err-buf)))])))
+          (SelfhostCheckOutcome
+            1
+            ""
+            (text_buf.render (text_buf.append err-buf report.rendered))))])))
 
 (define (selfhost-check-file
   [input-path : String]
-  [options : compiler_load.ResolvedCompilerConfig])
+  [options : compiler_load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)])
   (:cold) : i64
   (let
+    ;; The lint policy `typelisp lint` resolves for this one source.
+    [resolved : lint_config.ResolvedLintConfig
+      (lint_config.resolve-lint-config
+        (& (compiler_load.compiler-pkg-settings-empty))
+        options
+        "sources"
+        ""
+        (string.copy (& input-path))
+        (& paths.cwd)
+        (& paths.debug-path-remap)
+        true
+        (& (lint_config.lint-compatibility)))]
+    [storage (__tl_make-array lint_baseline.Run 1)]
+    [run : i64
+      (match (selfhost-check-start-lint
+        (& resolved)
+        (& paths.cwd)
+        "."
+        (&mut storage))
+        [(Ready value) value]
+        [(Failed status) (return status)])]
+    [lint : SelfhostCheckLint (Enabled resolved.policy run)]
     [outcome : SelfhostCheckOutcome
-      (selfhost-check-file-outcome input-path (& options))]
+      (selfhost-check-file-outcome input-path (& resolved.compiler) (& lint))]
     (when
       (> (string.string-length (& outcome.stderr)) 0)
       (events.report-error (& outcome.stderr)))
@@ -377,7 +534,10 @@
       entry.owner
       (let
         [outcome : SelfhostCheckOutcome
-          (selfhost-check-file-outcome (string.copy input-path) options)]
+          (selfhost-check-file-outcome
+            (string.copy input-path)
+            options
+            (& SelfhostCheckLint.Disabled))]
         (selfhost-check-batch-emit-entry index input-path outcome)))
     (test_cli_core.tltest-entry-finish entry 0)
     unit))
@@ -476,12 +636,32 @@
         (owned_view.compiler-owned-shared-view manifest-dir)
         (owned_view.compiler-owned-shared-view manifest))]
     [emit-entry : bool (selfhost-check-package-kind-entry? manifest.kind)]
-    [resolved : compiler_load.ResolvedCompilerConfig
-      (compiler_load.compiler-pkg-resolve-root-config
+    ;; The lint policy `typelisp lint` resolves for this package.
+    [lint-config : lint_config.ResolvedLintConfig
+      (lint_config.resolve-lint-config
         (& manifest.settings)
+        (compiler_load.compiler-pkg-resolve-root-config
+          (& manifest.settings)
+          (& manifest-dir)
+          (& cli-options))
+        (string.copy (& manifest.name))
+        (string.copy (& source-set.manifest-path))
+        ""
+        (& cli-options.paths.cwd)
+        (& cli-options.paths.debug-path-remap)
+        true
+        (& (lint_config.lint-compatibility)))]
+    [storage (__tl_make-array lint_baseline.Run 1)]
+    [run : i64
+      (match (selfhost-check-start-lint
+        (& lint-config)
+        (& cli-options.paths.cwd)
         (& manifest-dir)
-        (& cli-options))]
-    [options : compiler_load.ResolvedCompilerConfig resolved]
+        (&mut storage))
+        [(Ready value) value]
+        [(Failed status) (return status)])]
+    [options : compiler_load.ResolvedCompilerConfig lint-config.compiler]
+    [lint : SelfhostCheckLint (Enabled lint-config.policy run)]
     ;; The entry and public surface check against normal dependencies; inline
     ;; tests and doctests add the test-only ones.
     [normal-deps : compiler_load.CompilerPkgDeps
@@ -548,6 +728,27 @@
           (return 1)]
         [(Ok) unit])
       (let
+        ;; The entry's must-use facts come from its one check; the observation
+        ;; covers its parse so macro origins match `typelisp lint`.
+        [entry-source : String
+          (match (compiler_load.compiler-load-session-try-read-source-text
+            (& entry-path))
+            [(OkIoString text) text]
+            [(ErrIoString _) ""])]
+        [collector : lint_driver_core.SelfhostLintMustUseCollector
+          (selfhost-check-must-use-collector
+            (& lint)
+            (& entry-path)
+            (& entry-source))]
+        [facts-arena : arena.Arena (arena.make)]
+        [observing : compiler_check_core.CompilerCheckObserverState
+          (compiler_check_core.compiler-check-observer-begin!
+            job
+            (selfhost-check-must-use-observer
+              (& lint)
+              (& collector)
+              (& entry-path)
+              (arena.raw-handle facts-arena)))]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
           (events.compiler-phase
             "load"
@@ -558,7 +759,9 @@
               (& manifest-dir)
               (& normal-deps)
               emit-entry
-              cfgs))]
+              (compiler_check_core.compiler-check-observer-cfgs
+                (& observing)
+                cfgs)))]
         ;; Reachable paths own their strings and carry no session-local ids.
         [reachable : ast.AstDeclPathList
           (match (& loaded)
@@ -577,6 +780,8 @@
         [checked : compiler_check_core.ResultCompilerCheckWithPaths
           (if (selfhost-check-package-has-inline-tests? (& sources))
             (begin
+              ;; The inline preflight is not observed; the entry check is.
+              (compiler_check_core.compiler-check-observer-abandon! observing)
               (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
               (let
                 [status : i64
@@ -590,39 +795,71 @@
                     graph-cfgs
                     (& cli-options.stdlib-roots)
                     "typecheck-prefix-inline-check-package")]
-                (when (!= status 0) (return status))
-                ;; Inline preflight resets the loader pools and interned cfg ids.
-                (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
-                  entry-path
-                  (svec.clone-vec (& options.stdlib-bindings))
-                  (string.copy (& manifest-dir))
-                  (compiler_load.clone-compiler-pkg-deps (& normal-deps))
-                  emit-entry
-                  (compiler_load.compiler-pkg-graph-cfgs
-                    options.values.target
-                    (& options.values.cfgs)
-                    options.values.debug)
-                  (compiler_load.compiler-pkg-graph-cfgs
-                    (target_cfg.clone-compiler-target-cfg
-                      (& options.values.target))
-                    (& cli-options.cfgs)
-                    cli-options.debug)
-                  (& cli-options.stdlib-roots)
-                  job)))
+                (when
+                  (!= status 0)
+                  (arena.destroy-safe! facts-arena)
+                  (return status))
+                (let
+                  [entry-observing : compiler_check_core.CompilerCheckObserverState
+                    (compiler_check_core.compiler-check-observer-begin!
+                      job
+                      (selfhost-check-must-use-observer
+                        (& lint)
+                        (& collector)
+                        (& entry-path)
+                        (arena.raw-handle facts-arena)))]
+                  ;; Inline preflight resets the loader pools and interned cfg
+                  ;; ids.
+                  [entry-checked : compiler_check_core.ResultCompilerCheckWithPaths
+                    (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
+                      (string.copy (& entry-path))
+                      (svec.clone-vec (& options.stdlib-bindings))
+                      (string.copy (& manifest-dir))
+                      (compiler_load.clone-compiler-pkg-deps (& normal-deps))
+                      emit-entry
+                      (compiler_check_core.compiler-check-observer-cfgs
+                        (& entry-observing)
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          options.values.target
+                          (& options.values.cfgs)
+                          options.values.debug))
+                      (compiler_load.compiler-pkg-graph-cfgs
+                        (target_cfg.clone-compiler-target-cfg
+                          (& options.values.target))
+                        (& cli-options.cfgs)
+                        cli-options.debug)
+                      (& cli-options.stdlib-roots)
+                      job)]
+                  (compiler_check_core.compiler-check-observer-finish!
+                    entry-observing)
+                  entry-checked)))
             (let
               [r : compiler_check_core.ResultCompilerCheckWithPaths
                 (compiler_check_core.compiler-check-package-loaded
-                  entry-path
+                  (string.copy (& entry-path))
                   loaded
                   (svec.clone-vec (& options.stdlib-bindings))
-                  cfgs
+                  (compiler_check_core.compiler-check-observer-cfgs
+                    (& observing)
+                    cfgs)
                   job)]
+              (compiler_check_core.compiler-check-observer-finish! observing)
               (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
               r))]
+        [_facts : unit (arena.destroy-safe! facts-arena)]
+        ;; Lint findings follow the entry check's advisories and diagnostics; a
+        ;; denied finding fails the command after the doctest preflight.
+        [report : SelfhostCheckLintReport
+          (selfhost-check-lint-report
+            (& lint)
+            collector
+            (& entry-path)
+            (& entry-source))]
         (match checked
           [(Ok _ _ advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
+            (selfhost-check-print-lint report.rendered)
             (let
               [_reset-after-entry : unit
                 (begin
@@ -647,14 +884,16 @@
                           (& cli-options.cfgs)
                           cli-options.debug)
                         cli-options.stdlib-roots))))]
-              (if (= doctest-status 0)
-                (selfhost-check-print-passed)
-                doctest-status))]
+              (cond
+                [(!= doctest-status 0) doctest-status]
+                [report.denied 1]
+                [else (selfhost-check-print-passed)]))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
             (selfhost-check-report-diagnostics
               (cdiag.compiler-diagnostic-list-box-shared-view diag))
+            (selfhost-check-print-lint report.rendered)
             1])))))
 
 ;; Run the `check` command over arguments starting at `start`.
@@ -666,7 +905,7 @@
         [(File input-path options paths)
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& paths))
-            (selfhost-check-file input-path options))]
+            (selfhost-check-file input-path options (& paths)))]
         [(Batch batch-path options paths)
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& paths))

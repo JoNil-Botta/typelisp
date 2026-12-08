@@ -1,0 +1,20 @@
+typelisp-ffi-abi 1
+target linux-x86_64
+module ffi_header_opaque
+opaque Session
+export fo_session_hit fo_session_hit
+at 18 1 23 24 tests/integration/ffi_header_opaque.tl
+ret i32
+param mutptr opaque Session
+end
+export fo_session_id fo_session_id
+at 25 1 28 19 tests/integration/ffi_header_opaque.tl
+ret i64
+param ptr opaque Session
+end
+export fo_session_init fo_session_init
+at 11 1 16 33 tests/integration/ffi_header_opaque.tl
+ret void
+param mutptr opaque Session
+param i64
+end

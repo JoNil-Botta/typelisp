@@ -2,6 +2,7 @@
 (import compiler_module_name as module_name)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
 (import lsp_frame_core as lsp)
 (import token)
@@ -63,7 +64,9 @@
     [(Err message)
       (test.assert-true (not item.valid) "parser must accept valid names")
       (test.assert-true
-        (string.eq (& message) "parse: invalid dotted import module name")
+        (string.eq
+          (cdiag.compiler-diagnostic-untagged-message message)
+          "parse: invalid dotted import module name")
         "invalid-name diagnostic remains exact")]
     [_ (test.assert-true false "named import metadata shape")])
   (if item.source-token

@@ -41,8 +41,9 @@ write_coverage_batches() {
 # belongs to the file that declares its first checked ID, and the authority
 # rows stay together. Print one shard row per file with the digests of its
 # exact sorted graph and policy slices ("-" for no policy rows), and one
-# authority digest. A row without a declaring census file fails the group.
-# Usage: write_coverage_slices GRAPH POLICY GROUP WORKDIR
+# authority digest. A row without a declaring census file or ROOT fails the
+# group. ROOT is the group's one owner outside stdlib/, named by its base name.
+# Usage: write_coverage_slices GRAPH POLICY GROUP WORKDIR ROOT
 write_coverage_slices() {
     mkdir "$4" || return 1
     awk -F '\t' -v OFS='\t' -v group="$3" '
@@ -76,7 +77,7 @@ write_coverage_slices() {
     ' "$4/sorted" || return 1
     [ -s "$4/map" ] || { echo "proof-ledger: empty production coverage group $3" >&2; return 1; }
     (cd "$4" && sha256sum -- [0-9]*) > "$4/digests" || return 1
-    awk -v OFS='\t' -v group="$3" -v templates="$tool/coverage-templates.tl" '
+    awk -v OFS='\t' -v group="$3" -v root="$5" '
         FILENAME ~ /digests$/ { sub(/^[*]/, "", $2); digest[$2] = $1; next }
         {
             split($0, f, "\t")
@@ -90,8 +91,11 @@ write_coverage_slices() {
                     print "authority.tsv", "authority", group, profile[owner]
                     continue
                 }
-                if (owner == templates) name = "coverage-templates.tsv"
-                else if (substr(owner, 1, 7) == "stdlib/") name = substr(owner, 8) ".tsv"
+                if (owner == root) {
+                    name = root
+                    sub(/^.*\//, "", name)
+                    sub(/[.]tl$/, ".tsv", name)
+                } else if (substr(owner, 1, 7) == "stdlib/") name = substr(owner, 8) ".tsv"
                 else {
                     printf "proof-ledger: production coverage owner outside the census in %s: %s\n", group, owner > "/dev/stderr"
                     exit 1
@@ -157,7 +161,7 @@ coverage_worker() {
             measure policy "$_pcw_out.graph" tools/public-language-surface/policy.tsv < /dev/null > "$_pcw_out.raw-policy" || return 1
             sort -u "$_pcw_out.raw-policy" > "$_pcw_out.policy-rows" || return 1
             write_coverage_slices "$_pcw_out.graph" "$_pcw_out.policy-rows" "$_pcw_key" \
-                "$_pcw_out.slices" > "$_pcw_out.shard-rows" || return 1
+                "$_pcw_out.slices" "$tool/coverage-templates.tl" > "$_pcw_out.shard-rows" || return 1
             awk -F '\t' -v key="$_pcw_platform" '$1 == "decl" {print key "\t" $0}' \
                 "$_pcw_out.events" > "$_pcw_out.declarations" || return 1
             if [ "$_pcw_flag" = --eager ]; then
@@ -171,14 +175,36 @@ coverage_worker() {
     done < "$_pcw_work/tasks"
 }
 
+# Write each row of a sorted stream to the shard named by its first field,
+# below DIR, without that field. Shard names may contain directories.
+# Usage: write_shard_files ROWS DIR
+write_shard_files() {
+    cut -f 1 "$1" | sed -n 's|/[^/]*$||p' | sort -u | while IFS= read -r _wsf_dir; do
+        mkdir -p "$2/$_wsf_dir" || exit 1
+    done || return 1
+    awk -F '\t' -v dir="$2" '
+        $1 != name {
+            if (output != "") close(output)
+            name = $1
+            output = dir "/" name
+        }
+        { sub(/^[^\t]*\t/, ""); print > output }
+    ' "$1"
+}
+
 # The tracked directory must hold exactly the generated files and bytes.
-check_coverage_shards() {
-    compare_snapshot_entries "$1" "$2" 'missing or orphan production coverage shard'
+# Usage: check_snapshot_shards TRACKED GENERATED ENTRY-MESSAGE DRIFT-MESSAGE
+check_snapshot_shards() {
+    compare_snapshot_entries "$1" "$2" "$3"
     while IFS= read -r _ccs_name; do
         _ccs_name=${_ccs_name#./}
         [ -d "$2/$_ccs_name" ] && continue
-        compare_snapshot "$1/$_ccs_name" "$2/$_ccs_name" 'production coverage drift'
+        compare_snapshot "$1/$_ccs_name" "$2/$_ccs_name" "$4"
     done < "$w/generated-shards"
+}
+
+check_coverage_shards() {
+    check_snapshot_shards "$1" "$2" 'missing or orphan production coverage shard' 'production coverage drift'
 }
 
 expect_coverage_rejection() {
@@ -212,10 +238,10 @@ test_coverage_shards() (
     : > "$coverage/no-policy"
     { cat "$graph"; printf 'call\tfunction:stdlib.unowned/source\tfunction:stdlib.unowned/target\n'; } > "$coverage/unowned.graph"
     expect_coverage_rejection 'unassigned production coverage row' \
-        write_coverage_slices "$coverage/unowned.graph" "$coverage/no-policy" unowned "$coverage/unowned-graph"
+        write_coverage_slices "$coverage/unowned.graph" "$coverage/no-policy" unowned "$coverage/unowned-graph" "$tool/coverage-templates.tl"
     printf 'operation\tfunction:stdlib.unowned/source\tsurface:unsafe\tunassessed\n' > "$coverage/unowned.policy"
     expect_coverage_rejection 'unassigned production coverage row' \
-        write_coverage_slices "$graph" "$coverage/unowned.policy" unowned "$coverage/unowned-policy"
+        write_coverage_slices "$graph" "$coverage/unowned.policy" unowned "$coverage/unowned-policy" "$tool/coverage-templates.tl"
 )
 
 check_production_coverage() (
@@ -276,17 +302,7 @@ check_production_coverage() (
         die 'production coverage shards do not match the census'
     shards=$coverage/coverage.d
     mkdir "$shards"
-    sed -n 's|^stdlib/\(.*\)/[^/]*$|\1|p' "$w/source-paths" | sort -u | while IFS= read -r dir; do
-        mkdir -p "$shards/$dir" || exit 1
-    done || die 'cannot create production coverage shard directories'
-    awk -F '\t' -v dir="$shards" '
-        $1 != name {
-            if (output != "") close(output)
-            name = $1
-            output = dir "/" name
-        }
-        { sub(/^[^\t]*\t/, ""); print > output }
-    ' "$coverage/sorted-rows" || die 'cannot write production coverage shards'
+    write_shard_files "$coverage/sorted-rows" "$shards" || die 'cannot write production coverage shards'
     {
         printf 'schema\tstdlib-production-coverage-v2\n'
         printf 'route\teager-local-source\n'

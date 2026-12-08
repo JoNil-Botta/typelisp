@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+ffi-header-c-consumer	280	linux	C header goldens and strict C/C++ consumers	bootstrap-compiler	stage2	1024	-	scripts/verify-ffi-header-c.sh	linux-2	-	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.

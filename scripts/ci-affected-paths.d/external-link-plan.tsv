@@ -1,0 +1,6 @@
+path	required	advisory	reason
+src/external_link_plan*.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus	@compiler	External GNU/Linux tool plans: pure goldens inline, real-tool runs in the Linux integration corpus.
+src/tests/external_link_plan_*.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus	@compiler	Plan goldens, fail-closed rejections and the shared fixtures of the real-tool case.
+tests/fixtures/external-link-plan/*	stage2-inline-typelisp-tests	@corpus	Byte-exact plan goldens embedded in the inline tests.
+tests/integration/external_link_plan_conformance.tl	stage2-native-integration-corpus	@corpus	Real GNU as/ar/ld and cc runs of rendered plans; llvm and musl suites by row.
+tests/integration/manifest.d/external-link-plan.manifest	stage2-native-integration-corpus	@corpus	Selects which real-tool suites run.

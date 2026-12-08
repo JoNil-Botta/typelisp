@@ -6722,6 +6722,42 @@
             (set! index (+ index 1)))
           false))]))
 
+;; Var ids a frame address may have reached, one dense mark per function-local
+;; id, grown on demand. Membership is an indexed load instead of a hash probe.
+(defstruct CompilerIrFrameDerived
+  (marks (__tl_dyn-array bool)))
+
+(define (compiler-ir-frame-derived-new) : CompilerIrFrameDerived
+  (CompilerIrFrameDerived (__tl_make-array bool 64)))
+
+(define (compiler-ir-frame-derived?
+  [derived : (& derived CompilerIrFrameDerived)]
+  [id : i64]) : bool
+  (and
+    (>= id 0)
+    (< id (array-length derived.marks))
+    (array-ref derived.marks id)))
+
+(define (compiler-ir-frame-derived-add!
+  [derived : (&mut derived CompilerIrFrameDerived)]
+  [id : i64]) : unit
+  (when
+    (>= id 0)
+    (let
+      [cap : i64 (array-length derived.marks)]
+      (when
+        (>= id cap)
+        (let
+          [next-cap : i64
+            (if (> (* cap 2) id)
+              (* cap 2)
+              (+ id 1))]
+          [grown : (__tl_dyn-array bool) (__tl_make-array bool next-cap)]
+          (for [i (iterator.range 0 cap)]
+            (set! (array-ref grown i) (array-ref derived.marks i)))
+          (set! derived.marks grown))))
+    (set! (array-ref derived.marks id) true)))
+
 ;; Whether a frame address this activation creates can outlive a frame-reusing
 ;; tail transfer, after LLVM's capture tracking. Alloc and AddrOf create one;
 ;; Mov, Gep, Phi, casts and arithmetic derive more from one. A load, store or
@@ -6731,7 +6767,7 @@
 ;; a vector operand. Without such a use, nothing the tail transfer leaves
 ;; behind can reach the reused frame. An invalid sequence answers true.
 (define (compiler-ir-frame-instr-uses?
-  [derived : (& derived ir_i64_i64_map.Map)]
+  [derived : (& derived CompilerIrFrameDerived)]
   [instr : (& CompilerIrInstr)]
   [uses : (&mut uses CompilerIrUseList)]
   [escape? : bool]) : bool
@@ -6744,10 +6780,10 @@
           (or
             (and
               (>= short.first 0)
-              (ir_i64_i64_map.contains? derived short.first))
+              (compiler-ir-frame-derived? derived short.first))
             (and
               (>= short.second 0)
-              (ir_i64_i64_map.contains? derived short.second)))]
+              (compiler-ir-frame-derived? derived short.second)))]
         ;; An escaping use also depends on its role. Consult the full walk
         ;; only when a short instruction has a derived operand.
         (when (or (not escape?) (not derived?)) (return derived?))))
@@ -6760,7 +6796,7 @@
           (or
             (not escape?)
             (and (!= use.role (Address)) (!= use.role (Condition))))
-          (ir_i64_i64_map.contains? derived use.id))
+          (compiler-ir-frame-derived? derived use.id))
         (return true)))
     false))
 
@@ -6776,7 +6812,7 @@
 
 (define (compiler-ir-block-seq-vars-escape?
   [seq : (& seq CompilerIrBlockSeq)]
-  [derived : (&mut derived ir_i64_i64_map.Map)]) : bool
+  [derived : (&mut derived CompilerIrFrameDerived)]) : bool
   (let
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
@@ -6792,13 +6828,13 @@
                 (when
                   (and
                     (>= dst 0)
-                    (not (ir_i64_i64_map.contains? derived dst))
+                    (not (compiler-ir-frame-derived? derived dst))
                     (compiler-ir-frame-instr-uses?
                       derived
                       instr
                       (&mut uses)
                       false))
-                  (ir_i64_i64_map.insert-ref! derived dst 1)
+                  (compiler-ir-frame-derived-add! derived dst)
                   (set! changed true))))])))
     (for [b (iterator.range 0 seq.len)]
       (match (& (array-ref seq.slots b))
@@ -6823,7 +6859,8 @@
       (if (or (< seq.len 0) (> seq.len (array-length seq.slots)))
         true
         (let
-          [derived : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+          [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+          [produced? : bool false]
           (for [b (iterator.range 0 seq.len)]
             (match (& (array-ref seq.slots b))
               [(CompilerIrBlock.Block _ instrs)
@@ -6831,9 +6868,13 @@
                   (match (& (array-ref instrs.slots i))
                     [(or (CompilerIrInstr.Alloc dst _)
                          (CompilerIrInstr.AddrOf dst _ _))
-                      (ir_i64_i64_map.insert-ref! (&mut derived) dst 1)]
+                      (compiler-ir-frame-derived-add! (&mut derived) dst)
+                      (set! produced? true)]
                     [_ unit]))]))
-          (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))]))
+          ;; Without a producer nothing is derived and no use can escape.
+          (and
+            produced?
+            (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived)))))]))
 
 ;; Whether any var id in `roots[0..root-count)` (or an address derived from
 ;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
@@ -6851,10 +6892,11 @@
         (if (or (< seq.len 0) (> seq.len (array-length seq.slots)))
           true
           (let
-            [derived : ir_i64_i64_map.Map
-              (ir_i64_i64_map.with-capacity (+ root-count 8))]
+            [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
             (for [i (iterator.range 0 root-count)]
-              (ir_i64_i64_map.insert-ref! (&mut derived) (array-ref roots i) 1))
+              (compiler-ir-frame-derived-add!
+                (&mut derived)
+                (array-ref roots i)))
             (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))])))
 
 ;; Blocks a frame address may have reached: every block holding a producer and
@@ -12318,82 +12360,65 @@
         (& (compiler-ir-symbol-text name))
         "__tl_internal_abi_"))))
 
+;; A malformed or contradictory group observation is explicit unresolved
+;; evidence, not a one-word proof: record both facts as zero.
+(define (compiler-ir-representation-index-merge-conflict!
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [key : i64]) : unit
+  (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key 0)
+  (ir_i64_i64_map.insert-ref! (&mut index.class-masks) key 0))
+
+;; The collectors below thread one index through every function and update its
+;; maps in place, instead of copying the index into and out of each call.
+(define (compiler-ir-representation-index-merge-group!
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [key : i64]
+  [word-count : i64]
+  [class-mask : i64]) : unit
+  (if (< word-count 2)
+    ;; Preserve any prior conflict and fail closed deterministically.
+    (compiler-ir-representation-index-merge-conflict! index key)
+    (match (ir_i64_i64_map.get (& index.word-counts) key)
+      [(LookupMissing)
+        (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key word-count)
+        (ir_i64_i64_map.insert-ref! (&mut index.class-masks) key class-mask)]
+      [(LookupFound found-count)
+        (match (ir_i64_i64_map.get (& index.class-masks) key)
+          [(LookupFound found-mask)
+            (unless
+              (and (= found-count word-count) (= found-mask class-mask))
+              (compiler-ir-representation-index-merge-conflict! index key))]
+          [(LookupMissing)
+            (compiler-ir-representation-index-merge-conflict! index key)])])))
+
 (define (compiler-ir-representation-index-merge-group
   [index : CompilerIrRepresentationIndex]
   [key : i64]
   [word-count : i64]
   [class-mask : i64]) : CompilerIrRepresentationIndex
   (let
-    ;; Views: the maps are updated in place and `index` is returned whole.
-    [counts : ir_i64_i64_map.Map
-      (owned_view.compiler-owned-shared-view index.word-counts)]
-    [masks : ir_i64_i64_map.Map
-      (owned_view.compiler-owned-shared-view index.class-masks)]
-    (if (< word-count 2)
-      (begin
-        ;; A malformed group is explicit unresolved evidence, not a one-word
-        ;; proof. Preserve any prior conflict and fail closed deterministically.
-        (ir_i64_i64_map.insert-ref! (&mut counts) key 0)
-        (ir_i64_i64_map.insert-ref! (&mut masks) key 0)
-        (CompilerIrRepresentationIndex
-          counts
-          masks
-          index.stable-word-masks
-          index.header-word-masks
-          index.header-free-word-masks
-          index.return-storage))
-      (match (ir_i64_i64_map.get (& counts) key)
-        [(LookupMissing)
-          (ir_i64_i64_map.insert-ref! (&mut counts) key word-count)
-          (ir_i64_i64_map.insert-ref! (&mut masks) key class-mask)
-          (CompilerIrRepresentationIndex
-            counts
-            masks
-            index.stable-word-masks
-            index.header-word-masks
-            index.header-free-word-masks
-            index.return-storage)]
-        [(LookupFound found-count)
-          (match (ir_i64_i64_map.get (& masks) key)
-            [(LookupFound found-mask)
-              (if (and (= found-count word-count) (= found-mask class-mask))
-                index
-                (begin
-                  (ir_i64_i64_map.insert-ref! (&mut counts) key 0)
-                  (ir_i64_i64_map.insert-ref! (&mut masks) key 0)
-                  (CompilerIrRepresentationIndex
-                    counts
-                    masks
-                    index.stable-word-masks
-                    index.header-word-masks
-                    index.header-free-word-masks
-                    index.return-storage)))]
-            [(LookupMissing)
-              (ir_i64_i64_map.insert-ref! (&mut counts) key 0)
-              (ir_i64_i64_map.insert-ref! (&mut masks) key 0)
-              (CompilerIrRepresentationIndex
-                counts
-                masks
-                index.stable-word-masks
-                index.header-word-masks
-                index.header-free-word-masks
-                index.return-storage)])]))))
+    [next : CompilerIrRepresentationIndex index]
+    (compiler-ir-representation-index-merge-group!
+      (&mut next)
+      key
+      word-count
+      class-mask)
+    next))
+
+(define (compiler-ir-representation-index-merge-one-word!
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [key : i64]) : unit
+  (unless
+    (ir_i64_i64_map.contains? (& index.word-counts) key)
+    (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key 1)))
 
 (define (compiler-ir-representation-index-merge-one-word
   [index : CompilerIrRepresentationIndex]
   [key : i64]) : CompilerIrRepresentationIndex
-  (if (ir_i64_i64_map.contains? (& index.word-counts) key)
-    index
-    (let
-      [counts : ir_i64_i64_map.Map index.word-counts]
-      (ir_i64_i64_map.insert-ref! (&mut counts) key 1)
-      (CompilerIrRepresentationIndex
-        counts
-        index.class-masks
-        index.stable-word-masks
-        index.header-word-masks
-        index.header-free-word-masks
-        index.return-storage))))
+  (let
+    [next : CompilerIrRepresentationIndex index]
+    (compiler-ir-representation-index-merge-one-word! (&mut next) key)
+    next))
 
 (define (compiler-ir-representation-var-type-set!
   [types : (& types CompilerIrRepresentationVarTypes)]
@@ -12497,222 +12522,128 @@
             2))
         mask))))
 
-(define (compiler-ir-representation-merge-group-type
+(define (compiler-ir-representation-merge-group-type!
   [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
+  [index : (&mut index CompilerIrRepresentationIndex)]
   [ty : (& ast.AstType)]
   [word-count : i64]
-  [class-mask : i64]) : CompilerIrRepresentationIndex
+  [class-mask : i64]) : unit
   (match (ast.ast-aggregate-type-key type-segment-bases ty)
     [(Some key)
-      (compiler-ir-representation-index-merge-group
+      (compiler-ir-representation-index-merge-group!
         index
         key
         word-count
         class-mask)]
-    [(None) index]))
+    [(None) unit]))
 
-(define (compiler-ir-representation-collect-signature-type
+(define (compiler-ir-representation-collect-signature-type!
   [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [ty : (& ast.AstType)]) : CompilerIrRepresentationIndex
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [ty : (& ast.AstType)]) : unit
   (let
     [mask : i64
       (compiler-ir-representation-abi-group-mask type-segment-bases ty)]
-    (if (< mask 0)
-      index
-      (compiler-ir-representation-merge-group-type
+    (unless
+      (< mask 0)
+      (compiler-ir-representation-merge-group-type!
         type-segment-bases
         index
         ty
         2
         mask))))
 
-(define (compiler-ir-representation-collect-signature-params-from
+(define (compiler-ir-representation-collect-signature-params!
   [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [params : (& CompilerIrParamSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position params.len)
-    index
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [params : (& CompilerIrParamSeq)]) : unit
+  (for [position (iterator.range 0 params.len)]
     (match (compiler-ir-param-seq-borrow params position)
       [(Param _ ty _)
-        (compiler-ir-representation-collect-signature-params-from
-          type-segment-bases
-          (compiler-ir-representation-collect-signature-type
-            type-segment-bases
-            index
-            (& ty))
-          params
-          (+ position 1))])))
-
-(define (compiler-ir-representation-collect-signature-params
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [params : (& CompilerIrParamSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-signature-params-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    params
-    0))
-
-(define (compiler-ir-representation-collect-group-instrs-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [types : CompilerIrRepresentationVarTypes]
-  [instrs : (& CompilerIrInstrSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-instr-seq-count instrs))
-    index
-    (match (compiler-ir-instr-seq-ref instrs position)
-      [(Pack _ words ty)
-        (compiler-ir-representation-collect-group-instrs-from
-          type-segment-bases
-          (compiler-ir-representation-merge-group-type
-            type-segment-bases
-            index
-            (& ty)
-            (compiler-ir-value-seq-count words)
-            (compiler-ir-representation-pack-class-mask (& types) (& words) 0 0))
-          types
-          instrs
-          (+ position 1))]
-      [_
-        (compiler-ir-representation-collect-group-instrs-from
+        (compiler-ir-representation-collect-signature-type!
           type-segment-bases
           index
-          types
-          instrs
-          (+ position 1))])))
+          (& ty))])))
 
-(define (compiler-ir-representation-collect-group-instrs
+(define (compiler-ir-representation-collect-group-instrs!
   [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [types : (& CompilerIrRepresentationVarTypes)]
-  [instrs : (& CompilerIrInstrSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-group-instrs-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    (owned_view.compiler-owned-reference-shared-view types)
-    instrs
-    0))
-
-(define (compiler-ir-representation-collect-group-block-seq-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [types : CompilerIrRepresentationVarTypes]
-  [blocks : (& CompilerIrBlockSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-block-seq-count blocks))
-    index
-    (match (compiler-ir-block-seq-ref blocks position)
-      [(Block _ instrs)
-        (compiler-ir-representation-collect-group-block-seq-from
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [types : (& types CompilerIrRepresentationVarTypes)]
+  [instrs : (& CompilerIrInstrSeq)]) : unit
+  (for [position (iterator.range 0 (compiler-ir-instr-seq-count instrs))]
+    (match (compiler-ir-instr-seq-borrow instrs position)
+      [(Pack _ words ty)
+        (compiler-ir-representation-merge-group-type!
           type-segment-bases
-          (compiler-ir-representation-collect-group-instrs
-            type-segment-bases
-            (& index)
-            (& types)
-            (& instrs))
-          types
-          blocks
-          (+ position 1))])))
+          index
+          (& ty)
+          (compiler-ir-value-seq-count (& words))
+          (compiler-ir-representation-pack-class-mask types (& words) 0 0))]
+      [_ unit])))
 
-(define (compiler-ir-representation-collect-group-blocks
+(define (compiler-ir-representation-collect-group-blocks!
   [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [types : (& CompilerIrRepresentationVarTypes)]
-  [blocks : (& CompilerIrBlockList)]) : CompilerIrRepresentationIndex
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [types : (& types CompilerIrRepresentationVarTypes)]
+  [blocks : (& CompilerIrBlockList)]) : unit
   (match blocks
     [(Array seq)
-      (compiler-ir-representation-collect-group-block-seq-from
-        type-segment-bases
-        (owned_view.compiler-owned-reference-shared-view index)
-        (owned_view.compiler-owned-reference-shared-view types)
-        seq
-        0)]))
+      (for [position (iterator.range 0 (compiler-ir-block-seq-count seq))]
+        (match (compiler-ir-block-seq-borrow seq position)
+          [(Block _ instrs)
+            (compiler-ir-representation-collect-group-instrs!
+              type-segment-bases
+              index
+              types
+              instrs)]))]))
 
-(define (compiler-ir-representation-collect-group-function
+(define (compiler-ir-representation-collect-group-function!
   [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [func : (& CompilerIrFunction)]) : CompilerIrRepresentationIndex
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [func : (& CompilerIrFunction)]) : unit
   (match func
     [(Function _ params ret-ty _ blocks _ _)
       (let
         [types : CompilerIrRepresentationVarTypes
           (compiler-ir-representation-function-var-types func)]
-        (compiler-ir-representation-collect-group-blocks
+        (compiler-ir-representation-collect-signature-params!
           type-segment-bases
-          (&
-            (compiler-ir-representation-collect-signature-type
-              type-segment-bases
-              (compiler-ir-representation-collect-signature-params
-                type-segment-bases
-                index
-                (& params))
-              (& ret-ty)))
+          index
+          (& params))
+        (compiler-ir-representation-collect-signature-type!
+          type-segment-bases
+          index
+          (& ret-ty))
+        (compiler-ir-representation-collect-group-blocks!
+          type-segment-bases
+          index
           (& types)
           (& blocks)))]))
 
-(define (compiler-ir-representation-collect-group-function-seq-from
+(define (compiler-ir-representation-collect-group-functions!
   [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [functions : (& CompilerIrFunctionSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-function-seq-count functions))
-    index
-    (compiler-ir-representation-collect-group-function-seq-from
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [functions : (& CompilerIrFunctionSeq)]) : unit
+  (for [position (iterator.range 0 (compiler-ir-function-seq-count functions))]
+    (compiler-ir-representation-collect-group-function!
       type-segment-bases
-      (compiler-ir-representation-collect-group-function
-        type-segment-bases
-        (& index)
-        (& (array-ref functions.slots position)))
-      functions
-      (+ position 1))))
+      index
+      (& (array-ref functions.slots position)))))
 
-(define (compiler-ir-representation-collect-group-functions
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-group-function-seq-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    functions
-    0))
-
-(define (compiler-ir-representation-collect-one-type-list-from
+(define (compiler-ir-representation-collect-one-type-list!
   [type-segment-bases : i64]
   [require-layout : bool]
-  [index : CompilerIrRepresentationIndex]
-  [types : (& ast.AstTypeList)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position types.len)
-    index
-    (compiler-ir-representation-collect-one-type-list-from
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [types : (& ast.AstTypeList)]) : unit
+  (for [position (iterator.range 0 types.len)]
+    (compiler-ir-representation-collect-one-type!
       type-segment-bases
       require-layout
-      (compiler-ir-representation-collect-one-type
-        type-segment-bases
-        require-layout
-        (& index)
-        (&
-          (ast.ast-type-segment-bases-get
-            type-segment-bases
-            (array-ref types.slots position))))
-      types
-      (+ position 1))))
-
-(define (compiler-ir-representation-collect-one-type-list
-  [type-segment-bases : i64]
-  [require-layout : bool]
-  [index : (& CompilerIrRepresentationIndex)]
-  [types : (& ast.AstTypeList)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-type-list-from
-    type-segment-bases
-    require-layout
-    (owned_view.compiler-owned-reference-shared-view index)
-    types
-    0))
+      index
+      (&
+        (ast.ast-type-segment-bases-get
+          type-segment-bases
+          (array-ref types.slots position))))))
 
 ;; Collecting is idempotent: a second walk of the same type under the same
 ;; require-layout merges nothing new, and a tuple's own walk is its items'
@@ -12723,153 +12654,103 @@
 (define compiler-ir-representation-tuple-walk-budget : i64
   64)
 
-(define (compiler-ir-representation-collect-one-tuple-items
+(define (compiler-ir-representation-collect-one-tuple-items!
   [type-segment-bases : i64]
   [walked : (&mut walked ir_i64_i64_map.Map)]
   [visits : (&mut visits i64)]
   [require-layout : bool]
-  [index : CompilerIrRepresentationIndex]
-  [types : (& ast.AstTypeList)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position types.len)
-    index
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [types : (& ast.AstTypeList)]) : unit
+  (for [position (iterator.range 0 types.len)]
     (let
       [id : i64 (array-ref types.slots position)]
-      [next : CompilerIrRepresentationIndex
-        (if (or
+      (unless
+        (or
           (and (> position 0) (= id (array-ref types.slots (- position 1))))
           (ir_i64_i64_map.contains? (& walked) id))
-          index
-          (match (ast.ast-type-segment-bases-get type-segment-bases id)
-            [(Tuple items)
-              (if (<
-                (deref visits)
-                compiler-ir-representation-tuple-walk-budget)
-                (set! (deref visits) (+ (deref visits) 1))
-                (ir_i64_i64_map.insert-ref! walked id 1))
-              (compiler-ir-representation-collect-one-tuple-items
-                type-segment-bases
-                walked
-                visits
-                require-layout
-                index
-                (& (deref items))
-                0)]
-            [_
-              (compiler-ir-representation-collect-one-type
-                type-segment-bases
-                require-layout
-                (& index)
-                (& (ast.ast-type-segment-bases-get type-segment-bases id)))]))]
-      (compiler-ir-representation-collect-one-tuple-items
-        type-segment-bases
-        walked
-        visits
-        require-layout
-        next
-        types
-        (+ position 1)))))
+        (match (ast.ast-type-segment-bases-get type-segment-bases id)
+          [(Tuple items)
+            (if (< (deref visits) compiler-ir-representation-tuple-walk-budget)
+              (set! (deref visits) (+ (deref visits) 1))
+              (ir_i64_i64_map.insert-ref! walked id 1))
+            (compiler-ir-representation-collect-one-tuple-items!
+              type-segment-bases
+              walked
+              visits
+              require-layout
+              index
+              (& (deref items)))]
+          [_
+            (compiler-ir-representation-collect-one-type!
+              type-segment-bases
+              require-layout
+              index
+              (& (ast.ast-type-segment-bases-get type-segment-bases id)))])))))
 
-(define (compiler-ir-representation-collect-one-type
+(define (compiler-ir-representation-collect-one-type!
   [type-segment-bases : i64]
   [require-layout : bool]
-  [index : (& CompilerIrRepresentationIndex)]
-  [ty : (& ast.AstType)]) : CompilerIrRepresentationIndex
-  (let
-    [snapshot : CompilerIrRepresentationIndex
-      (owned_view.compiler-owned-reference-shared-view index)]
-    [with-nominal : CompilerIrRepresentationIndex
-      (match (ast.ast-aggregate-type-key type-segment-bases ty)
-        [(Some key)
-          (if (compiler-ir-representation-internal-transport?
-            type-segment-bases
-            ty)
-            (compiler-ir-representation-collect-signature-type
-              type-segment-bases
-              snapshot
-              ty)
-            (if (and
-              require-layout
-              (not (ir_i64_i64_map.contains? (& index.word-counts) key)))
-              (compiler-ir-representation-index-merge-group snapshot key 0 0)
-              (compiler-ir-representation-index-merge-one-word snapshot key)))]
-        [(None) snapshot])]
-    (match ty
-      [(Func args ret)
-        (compiler-ir-representation-collect-one-type
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [ty : (& ast.AstType)]) : unit
+  (match (ast.ast-aggregate-type-key type-segment-bases ty)
+    [(Some key)
+      (if (compiler-ir-representation-internal-transport? type-segment-bases ty)
+        (compiler-ir-representation-collect-signature-type!
           type-segment-bases
+          index
+          ty)
+        (if (and
           require-layout
-          (&
-            (compiler-ir-representation-collect-one-type-list
-              type-segment-bases
-              require-layout
-              (& with-nominal)
-              (& (deref args))))
-          (& (ast.ast-type-segment-bases-get type-segment-bases ret)))]
-      [(Tuple items)
-        (let
-          [walked : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
-          [visits : i64 0]
-          (compiler-ir-representation-collect-one-tuple-items
-            type-segment-bases
-            (&mut walked)
-            (&mut visits)
-            require-layout
-            with-nominal
-            (& (deref items))
-            0))]
-      [(or (Region _ elem) (Invalidate _ elem))
-        (compiler-ir-representation-collect-one-type
+          (not (ir_i64_i64_map.contains? (& index.word-counts) key)))
+          (compiler-ir-representation-index-merge-group! index key 0 0)
+          (compiler-ir-representation-index-merge-one-word! index key)))]
+    [(None) unit])
+  (match ty
+    [(Func args ret)
+      (compiler-ir-representation-collect-one-type-list!
+        type-segment-bases
+        require-layout
+        index
+        (& (deref args)))
+      (compiler-ir-representation-collect-one-type!
+        type-segment-bases
+        require-layout
+        index
+        (& (ast.ast-type-segment-bases-get type-segment-bases ret)))]
+    [(Tuple items)
+      (let
+        [walked : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+        [visits : i64 0]
+        (compiler-ir-representation-collect-one-tuple-items!
           type-segment-bases
+          (&mut walked)
+          (&mut visits)
           require-layout
-          (& with-nominal)
-          (& (ast.ast-type-segment-bases-get type-segment-bases elem)))]
-      [(or (Array elem _) (DynArray elem) (Box elem) (Ref _ elem)
-           (MutRef _ elem) (Ptr elem) (MutPtr elem))
-        ;; A referent is not passed by value. The ordinary evidence pass can
-        ;; visit it only after all required extern layouts are protected.
-        (if require-layout
-          with-nominal
-          (compiler-ir-representation-collect-one-type
-            type-segment-bases
-            false
-            (& with-nominal)
-            (& (ast.ast-type-segment-bases-get type-segment-bases elem))))]
-      [_ with-nominal])))
-
-(define (compiler-ir-representation-collect-one-param-seq-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [params : (& CompilerIrParamSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position params.len)
-    index
-    (match (compiler-ir-param-seq-borrow params position)
-      [(Param _ ty _)
-        (compiler-ir-representation-collect-one-param-seq-from
+          index
+          (& (deref items))))]
+    [(or (Region _ elem) (Invalidate _ elem))
+      (compiler-ir-representation-collect-one-type!
+        type-segment-bases
+        require-layout
+        index
+        (& (ast.ast-type-segment-bases-get type-segment-bases elem)))]
+    [(or (Array elem _) (DynArray elem) (Box elem) (Ref _ elem) (MutRef _ elem)
+         (Ptr elem) (MutPtr elem))
+      ;; A referent is not passed by value. The ordinary evidence pass can
+      ;; visit it only after all required extern layouts are protected.
+      (unless
+        require-layout
+        (compiler-ir-representation-collect-one-type!
           type-segment-bases
-          (compiler-ir-representation-collect-one-type
-            type-segment-bases
-            false
-            (& index)
-            (& ty))
-          params
-          (+ position 1))])))
+          false
+          index
+          (& (ast.ast-type-segment-bases-get type-segment-bases elem))))]
+    [_ unit]))
 
-(define (compiler-ir-representation-collect-one-param-seq
+(define (compiler-ir-representation-collect-one-instr!
   [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [params : (& CompilerIrParamSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-param-seq-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    params
-    0))
-
-(define (compiler-ir-representation-collect-one-instr
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [instr : (& CompilerIrInstr)]) : CompilerIrRepresentationIndex
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [instr : (& CompilerIrInstr)]) : unit
   (match instr
     [(or (Mov _ _ ty) (Alloc _ ty) (Gep _ _ _ ty) (Load _ _ ty)
          (StoreOwned _ _ ty) (StorePtr _ _ ty) (BinOp _ _ _ _ ty)
@@ -12877,205 +12758,100 @@
          (VectorLoad _ _ _ _ ty) (Call _ _ _ ty) (TailCall _ _ ty)
          (Store _ _ ty) (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty)
          (TailCallIndirect _ _ ty))
-      (compiler-ir-representation-collect-one-type
+      (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false
-        (& index)
+        index
         (& ty))]
     [(CallIndirect payload)
-      (compiler-ir-representation-collect-one-type
+      (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false
-        (& index)
+        index
         (& payload.ty))]
     [(CallIndirectC payload)
-      (compiler-ir-representation-collect-one-type
+      (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false
-        (& index)
+        index
         (& payload.ty))]
     [(or (Cast _ _ from-ty to-ty) (Bitcast _ _ from-ty to-ty))
-      (compiler-ir-representation-collect-one-type
+      (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false
-        (&
-          (compiler-ir-representation-collect-one-type
-            type-segment-bases
-            false
-            (& index)
-            (& from-ty)))
-        (& to-ty))]
-    [_ index]))
-
-(define (compiler-ir-representation-collect-one-instrs-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [instrs : CompilerIrInstrSeq]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-instr-seq-count instrs))
-    index
-    (compiler-ir-representation-collect-one-instrs-from
-      type-segment-bases
-      (compiler-ir-representation-collect-one-instr
-        type-segment-bases
         index
-        (compiler-ir-instr-seq-borrow instrs position))
-      instrs
-      (+ position 1))))
-
-(define (compiler-ir-representation-collect-one-instrs
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [instrs : (& CompilerIrInstrSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-instrs-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    (owned_view.compiler-owned-reference-shared-view instrs)
-    0))
-
-(define (compiler-ir-representation-collect-one-block-seq-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [blocks : (& CompilerIrBlockSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-block-seq-count blocks))
-    index
-    (match (compiler-ir-block-seq-ref blocks position)
-      [(Block _ instrs)
-        (compiler-ir-representation-collect-one-block-seq-from
-          type-segment-bases
-          (compiler-ir-representation-collect-one-instrs
-            type-segment-bases
-            (& index)
-            (& instrs))
-          blocks
-          (+ position 1))])))
-
-(define (compiler-ir-representation-collect-one-blocks
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [blocks : (& CompilerIrBlockList)]) : CompilerIrRepresentationIndex
-  (match blocks
-    [(Array seq)
-      (compiler-ir-representation-collect-one-block-seq-from
+        (& from-ty))
+      (compiler-ir-representation-collect-one-type!
         type-segment-bases
-        (owned_view.compiler-owned-reference-shared-view index)
-        seq
-        0)]))
+        false
+        index
+        (& to-ty))]
+    [_ unit]))
 
-(define (compiler-ir-representation-collect-one-function
+(define (compiler-ir-representation-collect-one-functions!
   [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [func : (& CompilerIrFunction)]) : CompilerIrRepresentationIndex
-  (match func
-    [(Function _ params ret-ty _ blocks _ _)
-      (compiler-ir-representation-collect-one-blocks
-        type-segment-bases
-        (&
-          (compiler-ir-representation-collect-one-type
-            type-segment-bases
-            false
-            (&
-              (compiler-ir-representation-collect-one-param-seq
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [functions : (& CompilerIrFunctionSeq)]) : unit
+  (for [position (iterator.range 0 (compiler-ir-function-seq-count functions))]
+    (match (& (array-ref functions.slots position))
+      [(Function _ params ret-ty _ blocks _ _)
+        (for [p (iterator.range 0 params.len)]
+          (match (compiler-ir-param-seq-borrow (& params) p)
+            [(Param _ ty _)
+              (compiler-ir-representation-collect-one-type!
                 type-segment-bases
+                false
                 index
-                (& params)))
-            (& ret-ty)))
-        (& blocks))]))
+                (& ty))]))
+        (compiler-ir-representation-collect-one-type!
+          type-segment-bases
+          false
+          index
+          (& ret-ty))
+        (match (& blocks)
+          [(Array seq)
+            (for [b (iterator.range 0 (compiler-ir-block-seq-count seq))]
+              (match (compiler-ir-block-seq-borrow seq b)
+                [(Block _ instrs)
+                  (for [i
+                    (iterator.range 0 (compiler-ir-instr-seq-count instrs))]
+                    (compiler-ir-representation-collect-one-instr!
+                      type-segment-bases
+                      index
+                      (compiler-ir-instr-seq-borrow instrs i)))]))])])))
 
-(define (compiler-ir-representation-collect-one-function-seq-from
+(define (compiler-ir-representation-collect-one-globals!
   [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [functions : (& CompilerIrFunctionSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-function-seq-count functions))
-    index
-    (compiler-ir-representation-collect-one-function-seq-from
-      type-segment-bases
-      (compiler-ir-representation-collect-one-function
-        type-segment-bases
-        (& index)
-        (& (array-ref functions.slots position)))
-      functions
-      (+ position 1))))
-
-(define (compiler-ir-representation-collect-one-functions
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [functions : (& CompilerIrFunctionSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-function-seq-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    functions
-    0))
-
-(define (compiler-ir-representation-collect-one-globals-from
-  [type-segment-bases : i64]
-  [index : CompilerIrRepresentationIndex]
-  [globals : (& CompilerIrGlobalSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position (compiler-ir-global-seq-count globals))
-    index
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [globals : (& CompilerIrGlobalSeq)]) : unit
+  (for [position (iterator.range 0 (compiler-ir-global-seq-count globals))]
     (match (compiler-ir-global-seq-borrow globals position)
       [(Global _ ty _ _)
-        (compiler-ir-representation-collect-one-globals-from
+        (compiler-ir-representation-collect-one-type!
           type-segment-bases
-          (compiler-ir-representation-collect-one-type
-            type-segment-bases
-            false
-            (& index)
-            (& ty))
-          globals
-          (+ position 1))])))
+          false
+          index
+          (& ty))])))
 
-(define (compiler-ir-representation-collect-one-globals
-  [type-segment-bases : i64]
-  [index : (& CompilerIrRepresentationIndex)]
-  [globals : (& CompilerIrGlobalSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-globals-from
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view index)
-    globals
-    0))
-
-(define (compiler-ir-representation-collect-one-externs-from
+(define (compiler-ir-representation-collect-one-externs!
   [type-segment-bases : i64]
   [require-layout : bool]
-  [index : CompilerIrRepresentationIndex]
-  [externs : (& CompilerIrExternSeq)]
-  [position : i64]) : CompilerIrRepresentationIndex
-  (if (>= position externs.len)
-    index
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [externs : (& CompilerIrExternSeq)]) : unit
+  (for [position (iterator.range 0 externs.len)]
     (match (compiler-ir-extern-seq-borrow externs position)
       [(Extern _ _ _ ty abi _ _ _ _ _ _ _)
-        (compiler-ir-representation-collect-one-externs-from
-          type-segment-bases
-          require-layout
-          (if (and
+        (unless
+          (and
             require-layout
             (match abi
               [(TypeLisp) false]
               [_ true]))
+          (compiler-ir-representation-collect-one-type!
+            type-segment-bases
+            require-layout
             index
-            (compiler-ir-representation-collect-one-type
-              type-segment-bases
-              require-layout
-              (& index)
-              (& ty)))
-          externs
-          (+ position 1))])))
-
-(define (compiler-ir-representation-collect-one-externs
-  [type-segment-bases : i64]
-  [require-layout : bool]
-  [index : (& CompilerIrRepresentationIndex)]
-  [externs : (& CompilerIrExternSeq)]) : CompilerIrRepresentationIndex
-  (compiler-ir-representation-collect-one-externs-from
-    type-segment-bases
-    require-layout
-    (owned_view.compiler-owned-reference-shared-view index)
-    externs
-    0))
+            (& ty)))])))
 
 (define (compiler-ir-representation-index-build
   [type-segment-bases : i64]
@@ -13084,48 +12860,48 @@
   (match program
     [(Program globals functions externs _authority)
       (let
+        [index : CompilerIrRepresentationIndex initial]
         ;; Group evidence is complete before positive one-word evidence is
         ;; admitted. Thus an ordinary occurrence of a real group can never
         ;; conflict with its Pack/signature, while genuinely contradictory
         ;; group observations remain explicit Unknown. TypeLisp externs require
         ;; positive layout/signature evidence before ordinary occurrences can
         ;; imply one word; a missing layout stays Unknown through that pass.
-        [groups : CompilerIrRepresentationIndex
-          (compiler-ir-representation-collect-one-externs
+        (compiler-ir-representation-collect-group-functions!
+          type-segment-bases
+          (&mut index)
+          (& functions))
+        (compiler-ir-representation-collect-one-externs!
+          type-segment-bases
+          true
+          (&mut index)
+          (& externs))
+        (let
+          [storage : CompilerIrReturnStorageIndex
+            (compiler-ir-return-storage-index-build
+              type-segment-bases
+              functions
+              externs)]
+          (compiler-ir-representation-collect-one-globals!
             type-segment-bases
-            true
-            (&
-              (compiler-ir-representation-collect-group-functions
-                type-segment-bases
-                (& initial)
-                (& functions)))
-            (& externs))]
-        [storage : CompilerIrReturnStorageIndex
-          (compiler-ir-return-storage-index-build
+            (&mut index)
+            (& globals))
+          (compiler-ir-representation-collect-one-functions!
             type-segment-bases
-            functions
-            externs)]
-        [representations : CompilerIrRepresentationIndex
-          (compiler-ir-representation-collect-one-externs
+            (&mut index)
+            (& functions))
+          (compiler-ir-representation-collect-one-externs!
             type-segment-bases
             false
-            (&
-              (compiler-ir-representation-collect-one-functions
-                type-segment-bases
-                (&
-                  (compiler-ir-representation-collect-one-globals
-                    type-segment-bases
-                    (& groups)
-                    (& globals)))
-                (& functions)))
-            (& externs))]
-        (CompilerIrRepresentationIndex
-          representations.word-counts
-          representations.class-masks
-          representations.stable-word-masks
-          representations.header-word-masks
-          representations.header-free-word-masks
-          storage))]))
+            (&mut index)
+            (& externs))
+          (CompilerIrRepresentationIndex
+            index.word-counts
+            index.class-masks
+            index.stable-word-masks
+            index.header-word-masks
+            index.header-free-word-masks
+            storage)))]))
 
 ;; `initial` carries the layout-derived group facts lowering preserved before
 ;; it retired the typecheck caches (#8532).

@@ -100522,6 +100522,8 @@
       (let
         [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
           (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+        [in-stdlib? : bool
+          (tc-string-prefix? (& (tc-env-key-name-text module-id)) "stdlib.")]
         (for [wi (iterator.range 0 (array-length row.global-writes))]
           (let
             [w : tli_hydrate.TliHydratedGlobalWrite
@@ -100529,10 +100531,16 @@
             [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
             (when
               (tc-spawn-global-value-symbol? owner handle)
-              (global_effects.add-write!
-                (&mut collector.graph)
-                index
-                (csym.compiler-symbol-handle-index handle)))))
+              (let
+                [global : i64 (csym.compiler-symbol-handle-index handle)]
+                (unless
+                  (and
+                    in-stdlib?
+                    (tc-spawn-global-in-stdlib-module? owner global))
+                  (global_effects.add-write!
+                    (&mut collector.graph)
+                    index
+                    global))))))
         (when
           (!= (bit-and row.effect-flags 32) 0)
           (let
@@ -100558,12 +100566,7 @@
                         (&mut wired)))))]
               [_ unit])
             (when
-              (and
-                (not wired)
-                (not
-                  (tc-string-prefix?
-                    (& (tc-env-key-name-text module-id))
-                    "stdlib.")))
+              (and (not wired) (not in-stdlib?))
               (global_effects.add-call!
                 (&mut collector.graph)
                 index

@@ -18,3 +18,4 @@ thread_global_race_readonly_rawptr_reject|check-fail|tests/safety/thread_global_
 thread_global_race_spawn_alias_reject|check-fail|tests/safety/thread_global_race_spawn_alias_reject.tl|-|error[E0217]: typecheck: safe thread spawn must be called directly so captures and global accesses can be checked
 thread_global_race_readonly_sync_ok|run-exit|tests/safety/thread_global_race_readonly_sync_ok.tl|42|-
 thread_global_race_sync_mutex_atomic_ok|run-exit|tests/safety/thread_global_race_sync_mutex_atomic_ok.tl|42|-
+thread_global_race_stdlib_call_ok|run-exit|tests/safety/thread_global_race_stdlib_call_ok.tl|42|-

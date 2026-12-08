@@ -931,39 +931,59 @@
           (resolver.prepare-host-plan state (& parsed) family))))))
 
 ;: How a connected TCP stream becomes an exchange transport: plain, or a
-;: verified TLS session built from an already loaded configuration.
+;: verified TLS session over a configuration the caller keeps alive.
 (defenum SecurityPlan
+  (:lifetimes c)
   (SecurityPlain)
-  (SecurityTls tls.TlsConfig i64)
-  (SecurityRejected HttpTransportError))
+  (SecurityTls (& c tls.TlsConfig) i64))
 
-;: Check the scheme against `mode` and load any TLS trust anchors before
-;: network work. `https` without TLS is `UnsupportedTransport`; an
-;: unreadable trust source is `TlsTrustUnavailable`.
-(define (security-plan [origin : (& url.HttpOrigin)] [mode : (& HttpTlsMode)]) : SecurityPlan
+;: A TLS configuration the caller already built for its `HttpTlsMode`, so a
+;: dial does not reload the trust store. `HttpTlsUnprepared` builds one for
+;: this connection only.
+(defenum HttpPreparedTls
+  (:lifetimes c)
+  (HttpTlsUnprepared)
+  (HttpTlsPrepared (& c tls.TlsConfig)))
+
+;: The transport policy of an origin, decided without touching any trust store.
+(defenum SecurityCheck
+  (SecurityCheckPlain)
+  (SecurityCheckTls i64)
+  (SecurityCheckRejected HttpTransportError))
+
+;: Check the scheme against `mode` before network work: plain for `http`,
+;: the handshake deadline for verified `https`, and `UnsupportedTransport`
+;: for `https` without TLS.
+(define (security-check [origin : (& url.HttpOrigin)] [mode : (& HttpTlsMode)]) : SecurityCheck
   (match (& origin.scheme)
-    [(HttpSchemeHttp) (SecurityPlain)]
+    [(HttpSchemeHttp) (SecurityCheckPlain)]
     [(HttpSchemeHttps)
       (match mode
         [(HttpTlsOff)
-          (SecurityRejected
+          (SecurityCheckRejected
             (HttpTransportError
               (HttpPhasePolicy)
               (UnsupportedTransport)
               (url.http-origin-key origin)
               (HttpRetryNotSafe)
               (HttpDispositionNotOpened)))]
-        [(HttpTlsVerified profile)
-          (match (tls-profile-config profile)
-            [(ConfigOk config) (SecurityTls config profile.handshake-ms)]
-            [(ConfigErr _)
-              (SecurityRejected
-                (HttpTransportError
-                  (HttpPhaseConfig)
-                  (TlsTrustUnavailable)
-                  (url.http-origin-key origin)
-                  (HttpRetryNotSafe)
-                  (HttpDispositionNotOpened)))])])]))
+        [(HttpTlsVerified profile) (SecurityCheckTls profile.handshake-ms)])]))
+
+;: The error for a trust source that cannot be loaded, before any socket.
+(define (trust-unavailable [origin : (& url.HttpOrigin)]) : HttpTransportError
+  (HttpTransportError
+    (HttpPhaseConfig)
+    (TlsTrustUnavailable)
+    (url.http-origin-key origin)
+    (HttpRetryNotSafe)
+    (HttpDispositionNotOpened)))
+
+;: Build the connection configuration of `mode`: `ConfigErr` for
+;: `HttpTlsOff`, else `tls-profile-config` of its profile.
+(define (tls-mode-config [mode : (& HttpTlsMode)]) : tls.TlsConfigResult
+  (match mode
+    [(HttpTlsOff) (tls.ConfigErr (tls.NoTrustAnchors))]
+    [(HttpTlsVerified profile) (tls-profile-config profile)]))
 
 ;: Map a TLS handshake failure to a secret-free transport error kind.
 (define (tls-handshake-kind [error : (& tls.TlsError)]) : HttpTransportErrorKind
@@ -991,7 +1011,7 @@
 ;: both the SNI and the reference identity. Request phase limits start when
 ;: the transport is ready.
 (define (secure-stream
-  [security : SecurityPlan]
+  [security : (& (SecurityPlan c))]
   [origin : (& url.HttpOrigin)]
   [stream : net.TcpStream]
   [config : (& HttpConnectorConfig)]
@@ -1009,7 +1029,7 @@
             cap.canceled
             config.io-work)]
         (match (tls.connect
-          (& tls-config)
+          tls-config
           (& (origin-server-name (& origin.host)))
           stream
           limits)
@@ -1071,11 +1091,32 @@
 ;: Resolve and connect to a canonical HTTP origin under distinct DNS and
 ;: connect deadlines. Under `HttpTlsVerified`, an `https` origin then
 ;: completes a verified TLS handshake under the profile's handshake deadline.
+;: The trust store is loaded for this connection alone; a pool lends one
+;: configuration to every dial through `connect-origin-prepared!`.
 (define (connect-origin-tls!
   [state : (&mut resolver.Resolver)]
   [origin : (& url.HttpOrigin)]
   [config : HttpConnectorConfig]
   [mode : (& HttpTlsMode)]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (connect-origin-prepared!
+    state
+    origin
+    config
+    mode
+    (& (HttpTlsUnprepared))
+    cap))
+
+;: `connect-origin-tls!` over a configuration `prepared` lends when it is
+;: `HttpTlsPrepared`; it must have been built for `mode`. Otherwise an `https`
+;: dial builds its own, unless canceled first, and an unreadable trust source
+;: is `TlsTrustUnavailable` before any socket.
+(define (connect-origin-prepared!
+  [state : (&mut resolver.Resolver)]
+  [origin : (& url.HttpOrigin)]
+  [config : HttpConnectorConfig]
+  [mode : (& HttpTlsMode)]
+  [prepared : (& (HttpPreparedTls c))]
   [cap : query.Capabilities]) : HttpConnectResult
   (let
     [origin-key : String (url.http-origin-key origin)]
@@ -1093,18 +1134,40 @@
             origin-key
             (HttpRetryNotSafe)
             (HttpDispositionNotOpened)))))
-    (match (security-plan origin mode)
-      [(SecurityRejected error) (HttpConnectErr error)]
-      [(SecurityPlain)
-        (connect-planned! state origin config mode (SecurityPlain) cap)]
-      [(SecurityTls tls-config handshake-ms)
-        (connect-planned!
-          state
-          origin
-          config
-          mode
-          (SecurityTls tls-config handshake-ms)
-          cap)])))
+    (match (security-check origin mode)
+      [(SecurityCheckRejected error) (HttpConnectErr error)]
+      [(SecurityCheckPlain)
+        (connect-planned! state origin config mode (& (SecurityPlain)) cap)]
+      [(SecurityCheckTls handshake-ms)
+        (match prepared
+          [(HttpTlsPrepared tls-config)
+            (connect-planned!
+              state
+              origin
+              config
+              mode
+              (& (SecurityTls tls-config handshake-ms))
+              cap)]
+          [(HttpTlsUnprepared)
+            ;; A canceled dial fails as `connect-planned!` would, without loading.
+            (if (cap.canceled)
+              (HttpConnectErr
+                (HttpTransportError
+                  (HttpPhaseDns)
+                  (Canceled)
+                  origin-key
+                  (HttpRetryNotSafe)
+                  (HttpDispositionNotOpened)))
+              (match (tls-mode-config mode)
+                [(ConfigErr _) (HttpConnectErr (trust-unavailable origin))]
+                [(ConfigOk loaded)
+                  (connect-planned!
+                    state
+                    origin
+                    config
+                    mode
+                    (& (SecurityTls (& loaded) handshake-ms))
+                    cap)]))])])))
 
 ;: Resolve, connect and, for `https`, verify the TLS peer. `security` was
 ;: checked before any network work.
@@ -1113,7 +1176,7 @@
   [origin : (& url.HttpOrigin)]
   [config : HttpConnectorConfig]
   [mode : (& HttpTlsMode)]
-  [security : SecurityPlan]
+  [security : (& (SecurityPlan c))]
   [cap : query.Capabilities]) : HttpConnectResult
   (let
     [origin-key : String (url.http-origin-key origin)]

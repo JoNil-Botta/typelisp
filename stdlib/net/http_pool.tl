@@ -6,7 +6,10 @@
 ;# reference identity + wire transport) and connector address-family
 ;# policy, so a stream never crosses origins or TLS configurations. Exchanges
 ;# started for a URL or redirect plan record its method and URL identity, so
-;# a response can be matched to the request that produced it. Idle `HttpExchangeConnection` owners are stored in an owned slot
+;# a response can be matched to the request that produced it. Their `Host`
+;# field must equal the URL authority (`redirect.redirect-host-value`), for
+;# `http` as well as `https`: a missing or different `Host` fails as
+;# `HttpExchangeInvalidAuthority` before any connection is leased. Idle `HttpExchangeConnection` owners are stored in an owned slot
 ;# table with deterministic `:cleanup` and arena-stable keys allocated in the
 ;# pool's creating arena.
 ;#
@@ -45,6 +48,7 @@
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
+(import stdlib.net.tls_stream as tls)
 (import stdlib.net.url)
 (import stdlib.string)
 
@@ -374,12 +378,19 @@
 
 ;: Move-only bounded HTTP/1.1 connection pool with deterministic `:cleanup`.
 ;: All internal keys and arrays allocate in the pool's creating arena.
+;: The pool's TLS configuration, built in `pool.home` by the first `https`
+;: dial and lent to every later one, so the trust store is read once.
+(defenum PoolTlsCache
+  (PoolTlsUnloaded)
+  (PoolTlsLoaded tls.TlsConfig))
+
 (defstruct HttpPool
   (:cleanup close-pool)
   (id i64 (:opaque))
   (home arena.Arena (:opaque))
   (config HttpPoolConfig (:opaque))
   (tls connector.HttpTlsMode (:opaque))
+  (tls-cache PoolTlsCache (:opaque))
   (origins (__tl_dyn-array PoolOriginEntry) (:opaque))
   (table PoolSlotTable (:opaque) (:cleanup cleanup-slot-table))
   (next-seq i64 (:opaque))
@@ -424,6 +435,7 @@
         home
         config
         mode
+        (PoolTlsUnloaded)
         origins
         table
         1
@@ -944,6 +956,29 @@
         [(HttpSchemeHttp) unit])
       (tuple true ok-placeholder))))
 
+;: Before an `https` dial under `HttpTlsVerified`, build the pool's TLS
+;: configuration once in `pool.home`. A canceled dial or an unreadable trust
+;: source leaves the cache empty; the connector then reports the error.
+(define (pool-tls-prepare!
+  [pool : (&mut HttpPool)]
+  [origin : (& url.HttpOrigin)]
+  [cap : query.Capabilities]) : unit
+  (when
+    (and
+      (match (& origin.scheme)
+        [(HttpSchemeHttps) true]
+        [_ false])
+      (match (& pool.tls-cache)
+        [(PoolTlsUnloaded) true]
+        [_ false])
+      (match (& pool.tls)
+        [(HttpTlsVerified _) true]
+        [_ false])
+      (not (cap.canceled)))
+    (match (in-arena pool.home (connector.tls-mode-config (& pool.tls)))
+      [(ConfigOk config) (set! pool.tls-cache (PoolTlsLoaded config))]
+      [(ConfigErr _) unit])))
+
 ;: Internal checkout supporting idle reuse, idle peek-probe, eviction, and fresh dial.
 (define (checkout-internal!
   [pool : (&mut HttpPool)]
@@ -1108,17 +1143,30 @@
         (let
           ;; `validate-dial-target` already checked redirect approval and the
           ;; auth target.
+          [dial-origin : (& o url.HttpOrigin)
+            (match target
+              [(PoolDialOrigin o) o]
+              [(PoolDialUrl o _) o]
+              [(PoolDialRedirect plan) (& plan.origin)]
+              [(PoolDialAuth o _) o])]
+          [_ (pool-tls-prepare! pool dial-origin cap)]
           [dial-result : connector.HttpConnectResult
-            (connector.connect-origin-tls!
-              state
-              (match target
-                [(PoolDialOrigin o) o]
-                [(PoolDialUrl o _) o]
-                [(PoolDialRedirect plan) (& plan.origin)]
-                [(PoolDialAuth o _) o])
-              dial-config
-              (& pool.tls)
-              cap)]
+            (match (& pool.tls-cache)
+              [(PoolTlsLoaded tls-config)
+                (connector.connect-origin-prepared!
+                  state
+                  dial-origin
+                  dial-config
+                  (& pool.tls)
+                  (& (connector.HttpTlsPrepared tls-config))
+                  cap)]
+              [(PoolTlsUnloaded)
+                (connector.connect-origin-tls!
+                  state
+                  dial-origin
+                  dial-config
+                  (& pool.tls)
+                  cap)])]
           (match dial-result
             [(HttpConnectErr err)
               (HttpPoolCheckoutErr (PoolTransportError err))]
@@ -1227,7 +1275,9 @@
       cap
       false)))
 
-;: Internal helper returning a reusable connection to `pool` or closing it when over caps.
+;: Internal helper returning a reusable connection to `pool`, or closing it
+;: when over caps or from another pool. The connection is healthy, so a TLS
+;: stream gets a close_notify; failed exchanges are aborted elsewhere.
 (define (return-connection-internal!
   [pool : (&mut HttpPool)]
   [pool-id : i64]
@@ -1239,7 +1289,10 @@
   [conn : exchange.HttpExchangeConnection]
   [now-ms : i64]
   [completed-request? : bool]) : bool
-  (when (!= pool-id pool.id) (exchange.exchange-close conn) (return false))
+  (when
+    (!= pool-id pool.id)
+    (exchange.exchange-close-notify conn)
+    (return false))
   (decrement-origin-active! pool origin-index origin-gen)
   (let
     [next-requests : i64
@@ -1257,18 +1310,18 @@
         (>= (- now-ms created-ms) pool.config.max-lifetime-ms)
         (< origin-index 0)
         (>= origin-index (array-length pool.origins)))
-      (exchange.exchange-close conn)
+      (exchange.exchange-close-notify conn)
       (set! pool.stats.closes (+ pool.stats.closes 1))
       (return false))
     (when
       (!= (array-ref pool.origins origin-index).generation origin-gen)
-      (exchange.exchange-close conn)
+      (exchange.exchange-close-notify conn)
       (set! pool.stats.closes (+ pool.stats.closes 1))
       (return false))
     (pool-prune! pool now-ms)
     (when
       (!= (array-ref pool.origins origin-index).generation origin-gen)
-      (exchange.exchange-close conn)
+      (exchange.exchange-close-notify conn)
       (set! pool.stats.closes (+ pool.stats.closes 1))
       (return false))
     ;; Enforce per-origin idle cap by evicting the oldest idle slot of this origin.
@@ -1301,7 +1354,7 @@
         (>=
           (+ pool.stats.active pool.stats.idle)
           pool.config.max-total-connections))
-      (exchange.exchange-close conn)
+      (exchange.exchange-close-notify conn)
       (set! pool.stats.closes (+ pool.stats.closes 1))
       (return false))
     (let
@@ -1346,7 +1399,8 @@
     now-ms
     false))
 
-;: Discard a leased connection, closing its socket and releasing its active slot.
+;: Discard a leased connection, aborting its socket (a TLS stream gets no
+;: close_notify, since the lease state is unknown) and releasing its active slot.
 (define (pool-discard! [pool : (&mut HttpPool)] [lease : HttpPoolLease]) : unit
   (let
     [same-pool? : bool (= lease.pool-id pool.id)]
@@ -2582,6 +2636,8 @@
 ;: Execute a bodyless HTTP/1.1 request to `destination` through `pool`.
 ;: Replayable (`NoBody`): performs at most one transparent stale-connection retry
 ;: onto a fresh connection if a reused socket fails before any wire byte is observed.
+;: `headers` must carry a `Host` equal to the URL authority, else
+;: `HttpExchangeInvalidAuthority`.
 (define (pool-request!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
@@ -2616,6 +2672,8 @@
       cap)))
 
 ;: Execute a bodyless HTTP/1.1 request under an explicit connector configuration.
+;: `headers` must carry a `Host` equal to the URL authority, else
+;: `HttpExchangeInvalidAuthority`.
 (define (pool-request-with-config!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
@@ -2652,6 +2710,8 @@
 
 ;: Execute an HTTP/1.1 request with a replayable immutable byte body using either
 ;: fixed `Content-Length` (`chunked? = false`) or HTTP/1.1 `Transfer-Encoding: chunked`.
+;: `headers` must carry a `Host` equal to the URL authority, else
+;: `HttpExchangeInvalidAuthority`.
 (define (pool-request-bytes!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
@@ -2857,6 +2917,8 @@
 ;: Execute a `#7342` `HttpBodySource` request through `pool`.
 ;: `HttpBodyOneShot` NEVER retries; only `HttpBodyNoBody` / `HttpBodyTrivialZero`
 ;: can retry once onto a fresh connection if a reused socket fails before any byte.
+;: `headers` must carry a `Host` equal to the URL authority, else
+;: `HttpExchangeInvalidAuthority`.
 (define (pool-request-source!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
@@ -3492,6 +3554,8 @@
 ;: Execute a `#7342` `HttpBodyFactory` + `HttpBodyCapability` request through `pool`.
 ;: Performs at most one transparent stale-connection retry via `body-factory-create`
 ;: when a reused connection fails before any request or response byte is observed.
+;: `headers` must carry a `Host` equal to the URL authority, else
+;: `HttpExchangeInvalidAuthority`.
 (define (pool-request-factory!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_load.tl	stage2-inline-typelisp-tests	@compiler	Its must-use declarations are checked by an inline gate.

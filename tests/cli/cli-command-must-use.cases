@@ -1,0 +1,125 @@
+# Unowned CLI command results (#7457): run and expand configuration errors,
+# expand-query answers and `.tli` catalog, interface and inspect results.
+# A discarded result is flagged; an underscore binding or a match is accepted;
+# the excluded batch replay records and sysroot observation may be discarded.
+do none
+target -
+opt -
+
+case cli-command-must-use-results
+file discarded.tl
+(import compiler_expand_query as query)
+(import expand_cli_core as expand)
+(import run_cli_core as run)
+(import tli_cli_core as tli)
+
+(define (discard-results
+  [f0 : (-> run.ResultRunCliConfig)]
+  [f1 : (-> expand.ResultSelfhostExpandConfig)]
+  [f2 : (-> query.CompilerExpandQueryResult)]
+  [f3 : (-> query.CompilerExpandReport)]
+  [f4 : (-> tli.TliSysrootOpenCatalog)]
+  [f5 : (-> tli.TliOpenNonStdlibDir)]
+  [f6 : (-> tli.ResultTliCatalogOpen)]
+  [f7 : (-> tli.TliExtraCatalogOpen)]
+  [f8 : (-> tli.ResultTliPackageCatalogOpen)]
+  [f9 : (-> tli.ResultTliSpmdCallables)]
+  [f10 : (-> tli.ResultTliPackageSourceDigest)]
+  [f11 : (-> tli.TliInspectSysroot)]
+  [f12 : (-> tli.TliInspectBytes)]
+  [f13 : (-> tli.TliSysrootDirectory)])
+  (f0)
+  (f1)
+  (f2)
+  (f3)
+  (f4)
+  (f5)
+  (f6)
+  (f7)
+  (f8)
+  (f9)
+  (f10)
+  (f11)
+  (f12)
+  (f13)
+  unit)
+end-file
+file handled.tl
+(import compiler_expand_query as query)
+(import expand_cli_core as expand)
+(import run_cli_core as run)
+(import tli_cli_core as tli)
+
+(define (acknowledge-results
+  [f0 : (-> run.ResultRunCliConfig)]
+  [f1 : (-> expand.ResultSelfhostExpandConfig)]
+  [f2 : (-> query.CompilerExpandQueryResult)]
+  [f3 : (-> query.CompilerExpandReport)]
+  [f4 : (-> tli.TliSysrootOpenCatalog)]
+  [f5 : (-> tli.TliOpenNonStdlibDir)]
+  [f6 : (-> tli.ResultTliCatalogOpen)]
+  [f7 : (-> tli.TliExtraCatalogOpen)]
+  [f8 : (-> tli.ResultTliPackageCatalogOpen)]
+  [f9 : (-> tli.ResultTliSpmdCallables)]
+  [f10 : (-> tli.ResultTliPackageSourceDigest)]
+  [f11 : (-> tli.TliInspectSysroot)]
+  [f12 : (-> tli.TliInspectBytes)]
+  [f13 : (-> tli.TliSysrootDirectory)]) : unit
+  (let
+    [_r0 (f0)]
+    [_r1 (f1)]
+    [_r2 (f2)]
+    [_r3 (f3)]
+    [_r4 (f4)]
+    [_r5 (f5)]
+    [_r6 (f6)]
+    [_r7 (f7)]
+    [_r8 (f8)]
+    [_r9 (f9)]
+    [_r10 (f10)]
+    [_r11 (f11)]
+    [_r12 (f12)]
+    [_r13 (f13)]
+    unit))
+
+(define (handle-run-config [config : (-> run.ResultRunCliConfig)]) : bool
+  (match (config)
+    [(Ok _) true]
+    [(Err _) false]))
+
+(define (discard-observations
+  [catalog : (-> tli.TliBatchCatalogOutcome)]
+  [extra : (-> tli.TliBatchExtraOutcome)])
+  (catalog)
+  (extra)
+  (tli.TliSysroot.Missing)
+  unit)
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 14 finding(s)
+stdout count-fixed = 14 unused must-use value of type
+stdout contains unused must-use value of type run_cli_core/ResultRunCliConfig
+stdout contains unused must-use value of type expand_cli_core/ResultSelfhostExpandConfig
+stdout contains unused must-use value of type compiler_expand_query/CompilerExpandQueryResult
+stdout contains unused must-use value of type compiler_expand_query/CompilerExpandReport
+stdout contains unused must-use value of type tli_cli_core/TliSysrootOpenCatalog
+stdout contains unused must-use value of type tli_cli_core/TliOpenNonStdlibDir
+stdout contains unused must-use value of type tli_cli_core/ResultTliCatalogOpen
+stdout contains unused must-use value of type tli_cli_core/TliExtraCatalogOpen
+stdout contains unused must-use value of type tli_cli_core/ResultTliPackageCatalogOpen
+stdout contains unused must-use value of type tli_cli_core/ResultTliSpmdCallables
+stdout contains unused must-use value of type tli_cli_core/ResultTliPackageSourceDigest
+stdout contains unused must-use value of type tli_cli_core/TliInspectSysroot
+stdout contains unused must-use value of type tli_cli_core/TliInspectBytes
+stdout contains unused must-use value of type tli_cli_core/TliSysrootDirectory
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

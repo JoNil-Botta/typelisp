@@ -16,6 +16,7 @@
 ;; (initialized, moved, maybe-moved) and the run-time value, and only emits an
 ;; operation the static state admits. The valid program prints
 ;; `out=<value> hits=<cleanup-sum>`, both computed by the generator's model.
+(import arena)
 (import stdlib.byte_buf)
 (import gen)
 (import stdlib.io)
@@ -1432,7 +1433,7 @@
 
 ;; Seeds at or above family-count * family-span name no family.
 (define family-count : i64
-  1)
+  5)
 
 ;; Every seed in [first, first + count) names a family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
@@ -1440,8 +1441,8 @@
 
 (define (generate-case [seed : i64]) : gen.Case
   (let
-    [_family : i64 (/ seed gen.family-span)]
-    (cond [else (core-case seed)])))
+    [family : i64 (/ seed gen.family-span)]
+    (cond [(= family 4) (arena.generate seed)] [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI

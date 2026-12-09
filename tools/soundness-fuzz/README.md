@@ -54,3 +54,47 @@ lowering rejects them).
 The use-after-closure-capture class never uses the `while` wrapper: a closure
 captures its whole root by value, so a capture inside a loop is a second
 (loop-carried move, E0211) violation.
+
+## Family 4: arena
+
+Seeds `4000000..4999999` come from `arena.tl` (#7861): arena lifetimes,
+rewind and escape in the currently supported subset. Each scenario nests
+`with-arena` regions holding Box-backed `Cell`s, and stores borrows of them
+two aggregate levels deep (`Deep` over `View`, `Pick` over a tuple over
+`View`), chosen across an `if`/`match` join. A region may be a loop body left
+by `break`/`continue`, or be left early by `return`. Scenarios also use a
+first-class arena: `in-arena`, `arena.phase`/`rewind-safe!`, `with-escape`
+and `with-scratch` clone-out, helpers that take it bare or branded, and
+`destroy-safe!`.
+
+Oracle: a canary. A value is copied out (a scalar or a clone-out result), or
+kept in an outer region or an earlier phase. The region then ends or rewinds,
+a new allocation with different contents reuses the memory (poisoning is on),
+and the kept value is read through `canary`. A match counts 1 hit and a
+mismatch 1000, so `hits` is exact. The emitted `mix` also folds bits above 20
+into `out`, so a clobbered high half changes `out`.
+
+Invalid classes: a region value leaking into an outer binding, struct field,
+tuple field or enum (`arena-escape-local|field|tuple|enum`); a closure
+capture (`arena-escape-closure`, `-ref-closure`); a `with-arena` result
+(`arena-escape-result`, and `arena-region-return` at top level); an
+`in-arena` value stored outward (`arena-escape-in-arena`); clone-out of a
+reference (`arena-clone-ref`); use after a phase rewind or after
+`destroy-safe!` (E0208). Shapes of the now-fixed #8171/#8173 holes carry the
+issue number in the class name (`arena-forged-8171`,
+`arena-bare-return-8173`, `arena-bare-store-8173`). They are rejected today,
+so they stay in the default seeds. Shapes that need #6670/#6671/#6256/#6450
+semantics are never generated. `arena-escape-field`/`-tuple` (#10955) and
+`arena-forged-8171` (E0221 points at the enclosing `let`) are known
+`reject-wrong-span` sources.
+
+Two compiler bugs shape what is generated:
+
+- An `in-arena` body ignores the binding's expected type, so
+  `[t : (Box i64) (in-arena s (box 24))]` stores a 4-byte payload and reads 8.
+  Box payloads allocated through `in-arena` are therefore written
+  `(box (cast N : i64))`.
+- In a `while` body, a lifetime-parameterized struct built from local borrows
+  across an `if`/`match` join is rejected with E0205 ("does not live long
+  enough"), although the same code outside a loop is accepted. A looped
+  region therefore builds its views without a join.

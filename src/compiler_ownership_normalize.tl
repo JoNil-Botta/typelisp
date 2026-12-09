@@ -11248,40 +11248,94 @@
   (Some (& a NormalizeShapes))
   (No))
 
-;; Whether every lifetime name in projected place `from`'s shape exists in
-;; `root`'s shape, so redirecting `from` to `root` will not trigger a
-;; bidirectional fallback in `normalize-relate-triple!` (#11144).
+;; Whether redirecting a projected read `from` of reassigned root `place` to
+;; reaching definition `source` (with root `root`) preserves every lifetime
+;; position: `place`'s shape and `source`'s shape must match positionally
+;; (same length and same lifetime name at every index), and every lifetime name
+;; in `from`'s shape must exist in `root`'s shape (#11144).
 (define (normalize-projected-redirect-ok?
   [maybe-shapes : (& maybe-shapes (NormalizeMaybeShapes a))]
+  [place : i64]
   [from : i64]
+  [source : i64]
   [root : i64]) : bool
   (match maybe-shapes
     [(NormalizeMaybeShapes.No) true]
     [(NormalizeMaybeShapes.Some shapes)
       (let
+        [place-shape : i64 (array-ref shapes.place-shapes place)]
         [from-shape : i64 (array-ref shapes.place-shapes from)]
+        [source-shape : i64 (array-ref shapes.place-shapes source)]
         [root-shape : i64 (array-ref shapes.place-shapes root)]
-        (if (or (< from-shape 0) (< root-shape 0))
+        (if (or
+          (< place-shape 0)
+          (< from-shape 0)
+          (< source-shape 0)
+          (< root-shape 0))
           false
           (let
-            [from-count : i64
-              (normalize-shape-name-count shapes from-shape false)]
-            [root-count : i64
-              (normalize-shape-name-count shapes root-shape false)]
-            [i : i64 0]
-            (while (< i from-count)
+            [place-len : i64 (array-ref shapes.lens.items place-shape)]
+            [source-len : i64 (array-ref shapes.lens.items source-shape)]
+            [same-pos? : bool
+              (cond
+                [(!= place-len source-len) false]
+                [(or (= place-shape source-shape) (= place-len 0)) true]
+                [(and
+                    (normalize-shape-flat? shapes place-shape)
+                    (normalize-shape-flat? shapes source-shape))
+                  (let
+                    [place-first : i64
+                      (array-ref shapes.flat-first.items place-shape)]
+                    [source-first : i64
+                      (array-ref shapes.flat-first.items source-shape)]
+                    [k : i64 0]
+                    [ok : bool true]
+                    (while (and ok (< k place-len))
+                      (when
+                        (!=
+                          (array-ref shapes.flat-names.items (+ place-first k))
+                          (array-ref shapes.flat-names.items (+ source-first k)))
+                        (set! ok false))
+                      (set! k (+ k 1)))
+                    ok)]
+                [(and
+                    (not (normalize-shape-flat? shapes place-shape))
+                    (not (normalize-shape-flat? shapes source-shape)))
+                  (let
+                    [place-root : i64 (normalize-shape-root shapes place-shape)]
+                    [source-root : i64
+                      (normalize-shape-root shapes source-shape)]
+                    (and
+                      (>= place-root 0)
+                      (>= source-root 0)
+                      (=
+                        (array-ref shapes.node-canon.items place-root)
+                        (array-ref shapes.node-canon.items source-root))))]
+                [else false])]
+            (if (not same-pos?)
+              false
               (let
-                [name : i64 (normalize-shape-name-at shapes from-shape false i)]
-                [found : bool false]
-                [j : i64 0]
-                (while (and (not found) (< j root-count))
-                  (when
-                    (= (normalize-shape-name-at shapes root-shape false j) name)
-                    (set! found true))
-                  (set! j (+ j 1)))
-                (unless found (return false)))
-              (set! i (+ i 1)))
-            true)))]))
+                [from-count : i64
+                  (normalize-shape-name-count shapes from-shape false)]
+                [root-count : i64
+                  (normalize-shape-name-count shapes root-shape false)]
+                [i : i64 0]
+                (while (< i from-count)
+                  (let
+                    [name : i64
+                      (normalize-shape-name-at shapes from-shape false i)]
+                    [found : bool false]
+                    [j : i64 0]
+                    (while (and (not found) (< j root-count))
+                      (when
+                        (=
+                          (normalize-shape-name-at shapes root-shape false j)
+                          name)
+                        (set! found true))
+                      (set! j (+ j 1)))
+                    (unless found (return false)))
+                  (set! i (+ i 1)))
+                true)))))]))
 
 ;; `keep` names the places to split (the lender lane's); empty splits all.
 (define (normalize-split-reassigned!
@@ -11557,14 +11611,16 @@
                   (when
                     projected?
                     (while (and redirect-ok? (< r (array-length reaching)))
-                      (unless
-                        (normalize-projected-redirect-ok?
-                          shapes
-                          from-place
-                          (array-ref
-                            def-value
-                            (array-ref defs (array-ref reaching r))))
-                        (set! redirect-ok? false))
+                      (let
+                        [def-idx : i64 (array-ref defs (array-ref reaching r))]
+                        (unless
+                          (normalize-projected-redirect-ok?
+                            shapes
+                            place
+                            from-place
+                            (array-ref def-source def-idx)
+                            (array-ref def-value def-idx))
+                          (set! redirect-ok? false)))
                       (set! r (+ r 1))))
                   (if (not redirect-ok?)
                     (set! unreached true)

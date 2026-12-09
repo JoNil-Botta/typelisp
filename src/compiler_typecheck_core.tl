@@ -101026,6 +101026,14 @@
             [_ (No)])]
         [(No) (No)])]))
 
+;; Unwrap transparent wrappers and borrows for Match scrutinee enum-coverage
+;; checks only; general type queries must never strip `Borrow` (#10635).
+(define (tc-global-effect-unwrap-borrow [ctx : TcContext] [id : i64]) : i64
+  (match (tc-context-expr-get ctx id)
+    [(or (Spanned inner _) (MacroExpansion inner _ _) (Borrow _ _ inner))
+      (tc-global-effect-unwrap-borrow ctx inner)]
+    [_ id]))
+
 ;; Resolve only declared or syntactically known types; never re-enter body
 ;; typechecking from the effect walk. The binding's index limits initializer
 ;; lookup to its incoming scope, including same-name sequential bindings.
@@ -101035,8 +101043,7 @@
   [id : i64]
   [limit : i64]) : ast.AstMaybeType
   (match (tc-context-expr-get ctx id)
-    [(or (Spanned inner _) (MacroExpansion inner _ _) (Borrow _ _ inner)
-         (PtrOffset inner _))
+    [(or (Spanned inner _) (MacroExpansion inner _ _) (PtrOffset inner _))
       (tc-global-effect-known-type ctx collector inner limit)]
     [(or (Ann _ ty) (Cast _ ty) (PtrCast _ ty) (PtrNull ty) (IntToPtr _ ty))
       (Some (tc-resolve-type ctx (ast.ty-node-get ty)))]
@@ -101046,8 +101053,7 @@
       (match (tc-global-effect-known-type ctx collector inner limit)
         [(Some ty)
           (match (tc-type-strip-region ty)
-            [(or (Box elem) (Ref _ elem) (MutRef _ elem))
-              (Some (ast.ty-node-get elem))]
+            [(Box elem) (Some (ast.ty-node-get elem))]
             [_ (No)])]
         [(No) (No)])]
     [(Var name)
@@ -101784,7 +101790,7 @@
                     (tc-global-effect-known-type
                       ctx
                       collector
-                      scrut
+                      (tc-global-effect-unwrap-borrow ctx scrut)
                       collector.bindings.len)
                     (No))]
                 [enum-arm : bool

@@ -22,7 +22,6 @@
 (import compiler_intern as ci)
 (import compiler_intern_tests as intern_tests)
 (import compiler_intern_state as cis)
-(import compiler_owned_view as owned_view)
 
 (define (compiler-typecheck-write-text [path : String] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
@@ -179,8 +178,7 @@
   (match (tc_api.typecheck-compiler-source src)
     [(Err diag)
       (let
-        [diagnostics : cdiag.CompilerDiagnosticList
-          (cdiag.compiler-diagnostic-list-box-shared-view diag)]
+        [diagnostics : cdiag.CompilerDiagnosticList (deref diag)]
         [count : i64 diagnostics.len]
         [first : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-first diagnostics)]
@@ -309,7 +307,7 @@
   [src : String]
   [entry-path : String]) : bool
   (match (parser.parse-ast-source-diagnostic
-    (tc_core.tc-global-shared-view entry-path)
+    (string.copy (& entry-path))
     (& src))
     [(Ok program)
       (match (tc_api.typecheck-compiler-program-with-paths
@@ -457,7 +455,7 @@
   (with-arena phase (string.int->string 42)))")
 
 (define (compiler-typecheck-rendered-error-ok? [src : String] [want : String]) : bool
-  (match (tc_api.typecheck-compiler-source (tc_core.tc-global-shared-view src))
+  (match (tc_api.typecheck-compiler-source (string.copy (& src)))
     [(Err diag)
       (string.eq
         (cdiag.compiler-diagnostic-render-source
@@ -1112,41 +1110,36 @@
   [name : String]) : i64
   ;; The first nominal named NAME, as its declaring module keys it: bare only
   ;; for a root declaration, like the types the checker resolves (#10634).
-  (let
-    [program : ast.AstProgram
-      (owned_view.compiler-owned-reference-shared-view program)]
-    (match program
-      [(Program decls-box)
-        (let
-          [decls : ast.AstDeclList
-            (ast.ast-decl-list-box-shared-view decls-box)]
-          [index : i64 0]
-          [module-id : i64 (csym.compiler-symbol-root-module-id)]
-          [name-id : i64 -1]
-          (while (and (< name-id 0) (< index decls.len))
-            (let
-              [decl : ast.AstDecl
-                (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-              [candidate : i64
-                (match decl
-                  [(Module next-module)
-                    (set! module-id next-module)
-                    -1]
-                  [(or (DefStruct _ candidate _ _ _)
-                       (DefStructLifetimes _ candidate _ _ _ _)
-                       (DefEnum _ candidate _ _)
-                       (DefEnumLifetimes _ candidate _ _ _))
-                    candidate]
-                  [_ -1])]
-              (when
-                (and
-                  (>= candidate 0)
-                  (string.eq (tc_core.tc-env-key-name-text candidate) name))
-                (set!
-                  name-id
-                  (tc_core.tc-module-name-id-by-id module-id candidate)))
-              (+= index 1)))
-          name-id)])))
+  (match program
+    [(Program decls)
+      (let
+        [index : i64 0]
+        [module-id : i64 (csym.compiler-symbol-root-module-id)]
+        [name-id : i64 -1]
+        (while (and (< name-id 0) (< index decls.len))
+          (let
+            [decl : ast.AstDecl
+              (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))]
+            [candidate : i64
+              (match decl
+                [(Module next-module)
+                  (set! module-id next-module)
+                  -1]
+                [(or (DefStruct _ candidate _ _ _)
+                     (DefStructLifetimes _ candidate _ _ _ _)
+                     (DefEnum _ candidate _ _)
+                     (DefEnumLifetimes _ candidate _ _ _))
+                  candidate]
+                [_ -1])]
+            (when
+              (and
+                (>= candidate 0)
+                (string.eq (tc_core.tc-env-key-name-text candidate) name))
+              (set!
+                name-id
+                (tc_core.tc-module-name-id-by-id module-id candidate)))
+            (+= index 1)))
+        name-id)]))
 
 (define (compiler-typecheck-repr-c-layout-ok?) : bool
   (tc_core.tc-agg-caches-reset!)
@@ -1159,7 +1152,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1179,82 +1172,82 @@
                             program
                             "WideC"))
                           [(Ok wide)
-                            (let
-                              [wide-fields : tc_core.TcInlineFieldLayoutList
-                                (core_tests.tc-inline-layout-fields
-                                  (tc_core.tc-global-shared-view wide))]
-                              (and
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-size
-                                    packet)
-                                  24)
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-align
-                                    packet)
-                                  8)
-                                (=
-                                  (core_tests.tc-inline-layout-field-offset
-                                    (tc_core.tc-global-shared-view packet)
-                                    "tag")
-                                  0)
-                                (=
-                                  (core_tests.tc-inline-layout-field-offset
-                                    (tc_core.tc-global-shared-view packet)
-                                    "count")
-                                  8)
-                                (=
-                                  (core_tests.tc-inline-layout-field-offset
-                                    packet
-                                    "flag")
-                                  16)
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-size
-                                    outer)
-                                  16)
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-align
-                                    outer)
-                                  4)
-                                (=
-                                  (core_tests.tc-inline-layout-field-offset
-                                    (tc_core.tc-global-shared-view outer)
-                                    "inner")
-                                  4)
-                                (=
-                                  (core_tests.tc-inline-layout-field-offset
-                                    outer
-                                    "tail")
-                                  12)
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-size wide)
-                                  48)
-                                (=
-                                  (tc_core.tc-inline-aggregate-layout-align
-                                    wide)
-                                  8)
-                                (=
-                                  (tc_core.tc-inline-field-layout-list-count
-                                    (& wide-fields))
-                                  12)
-                                (=
-                                  (array-length
-                                    (__tl-project-field wide-fields slots))
-                                  12)
-                                (=
-                                  (core_tests.tc-inline-field-list-offset
-                                    (tc_core.tc-global-shared-view wide-fields)
-                                    "f0")
-                                  0)
-                                (=
-                                  (core_tests.tc-inline-field-list-offset
-                                    (tc_core.tc-global-shared-view wide-fields)
-                                    "f8")
-                                  24)
-                                (=
-                                  (core_tests.tc-inline-field-list-offset
-                                    wide-fields
-                                    "f11")
-                                  42)))]
+                            (match (& wide)
+                              [(Struct _ _ wide-fields)
+                                (and
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-size
+                                      packet)
+                                    24)
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-align
+                                      packet)
+                                    8)
+                                  (=
+                                    (core_tests.tc-inline-layout-field-offset
+                                      (& packet)
+                                      "tag")
+                                    0)
+                                  (=
+                                    (core_tests.tc-inline-layout-field-offset
+                                      (& packet)
+                                      "count")
+                                    8)
+                                  (=
+                                    (core_tests.tc-inline-layout-field-offset
+                                      (& packet)
+                                      "flag")
+                                    16)
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-size
+                                      outer)
+                                    16)
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-align
+                                      outer)
+                                    4)
+                                  (=
+                                    (core_tests.tc-inline-layout-field-offset
+                                      (& outer)
+                                      "inner")
+                                    4)
+                                  (=
+                                    (core_tests.tc-inline-layout-field-offset
+                                      (& outer)
+                                      "tail")
+                                    12)
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-size
+                                      wide)
+                                    48)
+                                  (=
+                                    (tc_core.tc-inline-aggregate-layout-align
+                                      wide)
+                                    8)
+                                  (=
+                                    (tc_core.tc-inline-field-layout-list-count
+                                      wide-fields)
+                                    12)
+                                  (=
+                                    (array-length
+                                      (__tl-project-field wide-fields slots))
+                                    12)
+                                  (=
+                                    (core_tests.tc-inline-field-list-offset
+                                      wide-fields
+                                      "f0")
+                                    0)
+                                  (=
+                                    (core_tests.tc-inline-field-list-offset
+                                      wide-fields
+                                      "f8")
+                                    24)
+                                  (=
+                                    (core_tests.tc-inline-field-list-offset
+                                      wide-fields
+                                      "f11")
+                                    42))]
+                              [_ false])]
                           [(Err _) false])]
                       [(Err _) false])]
                   [(Err _) false]))]
@@ -1273,7 +1266,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1288,16 +1281,18 @@
                       (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
                       (=
                         (core_tests.tc-inline-layout-field-offset
-                          (tc_core.tc-global-shared-view layout)
+                          (& layout)
                           "x")
                         0)
                       (=
                         (core_tests.tc-inline-layout-field-offset
-                          (tc_core.tc-global-shared-view layout)
+                          (& layout)
                           "y")
                         4)
                       (=
-                        (core_tests.tc-inline-layout-field-offset layout "tag")
+                        (core_tests.tc-inline-layout-field-offset
+                          (& layout)
+                          "tag")
                         8))]
                   [(Err _) false]))]
             [(Err _) false])]
@@ -1318,7 +1313,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1356,7 +1351,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1371,21 +1366,23 @@
                       (= (tc_core.tc-inline-aggregate-layout-align layout) 8)
                       (=
                         (core_tests.tc-inline-layout-field-offset
-                          (tc_core.tc-global-shared-view layout)
+                          (& layout)
                           "lead")
                         0)
                       (=
                         (core_tests.tc-inline-layout-field-offset
-                          (tc_core.tc-global-shared-view layout)
+                          (& layout)
                           "point")
                         8)
                       (=
                         (core_tests.tc-inline-layout-field-offset
-                          (tc_core.tc-global-shared-view layout)
+                          (& layout)
                           "tag")
                         24)
                       (=
-                        (core_tests.tc-inline-layout-field-offset layout "tail")
+                        (core_tests.tc-inline-layout-field-offset
+                          (& layout)
+                          "tail")
                         40))]
                   [(Err _) false]))]
             [(Err _) false])]
@@ -1415,7 +1412,7 @@
 
 (define (compiler-typecheck-aligned-pair-ok?
   [ctx : tc_core.TcContext]
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [name : String]
   [want-size : i64]
   [want-align : i64]
@@ -1443,7 +1440,9 @@
       (and
         (= (tc_core.tc-inline-aggregate-layout-size layout) want-size)
         (= (tc_core.tc-inline-aggregate-layout-align layout) want-align)
-        (= (core_tests.tc-inline-layout-field-offset layout field) want-offset))]
+        (=
+          (core_tests.tc-inline-layout-field-offset (& layout) field)
+          want-offset))]
     [(Err _) false]))
 
 (define (compiler-typecheck-repr-c-aligned-layout-ok?) : bool
@@ -1458,7 +1457,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1467,7 +1466,7 @@
                 (and
                   (compiler-typecheck-aligned-pair-ok?
                     ctx
-                    (ast.ast-global-shared-view program)
+                    (& program)
                     "Frame"
                     16
                     8
@@ -1475,7 +1474,7 @@
                     8)
                   (compiler-typecheck-aligned-pair-ok?
                     ctx
-                    (ast.ast-global-shared-view program)
+                    (& program)
                     "Prefix"
                     16
                     8
@@ -1485,7 +1484,7 @@
                   ;; array starts at 24 with a 16-byte stride.
                   (compiler-typecheck-aligned-pair-ok?
                     ctx
-                    (ast.ast-global-shared-view program)
+                    (& program)
                     "Holder"
                     64
                     8
@@ -1493,7 +1492,7 @@
                     56)
                   (compiler-typecheck-aligned-pair-ok?
                     ctx
-                    program
+                    (& program)
                     "Holder"
                     64
                     8
@@ -1650,7 +1649,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1873,14 +1872,16 @@
       "typecheck: inline aggregate layout cycle CRoot -> Middle -> CRoot; insert (Box CRoot) at the recursive edge")
     (compiler-typecheck-repr-c-mixed-layout-ok?)))
 
-(define (compiler-typecheck-inline-layout-result [src : String] [name : String]) : tc_core.ResultTcUnit
+(define (compiler-typecheck-inline-layout-result
+  [src : (& str)]
+  [name : String]) : tc_core.ResultTcUnit
   (let
-    [program (try (parser.parse-ast-source (& src)))]
+    [program (try (parser.parse-ast-source src))]
     [symbols (try (csym.build-compiler-symbols program))]
     [registries (try (csym.build-compiler-registries program))]
     [ctx : tc_core.TcContext
       (tc_core.tc-context-new
-        (ast.ast-global-shared-view program)
+        (ast.clone-ast-program (& program))
         symbols
         registries
         ""
@@ -1888,19 +1889,19 @@
         (ast.ast-node-pool-context-capture-active))]
     (tc_core.tc-inline-aggregate-layout-finite-ok
       ctx
-      (tc_core.tc-global-shared-view name)
+      (string.copy (& name))
       (compiler-typecheck-fixture-nominal-id program name))))
 
-(define (compiler-typecheck-inline-layout-ok? [src : String] [name : String]) : bool
+(define (compiler-typecheck-inline-layout-ok? [src : (& str)] [name : String]) : bool
   (match (compiler-typecheck-inline-layout-result src name)
     [(Ok) true]
     [(Err _) false]))
 
 (define (compiler-typecheck-inline-layout-size-ok?
-  [src : String]
+  [src : (& str)]
   [name : String]
   [want : i64]) : bool
-  (match (parser.parse-ast-source (& src))
+  (match (parser.parse-ast-source src)
     [(Ok program)
       (match (csym.build-compiler-symbols program)
         [(Ok symbols)
@@ -1909,7 +1910,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -1926,7 +1927,7 @@
     [(Err _) false]))
 
 (define (compiler-typecheck-inline-layout-error-ok?
-  [src : String]
+  [src : (& str)]
   [name : String]
   [want : String]) : bool
   (match (compiler-typecheck-inline-layout-result src name)
@@ -2207,7 +2208,7 @@
               (let
                 [ctx : tc_core.TcContext
                   (tc_core.tc-context-new
-                    (ast.ast-global-shared-view program)
+                    (ast.clone-ast-program (& program))
                     symbols
                     registries
                     ""
@@ -2220,7 +2221,7 @@
                   [(Ok layout)
                     (let
                       [small-id : i64
-                        (match (tc_core.tc-global-shared-view layout)
+                        (match (& layout)
                           [(Struct _ _ fields)
                             (compiler-typecheck-inline-field-id-at fields 3)]
                           [_ -1])]
@@ -2269,22 +2270,22 @@
                   [(Ok layout)
                     (let
                       [empty-id : i64
-                        (match (tc_core.tc-global-shared-view layout)
+                        (match (& layout)
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 0)]
                           [_ -1])]
                       [byte-id : i64
-                        (match (tc_core.tc-global-shared-view layout)
+                        (match (& layout)
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 1)]
                           [_ -1])]
                       [wide-id : i64
-                        (match (tc_core.tc-global-shared-view layout)
+                        (match (& layout)
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 2)]
                           [_ -1])]
                       [pair-id : i64
-                        (match (tc_core.tc-global-shared-view layout)
+                        (match (& layout)
                           [(Enum _ _ variants)
                             (compiler-typecheck-inline-variant-id-at variants 3)]
                           [_ -1])]
@@ -2348,7 +2349,7 @@
                   ctx
                   (compiler-typecheck-fixture-nominal-id program "WidePacket"))
                   [(Ok layout)
-                    (match (tc_core.tc-global-shared-view layout)
+                    (match (& layout)
                       [(Struct size align fields)
                         (let
                           [first-id : i64
@@ -2520,10 +2521,8 @@
   (slots (__tl_dyn-array CompilerPkgDep))
   (len i64))"]
     (and
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "InlineHelperRoots")
-      (compiler-typecheck-inline-layout-ok? src "CompilerPkgDeps"))))
+      (compiler-typecheck-inline-layout-ok? (& src) "InlineHelperRoots")
+      (compiler-typecheck-inline-layout-ok? (& src) "CompilerPkgDeps"))))
 
 (define (compiler-typecheck-inline-ctfe-metadata-layout-ok?) : bool
   (let
@@ -2587,31 +2586,15 @@
   (head i64)
   (metadata (Box CtfeEnvMetadata)))"]
     (and
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeEnv")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeEnvBinding")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeEnvArena")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeEnvMetadata")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeLayoutInfoList")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeLayoutFieldList")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeReflectInfoList")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "CtfeReflectFieldList")
-      (compiler-typecheck-inline-layout-ok? src "CtfeReflectVariantList"))))
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeEnv")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeEnvBinding")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeEnvArena")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeEnvMetadata")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeLayoutInfoList")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeLayoutFieldList")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeReflectInfoList")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeReflectFieldList")
+      (compiler-typecheck-inline-layout-ok? (& src) "CtfeReflectVariantList"))))
 
 (define (compiler-typecheck-inline-ast-list-layout-ok?) : bool
   (let
@@ -2639,26 +2622,13 @@
   (slots (__tl_dyn-array AstExpr))
   (len i64))"]
     (and
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstType")
-      (compiler-typecheck-inline-layout-size-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstType"
-        24)
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstTypeList")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstPattern")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstPatternList")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "AstExpr")
-      (compiler-typecheck-inline-layout-ok? src "FixtureExprList"))))
+      (compiler-typecheck-inline-layout-ok? (& src) "AstType")
+      (compiler-typecheck-inline-layout-size-ok? (& src) "AstType" 24)
+      (compiler-typecheck-inline-layout-ok? (& src) "AstTypeList")
+      (compiler-typecheck-inline-layout-ok? (& src) "AstPattern")
+      (compiler-typecheck-inline-layout-ok? (& src) "AstPatternList")
+      (compiler-typecheck-inline-layout-ok? (& src) "AstExpr")
+      (compiler-typecheck-inline-layout-ok? (& src) "FixtureExprList"))))
 
 (define (compiler-typecheck-inline-formatter-layout-ok?) : bool
   (let
@@ -2686,13 +2656,9 @@
   (DNest i64 (Box Doc))
   (DGroup (Box Doc)))"]
     (and
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "FormatCst")
-      (compiler-typecheck-inline-layout-ok?
-        (tc_core.tc-global-shared-view src)
-        "FormatCstList")
-      (compiler-typecheck-inline-layout-ok? src "Doc"))))
+      (compiler-typecheck-inline-layout-ok? (& src) "FormatCst")
+      (compiler-typecheck-inline-layout-ok? (& src) "FormatCstList")
+      (compiler-typecheck-inline-layout-ok? (& src) "Doc"))))
 
 (define (compiler-typecheck-inline-unboxed-tree-source) : String
   "(defenum BadTree
@@ -2717,10 +2683,10 @@
     (compiler-typecheck-ok? (compiler-typecheck-inline-dense-sequence-source))
     (compiler-typecheck-ok? (compiler-typecheck-inline-boxed-tree-source))
     (compiler-typecheck-inline-layout-ok?
-      (compiler-typecheck-inline-dense-sequence-source)
+      (& (compiler-typecheck-inline-dense-sequence-source))
       "I64Sequence")
     (compiler-typecheck-inline-layout-ok?
-      (compiler-typecheck-inline-boxed-tree-source)
+      (& (compiler-typecheck-inline-boxed-tree-source))
       "Tree")
     (compiler-typecheck-inline-layout-ok?
       "(defstruct SymI64Binding
@@ -2748,11 +2714,11 @@
     (compiler-typecheck-inline-layout-storage-arena-ok?)
     (compiler-typecheck-inline-layout-state-isolation-ok?)
     (compiler-typecheck-inline-layout-error-ok?
-      (compiler-typecheck-inline-unboxed-tree-source)
+      (& (compiler-typecheck-inline-unboxed-tree-source))
       "BadTree"
       "typecheck: inline aggregate layout cycle BadTree -> BadTree; insert (Box BadTree) at the recursive edge")
     (compiler-typecheck-inline-layout-error-ok?
-      (compiler-typecheck-inline-mutual-struct-source)
+      (& (compiler-typecheck-inline-mutual-struct-source))
       "A"
       "typecheck: inline aggregate layout cycle A -> B -> A; insert (Box A) at the recursive edge")
     (compiler-typecheck-inline-layout-error-ok?
@@ -4115,6 +4081,17 @@
       [(Text s) (__tl_string_length s)]
       [End 0])))"))))
 
+(define (compiler-typecheck-result-info-copy [info : (& tc_core.TcResultInfo)]) : tc_core.TcResultInfo
+  (match info
+    [(TcResultInfo kind enum-id ok-id ok-type err-id err-type)
+      (TcResultInfo
+        kind
+        enum-id
+        ok-id
+        (ast.clone-ast-type ok-type)
+        err-id
+        (ast.clone-ast-type err-type))]))
+
 (define (compiler-typecheck-try-query-result-info-ok?
   [operand-info : tc_core.TcResultInfo]
   [return-info : tc_core.TcResultInfo]
@@ -4122,41 +4099,39 @@
   [return-id : i64]) : bool
   (and
     (match (tc_core.tc-result-info-kind
-      (tc_core.tc-global-shared-view operand-info))
+      (compiler-typecheck-result-info-copy (& operand-info)))
       [(TcTryResult) true]
       [(TcTryOption) false])
     (match (tc_core.tc-result-info-kind
-      (tc_core.tc-global-shared-view return-info))
+      (compiler-typecheck-result-info-copy (& return-info)))
       [(TcTryResult) true]
       [(TcTryOption) false])
     (=
       (tc_core.tc-result-info-enum-id
-        (tc_core.tc-global-shared-view operand-info))
+        (compiler-typecheck-result-info-copy (& operand-info)))
       operand-id)
     (=
       (tc_core.tc-result-info-enum-id
-        (tc_core.tc-global-shared-view return-info))
+        (compiler-typecheck-result-info-copy (& return-info)))
       return-id)
     (not (= operand-id return-id))
-    (not
-      (=
-        (tc_core.tc-result-info-ok-id
-          (tc_core.tc-global-shared-view operand-info))
-        (tc_core.tc-result-info-ok-id
-          (tc_core.tc-global-shared-view return-info))))
-    (not
-      (=
-        (tc_core.tc-result-info-err-id
-          (tc_core.tc-global-shared-view operand-info))
-        (tc_core.tc-result-info-err-id
-          (tc_core.tc-global-shared-view return-info))))
+    (!=
+      (tc_core.tc-result-info-ok-id
+        (compiler-typecheck-result-info-copy (& operand-info)))
+      (tc_core.tc-result-info-ok-id
+        (compiler-typecheck-result-info-copy (& return-info))))
+    (!=
+      (tc_core.tc-result-info-err-id
+        (compiler-typecheck-result-info-copy (& operand-info)))
+      (tc_core.tc-result-info-err-id
+        (compiler-typecheck-result-info-copy (& return-info))))
     (tc_core.tc-type-eq
       (tc_core.tc-result-info-ok-type
-        (tc_core.tc-global-shared-view operand-info))
+        (compiler-typecheck-result-info-copy (& operand-info)))
       (I64))
     (tc_core.tc-type-eq
       (tc_core.tc-result-info-ok-type
-        (tc_core.tc-global-shared-view return-info))
+        (compiler-typecheck-result-info-copy (& return-info)))
       (Bool))
     (tc_core.tc-type-eq
       (tc_core.tc-result-info-err-type operand-info)
@@ -4169,29 +4144,29 @@
   [return-id : i64]) : bool
   (and
     (match (tc_core.tc-result-info-kind
-      (tc_core.tc-global-shared-view operand-info))
+      (compiler-typecheck-result-info-copy (& operand-info)))
       [(TcTryResult) false]
       [(TcTryOption) true])
     (match (tc_core.tc-result-info-kind
-      (tc_core.tc-global-shared-view return-info))
+      (compiler-typecheck-result-info-copy (& return-info)))
       [(TcTryResult) false]
       [(TcTryOption) true])
     (=
       (tc_core.tc-result-info-enum-id
-        (tc_core.tc-global-shared-view operand-info))
+        (compiler-typecheck-result-info-copy (& operand-info)))
       operand-id)
     (=
       (tc_core.tc-result-info-enum-id
-        (tc_core.tc-global-shared-view return-info))
+        (compiler-typecheck-result-info-copy (& return-info)))
       return-id)
     (not (= operand-id return-id))
     (tc_core.tc-type-eq
       (tc_core.tc-result-info-ok-type
-        (tc_core.tc-global-shared-view operand-info))
+        (compiler-typecheck-result-info-copy (& operand-info)))
       (I64))
     (tc_core.tc-type-eq
       (tc_core.tc-result-info-ok-type
-        (tc_core.tc-global-shared-view return-info))
+        (compiler-typecheck-result-info-copy (& return-info)))
       (Bool))
     (tc_core.tc-type-eq (tc_core.tc-result-info-err-type operand-info) (Unit))
     (tc_core.tc-type-eq (tc_core.tc-result-info-err-type return-info) (Unit))))
@@ -4210,9 +4185,9 @@
       (and
         (= (tc_core.tc-result-info-enum-id operand-info) operand-id)
         (= (tc_core.tc-result-info-enum-id return-info) return-id)
-        (match (tc_core.tc-global-shared-view operand-residual)
+        (match (& operand-residual)
           [(Struct operand-error-id)
-            (match (tc_core.tc-global-shared-view return-residual)
+            (match (& return-residual)
               [(Struct return-error-id)
                 ;; Both declarations were spelled `Error` in source, but the
                 ;; resolved nominal identities belong to different modules.
@@ -4223,12 +4198,12 @@
                 (io.panic
                   (str_cat.str-cat
                     "typecheck: return residual was "
-                    (tc_core.tc-type-render return-residual)))])]
+                    (tc_core.tc-type-render-ref (& return-residual))))])]
           [_
             (io.panic
               (str_cat.str-cat
                 "typecheck: operand residual was "
-                (tc_core.tc-type-render operand-residual)))]))]
+                (tc_core.tc-type-render-ref (& operand-residual))))]))]
     [(TcTryQueryIncompatible _ _ reason)
       (io.panic (tc_core.tc-try-incompatibility-message reason))]))
 
@@ -12661,11 +12636,10 @@
     "
 (defstruct Bad (:cleanup cleanup-bad) (fd i64))")
     [(Ok program)
-      (match (ast.ast-global-shared-view program)
+      (match program
         [(Program decls-box)
           (let
-            [decls : ast.AstDeclList
-              (ast.ast-decl-list-box-shared-view decls-box)]
+            [decls : ast.AstDeclList (deref decls-box)]
             [decl : ast.AstDecl
               (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))]
             (match decl
@@ -12673,12 +12647,13 @@
                 (set!
                   (array-ref decls.slots decls.offset)
                   (ast.AstDecl.DefStruct
-                    (ast.ast-decl-meta-runtime-shared-view)
+                    (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
                     name
                     (ast.ast-struct-repr-c)
                     cleanup
                     fields))
-                (match (tc_api.typecheck-compiler-program program)
+                (match (tc_api.typecheck-compiler-program
+                  (ast.ast-program decls))
                   [(Err diag)
                     (let
                       [value : cdiag.CompilerDiagnostic

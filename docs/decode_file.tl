@@ -6,7 +6,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 
-(define (read-chunk! [file : io.FileHandle] [out : (&mut out bytes)]) : zlib.DecodeRead
+(define (read-chunk! [file : (& file io.FileHandle)] [out : (&mut out bytes)]) : zlib.DecodeRead
   (let
     [count : i64
       (with-arena
@@ -27,22 +27,62 @@
       [(= count -2) (zlib.ReadError 1)]
       [else (zlib.ReadProgress count)])))
 
+(define (copy-pending!
+  [pending : (& pending bytes)]
+  [chunk : (&mut chunk bytes)]) : zlib.DecodeRead
+  (let
+    [available (byte_buf.bytes-length pending)]
+    [room (byte_buf.bytes-mut-length chunk)]
+    [count
+      (if (< available room)
+        available
+        room)]
+    (if (= count 0)
+      zlib.ReadEof
+      (begin
+        (for [i (iterator.range 0 count)]
+          (byte_buf.bytes-set! chunk i (byte_buf.bytes-ref pending i)))
+        (zlib.ReadProgress count)))))
+
 (define (empty-input) : zlib.DecodeInput
   (zlib.DecodeInput (zlib.DecodeRange 0 0) false))
 
+;: Refill `pending` from the file once the reader has taken every fetched byte.
+(define (refill!
+  [src : (& src io.FileHandle)]
+  [pending : (&mut pending byte_buf.ByteBuf)]
+  [cursor : (&mut cursor zlib.DecodeInput)]) : bool
+  (when (< cursor.range.start cursor.range.end) (return true))
+  (match (read-chunk! src (byte_buf.as-mut-bytes pending))
+    [(ReadProgress count)
+      (set! cursor.range (zlib.DecodeRange 0 count))
+      true]
+    [(ReadEof)
+      (set! cursor.range (zlib.DecodeRange 0 0))
+      (set! cursor.eof true)
+      true]
+    [_ false]))
+
+(define (unread
+  [pending : (& pending byte_buf.ByteBuf)]
+  [cursor : (& cursor zlib.DecodeInput)]) : (& pending bytes)
+  (byte_buf.bytes-slice-view
+    (byte_buf.as-bytes pending)
+    cursor.range.start
+    (- cursor.range.end cursor.range.start)))
+
 (define (transform!
-  [src : io.FileHandle]
-  [dst : io.FileHandle]
+  [src : (& src io.FileHandle)]
+  [dst : (& dst io.FileHandle)]
   [decoder : (&mut decoder zlib.Decoder)]
   [stage : (&mut stage bytes)]
-  [out : (&mut out bytes)]) : bool
+  [out : (&mut out bytes)]
+  [pending : (&mut pending byte_buf.ByteBuf)]) : bool
   (let
     [cursor (empty-input)]
-    [unused ""]
-    [reader
-      (lambda ([_unused : (& unused bytes)] [chunk : (&mut chunk bytes)]) : zlib.DecodeRead
-        (read-chunk! src chunk))]
+    [fetch (empty-input)]
     (while true
+      (unless (refill! src pending (&mut fetch)) (return false))
       (let
         [step
           (zlib.decode-pull!
@@ -50,9 +90,10 @@
             stage
             (&mut cursor)
             out
-            (byte_buf.str-as-bytes (& unused))
-            reader
+            (unread pending (& fetch))
+            copy-pending!
             false)]
+        (set! fetch.range.start (+ fetch.range.start step.transferred))
         (match (& step.status)
           [(ZlibFailed _) (return false)]
           [(ReaderFailed _) (return false)]
@@ -76,7 +117,9 @@
 (define (chunk-buffer) : byte_buf.ByteBuf
   (byte_buf.from-array (__tl_make-array u8 8192)))
 
-(define (decode-file [src : io.FileHandle] [dst : io.FileHandle]) : bool
+(define (decode-file
+  [src : (& src io.FileHandle)]
+  [dst : (& dst io.FileHandle)]) : bool
   (with-arena
     job
     (let
@@ -87,12 +130,14 @@
           (let
             [input (chunk-buffer)]
             [output (chunk-buffer)]
+            [pending (chunk-buffer)]
             (transform!
               src
               dst
               (&mut decoder)
               (byte_buf.as-mut-bytes (&mut input))
-              (byte_buf.as-mut-bytes (&mut output))))]
+              (byte_buf.as-mut-bytes (&mut output))
+              (&mut pending)))]
         [(zlib.ZlibNewErr _) false]))))
 
 (define (closed? [file : io.FileHandle]) : bool
@@ -103,7 +148,7 @@
 (define (with-staging-file
   [source : (& source str)]
   [staging-path : (& staging-path str)]
-  [transform-file : (-> io.FileHandle io.FileHandle bool)]) : i64
+  [transform-file : (-> (& io.FileHandle) (& io.FileHandle) bool)]) : i64
   (match (io.file-open (& source) io.OpenRead)
     [(io.ErrIoFile _) 2]
     [(io.OkIoFile src)
@@ -113,7 +158,7 @@
           2]
         [(io.OkIoFile dst)
           (let
-            [valid (transform-file src dst)]
+            [valid (transform-file (& src) (& dst))]
             [src-closed (closed? src)]
             [dst-closed (closed? dst)]
             (if (and valid src-closed dst-closed)

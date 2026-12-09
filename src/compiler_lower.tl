@@ -2430,6 +2430,10 @@
   (BinOp ir.CompilerIrBinOp (Box LowerVectorMapValue) (Box LowerVectorMapValue))
   ;; Lane-wise float `Sqrt` of a varying operand (`__tl_float_sqrt`).
   (UnOp ir.CompilerIrUnOp (Box LowerVectorMapValue))
+  ;; Equal-width float<->bits reinterpretation (`f64<->u64`, `f32<->u32`).
+  ;; Zero-cost in the packed loop; lowers through `lower-bitcast-value` in the
+  ;; scalar tail.
+  (Bitcast ast.AstType (Box LowerVectorMapValue))
   ;; A `let` binding: the staged value is evaluated first, for its loads and
   ;; checks, then the value. A read of the binding is the staged plan itself,
   ;; which the emitter's value cache resolves to the staged result (#7541).
@@ -2462,6 +2466,10 @@
     [(UnOp op src)
       (UnOp
         (ir.clone-compiler-ir-un-op op)
+        (box (lower-clone-vector-map-value src)))]
+    [(Bitcast from-ty src)
+      (Bitcast
+        (ast.clone-ast-type from-ty)
         (box (lower-clone-vector-map-value src)))]
     [(Stage staged value)
       (Stage
@@ -2509,7 +2517,7 @@
   (BroadcastArray i64 ir.CompilerIrValue)
   (LaneIndex)
   (LaneCount)
-  (BinOp ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue)
+  (BinOp ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue ast.AstType)
   (UnOp ir.CompilerIrUnOp ir.CompilerIrValue))
 
 (defstruct LowerVectorMapValueCache
@@ -2529,11 +2537,12 @@
       (BroadcastArray id (ir.compiler-ir-clone-value value))]
     [(LaneIndex) (LaneIndex)]
     [(LaneCount) (LaneCount)]
-    [(BinOp op lhs rhs)
+    [(BinOp op lhs rhs elem-ty)
       (BinOp
         (ir.clone-compiler-ir-bin-op op)
         (ir.compiler-ir-clone-value lhs)
-        (ir.compiler-ir-clone-value rhs))]
+        (ir.compiler-ir-clone-value rhs)
+        (ast.clone-ast-type elem-ty))]
     [(UnOp op src)
       (UnOp (ir.clone-compiler-ir-un-op op) (ir.compiler-ir-clone-value src))]))
 
@@ -9941,6 +9950,7 @@
                 ctx
                 (& (lower-context-expr-get ctx body-box)))))])]
     [(Begin exprs) (+ 1 (lower-spmd-inline-expr-list-cost ctx (& exprs)))]
+    [(Return _) (+ lower-spmd-inline-node-limit 1)]
     [_ 1]))
 
 (define (lower-spmd-helper-out-of-line?-ref
@@ -52462,6 +52472,7 @@
         (lower-vector-shuffle-operand-plan? (deref staged))
         (lower-vector-shuffle-operand-plan? (deref value)))]
     [(UnOp _ src) (lower-vector-shuffle-operand-plan? (deref src))]
+    [(Bitcast _ src) (lower-vector-shuffle-operand-plan? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-value-has-shuffle? [plan : LowerVectorMapValue]) : bool
@@ -52472,6 +52483,7 @@
         (lower-vector-map-value-has-shuffle? (deref staged))
         (lower-vector-map-value-has-shuffle? (deref value)))]
     [(UnOp _ src) (lower-vector-map-value-has-shuffle? (deref src))]
+    [(Bitcast _ src) (lower-vector-map-value-has-shuffle? (deref src))]
     [_ false]))
 
 ;; Empty indexed local-binding scope for direct/masked vector-map planning.
@@ -52650,6 +52662,63 @@
                 (No)))]
           [(No) (No)])])))
 
+;; The source element type of a direct float<->bits bitcast call targeting
+;; `dst-elem`, or `(No)` when `func` is not an unshadowed equal-width bitcast.
+(define (lower-spmd-bitcast-source-type
+  [scope : LowerSpmdScope]
+  [func : (& ast.AstExpr)]
+  [arg : (& ast.AstExpr)]
+  [dst-elem : (& ast.AstType)]) : ast.AstMaybeType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases scope.ctx)
+    func)
+    [(Var name)
+      (if (lower-spmd-name-locally-bound? scope.env scope.type-env name)
+        (No)
+        (let
+          [kind : i64
+            (lower-spmd-bitcast-callee-kind
+              scope.ctx
+              scope.type-env
+              (& (lower-id-set-empty))
+              func)]
+          [source : ast.AstMaybeType
+            (match dst-elem
+              [(U64)
+                (if (or (= kind 1) (= kind 5))
+                  (Some (F64))
+                  (No))]
+              [(U32)
+                (if (or (= kind 2) (= kind 5))
+                  (Some (F32))
+                  (No))]
+              [(F64)
+                (if (or (= kind 3) (= kind 6))
+                  (Some (U64))
+                  (No))]
+              [(F32)
+                (if (or (= kind 4) (= kind 6))
+                  (Some (U32))
+                  (No))]
+              [_ (No)])]
+          (match source
+            [(Some from-ty)
+              (if (or (= kind 5) (= kind 6))
+                (match (ast.ast-expr-unspan-with-segment-bases
+                  (tc_core.tc-context-expr-bases scope.ctx)
+                  arg)
+                  [(Ann _ ann-ty-id)
+                    (if (tc_core.tc-type-eq
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-context-type-get scope.ctx ann-ty-id))
+                      (ast.clone-ast-type (& from-ty)))
+                      (Some from-ty)
+                      (No))]
+                  [_ (Some from-ty)])
+                (Some from-ty))]
+            [(No) (No)])))]
+    [_ (No)]))
+
 (define (lower-simple-vector-map-value
   [scope : LowerSpmdScope]
   [mode : CompilerLowerMode]
@@ -52708,33 +52777,53 @@
                   (No))]
               [(Err _) (No)])]))]
     ;; `__tl_float_sqrt`, or a helper that is only that call (stdlib
-    ;; `f32-sqrt`/`f64-sqrt`), is a lane-wise correctly rounded sqrt. A float
-    ;; cast in a SIMD plan is the identity, so its operand and result share the
-    ;; map's element type.
+    ;; `f32-sqrt`/`f64-sqrt`), is a lane-wise correctly rounded sqrt. Equal-width
+    ;; float<->bits bitcasts (`f64<->u64`, `f32<->u32`) reinterpret the vector
+    ;; register directly.
     [(Call func-box args)
-      (if (and
-        (lower-mode-simd? mode)
-        (match dst-elem
-          [(or (F32) (F64)) true]
-          [_ false])
-        (= args.len 1)
-        (lower-spmd-float-sqrt-callee?
-          scope.ctx
-          scope.env
-          scope.type-env
-          (& (lower-context-expr-get scope.ctx func-box))))
-        (match (lower-simple-vector-map-value
-          scope
-          mode
-          numeric-context
-          index
-          dst-elem
-          (lower-context-expr-get
-            scope.ctx
-            (ast.ast-expr-list-get (& args) 0 0))
-          locals)
-          [(Some plan) (Some (UnOp (Sqrt) (box plan)))]
-          [(No) (No)])
+      (if (and (lower-mode-simd? mode) (= args.len 1))
+        (let
+          [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
+          [arg : ast.AstExpr
+            (lower-context-expr-get
+              scope.ctx
+              (ast.ast-expr-list-get (& args) 0 0))]
+          (if (and
+            (match dst-elem
+              [(or (F32) (F64)) true]
+              [_ false])
+            (lower-spmd-float-sqrt-callee?
+              scope.ctx
+              scope.env
+              scope.type-env
+              (& func)))
+            (match (lower-simple-vector-map-value
+              scope
+              mode
+              numeric-context
+              index
+              dst-elem
+              arg
+              locals)
+              [(Some plan) (Some (UnOp (Sqrt) (box plan)))]
+              [(No) (No)])
+            (match (lower-spmd-bitcast-source-type
+              scope
+              (& func)
+              (& arg)
+              dst-elem)
+              [(Some from-ty)
+                (match (lower-simple-vector-map-value
+                  scope
+                  mode
+                  numeric-context
+                  index
+                  (& from-ty)
+                  arg
+                  locals)
+                  [(Some plan) (Some (Bitcast from-ty (box plan)))]
+                  [(No) (No)])]
+              [(No) (No)])))
         (No))]
     [(ArrayRef _ _)
       (match (lower-array-ref-var-for-index
@@ -52910,6 +52999,19 @@
                     lit
                     dst-elem)))
               (No))]
+          [(Float _)
+            (if (and
+              (> (lower-simd-lanes-for-elem-type mode dst-elem) 0)
+              (match dst-elem
+                [(or (F32) (F64)) true]
+                [_ false]))
+              (Some
+                (Uniform
+                  (lower-literal-value-with-type
+                    (tc_core.tc-context-source-names scope.ctx)
+                    lit
+                    dst-elem)))
+              (No))]
           [_
             (if (and
               (> (lower-simd-lanes-for-elem-type mode (& lit-ty)) 0)
@@ -52969,7 +53071,8 @@
       (lower-array-var-set-merge
         (lower-vector-map-value-array-vars (deref lhs))
         (lower-vector-map-value-array-vars (deref rhs)))]
-    [(UnOp _ src) (lower-vector-map-value-array-vars (deref src))]))
+    [(UnOp _ src) (lower-vector-map-value-array-vars (deref src))]
+    [(Bitcast _ src) (lower-vector-map-value-array-vars (deref src))]))
 
 (define (lower-vector-map-value-uses-array?
   [plan : (& LowerVectorMapValue)]
@@ -52985,6 +53088,7 @@
         (lower-vector-map-value-uses-array? (deref source) array-var)
         (lower-vector-map-value-uses-array? (deref selector) array-var))]
     [(UnOp _ src) (lower-vector-map-value-uses-array? (deref src) array-var)]
+    [(Bitcast _ src) (lower-vector-map-value-uses-array? (deref src) array-var)]
     [_ false]))
 
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
@@ -55116,6 +55220,7 @@
         (lower-reduce-group-relative? (deref left))
         (lower-reduce-group-relative? (deref right)))]
     [(UnOp _ src) (lower-reduce-group-relative? (deref src))]
+    [(Bitcast _ src) (lower-reduce-group-relative? (deref src))]
     [_ false]))
 
 (define (lower-reduce-group-rebase
@@ -56033,13 +56138,14 @@
       (match right
         [(LaneCount) true]
         [_ false])]
-    [(BinOp left-op left-lhs left-rhs)
+    [(BinOp left-op left-lhs left-rhs left-ty)
       (match right
-        [(BinOp right-op right-lhs right-rhs)
+        [(BinOp right-op right-lhs right-rhs right-ty)
           (and
             (lower-vector-map-binop-eq? left-op right-op)
             (lower-vector-map-ir-value-eq? left-lhs right-lhs)
-            (lower-vector-map-ir-value-eq? left-rhs right-rhs))]
+            (lower-vector-map-ir-value-eq? left-rhs right-rhs)
+            (lower-type-eq-borrowed left-ty right-ty))]
         [_ false])]
     [(UnOp left-op left-src)
       (match right
@@ -56136,6 +56242,8 @@
             next-cache)])]
     [(UnOp _ src)
       (lower-vector-map-preheader-cache-leaves state lanes elem-ty src cache)]
+    [(Bitcast from-ty src)
+      (lower-vector-map-preheader-cache-leaves state lanes from-ty src cache)]
     [_ (Emit state Unit cache)]))
 
 (define (lower-vector-map-preheader-cache-array-data
@@ -56774,7 +56882,8 @@
                   (BinOp
                     (ir.clone-compiler-ir-bin-op (& op))
                     (ir.compiler-ir-clone-value (& lhs-value))
-                    (ir.compiler-ir-clone-value (& rhs-value)))))
+                    (ir.compiler-ir-clone-value (& rhs-value))
+                    (ast.clone-ast-type elem-ty))))
                 [(Some value) (Emit rhs-state value rhs-cache)]
                 [(No)
                   (lower-vector-map-cache-emitted
@@ -56786,7 +56895,7 @@
                       map-site.lanes
                       (ast.clone-ast-type elem-ty)
                       (lower-clone-vector-map-emit-mode emit-mode))
-                    (BinOp op lhs-value rhs-value)
+                    (BinOp op lhs-value rhs-value (ast.clone-ast-type elem-ty))
                     rhs-cache)])])])]
     [(UnOp op src)
       (match (lower-emit-vector-map-value-cached
@@ -56814,6 +56923,14 @@
                   (ast.clone-ast-type elem-ty))
                 (UnOp op src-value)
                 src-cache)])])]
+    [(Bitcast from-ty src)
+      (lower-emit-vector-map-value-cached
+        map-site
+        state
+        (& from-ty)
+        (deref src)
+        emit-mode
+        cache)]
     [_ (Emit state Unit cache)]))
 
 (define (lower-vector-map-value-needs-scalar-tail? [plan : LowerVectorMapValue]) : bool
@@ -56826,6 +56943,7 @@
         (lower-vector-map-value-needs-scalar-tail? (deref staged))
         (lower-vector-map-value-needs-scalar-tail? (deref value)))]
     [(UnOp _ src) (lower-vector-map-value-needs-scalar-tail? (deref src))]
+    [(Bitcast _ src) (lower-vector-map-value-needs-scalar-tail? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-value-has-gather? [plan : LowerVectorMapValue]) : bool
@@ -56836,6 +56954,7 @@
         (lower-vector-map-value-has-gather? (deref staged))
         (lower-vector-map-value-has-gather? (deref value)))]
     [(UnOp _ src) (lower-vector-map-value-has-gather? (deref src))]
+    [(Bitcast _ src) (lower-vector-map-value-has-gather? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-store-list-needs-scalar-tail?
@@ -57120,7 +57239,22 @@
                   allocated
                   (UnOp var op src-value (ast.clone-ast-type elem-ty)))
                 (Var var)
-                (ast.clone-ast-type elem-ty))])])]))
+                (ast.clone-ast-type elem-ty))])])]
+    [(Bitcast from-ty src)
+      (match (lower-emit-scalar-vector-map-value
+        map-site
+        state
+        current-index-var
+        lane-index
+        active-lanes
+        (& from-ty)
+        (deref src))
+        [(Expr src-state src-value _)
+          (lower-bitcast-value
+            src-state
+            src-value
+            from-ty
+            (ast.clone-ast-type elem-ty))])]))
 
 (define (lower-avx2-broadcast-tail-map-body
   [ctx : tc_core.TcContext]
@@ -65180,20 +65314,31 @@
   [packed-sqrt? : bool]) : ResultLowerExpr
   (let
     [inlined-body
-      (try
-        (let
-          [function-state (lower-state-function-state state)]
-          [expr (lower-global-shared-view body)]
-          [subst (lower-spmd-inline-subst-empty)]
-          [shadowed (lower-id-set-insert (lower-id-set-empty) binding.index-id)]
-          (lower-spmd-inline-expr
-            binding.scope.ctx
-            function-state
-            binding.scope.env
-            binding.scope.type-env
-            expr
-            subst
-            shadowed)))]
+      (let
+        [function-state (lower-state-function-state state)]
+        [expr (lower-global-shared-view body)]
+        [subst (lower-spmd-inline-subst-empty)]
+        [shadowed (lower-id-set-insert (lower-id-set-empty) binding.index-id)]
+        [inlined
+          (try
+            (lower-spmd-inline-expr
+              binding.scope.ctx
+              function-state
+              binding.scope.env
+              binding.scope.type-env
+              expr
+              subst
+              shadowed))]
+        (if packed-sqrt?
+          (try
+            (lower-spmd-inline-scalar-bitcast-expr
+              binding.scope.ctx
+              function-state
+              binding.scope.env
+              binding.scope.type-env
+              inlined
+              (& shadowed)))
+          inlined))]
     (match (try
       (lower-spmd-array-views
         binding.scope.ctx
@@ -65328,16 +65473,19 @@
     (& func))
     [(Var name)
       (when (lower-spmd-name-locally-bound? env type-env name) (return unit))
-      (when
-        (>= (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count) 0)
-        (if (and
-          scan.simd
-          (>=
-            (lower-spmd-float-sqrt-call-id ctx env type-env (& func) arg-count)
-            0))
-          (set! scan.packed-sqrt true)
-          (set! scan.needs-scalar true))
-        (return unit))]
+      (let
+        [id : i64
+          (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count)]
+        (when
+          (>= id 0)
+          (if (and
+            scan.simd
+            (or
+              (cbi.compiler-builtin-typecheck-float-sqrt-id? id)
+              (cbi.compiler-builtin-typecheck-float-bitcast-id? id)))
+            (set! scan.packed-sqrt true)
+            (set! scan.needs-scalar true))
+          (return unit)))]
     [_ (return unit)])
   (let
     [prior-recursion? : bool
@@ -65357,9 +65505,28 @@
       [(Ok (Scalar))
         (if (and
           scan.simd
-          (match (lower-spmd-float-sqrt-helper ctx type-env (& func))
-            [(Some _ _ _ _) true]
-            [_ false]))
+          (or
+            (match (lower-spmd-float-sqrt-helper ctx type-env (& func))
+              [(Some _ _ _ _) true]
+              [_ false])
+            (and
+              (= arg-count 1)
+              (>
+                (lower-spmd-bitcast-callee-kind
+                  ctx
+                  type-env
+                  (& (lower-id-set-empty))
+                  (& func))
+                0))
+            (match (lower-spmd-scalar-bitcast-helper-lookup
+              ctx
+              function-state
+              env
+              type-env
+              (& (lower-id-set-empty))
+              (& func))
+              [(Some _ _ _ _) true]
+              [_ false])))
           (set! scan.packed-sqrt true)
           (set! scan.needs-scalar true))]
       [(Ok (Imported _ _ _ _ _))
@@ -65382,13 +65549,21 @@
                   scan.definition-fallback.abi-pad)
                 (tc_core.tc-context-module helper-ctx)
                 (tc_core.tc-context-module-id helper-ctx))]
+            [out-of-line? : bool
+              (lower-spmd-helper-out-of-line?-ref helper-ctx (& body))]
+            [prior-packed : bool scan.packed-sqrt]
+            (when out-of-line? (set! scan.packed-sqrt false))
             (lower-spmd-float-scan-expr!
               helper-ctx
               function-state
               (sym_i64_env.sym-i64-empty)
               (tc_core.tc-bind-top-params helper-ctx helper-env params)
               scan
-              body)))]
+              body)
+            (when
+              (and out-of-line? scan.packed-sqrt)
+              (set! scan.needs-scalar true))
+            (set! scan.packed-sqrt (or prior-packed scan.packed-sqrt))))]
       [_ unit])))
 
 (define (lower-spmd-float-scan-expr!

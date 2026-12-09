@@ -16,6 +16,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import build_run_core as build_run)
+(import package_policy_core as pkg_policy)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
 
@@ -532,3 +533,71 @@
     (source-tool-cleanup-test-ok
       (fs.try-remove-dir-if-exists (& root))
       "remove root")))
+
+(define (build-run-test-policy [flag : (& str)]) : pkg_policy.PackagePolicy
+  (let
+    [policy : pkg_policy.PackagePolicy (pkg_policy.package-policy-default)]
+    [_applied : String
+      (if (string.eq flag "")
+        ""
+        (pkg_policy.package-policy-option! (&mut policy) flag))]
+    policy))
+
+(test
+  build-run-deps-worker-needed-by-policy
+  (let
+    [default : pkg_policy.PackagePolicy (build-run-test-policy "")]
+    [locked : pkg_policy.PackagePolicy (build-run-test-policy "--locked")]
+    [frozen : pkg_policy.PackagePolicy (build-run-test-policy "--frozen")]
+    [update : pkg_policy.PackagePolicy (build-run-test-policy "--update-lock")]
+    (unless
+      (and
+        (build_run.source-tool-deps-worker-needed?
+          1
+          false
+          (& default)
+          true
+          true)
+        (not
+          (build_run.source-tool-deps-worker-needed?
+            1
+            true
+            (& default)
+            true
+            true))
+        (not
+          (build_run.source-tool-deps-worker-needed?
+            0
+            false
+            (& default)
+            true
+            true))
+        ;; A local-only package without a lock starts no worker, even frozen.
+        (not
+          (build_run.source-tool-deps-worker-needed?
+            0
+            false
+            (& frozen)
+            false
+            false))
+        (not
+          (build_run.source-tool-deps-worker-needed?
+            0
+            false
+            (& locked)
+            false
+            false))
+        (build_run.source-tool-deps-worker-needed?
+          0
+          false
+          (& locked)
+          true
+          false)
+        (build_run.source-tool-deps-worker-needed?
+          0
+          false
+          (& frozen)
+          false
+          true)
+        (build_run.source-tool-deps-worker-needed? 0 true (& update) true false))
+      (io.panic "dependency worker policy table changed"))))

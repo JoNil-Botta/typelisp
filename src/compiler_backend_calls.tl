@@ -314,9 +314,10 @@
 (define (compiler-backend-addressable-group-vars-seq
   [groups : (& compiler_liveness.CompilerLiveI64Set)]
   [out : compiler_liveness.CompilerLiveI64Set]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : compiler_liveness.CompilerLiveI64Set
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : compiler_liveness.CompilerLiveI64Set
   (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
+    [slots : (& instrs (__tl_dyn-array compiler_ir_types.CompilerIrInstr))
+      (& instrs.slots)]
     [count : i64 instrs.len]
     [next : compiler_liveness.CompilerLiveI64Set out]
     [index : i64 0]
@@ -343,15 +344,16 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
   [out : compiler_liveness.CompilerLiveI64Set]
   [index : i64]) : compiler_liveness.CompilerLiveI64Set
-  (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
-    out
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
-      [(Block _ instrs)
-        (compiler-backend-addressable-group-vars-block-seq
-          groups
-          blocks
-          (compiler-backend-addressable-group-vars-seq groups out instrs)
-          (+ index 1))])))
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
+    [acc : compiler_liveness.CompilerLiveI64Set out]
+    (for [b (iterator.range index count)]
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks b)
+        [(Block _ instrs)
+          (set!
+            acc
+            (compiler-backend-addressable-group-vars-seq groups acc instrs))]))
+    acc))
 
 ;; Late IR rewrites can introduce copies after the allocator's group-var set
 ;; was computed. Seed nominal two-word copies with the backend's canonical
@@ -2264,22 +2266,21 @@
 (define (compiler-backend-outgoing-frame-scan-instrs
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [scan : CompilerBackendOutgoingFrameScan]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendOutgoingFrameScan
   (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
+    [slots : (& instrs (__tl_dyn-array compiler_ir_types.CompilerIrInstr))
+      (& instrs.slots)]
     [count : i64 instrs.len]
     [needed : bool scan.needed]
     [max-space : i64 scan.max-space]
     (for [index (iterator.range 0 count)]
       (let
-        [instr : compiler_ir_types.CompilerIrInstr
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index)]
+        [instr : (& instrs compiler_ir_types.CompilerIrInstr)
+          (& (array-ref slots index))]
         (when
           (compiler-backend-instr-needs-outgoing-space? instr)
           (set! needed true)
@@ -2290,12 +2291,12 @@
               (+
                 (be_facts.compiler-backend-call-instr-outgoing-shadow-space
                   target
-                  (& instr)
+                  instr
                   program-index)
                 (compiler-backend-instr-outgoing-stack-space
                   type-segment-bases
                   target
-                  instr
+                  (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
                   types
                   global-types
                   program-index)))))))
@@ -2330,26 +2331,23 @@
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendOutgoingFrameScan
-  (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
-    scan
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
-      [(Block _ instrs)
-        (compiler-backend-outgoing-frame-scan-block-seq
-          type-segment-bases
-          target
-          blocks
-          (+ index 1)
-          (compiler-backend-outgoing-frame-scan-instrs
-            type-segment-bases
-            target
-            instrs
-            scan
-            types
-            global-types
-            program-index)
-          types
-          global-types
-          program-index)])))
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
+    [acc : CompilerBackendOutgoingFrameScan scan]
+    (for [b (iterator.range index count)]
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks b)
+        [(Block _ instrs)
+          (set!
+            acc
+            (compiler-backend-outgoing-frame-scan-instrs
+              type-segment-bases
+              target
+              instrs
+              acc
+              types
+              global-types
+              program-index))]))
+    acc))
 
 (define (compiler-backend-outgoing-frame-space
   [type-segment-bases : i64]
@@ -6904,19 +6902,21 @@
                 reg
                 ty
                 backend-state))
-            (let
-              [copy : String
+            (begin
+              (be_state.compiler-backend-direct-rsp-taint! backend-state)
+              (let
+                [copy : String
+                  (str_cat.str-cat
+                    load
+                    (be_operand.compiler-backend-emit-store-typed-var
+                      assignments
+                      dst
+                      reg
+                      ty
+                      backend-state))]
                 (str_cat.str-cat
-                  load
-                  (be_operand.compiler-backend-emit-store-typed-var
-                    assignments
-                    dst
-                    reg
-                    ty
-                    backend-state))]
-              (str_cat.str-cat
-                (str_cat.str-cat "    pushq " reg "\n" copy "    popq ")
-                (str_cat.str-cat reg "\n")))))
+                  (str_cat.str-cat "    pushq " reg "\n" copy "    popq ")
+                  (str_cat.str-cat reg "\n"))))))
         load))))
 
 (define (compiler-backend-emit-phi-var-source-direct
@@ -9201,22 +9201,26 @@
                 vars
                 target-symbol
                 backend-state)))
-          (Ok
-            (str_cat.str-cat
-              (be_operand.compiler-backend-emit-call-space-sub call-space)
-              args-asm
-              varargs-pre-call
-              "    call "
-              target-symbol
-              "\n"
-              (be_operand.compiler-backend-emit-call-space-add call-space)
-              return-normalize
-              (be_scalar.compiler-backend-return-tail
-                program-index.backend-state
-                source-function
-                assignments
-                vars
-                blocks))))))))
+          (begin
+            (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+              backend-state
+              call-space)
+            (Ok
+              (str_cat.str-cat
+                (be_operand.compiler-backend-emit-call-space-sub call-space)
+                args-asm
+                varargs-pre-call
+                "    call "
+                target-symbol
+                "\n"
+                (be_operand.compiler-backend-emit-call-space-add call-space)
+                return-normalize
+                (be_scalar.compiler-backend-return-tail
+                  program-index.backend-state
+                  source-function
+                  assignments
+                  vars
+                  blocks)))))))))
 
 (define (compiler-backend-trivial-phi-return-find
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
@@ -10230,6 +10234,9 @@
                   convention
                   inline-name)))
               [(Ok inline-asm)
+                (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+                  backend-state
+                  call-space)
                 (Ok
                   (str_cat.str-cat
                     (be_operand.compiler-backend-emit-call-space-sub call-space)
@@ -10539,6 +10546,9 @@
           [seq : be_state.CompilerBackendAsmBuf
             (be_state.compiler-backend-asm-buf-with-capacity
               be_state.compiler-backend-asm-seq-capacity)]
+          (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+            backend-state
+            call-space)
           (be_state.compiler-backend-asm-append
             (&mut seq)
             (be_operand.compiler-backend-emit-call-space-sub call-space))
@@ -11198,6 +11208,9 @@
               ty
               vars
               program-index)]))]
+    (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+      program-index.backend-state
+      call-space)
     (Ok
       (str_cat.str-cat
         (be_operand.compiler-backend-emit-call-space-sub call-space)
@@ -11323,6 +11336,9 @@
               program-index
               instr-diag
               backend-state))]
+        (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+          backend-state
+          total-space)
         (Ok
           (str_cat.str-cat
             (be_operand.compiler-backend-emit-call-space-sub total-space)
@@ -11383,6 +11399,9 @@
               program-index
               instr-diag
               backend-state))]
+        (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+          backend-state
+          total-space)
         (Ok
           (str_cat.str-cat
             (be_operand.compiler-backend-emit-call-space-sub total-space)
@@ -11826,6 +11845,7 @@
             assignments
             (compiler-backend-syscall-arg-moves-build args count)
             backend-state))]
+      (be_state.compiler-backend-direct-rsp-taint! backend-state)
       (Ok
         (str_cat.str-cat
           setup-asm

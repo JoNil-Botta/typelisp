@@ -1442,6 +1442,18 @@
   (set! (array-ref store.binders binder.handle.index).owned? true)
   (TypedResult.Ok unit))
 
+;; Updates the diagnostic name of synthetic binder `binder` while its body is
+;; open (`tc-selected-atomic-owner-binder!`).
+(define (typed-binder-name-note!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]
+  [binder : (& binder TypedBinderId)]
+  [name : i64]) : TypedResult
+  (try (typed-charge! store lease 1))
+  (try (typed-binder-ok store binder))
+  (set! (array-ref store.binders binder.handle.index).name name)
+  (TypedResult.Ok unit))
+
 ;; Whether `binder` owns the value it holds: a parameter, initialized by its
 ;; caller's move, or a local noted so (`typed-binder-own-note!`). A binder
 ;; that is neither may be a view.

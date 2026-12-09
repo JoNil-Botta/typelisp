@@ -4370,7 +4370,11 @@
   ;; arena regions (`tc-selected-early-exit-flow`): each exit's region count,
   ;; then every region with its flow bits; and its located diagnostic.
   (exit-flow-regions (__tl_dyn-array i64))
-  (exit-flow-messages (__tl_dyn-array String)))
+  (exit-flow-messages (__tl_dyn-array String))
+  ;; Brand-keyed function-persistent synthetic binders for atomic arena
+  ;; thread-user and release tracking (#9262): parallel `owner-id -> binder`.
+  (atomic-owner-ids (__tl_dyn-array i64))
+  (atomic-owner-binders (__tl_dyn-array typed.TypedBinderId)))
 
 ;; A foreign module value's binder and the legacy write diagnostic around the
 ;; operation it names (`tc-move-foreign-global-write-message`).
@@ -4397,7 +4401,9 @@
     (tc-selected-no-bools)
     (tc-selected-no-i64s)
     (tc-selected-no-i64s)
-    (__tl_make-array String 0)))
+    (__tl_make-array String 0)
+    (tc-selected-no-i64s)
+    (tc-selected-no-binders)))
 
 ;; Fresh empty arrays and pushes for the selected producer. `__tl_make-array`
 ;; and `__tl_array-push!` expand to an allocation (and, for a push, a copy
@@ -10201,7 +10207,7 @@
               (let
                 [drops-thread-user? : bool
                   (and
-                    (tc-env-has-atomic-arena-owner? env)
+                    tc-atomic-arena-owner-seen?
                     (tc-pattern-drops-thread-user?
                       ctx
                       (& walk.scrut-ty)
@@ -11984,7 +11990,7 @@
                 (& scratch-ty))
               Nil)]
           [atomic-escape-targets : TcNameIdList
-            (if (and (>= scratch-id 0) (tc-env-has-atomic-arena-owner? env))
+            (if (and (>= scratch-id 0) tc-atomic-arena-owner-seen?)
               (let
                 [cursor : TcNameIdList
                   (tc-clone-name-id-list (& escape-targets))]
@@ -13228,8 +13234,11 @@
     (TcSelectedBrands brands ended)))
 
 ;; `result` preceded by the marks that atomic arena `owners` gained thread
-;; users (their values crossed to another thread).
+;; users (their values crossed to another thread). Marks both the persistent
+;; brand-keyed synthetic binder (for `RequireReleased` across moves/containers)
+;; and any live lexical arena binder (for `tc-sync-proof-marked?`).
 (define (tc-selected-with-thread-users
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [owners : TcNameIdList]
   [syntax : typed.TypedSyntax]
@@ -13253,23 +13262,29 @@
                 (tc-selected-no-occurrences)]
               [cursor : TcNameIdList owners]
               (while (not (tc-name-id-list-empty? cursor))
-                (begin
-                  (match (tc-selected-named-binder
+                (let
+                  [owner-id : i64
+                    (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
+                  (match (tc-selected-atomic-owner-binder!
+                    ctx
                     env
-                    (& bindings)
-                    (tc-name-id-list-head cursor))
-                    [(TcSelectedBinder.Unrepresented)
+                    owner-id
+                    false
+                    store
+                    lease
+                    bindings
+                    (& source))
+                    [(TcSelectedSyntheticBinder.Err message)
                       (return
-                        (TcSelectedResult.Ok
-                          ty
-                          TcSelectedOccurrence.Unrepresented
+                        (TcSelectedResult.Err
+                          message
                           (TcSelectedSink.Capture store lease bindings)))]
-                    [(TcSelectedBinder.Found owner)
+                    [(TcSelectedSyntheticBinder.Ok syn-owner)
                       (match (tc-selected-op!
                         store
                         lease
                         (& (ast.AstType.Unit))
-                        (typed.TypedOperation.ThreadUsers owner)
+                        (typed.TypedOperation.ThreadUsers syn-owner)
                         (tc-selected-no-occurrences)
                         (& source))
                         [(TcSelectedPatternResult.Ok id)
@@ -13285,6 +13300,39 @@
                             (TcSelectedResult.Err
                               message
                               (TcSelectedSink.Capture store lease bindings)))])])
+                  (let
+                    [lex-owners : (__tl_dyn-array typed.TypedBinderId)
+                      (tc-selected-atomic-owner-binders
+                        ctx
+                        env
+                        bindings
+                        owner-id)]
+                    [lindex : i64 0]
+                    (while (< lindex (array-length lex-owners))
+                      (match (tc-selected-op!
+                        store
+                        lease
+                        (& (ast.AstType.Unit))
+                        (typed.TypedOperation.ThreadUsers
+                          (typed.TypedBinderId
+                            (typed.typed-handle-copy
+                              (& (array-ref lex-owners lindex).handle))))
+                        (tc-selected-no-occurrences)
+                        (& source))
+                        [(TcSelectedPatternResult.Ok id)
+                          (tc-selected-occurrences-push! (&mut marks) id)]
+                        [(TcSelectedPatternResult.Unsupported)
+                          (return
+                            (TcSelectedResult.Ok
+                              ty
+                              TcSelectedOccurrence.Unrepresented
+                              (TcSelectedSink.Capture store lease bindings)))]
+                        [(TcSelectedPatternResult.Err message)
+                          (return
+                            (TcSelectedResult.Err
+                              message
+                              (TcSelectedSink.Capture store lease bindings)))])
+                      (set! lindex (+ lindex 1))))
                   (set! cursor (tc-name-id-list-rest cursor))))
               (tc-selected-after-checks
                 marks
@@ -13452,13 +13500,14 @@
         (tc-atomic-arena-owner-marker-id))]))
 
 ;; Active atomic arena owners referenced by `ty` when `ty` holds or contains a
-;; thread handle or spawn result; fast-exits when no atomic arena is active.
+;; thread handle or spawn result; fast-exits when no atomic arena has been seen
+;; in this body.
 (define (tc-thread-user-atomic-owners
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : TcNameIdList
   (if (and
-    (tc-env-has-atomic-arena-owner? env)
+    tc-atomic-arena-owner-seen?
     (tc-type-contains-region-tag-ref? ty)
     (tc-type-contains-thread-safe-user? ctx ty))
     (let
@@ -13486,8 +13535,7 @@
   [bindings : (& bindings TcSelectedBindings)]
   [owner : i64]) : (__tl_dyn-array typed.TypedBinderId)
   (let
-    [out : (__tl_dyn-array typed.TypedBinderId)
-      (__tl_make-array typed.TypedBinderId 0)]
+    [out : (__tl_dyn-array typed.TypedBinderId) (tc-selected-no-binders)]
     (when
       (tc-type-env-scoped-runtime-active? env)
       (let
@@ -13511,20 +13559,115 @@
                   (tc-arena-type? ctx (& slot.ty))
                   (tc-scoped-slot-atomic-owner-marker? (& carrier) index owner)))
               (match (tc-selected-slot-binder bindings index slot.generation)
-                [(TcSelectedBinder.Found found) (__tl_array-push! out found)]
+                [(TcSelectedBinder.Found found)
+                  (tc-selected-binders-push! (&mut out) found)]
                 [(TcSelectedBinder.Unrepresented) unit]))
             (set! index (- index 1))))))
     out))
 
+;; Human-readable binder name for atomic arena `owner` in diagnostics: for a
+;; bare-annotated local owner, `owner` itself; for a generated atomic brand,
+;; the innermost in-scope lexical binder holding that brand if any, else the
+;; brand id itself.
+(define (tc-atomic-owner-display-name
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owner : i64]) : i64
+  (if (or
+    (not (tc-generated-atomic-arena-brand-id? owner))
+    (not (tc-type-env-scoped-runtime-active? env)))
+    owner
+    (let
+      [carrier : TcTypeEnvScopedCarrier
+        (tc-type-env-scoped-runtime-current env)]
+      [index : i64 (tc-scoped-carrier-top-index (& carrier))]
+      (while (>= index 0)
+        (let
+          [slot : (& carrier TcTypeEnvScopedSlot)
+            (& (array-ref carrier.sidecar.stack.slots index))]
+          (when
+            (and
+              (!= slot.name-id owner)
+              (tc-env-key-has-name-id? slot.name-id)
+              (match (tc-arena-target ctx (& slot.ty))
+                [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+                  (= brand owner)]
+                [_ false]))
+            (return slot.name-id))
+          (set! index (- index 1))))
+      owner)))
+
+;; Function-persistent synthetic binder keyed by atomic arena `owner` (brand or
+;; bare local owner name). Allocated lazily in `bindings` on first use so bodies
+;; without atomic arenas do zero work. When `prefer-rename?` is true (at release
+;; checks), updates a generated-brand binder's diagnostic name if a direct
+;; lexical binder for that brand is in scope.
+(define (tc-selected-atomic-owner-binder!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owner : i64]
+  [prefer-rename? : bool]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : (&mut bindings TcSelectedBindings)]
+  [source : (& source ownership.OwnershipSource)]) : TcSelectedSyntheticBinder
+  (let
+    [index : i64 0]
+    [len : i64 (array-length bindings.atomic-owner-ids)]
+    (while (< index len)
+      (when
+        (= (array-ref bindings.atomic-owner-ids index) owner)
+        (let
+          [found : typed.TypedBinderId
+            (typed.TypedBinderId
+              (typed.typed-handle-copy
+                (& (array-ref bindings.atomic-owner-binders index).handle)))]
+          (when
+            (and prefer-rename? (tc-generated-atomic-arena-brand-id? owner))
+            (let
+              [display : i64 (tc-atomic-owner-display-name ctx env owner)]
+              (when
+                (and
+                  (>= display 0)
+                  (not (tc-generated-atomic-arena-brand-id? display)))
+                (match (typed.typed-binder-name-note!
+                  store
+                  lease
+                  (& found)
+                  display)
+                  [(typed.TypedResult.Ok _) unit]
+                  [(typed.TypedResult.Err error)
+                    (return
+                      (TcSelectedSyntheticBinder.Err (tc-selected-error error)))]))))
+          (return (TcSelectedSyntheticBinder.Ok found))))
+      (set! index (+ index 1)))
+    (let
+      [display : i64 (tc-atomic-owner-display-name ctx env owner)]
+      (match (tc-selected-named-synthetic-binder!
+        store
+        lease
+        (& (ast.AstType.Unit))
+        source
+        display)
+        [(TcSelectedSyntheticBinder.Err message)
+          (TcSelectedSyntheticBinder.Err message)]
+        [(TcSelectedSyntheticBinder.Ok created)
+          (tc-selected-i64s-push! (&mut bindings.atomic-owner-ids) owner)
+          (tc-selected-binders-push!
+            (&mut bindings.atomic-owner-binders)
+            (typed.TypedBinderId (typed.typed-handle-copy (& created.handle))))
+          (TcSelectedSyntheticBinder.Ok created)]))))
+
 ;; Emit `TrackThreadUser` (when `user` is `Found`) or unconditional
 ;; `ThreadUsersIfLive` (when `user` is `Unrepresented` and `cleanup-joins?` is
-;; false) for every active atomic arena binder matching `owners`.
+;; false) on the persistent brand-keyed synthetic binder for each owner in
+;; `owners`. Never fails open when an atomic owner brand is present.
 (define (tc-selected-push-thread-owner-ops!
   [ctx : TcContext]
   [env : TcTypeEnv]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [bindings : (& bindings TcSelectedBindings)]
+  [bindings : (&mut bindings TcSelectedBindings)]
   [owners : TcNameIdList]
   [user : (& user TcSelectedBinder)]
   [cleanup-joins? : bool]
@@ -13533,20 +13676,19 @@
   (let
     [cursor : TcNameIdList owners]
     (while (not (tc-name-id-list-empty? cursor))
-      (let
-        [owner-binders : (__tl_dyn-array typed.TypedBinderId)
-          (tc-selected-atomic-owner-binders
-            ctx
-            env
-            bindings
-            (tc-name-id-list-head cursor))]
-        [bindex : i64 0]
-        (while (< bindex (array-length owner-binders))
+      (match (tc-selected-atomic-owner-binder!
+        ctx
+        env
+        (tc-name-id-list-head cursor)
+        false
+        store
+        lease
+        bindings
+        source)
+        [(TcSelectedSyntheticBinder.Err message)
+          (return (TcSelectedPatternResult.Err message))]
+        [(TcSelectedSyntheticBinder.Ok owner)
           (let
-            [owner : typed.TypedBinderId
-              (typed.TypedBinderId
-                (typed.typed-handle-copy
-                  (& (array-ref owner-binders bindex).handle)))]
             [op : typed.TypedOperation
               (match user
                 [(TcSelectedBinder.Found user-binder)
@@ -13572,8 +13714,7 @@
               [(TcSelectedPatternResult.Unsupported)
                 (return TcSelectedPatternResult.Unsupported)]
               [(TcSelectedPatternResult.Err message)
-                (return (TcSelectedPatternResult.Err message))]))
-          (set! bindex (+ bindex 1))))
+                (return (TcSelectedPatternResult.Err message))]))])
       (set! cursor (tc-name-id-list-rest cursor)))
     (TcSelectedPatternResult.Ok
       (typed.TypedOccurrenceId
@@ -13713,7 +13854,7 @@
             (when
               (and
                 (>= slot 0)
-                (tc-env-has-atomic-arena-owner? arm-env)
+                tc-atomic-arena-owner-seen?
                 (tc-type-env-scoped-runtime-active? arm-env))
               (let
                 [arm-carrier : TcTypeEnvScopedCarrier
@@ -13732,7 +13873,29 @@
                         bindings
                         s
                         aslot.generation)
-                        [(TcSelectedBinder.Unrepresented) unit]
+                        [(TcSelectedBinder.Unrepresented)
+                          (when
+                            (tc-env-key-has-name-id? aslot.name-id)
+                            (match (tc-selected-push-thread-owner-ops!
+                              ctx
+                              arm-env
+                              store
+                              lease
+                              bindings
+                              owners
+                              (& TcSelectedBinder.Unrepresented)
+                              false
+                              source
+                              (&mut ops))
+                              [(TcSelectedPatternResult.Err msg)
+                                (return
+                                  (TcSelectedResult.Err
+                                    msg
+                                    (TcSelectedSink.Capture
+                                      store
+                                      lease
+                                      bindings)))]
+                              [_ unit]))]
                         [(TcSelectedBinder.Found user)
                           (let
                             [found-user : TcSelectedBinder
@@ -13869,11 +14032,11 @@
     bind)
   (let
     [lost : TcNameIdList
-      (if (tc-env-has-atomic-arena-owner? env)
+      (if tc-atomic-arena-owner-seen?
         (tc-thread-user-atomic-owners ctx env (& ty))
         Nil)]
     [next : (TcSelectedSink store lease intern bind)
-      (if (tc-env-has-atomic-arena-owner? env)
+      (if tc-atomic-arena-owner-seen?
         (match sink
           [(TcSelectedSink.Query) TcSelectedSink.Query]
           [(TcSelectedSink.Capture store lease bindings)
@@ -14014,23 +14177,26 @@
                 (tc-selected-occurrence-type! store lease (& current))]
               [cursor : TcNameIdList owners]
               (while (not (tc-name-id-list-empty? cursor))
-                (let
-                  [owner-binders : (__tl_dyn-array typed.TypedBinderId)
-                    (tc-selected-atomic-owner-binders
-                      ctx
-                      env
-                      bindings
-                      (tc-name-id-list-head cursor))]
-                  [bindex : i64 0]
-                  (while (< bindex (array-length owner-binders))
+                (match (tc-selected-atomic-owner-binder!
+                  ctx
+                  env
+                  (tc-name-id-list-head cursor)
+                  false
+                  store
+                  lease
+                  bindings
+                  source)
+                  [(TcSelectedSyntheticBinder.Err message)
+                    (return
+                      (TcSelectedResult.Err
+                        message
+                        (TcSelectedSink.Capture store lease bindings)))]
+                  [(TcSelectedSyntheticBinder.Ok owner)
                     (match (tc-selected-op!
                       store
                       lease
                       (& val-ty)
-                      (typed.TypedOperation.TrackOperandThreadUser
-                        (typed.TypedBinderId
-                          (typed.typed-handle-copy
-                            (& (array-ref owner-binders bindex).handle))))
+                      (typed.TypedOperation.TrackOperandThreadUser owner)
                       (__tl_make-array
                         (typed.TypedOccurrenceId
                           (typed.typed-handle-copy (& current.handle))))
@@ -14047,8 +14213,7 @@
                         (return
                           (TcSelectedResult.Err
                             message
-                            (TcSelectedSink.Capture store lease bindings)))])
-                    (set! bindex (+ bindex 1))))
+                            (TcSelectedSink.Capture store lease bindings)))])])
                 (set! cursor (tc-name-id-list-rest cursor)))
               (TcSelectedResult.Ok
                 ast.AstType.Unit
@@ -14215,7 +14380,7 @@
 ;; Active atomic arena owners currently targeted by an enclosing `with-escape`.
 (define (tc-env-atomic-escape-rewound-owners [env : TcTypeEnv]) : TcNameIdList
   (if (or
-    (not (tc-env-has-atomic-arena-owner? env))
+    (not tc-atomic-arena-owner-seen?)
     (not (tc-env-has-escape-rewound-region? env))
     (not (tc-type-env-scoped-runtime-active? env)))
     Nil
@@ -14759,7 +14924,7 @@
                   (tc-name-id-list-head cursor)
                   store
                   lease
-                  (& bindings)
+                  bindings
                   (& source))
                   [(TcSelectedReleaseChecks.Ok found)
                     (let
@@ -15120,84 +15285,90 @@
   [owner : i64]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [bindings : (& bindings TcSelectedBindings)]
+  [bindings : (&mut bindings TcSelectedBindings)]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedReleaseChecks
   (let
     [checks : (__tl_dyn-array typed.TypedOccurrenceId)
       (tc-selected-no-occurrences)]
     (if (or (< owner 0) (not (tc-atomic-arena-owner-any-active-id? env owner)))
       (TcSelectedReleaseChecks.Ok checks)
-      (let
-        [owner-binders : (__tl_dyn-array typed.TypedBinderId)
-          (tc-selected-atomic-owner-binders ctx env bindings owner)]
-        (if (= (array-length owner-binders) 0)
-          TcSelectedReleaseChecks.Unrepresented
-          (let
-            [carrier : TcTypeEnvScopedCarrier
-              (tc-type-env-scoped-runtime-current env)]
-            [count : i64
-              (if (<
-                carrier.sidecar.stack.slot-count
-                (array-length carrier.sidecar.stack.slots))
-                carrier.sidecar.stack.slot-count
-                (array-length carrier.sidecar.stack.slots))]
-            [bindex : i64 0]
-            [index : i64 0]
-            (while (< bindex (array-length owner-binders))
-              (match (tc-selected-op!
-                store
-                lease
-                (& (ast.AstType.Unit))
-                (typed.TypedOperation.RequireReleased
-                  (typed.TypedBinderId
-                    (typed.typed-handle-copy
-                      (& (array-ref owner-binders bindex).handle)))
-                  (typed.TypedBinderId
-                    (typed.typed-handle-copy
-                      (& (array-ref owner-binders bindex).handle))))
-                (tc-selected-no-occurrences)
-                source)
-                [(TcSelectedPatternResult.Ok id)
-                  (tc-selected-occurrences-push! (&mut checks) id)]
-                [(TcSelectedPatternResult.Unsupported)
-                  (return TcSelectedReleaseChecks.Unrepresented)]
-                [(TcSelectedPatternResult.Err message)
-                  (return (TcSelectedReleaseChecks.Err message))])
-              (set! bindex (+ bindex 1)))
-            (while (< index count)
-              (let
-                [slot : (& carrier TcTypeEnvScopedSlot)
-                  (& (array-ref carrier.sidecar.stack.slots index))]
-                (when
-                  (and
-                    (tc-thread-safe-user-type? ctx (& slot.ty))
-                    (tc-type-contains-arena-owner-region? env (& slot.ty) owner))
-                  (match (tc-selected-slot-binder
-                    bindings
-                    index
-                    slot.generation)
-                    [(TcSelectedBinder.Unrepresented)
-                      (return TcSelectedReleaseChecks.Unrepresented)]
-                    [(TcSelectedBinder.Found user)
-                      (match (tc-selected-op!
-                        store
-                        lease
-                        (& (ast.AstType.Unit))
-                        (typed.TypedOperation.RequireReleased
-                          user
-                          (typed.TypedBinderId
-                            (typed.typed-handle-copy
-                              (& (array-ref owner-binders 0).handle))))
-                        (tc-selected-no-occurrences)
-                        source)
-                        [(TcSelectedPatternResult.Ok id)
-                          (tc-selected-occurrences-push! (&mut checks) id)]
-                        [(TcSelectedPatternResult.Unsupported)
-                          (return TcSelectedReleaseChecks.Unrepresented)]
-                        [(TcSelectedPatternResult.Err message)
-                          (return (TcSelectedReleaseChecks.Err message))])]))
-                (set! index (+ index 1))))
-            (TcSelectedReleaseChecks.Ok checks)))))))
+      (match (tc-selected-atomic-owner-binder!
+        ctx
+        env
+        owner
+        true
+        store
+        lease
+        bindings
+        source)
+        [(TcSelectedSyntheticBinder.Err message)
+          (TcSelectedReleaseChecks.Err message)]
+        [(TcSelectedSyntheticBinder.Ok owner-binder)
+          (match (tc-selected-op!
+            store
+            lease
+            (& (ast.AstType.Unit))
+            (typed.TypedOperation.RequireReleased
+              (typed.TypedBinderId
+                (typed.typed-handle-copy (& owner-binder.handle)))
+              (typed.TypedBinderId
+                (typed.typed-handle-copy (& owner-binder.handle))))
+            (tc-selected-no-occurrences)
+            source)
+            [(TcSelectedPatternResult.Ok id)
+              (tc-selected-occurrences-push! (&mut checks) id)]
+            [(TcSelectedPatternResult.Unsupported)
+              (return TcSelectedReleaseChecks.Unrepresented)]
+            [(TcSelectedPatternResult.Err message)
+              (return (TcSelectedReleaseChecks.Err message))])
+          (when
+            (tc-type-env-scoped-runtime-active? env)
+            (let
+              [carrier : TcTypeEnvScopedCarrier
+                (tc-type-env-scoped-runtime-current env)]
+              [count : i64
+                (if (<
+                  carrier.sidecar.stack.slot-count
+                  (array-length carrier.sidecar.stack.slots))
+                  carrier.sidecar.stack.slot-count
+                  (array-length carrier.sidecar.stack.slots))]
+              [index : i64 0]
+              (while (< index count)
+                (let
+                  [slot : (& carrier TcTypeEnvScopedSlot)
+                    (& (array-ref carrier.sidecar.stack.slots index))]
+                  (when
+                    (and
+                      (tc-thread-safe-user-type? ctx (& slot.ty))
+                      (tc-type-contains-arena-owner-region?
+                        env
+                        (& slot.ty)
+                        owner))
+                    (match (tc-selected-slot-binder
+                      bindings
+                      index
+                      slot.generation)
+                      [(TcSelectedBinder.Unrepresented)
+                        (return TcSelectedReleaseChecks.Unrepresented)]
+                      [(TcSelectedBinder.Found user)
+                        (match (tc-selected-op!
+                          store
+                          lease
+                          (& (ast.AstType.Unit))
+                          (typed.TypedOperation.RequireReleased
+                            user
+                            (typed.TypedBinderId
+                              (typed.typed-handle-copy (& owner-binder.handle))))
+                          (tc-selected-no-occurrences)
+                          source)
+                          [(TcSelectedPatternResult.Ok id)
+                            (tc-selected-occurrences-push! (&mut checks) id)]
+                          [(TcSelectedPatternResult.Unsupported)
+                            (return TcSelectedReleaseChecks.Unrepresented)]
+                          [(TcSelectedPatternResult.Err message)
+                            (return (TcSelectedReleaseChecks.Err message))])]))
+                  (set! index (+ index 1))))))
+          (TcSelectedReleaseChecks.Ok checks)]))))
 
 ;; The release checks of atomic arena `owner` with the sink handed back, or
 ;; the finished result when they cannot be published.
@@ -15391,7 +15562,7 @@
                 owner
                 store
                 lease
-                (& bindings)
+                bindings
                 (& source))
                 [(TcSelectedReleaseChecks.Ok checks)
                   (TcSelectedGated.Ok
@@ -15980,12 +16151,14 @@
   (Ok typed.TypedBinderId)
   (Err String))
 
-;; A local binder the producer introduces (no source name).
-(define (tc-selected-synthetic-binder!
+;; A local binder the producer introduces, with optional diagnostic name (`-1`
+;; for unnamed).
+(define (tc-selected-named-synthetic-binder!
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [ty : (& ty ast.AstType)]
-  [source : (& source ownership.OwnershipSource)]) : TcSelectedSyntheticBinder
+  [source : (& source ownership.OwnershipSource)]
+  [name : i64]) : TcSelectedSyntheticBinder
   (let
     [type-id : typed.TypedTypeId
       (match (typed.typed-type-add! store lease (ast.clone-ast-type ty))
@@ -16006,10 +16179,18 @@
       type-id
       typed.TypedBinderKind.Local
       origin
-      -1)
+      name)
       [(typed.TypedBinderResult.Ok id) (TcSelectedSyntheticBinder.Ok id)]
       [(typed.TypedBinderResult.Err error)
         (TcSelectedSyntheticBinder.Err (tc-selected-error error))])))
+
+;; A local binder the producer introduces (no source name).
+(define (tc-selected-synthetic-binder!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [ty : (& ty ast.AstType)]
+  [source : (& source ownership.OwnershipSource)]) : TcSelectedSyntheticBinder
+  (tc-selected-named-synthetic-binder! store lease ty source -1))
 
 ;; A read of a synthetic binder's whole value.
 (define (tc-selected-binder-read!
@@ -17244,7 +17425,7 @@
                                             true)]
                                         [lost-capture-owners : TcNameIdList Nil]
                                         (when
-                                          (tc-env-has-atomic-arena-owner? env)
+                                          tc-atomic-arena-owner-seen?
                                           (let
                                             [ci-idx : i64 0]
                                             (while (<
@@ -22107,7 +22288,7 @@
             ;; operand so a later operand's early exit marks the owner unjoined.
             (when
               (and
-                (tc-env-has-atomic-arena-owner? env)
+                tc-atomic-arena-owner-seen?
                 (tc-type-contains-region-tag-ref? (& got))
                 (not
                   (match (tc-type-strip-region
@@ -23670,6 +23851,7 @@
                                   intern
                                   bind)
                                   (tc-selected-with-thread-users
+                                    ctx
                                     env
                                     (match (& summary.send-type)
                                       [(ast.AstMaybeType.Some ty)
@@ -68501,7 +68683,7 @@
       (and
         tc-ordinary-arena-owner-seen?
         (tc-env-has-marker-id? env (tc-ordinary-arena-owner-marker-id)))
-      (tc-env-has-atomic-arena-owner? env))
+      tc-atomic-arena-owner-seen?)
     (return (Ok resolved-ret)))
   (let
     [has-region? : bool (tc-type-contains-any-region (& resolved-ret))]
@@ -69304,6 +69486,23 @@
             (tc-expr-maybe-span-ref (tc-context-expr-bases ctx) (& init)))))]
     (tc-bind-id (tc-bind-arena-binder-env ctx env name (& ty) init) name ty)))
 
+;; Shared `let`-binding arena owner registration for `tc-bind-arena-binder-env`,
+;; `tc-bind-checked-let-transition-id`, and `tc-let-binding-apply`.
+(define (tc-bind-let-arena-owner-env
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : (& ty ast.AstType)]
+  [owner-kind : i64]) : TcTypeEnv
+  (cond
+    [(or
+        (tc-type-eq (tc-type-strip-region-ref ty) (I64))
+        (tc-arena-type? ctx ty))
+      (tc-bind-arena-owner-from-kind-id ctx env name ty owner-kind)]
+    [(or tc-atomic-arena-owner-seen? tc-ordinary-arena-owner-seen?)
+      (tc-bind-branded-arena-owner-id ctx env name ty false)]
+    [else env]))
+
 ;; `env` with the arena owner or phase token local `name` (of type `ty`,
 ;; initialized by `init`) introduces registered, so values allocated in it
 ;; carry its region; `env` itself for any other binder.
@@ -69505,16 +69704,12 @@
   [transition : TcCheckedLetBindingTransition]) : TcTypeEnv
   (let
     [owner-env : TcTypeEnv
-      (if (or
-        (tc-type-eq (tc-type-strip-region-ref (& ty)) (I64))
-        (tc-arena-type? ctx (& ty)))
-        (tc-bind-arena-owner-from-kind-id
-          ctx
-          env
-          name
-          (& ty)
-          transition.arena-owner-kind)
-        env)]
+      (tc-bind-let-arena-owner-env
+        ctx
+        env
+        name
+        (& ty)
+        transition.arena-owner-kind)]
     [phase-env : TcTypeEnv
       (if (>= transition.phase-owner-id 0)
         (tc-bind-arena-phase-token owner-env name transition.phase-owner-id)
@@ -74699,16 +74894,7 @@
                           (& init)))))]
                 [owner-kind : i64 (tc-arena-owner-call-kind ctx env init)]
                 [owner-env : TcTypeEnv
-                  (if (or
-                    (tc-type-eq (tc-type-strip-region-ref (& ty)) (I64))
-                    (tc-arena-type? ctx (& ty)))
-                    (tc-bind-arena-owner-from-kind-id
-                      ctx
-                      env
-                      name
-                      (& ty)
-                      owner-kind)
-                    env)]
+                  (tc-bind-let-arena-owner-env ctx env name (& ty) owner-kind)]
                 [phase-owner : TcMaybeNameId
                   (tc-phase-call-owner ctx owner-env init)]
                 [phase-owner-id : i64
@@ -76645,7 +76831,7 @@
                                 name
                                 track-owners
                                 false
-                                false
+                                true
                                 stage-pos
                                 staged
                                 (& source)

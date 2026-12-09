@@ -4064,6 +4064,13 @@
 
 (define (compiler-load-session-state-embedded-provenance-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
+  (compiler-load-session-state-embedded-provenance-clear! state)
+  (compiler-load-session-state-load-resolution-end! state))
+
+;; Reset STATE's embedded provenance and destroy its owner arena, touching no
+;; other session.
+(define (compiler-load-session-state-embedded-provenance-clear!
+  [state : (& state CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.module-ids
     0
@@ -4088,7 +4095,7 @@
     state.embedded-stdlib-provenance.roots
     0
     (compiler-load-no-stdlib-roots))
-  (compiler-load-session-state-load-resolution-end! state)
+  (compiler-load-session-state-load-resolution-reset! state)
   (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
     0
@@ -4110,6 +4117,15 @@
     (if (> owner 0)
       (compiler-load-cache-arena-destroy! owner)
       unit)))
+
+;; Retire the cache owners a package child session creates lazily, its
+;; dotted-path cache and embedded provenance owners, with the session; nothing
+;; else releases them once the child is dropped (#8529). Only the child's own
+;; state changes: its parent may still be in a load.
+(define (compiler-load-session-state-retire-child-cache-owners!
+  [state : CompilerLoadSessionState]) : unit
+  (compiler-load-session-state-embedded-provenance-clear! (& state))
+  (compiler-load-session-state-dotted-path-cache-reset! state))
 
 (define compiler-load-stdlib-origin-trusted : i64
   1)
@@ -13976,12 +13992,54 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-file-with-paths-and-roots-expect-cfg
-    path
-    seen
+  (compiler-load-with-embedded-core-macro-prelude
+    (compiler-load-file-with-paths-and-roots-expect-cfg
+      path
+      seen
+      stdlib-roots
+      No
+      cfgs)
     stdlib-roots
-    No
     cfgs))
+
+;; This API loads no prelude, but every embedded stdlib module calls the core
+;; macros bare (`and` in `stdlib/format.tl`), and an explicit import of the
+;; embedded `stdlib.core_macros` (its inline tests blanked) can be skipped as
+;; an unused lazy import. So a load that resolved an embedded stdlib module and
+;; holds no core macros gets the core-macro prelude ahead of its declarations,
+;; as the CLI loads it (#11171).
+(define (compiler-load-with-embedded-core-macro-prelude
+  [loaded : ResultCompilerLoadWithPaths]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  (match loaded
+    [(Ok decls paths modules seen)
+      (if (or
+        (sym_i64_env.sym-i64-contains-id
+          seen
+          cbi.compiler-builtin-id-core-macros-module)
+        (=
+          (array-length
+            (&
+              (array-ref
+                compiler-load-active-session-state.embedded-stdlib-provenance.resolved-embedded
+                0)))
+          0))
+        (Ok decls paths modules seen)
+        (match (compiler-load-core-macro-prelude-with-roots-cfg
+          seen
+          stdlib-roots
+          cfgs)
+          [(Ok macro-decls macro-paths macro-modules macro-seen)
+            (Ok
+              (compiler-load-decl-list-append (& macro-decls) (& decls))
+              (compiler-load-decl-path-list-append (& macro-paths) (& paths))
+              (compiler-load-decl-module-list-append
+                (& macro-modules)
+                (& modules))
+              macro-seen)]
+          [(Err diag) (Err diag)]))]
+    [(Err diag) (Err diag)]))
 
 (define (compiler-load-file-with-paths-and-roots-cfg-with-pools
   [load-state : CompilerLoadSessionState]

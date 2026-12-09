@@ -1,0 +1,10 @@
+# Safety corpus cases: forged public generated-Vec fields stay memory safe (#10945).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+vector_forged_len_grow_ok|run-exit|tests/safety/vector_forged_len_grow_ok.tl|42|-
+vector_slots_mut_replace_grow_ok|run-exit|tests/safety/vector_slots_mut_replace_grow_ok.tl|42|-
+vector_forged_len_matrix_ok|run-exit|tests/safety/vector_forged_len_matrix_ok.tl|42|-
+vector_forged_len_push_trap|run-trap|tests/safety/vector_forged_len_push_trap.tl|134|array index out of bounds
+vector_forged_len_pop_trap|run-trap|tests/safety/vector_forged_len_pop_trap.tl|134|array index out of bounds
+vector_cleanup_forged_fields_ok|run-exit|tests/safety/vector_cleanup_forged_fields_ok.tl|42|-
+vector_cleanup_forged_len_set_trap|run-trap|tests/safety/vector_cleanup_forged_len_set_trap.tl|134|array index out of bounds

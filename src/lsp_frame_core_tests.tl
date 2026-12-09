@@ -3722,3 +3722,132 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-dep-view-test-write [path : (& str)] [text : (& str)]) : unit
+    (io.write-file path (byte_buf.str-as-bytes text))))
+
+(cfg
+  test
+  (define (lsp-dep-view-test-mkdir [path : (& str)]) : unit
+    (match (fs.try-mkdir-if-missing path)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) unit])))
+
+;; The editor checks the manifest entry as production source: a test-only
+;; dependency is inactive for it unless the import is test material. Any other
+;; document, such as a support file only tests import or a repository test
+;; root, may be test material and sees test-only dependencies (#10835).
+(test
+  lsp-frame-package-dep-view-per-document
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [_setup : unit
+      (begin
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/src")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/tests")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/vendor")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/vendor/core")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/vendor/core/src")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/vendor/kit")
+        (lsp-dep-view-test-mkdir "target/lsp_dep_view/vendor/kit/src")
+        (lsp-dep-view-test-write
+          "target/lsp_dep_view/typelisp.pkg"
+          "(package (name \"depview\") (version \"0.1.0\") (kind bin)
+  (dependencies (core \"vendor/core\") (kit \"vendor/kit\" (context test))))")
+        (lsp-dep-view-test-write
+          "target/lsp_dep_view/vendor/core/typelisp.pkg"
+          "(package (name \"core\") (version \"0.1.0\") (kind staticlib))")
+        (lsp-dep-view-test-write
+          "target/lsp_dep_view/vendor/core/src/lib.tl"
+          "(define (base) : i64 40)")
+        (lsp-dep-view-test-write
+          "target/lsp_dep_view/vendor/kit/typelisp.pkg"
+          "(package (name \"kit\") (version \"0.1.0\") (kind staticlib))")
+        (lsp-dep-view-test-write
+          "target/lsp_dep_view/vendor/kit/src/lib.tl"
+          "(define (seven) : i64 7)"))]
+    [root : String (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view")]
+    [main-uri : String
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/src/main.tl")]
+    [test-root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/tests/kit_use.tl")]
+    [support-uri : String
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/src/support.tl")]
+    (lsp.lsp-workspace-roots-add-uri! (&mut state.workspace.roots) root)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          main-uri
+          "(import core.src.lib as core)
+(import kit.src.lib as kit)
+(define (main) : i64 (+ (core.base) (kit.seven)))"
+          1)
+        transport
+        job))
+    (when
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& main-uri))
+      (io.panic "a production import of a test-only dependency checked"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didChange"
+          main-uri
+          "(import core.src.lib as core)
+(cfg test (import kit.src.lib as kit))
+(define (main) : i64 (core.base))"
+          2)
+        transport
+        job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& main-uri))
+      (io.panic "a test-material import of a test-only dependency failed"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          test-root-uri
+          "(import kit.src.lib as kit)
+(define (seven-again) : i64 (kit.seven))"
+          1)
+        transport
+        job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok?
+        (& state.documents)
+        (& test-root-uri))
+      (io.panic "a repository test root lost its test-only dependency"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          support-uri
+          "(import kit.src.lib as kit)
+(define (kit-seven) : i64 (kit.seven))"
+          1)
+        transport
+        job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& support-uri))
+      (io.panic
+        "a support file only tests import lost its test-only dependency"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))

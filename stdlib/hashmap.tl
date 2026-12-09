@@ -412,15 +412,27 @@
     [insert-ref-body : comptime.Expr
       (if scalar-family
         `(let
-          [growth-limit-before : i64 map.growth-limit]
+          [cap : i64 (__tl_array-length map.slots)]
           ;; Preserve the pre-probe len + deleted condition through the
           ;; cached limit: below the threshold at least one Empty slot
           ;; remains in the table.
           ;; Perform this exactly once before deriving data or probing, so a
           ;; grow cannot invalidate the raw pointer used by the loop.
-          (if (>= map.len growth-limit-before)
-            (grow! map)
-            unit)
+          ;; `len` and `growth-limit` are public, so a forged pair can skip
+          ;; the threshold; the capacity term reads the backing array itself,
+          ;; so a zero-capacity (ZII) table always grows before its mask
+          ;; (-1) is derived (#10946). One unsigned compare covers both: it
+          ;; holds exactly when `0 < growth-limit - len <= cap`, which the
+          ;; unforged range satisfies iff `len < growth-limit`, and which no
+          ;; zero-capacity table satisfies. It adds no block, so the hot
+          ;; insert stays inlinable, and the probe reuses `cap`.
+          (if (<
+            (cast (- (- map.growth-limit map.len) 1) : u64)
+            (cast cap : u64))
+            unit
+            (begin
+              (grow! map)
+              (set! cap (__tl_array-length map.slots))))
           (let
             [data : (MutPtr GeneratedHashmapSlot)
               (unsafe
@@ -428,15 +440,16 @@
                   (__tl_array-data map.slots)
                   : (MutPtr GeneratedHashmapSlot)))]
             ;; with-capacity and grow! preserve a positive power-of-two
-            ;; capacity, making the masked initial cursor in bounds.
-            [cap : i64 (__tl_array-length map.slots)]
+            ;; capacity, and the guard above grows an empty table, making the
+            ;; masked initial cursor in bounds.
             [hash : i64 (hash-key key)]
             [mask : i64 (- cap 1)]
             [cursor : i64 (slot-index hash mask)]
             [start : i64 cursor]
             [first : i64 -1]
-            ;; The preserved growth predicate guarantees an Empty slot,
-            ;; so this loop terminates without a redundant walked bound.
+            ;; The growth predicate leaves an Empty slot in a table whose
+            ;; fields are not forged; otherwise the masked cursor returns to
+            ;; `start` after `cap` steps, which ends the loop below.
             (while true
               (let
                 [slot-ptr : (MutPtr GeneratedHashmapSlot)
@@ -1072,9 +1085,12 @@
         (define (grow! [map : (&mut map Map)]) : unit
           (let
             [old-capacity : i64 (capacity-mut map)]
+            ;; `slots` is a public field, so the old length need not be a
+            ;; power of two. Rounding keeps the rehash walk below a full cycle
+            ;; over `fresh`, which holds more slots than the old table, so
+            ;; each unbounded placement loop reaches an Empty slot.
             [new-capacity : i64
-              (if (< old-capacity 1)
-                1
+              (round-capacity
                 (stdlib.checked_size.add old-capacity old-capacity))]
             [fresh : (__tl_dyn-array GeneratedHashmapSlot)
               (__tl_make-array GeneratedHashmapSlot new-capacity)]

@@ -1,7 +1,8 @@
 ;# Authenticated SSH client over TCP (#6977): over a connected stream, run the
 ;# strict known_hosts key exchange, drive public-key userauth for any
 ;# ssh_credentials provider and hand back the ssh-connection capability for
-;# one exec channel. ssh_key_login answers the steps from an OpenSSH key.
+;# one exec channel. An `ssh_key_login.login` module answers the steps from one
+;# credential backend, such as an Ed25519 or RSA OpenSSH key.
 ;#
 ;# Derive the Endpoint from the caller's parsed remote before dialing. Its
 ;# host, kind and port are the only known_hosts lookup identity; a resolved

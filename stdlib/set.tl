@@ -27,6 +27,9 @@
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
+(import stdlib.checked_size)
+
+;; lint-allow: unused-import
 (import stdlib.string)
 
 ;: Emit a generated hash set module for key type `T`.
@@ -98,7 +101,7 @@
           [1 `(stdlib.string.copy (& key))]
           [2 `key]
           [4 `key]
-          [_ `(stdlib.clone.deep key)])]
+          [_ `(stdlib.clone.clone-value ,T key (deref key) "" "clone.deep")])]
       [key-eq : comptime.Expr
         (match key-kind
           [1 `(key-eq-borrowed? existing key)]
@@ -201,9 +204,11 @@
       [string-key-eq : comptime.ExprList
         (if string-key?
           (comptime.expr-list-cons
-            `(define (key-eq-borrowed? [left : String] [right : (& right str)]) : bool
+            `(define (key-eq-borrowed?
+              [left : (& left str)]
+              [right : (& right str)]) : bool
               (let
-                [left-len : i64 (key-length (& left))]
+                [left-len : i64 (key-length left)]
                 [right-len : i64 (key-length right)]
                 (if (not (= left-len right-len))
                   false
@@ -213,7 +218,7 @@
                     (while (if same
                       (< i left-len)
                       false)
-                      (if (= (key-ref (& left) i) (key-ref right i))
+                      (if (= (key-ref left i) (key-ref right i))
                         (set! i (+ i 1))
                         (set! same false)))
                     same))))
@@ -273,7 +278,7 @@
           (let
             [rounded : i64 1]
             (while (< rounded capacity)
-              (set! rounded (* rounded 2)))
+              (set! rounded (stdlib.checked_size.add rounded rounded)))
             rounded))
         (define (bucket-index [hash : i64] [capacity : i64]) : i64
           (bit-and (hash-normalize hash) (- capacity 1)))
@@ -287,11 +292,6 @@
           (if (>= first-tombstone 0)
             first-tombstone
             empty-index))
-        ;; A slot read in place (callers keep `index` below the capacity): the
-        ;; set keeps owning its key, which a by-value match would move out.
-        (define (slot-at [set : (& set Set)] [index : i64]) : Slot
-          (unsafe
-            (ptr-read (ptr-offset (__tl_array-data set.slots) index))))
         (define (,probe-from-name
           [set : (& set Set)]
           [capacity : i64]
@@ -302,7 +302,7 @@
           [first-tombstone : i64]) : Probe
           (if (>= seen capacity)
             (Probe.Full)
-            (match (slot-at set index)
+            (match (& (array-ref set.slots index))
               [Slot.Empty (Probe.Absent (insert-slot first-tombstone index))]
               [Slot.Tombstone
                 (,probe-from-name
@@ -366,11 +366,11 @@
             [new-capacity : i64
               (if (< old-capacity 1)
                 1
-                (* old-capacity 2))]
+                (stdlib.checked_size.add old-capacity old-capacity))]
             [fresh : (__tl_dyn-array Slot) (__tl_make-array Slot new-capacity)]
             [scan : i64 0]
             (while (< scan old-capacity)
-              (match (slot-at set scan)
+              (match (& (array-ref set.slots scan))
                 [(Slot.Occupied key hash)
                   (let
                     [index : i64 (bucket-index hash new-capacity)]
@@ -409,7 +409,7 @@
               [(Probe.Absent index)
                 (let
                   [was-tombstone : bool
-                    (match (slot-at set index)
+                    (match (& (array-ref set.slots index))
                       [Slot.Tombstone true]
                       [_ false])]
                   (set! (array-ref set.slots index) (Slot.Occupied key hash))
@@ -439,7 +439,7 @@
             (while (if found
               false
               (< index cap))
-              (match (slot-at set index)
+              (match (& (array-ref set.slots index))
                 [(Slot.Occupied _ _) (set! found true)]
                 [_ (set! index (+ index 1))]))
             index))
@@ -447,7 +447,7 @@
           (if (if (>= index 0)
             (< index (capacity set))
             false)
-            (match (slot-at set index)
+            (match (& (array-ref set.slots index))
               [(Slot.Occupied key _) (Entry.Some ,owned-key)]
               [_ (Entry.None)])
             (Entry.None)))

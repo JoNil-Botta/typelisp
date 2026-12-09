@@ -13,10 +13,17 @@
 (cfg test (import stdlib.crypto_x25519 as x25519))
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_known_hosts as hosts)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
+(import stdlib.ssh_key_login as key_login)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  ssh_client_inline.key_login) as keys)
 (cfg test (import stdlib.ssh_transport as tr))
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.tests.ssh_transport_api as tx)
@@ -96,12 +103,17 @@
 (define (unlocked) : private_key.Key
   (let
     [attempts (private_key.attempts 0)]
-    (match (keys.unlock-key
+    [config (conf)]
+    (match (private_key.unlock-within
       (buf.str-as-bytes (& clear-key))
       private_key.no-passphrase
       (&mut attempts)
-      (& (conf)))
+      config.deadline
+      config.work)
       [(Unlocked key) key]
+      [(UnlockedRsa other)
+        (private_key.close-rsa-key other)
+        (io.panic "clear key fixture is Ed25519")]
       [(Rejected _) (io.panic "clear key fixture rejected")])))
 
 ;: Script the recorded exchange and return the server under its keys.
@@ -193,7 +205,7 @@
                       t
                       k
                       "alice"
-                      (&mut key)
+                      (private_key.context (&mut key))
                       (& (waiter))
                       (& (conf)))]
                   (tx.expect-sealed!

@@ -64,7 +64,30 @@
 
 ;; `path` with every Windows separator spelled "/"; unchanged elsewhere.
 (define (slashed [path : (& str)]) : String
-  (cfg windows (string.replace (string.copy path) "\\" "/") (string.copy path)))
+  (cfg
+    windows
+    (let
+      [out : String ""]
+      [start : i64 0]
+      [len : i64 (string.string-length path)]
+      (while (<= start len)
+        (let
+          [cut : i64 (string.index-of-byte path start (cast '\\' : u8))]
+          [end : i64
+            (if (< cut 0)
+              len
+              cut)]
+          (set!
+            out
+            (str_cat.str-cat
+              (& out)
+              (string.substring-view path start (- end start))
+              (if (< cut 0)
+                ""
+                "/")))
+          (set! start (+ end 1))))
+      out)
+    (string.copy path)))
 
 ;; What precedes the first component of slashed `path`: "/" when it is
 ;; absolute, and on Windows a drive "X:/" or a UNC "//"; "" when relative.

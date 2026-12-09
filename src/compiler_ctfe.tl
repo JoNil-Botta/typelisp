@@ -1347,10 +1347,25 @@
 (defenum CtfeLayoutInfo
   (Info String bool i64 i64 CtfeLayoutFieldList))
 
+;; A nominal declaration whose layout was unknown when its entry was recorded:
+;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
+;; unknown sentinel until the names its layout needs are published (#11055).
+;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
+;; -2 when not named), resolved in the context of nominal `alias-owner`.
+(defstruct CtfeLayoutPending
+  (key String)
+  (key-id i64)
+  (slot i64)
+  (name String)
+  (alias-slot i64)
+  (alias-name i64)
+  (alias-owner i64))
+
 (defstruct CtfeLayoutInfoList
   (slots (__tl_dyn-array CtfeLayoutInfo))
   (index ctfe_key_map.Map)
-  (len i64))
+  (len i64)
+  (pending (__tl_dyn-array CtfeLayoutPending)))
 
 (defenum CtfeMaybeLayoutInfo
   (None)
@@ -1866,7 +1881,8 @@
   (CtfeLayoutInfoList
     (__tl_make-array CtfeLayoutInfo capacity)
     (ctfe_key_map.with-capacity (+ (* capacity 2) 1))
-    0))
+    0
+    (__tl_make-array CtfeLayoutPending 0)))
 
 (define (ctfe-layout-info-list-empty) : CtfeLayoutInfoList
   (ctfe-layout-info-list-with-capacity 0))
@@ -1920,7 +1936,27 @@
     [index : ctfe_key_map.Map items.index]
     (set! (array-ref slots n) value)
     (ctfe_key_map.insert-ref! (&mut index) name-id n)
-    (CtfeLayoutInfoList slots index (+ n 1))))
+    (CtfeLayoutInfoList slots index (+ n 1) items.pending)))
+
+;; A compile-root declaration took over `slot`, a bare-name entry a module
+;; declaration added: retrying that declaration must not overwrite it.
+(define (ctfe-layout-info-list-release-alias-slot
+  [items : (&mut items CtfeLayoutInfoList)]
+  [slot : i64]) : unit
+  (for [index (iterator.range 0 (array-length items.pending))]
+    (when
+      (= (array-ref items.pending index).alias-slot slot)
+      (set! (array-ref items.pending index).alias-slot -1))))
+
+;; Record that the entry at `pending`'s slots is the unknown sentinel.
+(define (ctfe-layout-info-list-add-pending
+  [items : CtfeLayoutInfoList]
+  [pending : CtfeLayoutPending]) : CtfeLayoutInfoList
+  (let
+    [all : (__tl_dyn-array CtfeLayoutPending) items.pending]
+    (__tl_array-push! all pending)
+    (set! items.pending all)
+    items))
 
 (define (ctfe-reflect-field-list-with-capacity [capacity : i64]) : CtfeReflectFieldList
   (CtfeReflectFieldList (__tl_make-array CtfeReflectField capacity) 0 false))
@@ -6177,17 +6213,21 @@
   [expr : (& ast.AstExpr)]
   [fuel : i64]) : ResultCtfe
   (match info
-    [(Info _ repr-c? _ _ fields)
+    [(Info _ repr-c? size _ fields)
       (if repr-c?
         (let
           [offset : i64 (ctfe-layout-field-offset-id fields field-name-id)]
-          (if (< offset 0)
-            (ctfe-eval-error
-              expr
-              (str_cat.str-cat
-                "offset-of unknown field "
-                (ci.intern-str field-name-id)))
-            (Ok (I64 offset) fuel)))
+          (cond
+            [(>= offset 0) (Ok (I64 offset) fuel)]
+            ;; An unknown layout records only its leading known fields.
+            [(< size 0)
+              (ctfe-eval-error expr "offset-of expects a known type argument")]
+            [else
+              (ctfe-eval-error
+                expr
+                (str_cat.str-cat
+                  "offset-of unknown field "
+                  (ci.intern-str field-name-id)))]))
         (ctfe-eval-error expr "offset-of requires struct layout type"))]))
 
 (define (ctfe-opaque-field-diagnostic [expr : (& ast.AstExpr)]) : cdiag.CompilerDiagnostic

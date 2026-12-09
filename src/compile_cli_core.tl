@@ -2671,24 +2671,18 @@
                                 (tli_codec.tli-encode-bundle (& bundle))]
                               [buf : byte_buf.ByteBuf
                                 (byte_buf.from-array encoded)]
-                              (match (io.try-write-file
+                              (if (compiler_driver_core.compiler-driver-report-publish
                                 (& output-path)
-                                (byte_buf.as-bytes (& buf)))
-                                [(OkIoUnit)
+                                (compiler_driver_core.compiler-driver-publish-bytes
+                                  (& output-path)
+                                  (byte_buf.as-bytes (& buf))))
+                                (begin
                                   (compiler_driver_core.compiler-driver-report-compile-written
                                     target
                                     "tli"
                                     (& output-path))
-                                  0]
-                                [(ErrIoUnit error)
-                                  (events.report-error
-                                    (str_cat.str-cat
-                                      "compile: cannot write "
-                                      output-path
-                                      ": "
-                                      (io.error-message error)
-                                      "\n"))
-                                  1]))))]))])]))])))
+                                  0)
+                                1))))]))])]))])))
 
 (cfg
   (not

@@ -1,0 +1,33 @@
+# Entry of the golden dynamic-base image: code, data, const, ordinal and
+# literal __imp_ imports, plus absolute addresses on both sides of a page
+# boundary and one import slot address.
+        .text
+        .globl _tl_start
+_tl_start:
+        subq $40, %rsp
+        call *__imp_GetTickCount(%rip)
+        movq __imp_DataVar(%rip), %rax
+        leaq ConstVar(%rip), %rax
+        leaq table(%rip), %rax
+        call ByName
+        call *__imp_ByOrd(%rip)
+        xorl %ecx, %ecx
+        call ExitProcess
+        int3
+
+        .section .rdata,"dr"
+        .p2align 3
+vtable:
+        .quad _tl_start
+        .quad 0x1234
+
+        .data
+        .p2align 3
+table:
+        .quad _tl_start
+        .quad table
+        .quad ConstVar
+        .space 0xff8 - 0x18
+        .quad vtable + 8
+        .quad _tl_start
+

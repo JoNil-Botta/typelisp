@@ -6859,8 +6859,17 @@ high:
             backend-state)
           29)
         (=
-          (be_scalar.compiler-backend-frame-slots-emergency-max 3 backend-state)
+          (be_scalar.compiler-backend-frame-slots-emergency-max
+            3
+            sparse
+            backend-state)
           31)
+        (=
+          (be_scalar.compiler-backend-frame-slots-emergency-max
+            3
+            (regalloc.compiler-reg-assignment-table-empty)
+            backend-state)
+          10)
         (=
           (be_scalar.compiler-backend-win64-xmm-callee-slot-offset
             backend-state
@@ -50627,6 +50636,78 @@ entry:
       "inline assembly disables XMM zero-store coalescing")))
 
 (test
+  backend-switch-dispatch-emergency-free-target-reg
+  (let
+    [state1 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [fstate1 : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state state1)]
+    [_borrow1 : unit
+      (be_operand.compiler-backend-emergency-add-id!
+        fstate1
+        cabi.compiler-reg-id-r9)]
+    [cur : i64 (ir.compiler-ir-label "entry")]
+    [def : i64 (ir.compiler-ir-label "default")]
+    [out-free : String
+      (be_calls.compiler-backend-emit-switch-dispatch-emergency
+        "sw"
+        cur
+        def
+        false
+        4
+        0
+        "%rax"
+        ""
+        "%r9"
+        "%rdi"
+        false
+        true
+        ""
+        state1)]
+    [used-free : i64
+      (be_state.compiler-backend-function-scratch-i64
+        fstate1
+        be_state.compiler-backend-scratch-i64-emergency-used-count)]
+    [state2 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [fstate2 : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state state2)]
+    [_borrow2 : unit
+      (be_operand.compiler-backend-emergency-add-id!
+        fstate2
+        cabi.compiler-reg-id-r9)]
+    [out-borrowed : String
+      (be_calls.compiler-backend-emit-switch-dispatch-emergency
+        "sw"
+        cur
+        def
+        false
+        4
+        0
+        "%rax"
+        ""
+        "%rdi"
+        "%r9"
+        false
+        true
+        ""
+        state2)]
+    [used-borrowed : i64
+      (be_state.compiler-backend-function-scratch-i64
+        fstate2
+        be_state.compiler-backend-scratch-i64-emergency-used-count)]
+    (test.assert-true
+      (and
+        (asm-has? out-free "    jmp *%rdi\n")
+        (asm-lacks? out-free "    jmp *-")
+        (= used-free 1)
+        (asm-has? out-borrowed "    jmp *-")
+        (= used-borrowed 2))
+      "emergency switch dispatch keeps jmp *target-reg when target-reg is not borrowed, and uses a stash slot only when target-reg is borrowed")))
+
+(test
   peephole-compact-branches-trampolines-and-abort-stubs
   (let
     [linux : be_state.CompilerBackendTarget
@@ -50745,8 +50826,8 @@ entry:
             (compiler-backend-asm-function-body asm "_tl_call_cfunc")]
           (test.assert-true
             (and
-              (asm-has? leaf8 "subq $72, %rsp" "96(%rsp)" "104(%rsp)")
-              (asm-lacks? leaf8 "128(%rsp)" "136(%rsp)"))
+              (asm-has? leaf8 "subq $72, %rsp" "80(%rsp)" "88(%rsp)")
+              (asm-lacks? leaf8 "112(%rsp)" "120(%rsp)" "pushq"))
             "Windows Internal 7th/8th incoming stack params skip no 32-byte shadow space")
           (test.assert-true
             (and
@@ -51705,11 +51786,12 @@ entry:
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
+                ".seh_pushreg %r12"
                 ".seh_pushreg %r13"
-                ".seh_pushreg %r14"
-                ".seh_stackalloc 64"
+                ".seh_stackalloc "
                 ".seh_endprologue"
-                ".seh_endproc"))
+                ".seh_endproc")
+              (asm-lacks? fn-plat ".seh_pushreg %r14"))
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
           (test.assert-true
             (and

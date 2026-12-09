@@ -786,6 +786,7 @@
             "relocation target not writable data"
             "COPY past the writable segment")))]
     [(Err why) (test.assert-owned-string-eq why "" "link copy PIE")]))
+
 ;; Whether `report` names `reason`.
 (define (reports? [report : (& validate.Report)] [reason : (& str)]) : bool
   (any? [k (iterator.range 0 report.count)]
@@ -975,8 +976,10 @@
       (let
         [text : image.ImageSection (section-of (& i) ".text")]
         [bss : image.ImageSection (section-of (& i) ".bss")]
-        [small : i64 (+ (+ text.address 8) (pc32-at (& i.bytes) (+ text.offset 4)))]
-        [vec : i64 (+ (+ text.address 16) (pc32-at (& i.bytes) (+ text.offset 12)))]
+        [small : i64
+          (+ (+ text.address 8) (pc32-at (& i.bytes) (+ text.offset 4)))]
+        [vec : i64
+          (+ (+ text.address 16) (pc32-at (& i.bytes) (+ text.offset 12)))]
         (test.assert-i64-eq (bit-and small 7) 0 "small is 8-aligned")
         (test.assert-i64-eq (bit-and vec 255) 0 "vec is 256-aligned")
         (test.assert-true (>= bss.alignment 256) ".bss carries the alignment")

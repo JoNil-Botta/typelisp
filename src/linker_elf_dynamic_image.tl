@@ -247,10 +247,7 @@
 (define (copy-alignment [value : i64]) : i64
   (let
     [low : i64 (bit-and value (- 0 value))]
-    (cond
-      [(or (<= low 0) (>= low page)) page]
-      [(< low 8) 8]
-      [else low])))
+    (cond [(or (<= low 0) (>= low page)) page] [(< low 8) 8] [else low])))
 
 ;; GOT and PLT slots, copy space and dynamic relocation counts from the
 ;; plan's edge forms. A GOT-form access keeps its slot even when the plan
@@ -1765,7 +1762,8 @@
         (unless
           (= (* relocations.len 24) (range-size l rela-dyn))
           (return
-            (fail "dynamic relocations disagree with the planned .rela.dyn size")))
+            (fail
+              "dynamic relocations disagree with the planned .rela.dyn size")))
         (copy-bytes!
           (&mut out)
           (array-ref l.ranges rela-dyn).start

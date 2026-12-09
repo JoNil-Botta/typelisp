@@ -13501,6 +13501,29 @@
         name-id
         (tc-atomic-arena-owner-marker-id))]))
 
+;; Module context of nominal type `name` for resolving its field/payload types.
+(define (tc-nominal-field-context [ctx : TcContext] [name : i64]) : TcContext
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols ctx)
+        name
+        (csym.compiler-symbols-missing-handle))]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (tc-context-with-nominal-owner-index-module
+        ctx
+        (csym.compiler-symbol-handle-index handle))
+      ctx)))
+
+;; Lifetime substitution for `StructArgs`/`EnumArgs`, or `Nil` when unavailable.
+(define (tc-nominal-lifetime-subst-or-nil
+  [ctx : TcContext]
+  [name : i64]
+  [args : (& args ast.AstLifetimeList)]) : TcLifetimeSubst
+  (match (tc-lifetime-subst-from-nominal-args-id ctx name args)
+    [(Ok subst) subst]
+    [(Err _) TcLifetimeSubst.Nil]))
+
 ;; Collect active atomic arena owners referenced by thread handles / spawn
 ;; results inside `Func` return types within `ty` (including higher-order `Func`
 ;; return types and `Func` values nested inside containers). Never inspects
@@ -13510,6 +13533,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [types : (& types ast.AstTypeList)]
+  [subst : TcLifetimeSubst]
   [seen : (& seen TcNameIdList)]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
@@ -13518,20 +13542,105 @@
     [index : i64 0]
     [len : i64 (ast.ast-type-list-len types)]
     (while (< index len)
-      (set!
-        acc
-        (tc-func-return-thread-user-atomic-owners-at
-          ctx
-          env
-          (&
-            (tc-context-type-get
-              ctx
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
-          (tc-clone-name-id-list seen)
-          depth
-          acc))
+      (let
+        [raw : ast.AstType
+          (tc-context-type-get
+            ctx
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+        [inst : ast.AstType
+          (match subst
+            [(Nil) raw]
+            [_ (tc-lifetime-subst-type subst (tc-resolve-type-ref ctx (& raw)))])]
+        (set!
+          acc
+          (tc-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            (& inst)
+            (tc-clone-name-id-list seen)
+            depth
+            acc)))
       (set! index (+ index 1)))
     acc))
+
+(define (tc-struct-func-return-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [subst : TcLifetimeSubst]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+    out
+    (let
+      [next-seen : TcNameIdList
+        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+      [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+      (match (tc-struct-decl-id field-ctx name)
+        [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+          (let
+            [acc : TcNameIdList out]
+            [index : i64 0]
+            (while (< index fields.len)
+              (match (& (array-ref fields.slots index))
+                [(ast.AstFieldDef.Def _ field-ty _ _)
+                  (let
+                    [inst : ast.AstType
+                      (match subst
+                        [(Nil) (tc-resolve-type-ref field-ctx field-ty)]
+                        [_
+                          (tc-lifetime-subst-type
+                            subst
+                            (tc-resolve-type-ref field-ctx field-ty))])]
+                    (set!
+                      acc
+                      (tc-func-return-thread-user-atomic-owners-at
+                        field-ctx
+                        env
+                        (& inst)
+                        (tc-clone-name-id-list (& next-seen))
+                        (+ depth 1)
+                        acc)))])
+              (set! index (+ index 1)))
+            acc)]
+        [(ResultTcStructDecl.Err _) out]))))
+
+(define (tc-enum-func-return-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [subst : TcLifetimeSubst]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+    out
+    (let
+      [next-seen : TcNameIdList
+        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+      [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+      (match (tc-enum-decl-id field-ctx name)
+        [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+          (let
+            [acc : TcNameIdList out]
+            [vindex : i64 0]
+            (while (< vindex variants.len)
+              (match (& (array-ref variants.slots vindex))
+                [(ast.AstVariantDef.Def _ payloads _)
+                  (set!
+                    acc
+                    (tc-type-list-func-return-thread-user-atomic-owners-at
+                      field-ctx
+                      env
+                      payloads
+                      subst
+                      (& next-seen)
+                      (+ depth 1)
+                      acc))])
+              (set! vindex (+ vindex 1)))
+            acc)]
+        [(ResultTcEnumDecl.Err _) out]))))
 
 (define (tc-func-return-thread-user-atomic-owners-at
   [ctx : TcContext]
@@ -13578,90 +13687,497 @@
             ctx
             env
             (& (deref elems-box))
+            TcLifetimeSubst.Nil
             (& seen)
             (+ depth 1)
             out)]
-        [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
-          (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
-            out
-            (let
-              [next-seen : TcNameIdList
-                (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
-              (match (tc-struct-decl-id ctx name)
-                [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
-                  (let
-                    [acc : TcNameIdList out]
-                    [index : i64 0]
-                    (while (< index fields.len)
-                      (match (& (array-ref fields.slots index))
-                        [(ast.AstFieldDef.Def _ field-ty _ _)
-                          (set!
-                            acc
-                            (tc-func-return-thread-user-atomic-owners-at
-                              ctx
-                              env
-                              field-ty
-                              (tc-clone-name-id-list (& next-seen))
-                              (+ depth 1)
-                              acc))])
-                      (set! index (+ index 1)))
-                    acc)]
-                [(ResultTcStructDecl.Err _) out])))]
-        [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _))
-          (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
-            out
-            (let
-              [next-seen : TcNameIdList
-                (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
-              (match (tc-enum-decl-id ctx name)
-                [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
-                  (let
-                    [acc : TcNameIdList out]
-                    [vindex : i64 0]
-                    (while (< vindex variants.len)
-                      (match (& (array-ref variants.slots vindex))
-                        [(ast.AstVariantDef.Def _ payloads _)
-                          (set!
-                            acc
-                            (tc-type-list-func-return-thread-user-atomic-owners-at
-                              ctx
-                              env
-                              payloads
-                              (& next-seen)
-                              (+ depth 1)
-                              acc))])
-                      (set! vindex (+ vindex 1)))
-                    acc)]
-                [(ResultTcEnumDecl.Err _) out])))]
+        [(ast.AstType.Struct name)
+          (tc-struct-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            TcLifetimeSubst.Nil
+            seen
+            depth
+            out)]
+        [(ast.AstType.StructArgs name args-box)
+          (tc-struct-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            (tc-nominal-lifetime-subst-or-nil ctx name (& (deref args-box)))
+            seen
+            depth
+            out)]
+        [(ast.AstType.Enum name)
+          (tc-enum-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            TcLifetimeSubst.Nil
+            seen
+            depth
+            out)]
+        [(ast.AstType.EnumArgs name args-box)
+          (tc-enum-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            (tc-nominal-lifetime-subst-or-nil ctx name (& (deref args-box)))
+            seen
+            depth
+            out)]
         [_ out]))))
 
 (define (tc-func-return-thread-user-atomic-owners
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : TcNameIdList
-  (if (and tc-atomic-arena-owner-seen? (tc-type-contains-region-tag-ref? ty))
+  (if tc-atomic-arena-owner-seen?
     (tc-func-return-thread-user-atomic-owners-at ctx env ty Nil 0 Nil)
     Nil))
 
+;; Fail-closed helper for structural `Func` return erasure comparison.
+(define (tc-erased-func-fail-closed
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [got : (& got ast.AstType)]
+  [out : TcNameIdList]) : TcNameIdList
+  (let
+    [all : TcNameIdList (tc-func-return-thread-user-atomic-owners ctx env got)]
+    (if (tc-name-id-list-empty? all)
+      out
+      (tc-name-id-list-add-all out all))))
+
+(define (tc-type-list-erased-func-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [g-types : (& g-types ast.AstTypeList)]
+  [g-subst : TcLifetimeSubst]
+  [w-types : (& w-types ast.AstTypeList)]
+  [w-subst : TcLifetimeSubst]
+  [seen : (& seen TcNameIdList)]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (let
+    [g-len : i64 (ast.ast-type-list-len g-types)]
+    [w-len : i64 (ast.ast-type-list-len w-types)]
+    (if (!= g-len w-len)
+      (tc-type-list-func-return-thread-user-atomic-owners-at
+        ctx
+        env
+        g-types
+        g-subst
+        seen
+        depth
+        out)
+      (let
+        [acc : TcNameIdList out]
+        [index : i64 0]
+        (while (< index g-len)
+          (let
+            [g-raw : ast.AstType
+              (tc-context-type-get
+                ctx
+                (ast.ast-type-list-get g-types index (ast.ast-type-id-fallback)))]
+            [w-raw : ast.AstType
+              (tc-context-type-get
+                ctx
+                (ast.ast-type-list-get w-types index (ast.ast-type-id-fallback)))]
+            [g-inst : ast.AstType
+              (match g-subst
+                [(Nil) g-raw]
+                [_
+                  (tc-lifetime-subst-type
+                    g-subst
+                    (tc-resolve-type-ref ctx (& g-raw)))])]
+            [w-inst : ast.AstType
+              (match w-subst
+                [(Nil) w-raw]
+                [_
+                  (tc-lifetime-subst-type
+                    w-subst
+                    (tc-resolve-type-ref ctx (& w-raw)))])]
+            (set!
+              acc
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& g-inst)
+                (& w-inst)
+                (tc-clone-name-id-list seen)
+                depth
+                acc)))
+          (set! index (+ index 1)))
+        acc))))
+
+(define (tc-struct-erased-func-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [g-subst : TcLifetimeSubst]
+  [w-subst : TcLifetimeSubst]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+    out
+    (let
+      [next-seen : TcNameIdList
+        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+      [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+      (match (tc-struct-decl-id field-ctx name)
+        [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+          (let
+            [acc : TcNameIdList out]
+            [index : i64 0]
+            (while (< index fields.len)
+              (match (& (array-ref fields.slots index))
+                [(ast.AstFieldDef.Def _ field-ty _ _)
+                  (let
+                    [g-inst : ast.AstType
+                      (match g-subst
+                        [(Nil) (tc-resolve-type-ref field-ctx field-ty)]
+                        [_
+                          (tc-lifetime-subst-type
+                            g-subst
+                            (tc-resolve-type-ref field-ctx field-ty))])]
+                    [w-inst : ast.AstType
+                      (match w-subst
+                        [(Nil) (tc-resolve-type-ref field-ctx field-ty)]
+                        [_
+                          (tc-lifetime-subst-type
+                            w-subst
+                            (tc-resolve-type-ref field-ctx field-ty))])]
+                    (set!
+                      acc
+                      (tc-erased-func-thread-user-atomic-owners-at
+                        field-ctx
+                        env
+                        (& g-inst)
+                        (& w-inst)
+                        (tc-clone-name-id-list (& next-seen))
+                        (+ depth 1)
+                        acc)))])
+              (set! index (+ index 1)))
+            acc)]
+        [(ResultTcStructDecl.Err _) out]))))
+
+(define (tc-enum-erased-func-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [g-subst : TcLifetimeSubst]
+  [w-subst : TcLifetimeSubst]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+    out
+    (let
+      [next-seen : TcNameIdList
+        (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+      [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+      (match (tc-enum-decl-id field-ctx name)
+        [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+          (let
+            [acc : TcNameIdList out]
+            [vindex : i64 0]
+            (while (< vindex variants.len)
+              (match (& (array-ref variants.slots vindex))
+                [(ast.AstVariantDef.Def _ payloads _)
+                  (set!
+                    acc
+                    (tc-type-list-erased-func-thread-user-atomic-owners-at
+                      field-ctx
+                      env
+                      payloads
+                      g-subst
+                      payloads
+                      w-subst
+                      (& next-seen)
+                      (+ depth 1)
+                      acc))])
+              (set! vindex (+ vindex 1)))
+            acc)]
+        [(ResultTcEnumDecl.Err _) out]))))
+
+(define (tc-erased-func-thread-user-atomic-owners-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [got : (& got ast.AstType)]
+  [want : (& want ast.AstType)]
+  [seen : TcNameIdList]
+  [depth : i64]
+  [out : TcNameIdList]) : TcNameIdList
+  (if (> depth 16)
+    (tc-erased-func-fail-closed ctx env got out)
+    (let
+      [g-res : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx got))]
+      [w-res : ast.AstType
+        (tc-type-strip-region (tc-resolve-type-ref ctx want))]
+      (match (& g-res)
+        [(ast.AstType.Func _ g-ret-id)
+          (match (& w-res)
+            [(ast.AstType.Func _ w-ret-id)
+              (let
+                [g-ret : ast.AstType (tc-context-type-get ctx g-ret-id)]
+                [w-ret : ast.AstType (tc-context-type-get ctx w-ret-id)]
+                [g-direct : TcNameIdList
+                  (tc-thread-user-atomic-owners ctx env (& g-ret))]
+                [next-out : TcNameIdList
+                  (if (tc-name-id-list-empty? g-direct)
+                    out
+                    (let
+                      [w-direct : TcNameIdList
+                        (tc-thread-user-atomic-owners ctx env (& w-ret))]
+                      [erased-direct : TcNameIdList
+                        (if (tc-name-id-list-empty? w-direct)
+                          g-direct
+                          (tc-name-id-list-difference g-direct w-direct))]
+                      (if (tc-name-id-list-empty? erased-direct)
+                        out
+                        (tc-name-id-list-add-all out erased-direct))))]
+                (tc-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  (& g-ret)
+                  (& w-ret)
+                  seen
+                  (+ depth 1)
+                  next-out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Tuple g-elems)
+          (match (& w-res)
+            [(ast.AstType.Tuple w-elems)
+              (tc-type-list-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (deref g-elems))
+                TcLifetimeSubst.Nil
+                (& (deref w-elems))
+                TcLifetimeSubst.Nil
+                (& seen)
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Box g-inner)
+          (match (& w-res)
+            [(ast.AstType.Box w-inner)
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Array g-inner _)
+          (match (& w-res)
+            [(or (ast.AstType.Array w-inner _) (ast.AstType.Slice w-inner))
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.DynArray g-inner)
+          (match (& w-res)
+            [(or (ast.AstType.DynArray w-inner) (ast.AstType.Slice w-inner))
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Slice g-inner)
+          (match (& w-res)
+            [(ast.AstType.Slice w-inner)
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Ref _ g-inner)
+          (match (& w-res)
+            [(ast.AstType.Ref _ w-inner)
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.MutRef _ g-inner)
+          (match (& w-res)
+            [(or (ast.AstType.MutRef _ w-inner) (ast.AstType.Ref _ w-inner))
+              (tc-erased-func-thread-user-atomic-owners-at
+                ctx
+                env
+                (& (tc-context-type-get ctx g-inner))
+                (& (tc-context-type-get ctx w-inner))
+                seen
+                (+ depth 1)
+                out)]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Struct g-name)
+          (match (& w-res)
+            [(ast.AstType.Struct w-name)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  TcLifetimeSubst.Nil
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.StructArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  TcLifetimeSubst.Nil
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    w-name
+                    (& (deref w-args)))
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.StructArgs g-name g-args)
+          (match (& w-res)
+            [(ast.AstType.Struct w-name)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    g-name
+                    (& (deref g-args)))
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.StructArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    g-name
+                    (& (deref g-args)))
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    w-name
+                    (& (deref w-args)))
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.Enum g-name)
+          (match (& w-res)
+            [(ast.AstType.Enum w-name)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  TcLifetimeSubst.Nil
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.EnumArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  TcLifetimeSubst.Nil
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    w-name
+                    (& (deref w-args)))
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.EnumArgs g-name g-args)
+          (match (& w-res)
+            [(ast.AstType.Enum w-name)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    g-name
+                    (& (deref g-args)))
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.EnumArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    g-name
+                    (& (deref g-args)))
+                  (tc-nominal-lifetime-subst-or-nil
+                    ctx
+                    w-name
+                    (& (deref w-args)))
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [_ out]))))
+
 ;; Active atomic arena owners erased from any `Func` return type within `got`
-;; when coerced to expected type `want` (including higher-order functions and
-;; container-wrapped functions).
+;; when coerced to expected type `want` (recursing structurally through tuples,
+;; containers, and instantiated nominal types; failing closed on mismatches).
 (define (tc-erased-func-thread-user-atomic-owners
   [ctx : TcContext]
   [env : TcTypeEnv]
   [got : (& got ast.AstType)]
   [want : (& want ast.AstType)]) : TcNameIdList
-  (let
-    [got-owners : TcNameIdList
-      (tc-func-return-thread-user-atomic-owners ctx env got)]
-    (if (tc-name-id-list-empty? got-owners)
-      Nil
-      (let
-        [kept : TcNameIdList
-          (tc-func-return-thread-user-atomic-owners ctx env want)]
-        (if (tc-name-id-list-empty? kept)
-          got-owners
-          (tc-name-id-list-difference got-owners kept))))))
+  (if tc-atomic-arena-owner-seen?
+    (tc-erased-func-thread-user-atomic-owners-at ctx env got want Nil 0 Nil)
+    Nil))
 
 ;; Active atomic arena owners either held directly as a thread user in `got` or
 ;; erased from a `Func` return type within `got` when stored/passed as `want`.
@@ -13687,23 +14203,26 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : TcNameIdList
-  (if (and
-    tc-atomic-arena-owner-seen?
-    (tc-type-contains-region-tag-ref? ty)
-    (tc-type-contains-thread-safe-user? ctx ty))
+  (if tc-atomic-arena-owner-seen?
     (let
-      [regions : TcNameIdList (tc-type-collect-regions ty)]
-      [owners : TcNameIdList Nil]
-      [cursor : TcNameIdList regions]
-      (while (not (tc-name-id-list-empty? cursor))
+      [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+      [regions : TcNameIdList (tc-type-collect-regions (& resolved))]
+      (if (and
+        (not (tc-name-id-list-empty? regions))
+        (tc-type-contains-thread-safe-user? ctx (& resolved)))
         (let
-          [owner : i64
-            (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
-          (when
-            (tc-atomic-arena-owner-any-active-id? env owner)
-            (set! owners (tc-name-id-list-add owners owner)))
-          (set! cursor (tc-name-id-list-rest cursor))))
-      owners)
+          [owners : TcNameIdList Nil]
+          [cursor : TcNameIdList regions]
+          (while (not (tc-name-id-list-empty? cursor))
+            (let
+              [owner : i64
+                (tc-arena-region-owner-id env (tc-name-id-list-head cursor))]
+              (when
+                (tc-atomic-arena-owner-any-active-id? env owner)
+                (set! owners (tc-name-id-list-add owners owner)))
+              (set! cursor (tc-name-id-list-rest cursor))))
+          owners)
+        Nil))
     Nil))
 
 ;; All live atomic arena owner binders matching `owner` (branded atomic `(Arena
@@ -14228,13 +14747,32 @@
                   (!= code 114)
                   (!= code 115)
                   (> (array-length children) 0))]
-              [kept-target : ast.AstType
+              [kept-container : ast.AstType
                 (if store-form?
-                  (tc-selected-occurrence-type!
-                    store
-                    lease
-                    (& (array-ref children 0)))
-                  (ast.clone-ast-type (& ty)))]
+                  (let
+                    [recv-ty : ast.AstType
+                      (tc-selected-occurrence-type!
+                        store
+                        lease
+                        (& (array-ref children 0)))]
+                    [recv-res : ast.AstType
+                      (tc-type-strip-region
+                        (tc-resolve-type-ref ctx (& recv-ty)))]
+                    (match (& recv-res)
+                      [(or (ast.AstType.Ref _ inner)
+                           (ast.AstType.MutRef _ inner))
+                        (tc-type-strip-region
+                          (tc-resolve-type-ref
+                            ctx
+                            (& (tc-context-type-get ctx inner))))]
+                      [_ recv-res]))
+                  (tc-type-strip-region (tc-resolve-type-ref ctx (& ty))))]
+              [kept-target : ast.AstType
+                (match (& kept-container)
+                  [(or (ast.AstType.Box inner) (ast.AstType.Array inner _)
+                       (ast.AstType.DynArray inner) (ast.AstType.Slice inner))
+                    (tc-context-type-get ctx inner)]
+                  [_ kept-container])]
               [i : i64 0]
               (while (< i (array-length children))
                 (let
@@ -17641,6 +18179,10 @@
                         (let
                           [capture-types : (__tl_dyn-array ast.AstType)
                             (tc-selected-capture-types store lease (& captures))]
+                          [saved-return-ty : ast.AstType
+                            (if tc-atomic-arena-owner-seen?
+                              (ast.clone-ast-type (& return-ty))
+                              ast.AstType.Unit)]
                           [ret-owners : TcNameIdList
                             (if tc-atomic-arena-owner-seen?
                               (let
@@ -17748,18 +18290,56 @@
                                           (unless
                                             (tc-name-id-list-empty? ret-owners)
                                             (let
-                                              [kept-ret-owners : TcNameIdList
-                                                (tc-func-return-thread-user-atomic-owners
-                                                  ctx
-                                                  env
-                                                  (& ty))]
                                               [erased-ret-owners : TcNameIdList
-                                                (if (tc-name-id-list-empty?
-                                                  kept-ret-owners)
-                                                  ret-owners
-                                                  (tc-name-id-list-difference
-                                                    ret-owners
-                                                    kept-ret-owners))]
+                                                (match (tc-type-strip-region
+                                                  (tc-resolve-type-ref
+                                                    ctx
+                                                    (& ty)))
+                                                  [(ast.AstType.Func
+                                                      _
+                                                      want-ret-id)
+                                                    (let
+                                                      [want-ret : ast.AstType
+                                                        (tc-context-type-get
+                                                          ctx
+                                                          want-ret-id)]
+                                                      [g-direct : TcNameIdList
+                                                        (tc-thread-user-atomic-owners
+                                                          ctx
+                                                          env
+                                                          (& saved-return-ty))]
+                                                      [erased-direct : TcNameIdList
+                                                        (if (tc-name-id-list-empty?
+                                                          g-direct)
+                                                          Nil
+                                                          (let
+                                                            [w-direct : TcNameIdList
+                                                              (tc-thread-user-atomic-owners
+                                                                ctx
+                                                                env
+                                                                (& want-ret))]
+                                                            (if (tc-name-id-list-empty?
+                                                              w-direct)
+                                                              g-direct
+                                                              (tc-name-id-list-difference
+                                                                g-direct
+                                                                w-direct))))]
+                                                      [erased-nested : TcNameIdList
+                                                        (tc-erased-func-thread-user-atomic-owners
+                                                          ctx
+                                                          env
+                                                          (& saved-return-ty)
+                                                          (& want-ret))]
+                                                      (if (tc-name-id-list-empty?
+                                                        erased-direct)
+                                                        erased-nested
+                                                        (if (tc-name-id-list-empty?
+                                                          erased-nested)
+                                                          erased-direct
+                                                          (tc-name-id-list-add-all
+                                                            erased-direct
+                                                            erased-nested))))]
+                                                  [_ ret-owners])]
                                               (unless
                                                 (tc-name-id-list-empty?
                                                   erased-ret-owners)
@@ -18299,12 +18879,19 @@
                                         store
                                         lease
                                         (& (array-ref children i)))]
+                                    [slot-ty : ast.AstType
+                                      (tc-context-type-get
+                                        ctx
+                                        (ast.ast-type-list-get
+                                          (& slots)
+                                          i
+                                          (ast.ast-type-id-fallback)))]
                                     [erased : TcNameIdList
                                       (tc-erased-func-thread-user-atomic-owners
                                         ctx
                                         env
                                         (& cty)
-                                        (& ty))]
+                                        (& slot-ty))]
                                     (unless
                                       (tc-name-id-list-empty? erased)
                                       (set!
@@ -22648,27 +23235,34 @@
             ;; For a proven multi-arg join helper, wrap any non-final handle
             ;; operand so a later operand's early exit marks the owner unjoined.
             (when
-              (and
-                tc-atomic-arena-owner-seen?
-                (tc-type-contains-region-tag-ref? (& got)))
+              tc-atomic-arena-owner-seen?
               (let
-                [lost : TcNameIdList
-                  (if (match (tc-type-strip-region
+                [ref-want? : bool
+                  (match (tc-type-strip-region
                     (tc-resolve-type-ref ctx (& want)))
                     [(ast.AstType.Ref _ _) true]
-                    [_ false])
+                    [_ false])]
+                [direct : TcNameIdList
+                  (if ref-want?
+                    Nil
+                    (tc-thread-user-atomic-owners ctx env (& got)))]
+                [func-lost : TcNameIdList
+                  (if constructor?
                     (tc-erased-func-thread-user-atomic-owners
                       ctx
                       env
                       (& got)
                       (& want))
-                    (tc-store-thread-user-atomic-owners
-                      ctx
-                      env
-                      (& got)
-                      (& want)))]
+                    (tc-func-return-thread-user-atomic-owners ctx env (& got)))]
                 (when
-                  (not (tc-name-id-list-empty? lost))
+                  (not (tc-name-id-list-empty? func-lost))
+                  (set!
+                    summary.lost-thread-owners
+                    (tc-name-id-list-add-all
+                      (tc-clone-name-id-list (& summary.lost-thread-owners))
+                      func-lost)))
+                (when
+                  (not (tc-name-id-list-empty? direct))
                   (if (or
                     constructor?
                     (not (tc-thread-fn-joins-param? ctx callee-key index 0)))
@@ -22676,13 +23270,13 @@
                       summary.lost-thread-owners
                       (tc-name-id-list-add-all
                         (tc-clone-name-id-list (& summary.lost-thread-owners))
-                        lost))
+                        direct))
                     (when
                       (and represented? (< (+ index 1) args.len))
                       (match (tc-selected-wrap-operand-thread-users
                         ctx
                         env
-                        lost
+                        direct
                         child
                         source
                         sink)

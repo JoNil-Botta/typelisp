@@ -13812,7 +13812,11 @@
                               type-segment-bases
                               operand-ty)))]
                       [lhs-operand : String
-                        (if (string.eq rhs-reg dst-home)
+                        (if (and
+                          (string.eq rhs-reg dst-home)
+                          (match (& lhs)
+                            [(Global _) (string.eq mnem "imul")]
+                            [_ true]))
                           (compiler-backend-binop-spill-source-operand
                             type-segment-bases
                             assignments
@@ -13838,10 +13842,12 @@
                                 (string.eq rhs-reg "%rbp"))))))
                         ;; commutative shortcut: rhs-home == dst-home, so dst-home already
                         ;; holds rhs; for commutative ops emit "<op> lhs-operand, dst"
-                        ;; directly (covering both register-homed and spilled/global lhs)
-                        ;; -- no scav-rhs copy and no lhs->dst copy (dst = rhs <op> lhs =
-                        ;; lhs <op> rhs). Saves two movs + a scratch register vs the scav
-                        ;; path below.
+                        ;; directly (covering register-homed and spilled-var lhs, plus
+                        ;; global lhs for imul) -- no scav-rhs copy and no lhs->dst copy.
+                        ;; Global lhs for add/and/or/xor stays on the load+op path because
+                        ;; CANON-G only leaves a global on the left for RMW shapes
+                        ;; `(set! g (op g x))`, which the RMW-2 peephole folds to one
+                        ;; memory-destination instruction (`op src, g(%rip)`).
                         (Ok
                           (compiler-backend-binop-reg-asm
                             (be_operand.compiler-backend-type-size

@@ -54862,4 +54862,40 @@ entry:
             (not (asm-has? asm "    movq %rax, "))
             "commutative spilled-lhs BitXor does not stage rhs out of dst-home")]
         [(Err _)
-          (test.assert-true false "commutative spilled-lhs BitXor failed")]))))
+          (test.assert-true false "commutative spilled-lhs BitXor failed")]))
+    ;; Case 6: commutative BitAnd with Global lhs and rhs already in dst-home (%rax)
+    ;; keeps the `movq global(%rip), %rax ; andq %scav, %rax` RMW shape so the RMW-2
+    ;; peephole can fold a following store into one `andq %scav, global(%rip)`.
+    (let
+      [rmw-name : i64 (ci.intern "rmw_and")]
+      [rmw-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-make 4)
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state6 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        rmw-assign
+        2
+        (BitAnd)
+        (Global rmw-name)
+        (Var 1)
+        (I64)
+        state6)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    movq _tl_rmw_and(%rip), %rax\n")
+            "global-lhs BitAnd loads global into dst-home for RMW-2 folding")
+          (test.assert-true
+            (not (asm-has? asm "    andq _tl_rmw_and(%rip), %rax\n"))
+            "global-lhs BitAnd does not fold global into source operand")]
+        [(Err _)
+          (test.assert-true false "global-lhs BitAnd RMW preservation failed")]))))

@@ -642,3 +642,37 @@
         (let
           [_report : v.Report (v.validate (& image) (& policy))]
           unit)))))
+
+(test
+  shared-page-flags-section-flags-lazy-slots-and-needed-names
+  (let
+    [a : (__tl_dyn-array u8) (static-image)]
+    [b : (__tl_dyn-array u8) (static-image)]
+    [lazy : (__tl_dyn-array u8) (pie-image)]
+    [c : (__tl_dyn-array u8) (pie-image)]
+    [no-now : v.Policy (pie-policy false)]
+    ;; R/RX/R with one delta: RX ends mid-page and a read-only load maps the
+    ;; same page later, so the tail of .text would lose PF_X.
+    (phdr-set! (&mut a) 2 32 2048)
+    (phdr-set! (&mut a) 2 40 2048)
+    (phdr! (&mut a) 3 1 4 6144 4200448 2048 2048 4096)
+    (shdr! (&mut a) 2 1 2 4200448 6144 256)
+    (shdr! (&mut a) 3 1 2 4200704 6400 256)
+    (static-rejects (& a) (ContradictoryMapping) "page shared by RX and R")
+    ;; .bss (SHF_WRITE) placed in the read-only load.
+    (shdr-set! (&mut b) 3 16 4196352)
+    (static-rejects (& b) (SectionOutsideLoad) "writable section in R load")
+    ;; Lazy binding writes PLT slots after RELRO is protected.
+    (dyn! (&mut lazy) 9 30 0)
+    (dyn! (&mut lazy) 10 1879048187 134217728)
+    (le.set-u64! (&mut lazy) 1056 16640)
+    (accepts (& lazy) (& no-now) "lazy PLT slot after RELRO")
+    (le.set-u64! (&mut lazy) 1056 14344)
+    (rejects
+      (& lazy)
+      (& no-now)
+      (LazySlotReadOnly)
+      "lazy PLT slot inside RELRO")
+    ;; The DT_NEEDED name must end exactly at the policy name's length.
+    (set-u8! (&mut c) 778 120)
+    (pie-rejects (& c) (NeededMismatch) "DT_NEEDED longer than the name")))

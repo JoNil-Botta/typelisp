@@ -57,6 +57,8 @@
     [n : i64 (array-length image)]
     (unless
       (and
+        ;; ELFOSABI_NONE: the validator also admits GNU, our output does not.
+        (= (le.read-u64 image 0) 282584257676671)
         (= (le.read-u64 image 8) 0)
         (= (le.read-u64 image 24) p.entry)
         (= (le.read-u64 image 32) 64)

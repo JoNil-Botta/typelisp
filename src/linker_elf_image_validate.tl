@@ -111,6 +111,7 @@
   (TooManyRelocations)
   (RelocTargetNotWritable)
   (LazySlotUnprotected)
+  (LazySlotReadOnly)
   ;; Section headers.
   (SectionOutsideFile)
   (SectionOverlap)
@@ -278,6 +279,21 @@
     (when (= (le.byte-le-at image i) 0) (return (- i at))))
   -1)
 
+;; The NUL-terminated string at `at` (before `limit`) is exactly `name`;
+;; reads at most the name's length plus one byte.
+(define (name-at?
+  [image : (& (__tl_dyn-array u8))]
+  [at : i64]
+  [limit : i64]
+  [name : (& str)]) : bool
+  (let
+    [len : i64 (string-length name)]
+    (and
+      (>= at 0)
+      (< (+ at len) limit)
+      (text-at? image at len name)
+      (= (le.byte-le-at image (+ at len)) 0))))
+
 (define (text-at?
   [image : (& (__tl_dyn-array u8))]
   [at : i64]
@@ -377,7 +393,8 @@
                   (fail! out (LoadOverlap) i s.vaddr)]
                 [else unit])))
           ;; Pages shared with an earlier load: one file page per virtual page,
-          ;; no zero-filled tail under later bytes, and never W with X.
+          ;; no zero-filled tail under later bytes and the same p_flags, since
+          ;; the later MAP_FIXED mapping decides the whole page; never W with X.
           (for [j (iterator.range 0 i)]
             (let
               [p : Segment (array-ref segs j)]
@@ -386,7 +403,8 @@
                 (when
                   (or
                     (!= (- p.vaddr p.offset) (- s.vaddr s.offset))
-                    (> p.memsz p.filesz))
+                    (> p.memsz p.filesz)
+                    (!= p.flags s.flags))
                   (fail! out (ContradictoryMapping) i s.vaddr))
                 (when
                   (or
@@ -674,7 +692,9 @@
 (defstruct RelocationScope
   (lo i64)
   (hi i64)
-  (protect-slots bool)
+  ;; 1: every JUMP_SLOT inside [lo, hi) (NOW); 2: every JUMP_SLOT outside
+  ;; it, since lazy binding writes slots after RELRO is protected; 0: none.
+  (slots i64)
   (budget i64))
 
 (define (check-relocations!
@@ -708,10 +728,16 @@
           [(not (writable-target? segs target width))
             (fail! out (RelocTargetNotWritable) k target)]
           [(and
-              scope.protect-slots
+              (= scope.slots 1)
               (= kind 7)
               (not (and (>= target scope.lo) (<= (+ target 8) scope.hi))))
             (fail! out (LazySlotUnprotected) k target)]
+          [(and
+              (= scope.slots 2)
+              (= kind 7)
+              (< target scope.hi)
+              (> (+ target 8) scope.lo))
+            (fail! out (LazySlotReadOnly) k target)]
           [else unit]))))
   unit)
 
@@ -838,18 +864,22 @@
             (when
               (!= needed-count wanted)
               (fail! out (NeededMismatch) -1 needed-count))
-            (for [k (iterator.range 0 needed-count)]
+            ;; Compare at most each policy name's length plus its NUL, so the
+            ;; work is bounded by the policy, not by hostile string sizes.
+            (for [k
+              (iterator.range
+                0
+                (if (< needed-count wanted)
+                  needed-count
+                  wanted))]
               (let
                 [at : i64 (string-at strings strsz (array-ref needed k))]
-                [len : i64
-                  (if (< at 0)
-                    -1
-                    (c-string-length image at (+ strings strsz)))]
                 (unless
-                  (and
-                    (>= len 0)
-                    (< k wanted)
-                    (text-at? image at len (& (array-ref policy.needed k))))
+                  (name-at?
+                    image
+                    at
+                    (+ strings strsz)
+                    (& (array-ref policy.needed k)))
                   (fail! out (NeededMismatch) k (array-ref needed k)))))
             (let
               [at : i64
@@ -877,7 +907,11 @@
               (RelocationScope
                 (tuple-ref relro 0)
                 (tuple-ref relro 1)
-                (and policy.now-required policy.relro-required)
+                (cond
+                  [(and now policy.relro-required) 1]
+                  [(and (not now) (< (tuple-ref relro 0) (tuple-ref relro 1)))
+                    2]
+                  [else 0])
                 limits.relocations)]
             (when
               (or
@@ -983,6 +1017,8 @@
                     (and
                       (load? l)
                       (memory-in? l addr size)
+                      (or (= (bit-and flags 1) 0) (flag? l pf-w))
+                      (or (= (bit-and flags 4) 0) (flag? l pf-x))
                       (or
                         (not file-backed)
                         (and
@@ -1181,6 +1217,7 @@
     [(TooManyRelocations) "too many relocations"]
     [(RelocTargetNotWritable) "relocation target not writable data"]
     [(LazySlotUnprotected) "PLT slot outside RELRO under NOW"]
+    [(LazySlotReadOnly) "lazy PLT slot inside RELRO"]
     [(SectionOutsideFile) "section outside the file"]
     [(SectionOverlap) "sections overlap in the file"]
     [(SectionOutsideLoad) "allocated section outside its PT_LOAD"]))

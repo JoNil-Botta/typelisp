@@ -423,8 +423,8 @@ path may be absent:
 | Phase | Active dependencies |
 | --- | --- |
 | `build`/`run` emission, archives, public `tli`/`tlci`, link, freshness; plain `doc` | normal |
-| `test`, `test --check`, `doc --test`, inline tests and doctests in `build` and `check`, `lint` | normal and test-only |
-| entry checking in `check` and `test` | normal |
+| `test`, `test --check`, `doc --test`, inline tests and doctests in `build`, `check` and `lint`, `lint` dead-code analysis, editor checks of files under `tests/` | normal and test-only |
+| entry checking in `check` and `test`; `lint` and editor checks of production sources | normal |
 
 Import a test-only dependency from test material under `cfg test`, for example
 `(cfg test (import test-kit.src.lib as kit))`. A production entry that imports

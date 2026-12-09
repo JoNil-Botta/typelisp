@@ -230,6 +230,9 @@ stderr contains kit
 run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains kit
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains kit
 exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains kit

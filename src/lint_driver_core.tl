@@ -1358,10 +1358,23 @@
 
 (defenum SelfhostLintCheckContext
   (FileContext)
+  ;; The manifest directory, the normal and the test-validation dependency
+  ;; views, and the package options.
   (PackageContext
     String
     compiler_load.CompilerPkgDeps
+    compiler_load.CompilerPkgDeps
     cli_option.CliCompileOptions))
+
+;: The dependency view of a check: test-only dependencies are active only
+;: while `cfgs` enables `test`, as for inline tests in `check`.
+(define (selfhost-lint-context-deps
+  [normal-deps : (& compiler_load.CompilerPkgDeps)]
+  [test-deps : (& compiler_load.CompilerPkgDeps)]
+  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.CompilerPkgDeps
+  (if (parser.compiler-cfg-enabled? cfgs (ci.intern "test"))
+    (compiler_load.clone-compiler-pkg-deps test-deps)
+    (compiler_load.clone-compiler-pkg-deps normal-deps)))
 
 (defstruct SelfhostLintMustUseFinding
   (rule-id String)
@@ -1533,13 +1546,13 @@
         job-state
         cdiag.compiler-error-budget-default
         compiler_check_core.CompilerCheckPreparation.Unchanged)]
-    [(PackageContext manifest-dir deps graph-options)
+    [(PackageContext manifest-dir normal-deps test-deps graph-options)
       (compiler_check_core.compiler-check-package-source-prepared
         (string.copy path)
         entry
         (lint_svec.clone-vec stdlib-roots)
         (string.copy manifest-dir)
-        (compiler_load.clone-compiler-pkg-deps deps)
+        (selfhost-lint-context-deps normal-deps test-deps cfgs)
         cfgs
         (& (selfhost-lint-package-check-graph cfgs graph-options))
         job-state
@@ -1794,12 +1807,16 @@
                         (string.copy path)
                         entry
                         preparation)]
-                    [(PackageContext manifest-dir deps graph-options)
+                    [(PackageContext
+                        manifest-dir
+                        normal-deps
+                        test-deps
+                        graph-options)
                       (compiler_check_core.CompilerSemanticCheckInput.PreparedPackageSource
                         (string.copy path)
                         entry
                         (string.copy manifest-dir)
-                        (compiler_load.clone-compiler-pkg-deps deps)
+                        (selfhost-lint-context-deps normal-deps test-deps cfgs)
                         (selfhost-lint-package-check-graph cfgs graph-options)
                         preparation)])
                   (lint_svec.clone-vec stdlib-roots)
@@ -1848,7 +1865,12 @@
           [(Err diag _)
             (let
               [tli-error : String
-                (selfhost-lint-extra-tli-error (& (deref diag)))]
+                (let
+                  [error : String
+                    (selfhost-lint-extra-tli-error (& (deref diag)))]
+                  (if (string.eq (& error) "")
+                    (selfhost-lint-load-error context cfgs (& (deref diag)))
+                    error))]
               (when
                 (and
                   (string.eq (& tli-error) "")
@@ -1872,6 +1894,30 @@
       (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
       (tc.tc-job-state-retire-owned-storage! job-state)
       findings)))
+
+;: A package production check that cannot load the source reports its first
+;: load diagnostic, as `check` reports an entry import that does not resolve
+;: in the normal dependency view.
+(define (selfhost-lint-load-error
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]) : String
+  (match context
+    [(FileContext) (return "")]
+    [(PackageContext _ _ _ _) unit])
+  (when (parser.compiler-cfg-enabled? cfgs (ci.intern "test")) (return ""))
+  (for [index
+    (iterator.range 0 (cdiag.compiler-diagnostic-list-count diagnostics))]
+    (let
+      [diag : cdiag.CompilerDiagnostic
+        (cdiag.compiler-diagnostic-list-get diagnostics index)]
+      (when
+        (string.is-string-prefix-at
+          (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))
+          "E03"
+          0)
+        (return (cdiag.compiler-diagnostic-render-tool-source (& diag))))))
+  "")
 
 (define (selfhost-lint-extra-tli-error
   [diagnostics : (& cdiag.CompilerDiagnosticList)]) : String
@@ -1930,6 +1976,29 @@
             [_ unit]))
         false)]))
 
+(define (selfhost-lint-program-has-main? [program : (& program ast.AstProgram)]) : bool
+  (match program
+    [(Program decls-box)
+      (let
+        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (when
+            (tltest.tltest-main-decl?
+              (ast.ast-decl-list-ref-borrowed decls index))
+            (return true)))
+        false)]))
+
+;: Whether the package has a test-only dependency active for this target, so
+;: its normal view resolves fewer imports than the test view.
+(define (selfhost-lint-context-test-only-deps?
+  [context : (& SelfhostLintCheckContext)]) : bool
+  (match context
+    [(FileContext) false]
+    [(PackageContext _ normal-deps test-deps _)
+      (<
+        (compiler_load.compiler-pkg-deps-count normal-deps)
+        (compiler_load.compiler-pkg-deps-count test-deps))]))
+
 ;; The checked semantic collectors observe the check; their parse must carry
 ;; the observed request's parse state.
 (define (selfhost-lint-observed?
@@ -1949,8 +2018,151 @@
 (define selfhost-lint-check-count : i64
   0)
 
+;: The findings of one phase's check of `source` under `cfgs`. An active
+;: baseline with a must-use finding to key gets whole-file facts from a second
+;: check of the text under `phase-cfgs`; its interns restart from the session
+;: floor.
+(define (selfhost-lint-phase-findings
+  [path : (& str)]
+  [source : (& str)]
+  [entry : compiler_check_core.CompilerCheckEntry]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [phase-cfgs : sym_i64_env.SymI64Env]
+  [track-unsafe? : bool]
+  [track-must-use? : bool]
+  [baseline-file : i64]
+  [propagation : lint_manual_result.ManualResultScan]
+  [coverage : lint_match_coverage.CoverageScan]
+  [reborrow : lint_reborrow.ReborrowScan]) : lint_core.LintFindings
+  (+= selfhost-lint-check-count 1)
+  (let
+    [findings : lint_core.LintFindings
+      (selfhost-lint-typed-findings-for-baseline
+        path
+        source
+        entry
+        stdlib-roots
+        context
+        cfgs
+        track-unsafe?
+        track-must-use?
+        baseline-file
+        false
+        propagation
+        coverage
+        reborrow)]
+    (when
+      (and
+        (!= baseline-file 0)
+        (selfhost-lint-has-must-use-finding? (& findings)))
+      (let
+        [cfg-snapshot : cfg_core.CompilerCfgSnapshot
+          (cfg_core.compiler-cfg-snapshot-from-env phase-cfgs)]
+        [verified-stdlib-roots : lint_svec.Vec
+          (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
+        (compiler_check_core.compiler-check-reset-interns!)
+        (cbi.compiler-builtin-initialize-for-parse!)
+        (compiler_load.compiler-load-session-restore-stdlib-roots!
+          (& verified-stdlib-roots))
+        (+= selfhost-lint-check-count 1)
+        (let
+          [_identities : lint_core.LintFindings
+            (selfhost-lint-typed-findings-for-baseline
+              path
+              source
+              (compiler_check_core.CompilerCheckEntry.Text (string.copy source))
+              stdlib-roots
+              context
+              (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+              false
+              true
+              baseline-file
+              true
+              (lint_manual_result.manual-result-scan-disabled)
+              (lint_match_coverage.coverage-scan-disabled)
+              (lint_reborrow.reborrow-scan-disabled))]
+          unit)))
+    findings))
+
+;: `production` followed by the new findings of the test-phase check: the
+;: text parsed with `test` enabled, prepared as its tests are built, with
+;: imports in the test-validation view. The production check tracks no
+;: unsafe, so its only error is a load or extra-tli one, which stays the
+;: reported error; otherwise the test phase decides, as when it ran alone.
+(define (selfhost-lint-with-test-phase
+  [production : lint_core.LintFindings]
+  [path : (& str)]
+  [source : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [track-unsafe? : bool]
+  [track-must-use? : bool]
+  [baseline-file : i64]
+  [propagation : lint_manual_result.ManualResultScan]
+  [coverage : lint_match_coverage.CoverageScan]
+  [reborrow : lint_reborrow.ReborrowScan]) : lint_core.LintFindings
+  (let
+    [production-error : String (string.copy (& selfhost-lint-typed-error))]
+    [tested : lint_core.LintFindings
+      (begin
+        (+= selfhost-lint-check-reparse-count 1)
+        (selfhost-lint-phase-findings
+          path
+          source
+          (compiler_check_core.CompilerCheckEntry.Text (string.copy source))
+          stdlib-roots
+          context
+          cfgs
+          cfgs
+          track-unsafe?
+          track-must-use?
+          baseline-file
+          propagation
+          coverage
+          reborrow))]
+    (unless
+      (string.eq (& production-error) "")
+      (set! selfhost-lint-typed-error production-error))
+    (selfhost-lint-findings-append-new production tested)))
+
+(define (selfhost-lint-findings-contain?
+  [items : (& items lint_core.LintFindings)]
+  [finding : (& lint_core.LintFinding)]) : bool
+  (for [index (iterator.range 0 items.len)]
+    (let
+      [item (& (array-ref items.slots index))]
+      (when
+        (and
+          (string.eq (& item.rule-id) (& finding.rule-id))
+          (= item.span.start-line finding.span.start-line)
+          (= item.span.start-col finding.span.start-col)
+          (= item.span.end-line finding.span.end-line)
+          (= item.span.end-col finding.span.end-col))
+        (return true))))
+  false)
+
+;: `first` followed by the findings of `second` that `first` does not report.
+;: Both are one source's findings, so a rule and span name one site.
+(define (selfhost-lint-findings-append-new
+  [first : lint_core.LintFindings]
+  [second : lint_core.LintFindings]) : lint_core.LintFindings
+  (let
+    [out : lint_core.LintFindings first]
+    (for [index (iterator.range 0 second.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref (& second) index)]
+        (unless
+          (selfhost-lint-findings-contain? (& out) (& finding))
+          (set! out (lint_core.lint-findings-add finding out)))))
+    out))
+
 ;; Syntax findings come from lint's one pre-expansion parse; the checked
-;; findings from the one check that then loads that same parse.
+;; findings from one production check that loads that same parse, plus one
+;; test-phase check when the source has inline tests.
 (define (selfhost-lint-program-and-typed-findings-for-baseline
   [path : (& str)]
   [source : String]
@@ -2012,68 +2224,88 @@
       ;; which disable both semantic collectors.
       (if (or observed? (> unknown-count 0) (!= baseline-file 0))
         (let
-          ;; Enabling `test` can change what a source with cfg forms parses
-          ;; to, so that check parses the text with its own cfgs.
-          [reparse? : bool (and tests? (string.contains (& source) "cfg"))]
-          (+= selfhost-lint-check-count 1)
-          (when reparse? (+= selfhost-lint-check-reparse-count 1))
-          (let
-            [findings : lint_core.LintFindings
-              (selfhost-lint-typed-findings-for-baseline
+          [production-cfgs : sym_i64_env.SymI64Env
+            (if observed?
+              (parser.compiler-parse-state-cfgs parse-state cfgs)
+              cfgs)]
+          (cond
+            ;; The production check, as `check` checks the entry: lint's own
+            ;; parse without `test`, in the normal dependency view.
+            [(not tests?)
+              (selfhost-lint-phase-findings
                 path
                 (& source)
-                (if reparse?
-                  (compiler_check_core.CompilerCheckEntry.Text
-                    (string.copy (& source)))
-                  (compiler_check_core.CompilerCheckEntry.Parsed program))
+                (compiler_check_core.CompilerCheckEntry.Parsed program)
                 stdlib-roots
                 context
-                (if (and observed? (not reparse?))
-                  (parser.compiler-parse-state-cfgs parse-state typed-cfgs)
-                  typed-cfgs)
+                production-cfgs
+                cfgs
                 (> unknown-count 0)
                 observed?
                 baseline-file
-                false
                 propagation
                 coverage
                 reborrow)]
-            ;; Whole-file facts are large; record them in a second check of
-            ;; the text only when an active baseline has a must-use finding to
-            ;; key. Its interns restart from the session floor.
-            (when
-              (and
-                (!= baseline-file 0)
-                (selfhost-lint-has-must-use-finding? (& findings)))
+            ;; The test phase sees every declaration but `main`; with no
+            ;; `main` and one dependency view it is the only check.
+            [(not
+                (or
+                  (selfhost-lint-program-has-main? (& program))
+                  (selfhost-lint-context-test-only-deps? context)))
               (let
-                [cfg-snapshot : cfg_core.CompilerCfgSnapshot
-                  (cfg_core.compiler-cfg-snapshot-from-env typed-cfgs)]
-                [verified-stdlib-roots : lint_svec.Vec
-                  (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
-                (compiler_check_core.compiler-check-reset-interns!)
-                (cbi.compiler-builtin-initialize-for-parse!)
-                (compiler_load.compiler-load-session-restore-stdlib-roots!
-                  (& verified-stdlib-roots))
-                (+= selfhost-lint-check-count 1)
-                (let
-                  [_identities : lint_core.LintFindings
-                    (selfhost-lint-typed-findings-for-baseline
-                      path
-                      (& source)
-                      (compiler_check_core.CompilerCheckEntry.Text
-                        (string.copy (& source)))
-                      stdlib-roots
-                      context
-                      (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
-                      false
-                      true
-                      baseline-file
-                      true
-                      (lint_manual_result.manual-result-scan-disabled)
-                      (lint_match_coverage.coverage-scan-disabled)
-                      (lint_reborrow.reborrow-scan-disabled))]
-                  unit)))
-            findings))
+                ;; Enabling `test` can change what a source with cfg forms
+                ;; parses to, so that check parses the text with its own cfgs.
+                [reparse? : bool (string.contains (& source) "cfg")]
+                (when reparse? (+= selfhost-lint-check-reparse-count 1))
+                (selfhost-lint-phase-findings
+                  path
+                  (& source)
+                  (if reparse?
+                    (compiler_check_core.CompilerCheckEntry.Text
+                      (string.copy (& source)))
+                    (compiler_check_core.CompilerCheckEntry.Parsed program))
+                  stdlib-roots
+                  context
+                  (if (and observed? (not reparse?))
+                    (parser.compiler-parse-state-cfgs parse-state typed-cfgs)
+                    typed-cfgs)
+                  typed-cfgs
+                  (> unknown-count 0)
+                  observed?
+                  baseline-file
+                  propagation
+                  coverage
+                  reborrow))]
+            ;; `main` or a production import the test view would hide: the
+            ;; production check, then the test phase. The source-position
+            ;; collectors and unused-unsafe run in the test phase, as before.
+            [else
+              (selfhost-lint-with-test-phase
+                (selfhost-lint-phase-findings
+                  path
+                  (& source)
+                  (compiler_check_core.CompilerCheckEntry.Parsed program)
+                  stdlib-roots
+                  context
+                  production-cfgs
+                  cfgs
+                  false
+                  observed?
+                  baseline-file
+                  (lint_manual_result.manual-result-scan-disabled)
+                  (lint_match_coverage.coverage-scan-disabled)
+                  (lint_reborrow.reborrow-scan-disabled))
+                path
+                (& source)
+                stdlib-roots
+                context
+                typed-cfgs
+                (> unknown-count 0)
+                observed?
+                baseline-file
+                propagation
+                coverage
+                reborrow)]))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)
@@ -4616,13 +4848,19 @@
         flat-output
         address
         resolved.policy)]
+    ;; Production checks resolve package imports in the normal view; inline
+    ;; tests and the dead-code scan, which models `cfg test` and repository
+    ;; test roots, in the test-validation view.
+    [normal-deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& source-set.manifest.deps)
+        (package_dep_core.PackageDepContext.NormalContext)
+        (target_cfg.clone-compiler-target-cfg (& options.target)))]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
         (& options))
       (return 1))
-    ;; Lint analyzes test material and repository test roots, so it resolves
-    ;; package imports in the test-validation view for the requested target.
     (set!
       source-set.manifest.deps
       (build_run_core.source-tool-package-deps-view
@@ -4651,6 +4889,7 @@
           0)
           (PackageContext
             (string.copy (& source-set.manifest-dir))
+            normal-deps
             (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))
             cli-options)
           (FileContext))]

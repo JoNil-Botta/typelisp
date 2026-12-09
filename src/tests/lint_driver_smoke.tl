@@ -1880,9 +1880,12 @@
         (- lint_driver.selfhost-lint-check-reparse-count reparses))
       -1)))
 
-;; Each linted source is parsed once and checked once from that parse. Only a
-;; source whose `test` cfg selection can change its parse is reparsed by its
-;; one check.
+;; Each linted source is parsed once and checked from that parse: one
+;; production check, plus one test-phase check when the source has inline
+;; tests. The test-phase check parses the text itself under `cfg test`. A
+;; source whose tests leave nothing outside the test phase (no `main`, one
+;; dependency view) gets only the test-phase check, reparsed only when its
+;; `test` cfg selection can change its parse.
 (define (lint-driver-smoke-one-check-self-test) : i64
   (let
     [plain : i64
@@ -1899,11 +1902,55 @@
       (lint-driver-smoke-check-counts
         "target/lint_one_check/cfg_test.tl"
         "(define (one) : i64 1)\n(cfg test (define (two) : i64 2))\n(test one-is-one (one))")]
+    [main-and-test : i64
+      (lint-driver-smoke-check-counts
+        "target/lint_one_check/main_and_test.tl"
+        "(define (one) : i64 1)\n(define (main) : i64 (one))\n(test one-is-one (one))")]
     (cond
       [(!= plain 110) 231]
       [(!= inline-test 110) 232]
       [(!= cfg-test 111) 233]
+      [(!= main-and-test 121) 234]
       [else 42])))
+
+;; A source with inline tests is checked as `check` checks it: `main` in the
+;; production check, the tests in the test-phase check. A discard both checks
+;; see is reported once; one only the test phase sees is reported too.
+(define (lint-driver-smoke-inline-test-must-use-self-test) : i64
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [source : String
+      "(defenum Outcome (:must-use) (Good) (Bad))
+(define (make) : Outcome (Good))
+(define (shared) : i64
+  (make)
+  1)
+(cfg test
+  (define (test-only) : i64
+    (make)
+    2))
+(define (main) : i64
+  (make)
+  (shared))\n(test shared-is-callable unit)"]
+    [count : i64
+      (match (lint_driver.selfhost-lint-source-findings
+        "target/lint_one_check/inline_test_must_use.tl"
+        source
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (& invocation.policy)
+        0)
+        [(Ok findings)
+          (driver_tests.selfhost-lint-findings-rule-count
+            (& findings)
+            (lint_core.lint-rule-unused-must-use-value-id))]
+        [(Err _) -1])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    (if (= count 3)
+      42
+      (+ 240 count))))
 
 (define (lint-driver-smoke-typed-intern-isolation-self-test) : i64
   (load.compiler-load-test-mkdir "target/lint_intern_isolation")
@@ -2593,6 +2640,8 @@
     [intern-isolation-result : i64
       (lint-driver-smoke-typed-intern-isolation-self-test)]
     [one-check-result : i64 (lint-driver-smoke-one-check-self-test)]
+    [inline-must-use-result : i64
+      (lint-driver-smoke-inline-test-must-use-self-test)]
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     [reborrow-result : i64 (lint-driver-smoke-reborrow-self-test)]
@@ -2623,6 +2672,7 @@
       [(!= name-case-result 42) name-case-result]
       [(!= intern-isolation-result 42) intern-isolation-result]
       [(!= one-check-result 42) one-check-result]
+      [(!= inline-must-use-result 42) inline-must-use-result]
       [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
       [(!= reborrow-result 42) reborrow-result]
       [else 42])))

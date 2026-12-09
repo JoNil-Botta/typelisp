@@ -43,6 +43,8 @@
 (import lint_policy_core as lint_policy)
 (import lint_result_core as lint_result)
 (import package_source_core)
+(import package_dep_core)
+(import build_run_core)
 (import lsp_vector_families as lvf)
 (import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 (import (vector.vector lvf.LspDocument core) as lsp_document_vec)
@@ -8468,6 +8470,16 @@
                             alias
                             target
                             required-target))))])]
+              ;; Only the dependencies active for this document's check are
+              ;; resolved, acquired or read.
+              [_deps-view : unit
+                (set!
+                  manifest.deps
+                  (build_run_core.source-tool-package-deps-view
+                    (& manifest.deps)
+                    (lsp-package-dep-context (& directory) path)
+                    (target_cfg.clone-compiler-target-cfg
+                      (& resolved.values.target))))]
               [manifests : (__tl_dyn-array
                 compiler_load.CompilerPackageManifestInput)
                 (compiler_load.compiler-package-acquire-local-manifests
@@ -8503,6 +8515,24 @@
                     (string.copy (& manifest.name))
                     manifest-path
                     ""))))])])))
+
+;: The dependency view of an editor check of `path` in the package rooted at
+;: `directory`. The editor checks a document without `cfg test`, as production
+;: source in the normal view; a document under a `tests` directory, which
+;: package discovery leaves to test validation, sees test-only dependencies.
+(define (lsp-package-dep-context [directory : (& str)] [path : (& str)]) : package_dep_core.PackageDepContext
+  (let
+    [skip : i64
+      (if (string.is-string-prefix-at path directory 0)
+        (string.string-length directory)
+        0)]
+    [relative : String
+      (cat.str-cat
+        "/"
+        (string.substring path skip (- (string.string-length path) skip)))]
+    (if (string.contains (& relative) "/tests/")
+      (package_dep_core.PackageDepContext.TestContext)
+      (package_dep_core.PackageDepContext.NormalContext))))
 
 (define (lsp-resolved-cfgs [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs

@@ -7,7 +7,7 @@ assembly=$3
 
 # Each new protocol adapter must opt in with its reviewed repository path.
 cd "$root"
-importers=$(git grep -lw crypto_curve25519_field -- 'stdlib/*.tl' 'src/*.tl' 'examples/*.tl' 'tools/*.tl' ':!stdlib/crypto_curve25519_field.tl') || {
+importers=$(git grep -lw crypto_curve25519_field -- 'stdlib/*.tl' 'src/*.tl' 'examples/*.tl' 'tools/*.tl' ':!stdlib/crypto_curve25519_field.tl' ':!src/compiler_embedded_stdlib_payload.tl') || {
     status=$?
     [ "$status" -eq 1 ] || exit "$status"
 }

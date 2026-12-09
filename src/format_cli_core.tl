@@ -10,6 +10,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as fmt_svec)
 (import cli_option_core as cli_option)
+(import source_text_core as source_text)
 (import compiler_diagnostic as cdiag)
 (import format_tokens as tokens)
 (import format_rules)
@@ -217,9 +218,8 @@
     has-manifest)
     [(Err failure)
       (io.print-error
-        (str_cat.str-cat
-          (package_source_core.package-source-render-tool-failure failure)
-          "\n"))
+        (source_text.ensure-trailing-newline
+          (package_source_core.package-source-render-tool-failure failure)))
       1]
     [(Ok source-set)
       (match (target_cfg.compiler-target-cfg-conflict
@@ -230,14 +230,13 @@
         [(None) (fmt-files check source-set.sources 0)]
         [(OpposingAlias alias target required-target)
           (io.print-error
-            (str_cat.str-cat
+            (source_text.ensure-trailing-newline
               (load.compiler-load-render-package-diagnostic
                 (load.compiler-package-target-cfg-diagnostic
                   (& source-set.manifest-path)
                   alias
                   target
-                  required-target))
-              "\n"))
+                  required-target))))
           1])]))
 
 ;; Run the `fmt` command over arguments starting at `start` (the index of the

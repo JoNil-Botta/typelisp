@@ -1049,9 +1049,8 @@
         (events.report-error
           (& (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message)))])
     (io.print-error
-      (str_cat.str-cat
-        (package_source_core.package-source-render-tool-failure failure)
-        "\n")))
+      (source_text.ensure-trailing-newline
+        (package_source_core.package-source-render-tool-failure failure))))
   1)
 
 (define (doc-generate-package

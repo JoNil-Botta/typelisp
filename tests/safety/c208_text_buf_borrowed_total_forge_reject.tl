@@ -1,5 +1,6 @@
-;; #10883: a forged TextBufBorrowed total length traps in `render` instead of
-;; writing before the rendered buffer.
+;; #10883, #10986: safe code cannot rebuild a TextBufBorrowed with a forged
+;; total length; the chunk list is sealed (the length check in `render` stays
+;; as a backstop).
 (import stdlib.string)
 (import stdlib.text_buf_borrowed as tbb)
 

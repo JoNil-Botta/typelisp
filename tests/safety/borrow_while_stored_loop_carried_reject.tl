@@ -3,13 +3,16 @@
 (define (read-items [items : (__tl_dyn-array (& n i64))]) : i64
   1)
 
-(define (main [n : i64] [items : (__tl_dyn-array (& n i64))] [limit : i64]) : i64
+(define (main
+  [n : (&mut n i64)]
+  [items : (__tl_dyn-array (& n i64))]
+  [limit : i64]) : i64
   (let
     [i : i64 0]
     (begin
       (while (< i limit)
         (begin
           (__tl_array-push! items (& n))
-          (set! n 2)
+          (set! (deref n) 2)
           (set! i (+ i 1))))
       (read-items items))))

@@ -28599,7 +28599,7 @@
       [_ unit])
     (let
       [resolved : ast.AstMaybeType
-        (tc_core.tc-let-binding-resolve-maybe-type ctx maybe-ty)]
+        (tc_core.tc-let-binding-resolve-maybe-type ctx type-env maybe-ty)]
       [source-ty : ast.AstType
         (try
           (lower-query-with-visible-lifetimes
@@ -43457,11 +43457,33 @@
                 [(Err message) (Err (lower-err-at scope.ctx origin message))]))]
           [(Err message) (Err (lower-err-at scope.ctx receiver message))]))]
     [_
-      (Err
-        (lower-err-at
-          scope.ctx
-          origin
-          "lower: set! target must be a storage place"))]))
+      ;; An implicit-deref `&mut`-returning expression (such as a call under
+      ;; `.field` or `tuple-ref`, #9051) evaluates directly to the referent's
+      ;; storage address.
+      (match (lower-expr-result-type-or-check scope state place)
+        [(Ok place-ty)
+          (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
+            [(MutRef _ referent-ty)
+              (match (try (lower-expr scope state (lower-clone-ast-expr place)))
+                [(Expr next-state ref-value _)
+                  (Ok
+                    (Expr
+                      next-state
+                      ref-value
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-context-type-get scope.ctx referent-ty))))])]
+            [_
+              (Err
+                (lower-err-at
+                  scope.ctx
+                  origin
+                  "lower: set! target must be a storage place"))])]
+        [(Err _)
+          (Err
+            (lower-err-at
+              scope.ctx
+              origin
+              "lower: set! target must be a storage place"))])]))
 
 (define (lower-struct-field-store-result
   [ctx : tc_core.TcContext]
@@ -60150,7 +60172,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           ctx
           (tc_core.tc-hygiene-global-env top-env)
           params)
@@ -60577,7 +60599,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -60717,7 +60739,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -64668,7 +64690,7 @@
               helper-ctx
               function-state
               (sym_i64_env.sym-i64-empty)
-              (tc_core.tc-bind-params helper-ctx helper-env params)
+              (tc_core.tc-bind-top-params helper-ctx helper-env params)
               scan
               body)))]
       [_ unit])))
@@ -69236,16 +69258,251 @@
         [(Some (ast.AstExternAbi.TypeLisp)) true]
         [_ false]))))
 
+(define (lower-type-layout-needs-head-unwrap? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Region _ _) (Invalidate _ _) (Var _) (VarArgs _ _)) true]
+    [_ false]))
+
+(define (lower-type-layout-resolve-head
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]
+  [resolved-alias? : bool]) : ast.AstType
+  (match ty
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [inner-ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
+        (lower-type-layout-resolve-head ctx (& inner-ty) resolved-alias?))]
+    [(or (Var _) (VarArgs _ _))
+      (if resolved-alias?
+        (ast.clone-ast-type ty)
+        (let
+          [resolved : ast.AstType
+            (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty))]
+          (lower-type-layout-resolve-head ctx (& resolved) true)))]
+    [_ (ast.clone-ast-type ty)]))
+
+(define (lower-type-layout-id-eq-ignoring-lifetimes
+  [ctx : tc_core.TcContext]
+  [a-id : i64]
+  [b-id : i64]) : bool
+  (if (= a-id b-id)
+    true
+    (let
+      [a-ty : ast.AstType (tc_core.tc-context-type-get ctx a-id)]
+      [b-ty : ast.AstType (tc_core.tc-context-type-get ctx b-id)]
+      (lower-type-layout-shape-eq-ignoring-lifetimes-borrowed
+        ctx
+        (& a-ty)
+        (& b-ty)))))
+
+(define (lower-type-list-layout-eq-ignoring-lifetimes-borrowed
+  [ctx : tc_core.TcContext]
+  [a : (& ast.AstTypeList)]
+  [b : (& ast.AstTypeList)]) : bool
+  (let
+    [len : i64 (ast.ast-type-list-len a)]
+    (unless (= len (ast.ast-type-list-len b)) (return false))
+    (for [index (iterator.range 0 len)]
+      (let
+        [a-id : i64 (ast.ast-type-list-get a index (ast.ast-type-id-fallback))]
+        [b-id : i64 (ast.ast-type-list-get b index (ast.ast-type-id-fallback))]
+        (unless
+          (lower-type-layout-id-eq-ignoring-lifetimes ctx a-id b-id)
+          (return false))))
+    true))
+
+(define (lower-type-layout-shape-eq-resolved-borrowed
+  [ctx : tc_core.TcContext]
+  [a : (& ast.AstType)]
+  [b : (& ast.AstType)]) : bool
+  (let
+    [ta : i64 (lower-leaf-type-tag a)]
+    [tb : i64 (lower-leaf-type-tag b)]
+    (cond
+      [(and (> ta 0) (> tb 0)) (= ta tb)]
+      [(or (> ta 0) (> tb 0)) false]
+      [else
+        (match a
+          [(Expr)
+            (match b
+              [(Expr) true]
+              [_ false])]
+          [(ExprList)
+            (match b
+              [(ExprList) true]
+              [_ false])]
+          [(or (Struct a-name) (StructArgs a-name _))
+            (match b
+              [(or (Struct b-name) (StructArgs b-name _))
+                (or
+                  (= a-name b-name)
+                  (tc_core.tc-nominal-name-id-eq? a-name b-name))]
+              [_ false])]
+          [(or (Enum a-name) (EnumArgs a-name _))
+            (match b
+              [(or (Enum b-name) (EnumArgs b-name _))
+                (or
+                  (= a-name b-name)
+                  (tc_core.tc-nominal-name-id-eq? a-name b-name))]
+              [_ false])]
+          [(or (Var a-name) (VarArgs a-name _))
+            (match b
+              [(or (Var b-name) (VarArgs b-name _))
+                (and
+                  (!= a-name tc_core.tc-poison-type-name-id)
+                  (!= b-name tc_core.tc-poison-type-name-id)
+                  (or
+                    (= a-name b-name)
+                    (tc_core.tc-nominal-name-id-eq? a-name b-name)))]
+              [_ false])]
+          [(Ref _ a-inner)
+            (match b
+              [(Ref _ b-inner)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-inner b-inner)]
+              [_ false])]
+          [(MutRef _ a-inner)
+            (match b
+              [(MutRef _ b-inner)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-inner b-inner)]
+              [_ false])]
+          [(Slice a-elem)
+            (match b
+              [(Slice b-elem)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem)]
+              [_ false])]
+          [(Ptr a-elem)
+            (match b
+              [(Ptr b-elem)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem)]
+              [_ false])]
+          [(MutPtr a-elem)
+            (match b
+              [(MutPtr b-elem)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem)]
+              [_ false])]
+          [(Box a-elem)
+            (match b
+              [(Box b-elem)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem)]
+              [_ false])]
+          [(DynArray a-elem)
+            (match b
+              [(DynArray b-elem)
+                (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem)]
+              [_ false])]
+          [(Array a-elem a-len)
+            (match b
+              [(Array b-elem b-len)
+                (and
+                  (= a-len b-len)
+                  (lower-type-layout-id-eq-ignoring-lifetimes ctx a-elem b-elem))]
+              [_ false])]
+          [(Tuple a-elems)
+            (match b
+              [(Tuple b-elems)
+                (lower-type-list-layout-eq-ignoring-lifetimes-borrowed
+                  ctx
+                  a-elems
+                  b-elems)]
+              [_ false])]
+          [(Func a-args a-ret)
+            (match b
+              [(Func b-args b-ret)
+                (and
+                  (lower-type-list-layout-eq-ignoring-lifetimes-borrowed
+                    ctx
+                    a-args
+                    b-args)
+                  (lower-type-layout-id-eq-ignoring-lifetimes ctx a-ret b-ret))]
+              [_ false])]
+          [(CFunc a-sig a-mode)
+            (match b
+              [(CFunc b-sig b-mode)
+                (and
+                  (ast.ast-c-function-mode-eq? a-mode b-mode)
+                  (lower-type-layout-id-eq-ignoring-lifetimes ctx a-sig b-sig))]
+              [_ false])]
+          [_ false])])))
+
+(define (lower-type-layout-shape-eq-ignoring-lifetimes-borrowed
+  [ctx : tc_core.TcContext]
+  [a : (& ast.AstType)]
+  [b : (& ast.AstType)]) : bool
+  (cond
+    [(lower-type-layout-needs-head-unwrap? a)
+      (let
+        [resolved-a : ast.AstType (lower-type-layout-resolve-head ctx a false)]
+        (if (lower-type-layout-needs-head-unwrap? b)
+          (let
+            [resolved-b : ast.AstType
+              (lower-type-layout-resolve-head ctx b false)]
+            (lower-type-layout-shape-eq-resolved-borrowed
+              ctx
+              (& resolved-a)
+              (& resolved-b)))
+          (lower-type-layout-shape-eq-resolved-borrowed ctx (& resolved-a) b)))]
+    [(lower-type-layout-needs-head-unwrap? b)
+      (let
+        [resolved-b : ast.AstType (lower-type-layout-resolve-head ctx b false)]
+        (lower-type-layout-shape-eq-resolved-borrowed ctx a (& resolved-b)))]
+    [else (lower-type-layout-shape-eq-resolved-borrowed ctx a b)]))
+
+(define (lower-type-layout-eq-resolved-borrowed
+  [ctx : tc_core.TcContext]
+  [a : (& ast.AstType)]
+  [b : (& ast.AstType)]) : bool
+  (and
+    (lower-type-layout-shape-eq-resolved-borrowed ctx a b)
+    (= (lower-type-size ctx a) (lower-type-size ctx b))
+    (= (lower-type-align ctx a) (lower-type-align ctx b))
+    (=
+      (lower-type-register-words-borrowed ctx a)
+      (lower-type-register-words-borrowed ctx b))
+    (=
+      (lower-type-memory-sret-target? ctx a)
+      (lower-type-memory-sret-target? ctx b))
+    (=
+      (lower-inline-aggregate-abi-copy-needed? ctx a)
+      (lower-inline-aggregate-abi-copy-needed? ctx b))))
+
+;; Lowering-local ABI/layout equality for return-slot forwarding and tail-call
+;; compatibility (#9488). Resolves aliases and transparent Region/Invalidate
+;; wrappers, ignores only lifetime names/arguments, and strictly checks nominal
+;; identities, non-lifetime type/const args, mutability, and layout/ABI parity.
+(define (lower-type-layout-eq-ignoring-lifetimes-borrowed
+  [ctx : tc_core.TcContext]
+  [a : (& ast.AstType)]
+  [b : (& ast.AstType)]) : bool
+  (let
+    [ta : i64 (lower-leaf-type-tag a)]
+    [tb : i64 (lower-leaf-type-tag b)]
+    (cond
+      [(and (> ta 0) (> tb 0)) (= ta tb)]
+      [(lower-type-layout-needs-head-unwrap? a)
+        (let
+          [resolved-a : ast.AstType
+            (lower-type-layout-resolve-head ctx a false)]
+          (if (lower-type-layout-needs-head-unwrap? b)
+            (let
+              [resolved-b : ast.AstType
+                (lower-type-layout-resolve-head ctx b false)]
+              (lower-type-layout-eq-resolved-borrowed
+                ctx
+                (& resolved-a)
+                (& resolved-b)))
+            (lower-type-layout-eq-resolved-borrowed ctx (& resolved-a) b)))]
+      [(lower-type-layout-needs-head-unwrap? b)
+        (let
+          [resolved-b : ast.AstType
+            (lower-type-layout-resolve-head ctx b false)]
+          (lower-type-layout-eq-resolved-borrowed ctx a (& resolved-b)))]
+      [else (lower-type-layout-eq-resolved-borrowed ctx a b)])))
+
 (define (lower-tail-call-compatible-return?
   [ctx : tc_core.TcContext]
   [callee-ret : ast.AstType]
   [ret-ty : (& ast.AstType)]) : bool
-  (let
-    [resolved-callee : ast.AstType
-      (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx callee-ret))]
-    [resolved-ret : ast.AstType
-      (lower-resolve-without-regions-borrowed ctx ret-ty false)]
-    (lower-type-eq-borrowed (& resolved-callee) (& resolved-ret))))
+  (lower-type-layout-eq-ignoring-lifetimes-borrowed ctx (& callee-ret) ret-ty))
 
 (define (lower-tail-call-direct-structural-param?
   [scope : LowerExprScope]
@@ -71532,6 +71789,7 @@
                                 local-types
                                 (tc_core.tc-let-binding-resolve-maybe-type
                                   ctx
+                                  local-types
                                   (lower-global-shared-view maybe-ty))
                                 (lower-context-expr-get ctx init)))]
                           (pointer_proof.pointer-proof-input-push-operand!
@@ -71968,6 +72226,55 @@
   [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
+  [written : tc_core.TcBodyParamWriteFact]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
+  (let
+    [body-id : i64
+      (match (& written)
+        [(tc_core.TcBodyParamWriteFact.Known id _) id]
+        [(tc_core.TcBodyParamWriteFact.Unknown id) id])]
+    [shadow-active? : bool
+      (or
+        (tc_core.tc-persistent-shadow-tracking-enabled?)
+        (tc_core.tc-body-shadowed-binder?
+          (tc_core.tc-context-body-state ctx)
+          body-id))]
+    [saved-shadow : i64
+      (tc_core.tc-persistent-shadow-tracking-enter! shadow-active?)]
+    [result : ResultLowerFunction
+      (lower-function-core
+        ctx
+        top-env
+        type-cache
+        function-state
+        logical-name
+        lexical-parent
+        debug-kind
+        cold?
+        params
+        ret
+        body
+        written
+        spans
+        names
+        mode)]
+    (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
+    result))
+
+(define (lower-function-core
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [type-cache : LowerTypeCache]
+  [function-state : CompilerLowerFunctionState]
+  [logical-name : i64]
+  [lexical-parent : i64]
+  [debug-kind : ir.CompilerDebugScopeKind]
+  [cold? : bool]
+  [params : ast.AstParamList]
+  [ret : ast.AstType]
+  [body : ast.AstExpr]
   [_written : tc_core.TcBodyParamWriteFact]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
@@ -72007,7 +72314,7 @@
       [sret-var : i64 ret-slot.sret-var]
       [type-env : tc_core.TcTypeEnv
         (tc_core.tc-bind-return-type
-          (tc_core.tc-bind-params
+          (tc_core.tc-bind-top-params
             ctx
             (tc_core.tc-hygiene-global-env top-env)
             params)

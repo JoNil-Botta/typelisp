@@ -258,6 +258,38 @@
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))
 
+;; True when `name` still names the retained `dir`.
+(define (identity?
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [dir : (& rooted.Directory)]) : bool
+  (let
+    [status : rooted.Status (rooted.directory-at parent name dir)]
+    (and (rooted.ok? status.operation) (rooted.ok? status.close))))
+
+;; True when `name` names a directory other than the retained `dir`.
+(define (foreign?
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [dir : (& rooted.Directory)]) : bool
+  (let
+    [status : rooted.Status (rooted.directory-at parent name dir)]
+    (and
+      (match status.operation
+        [(UnsafeResolution) true]
+        [_ false])
+      (rooted.ok? status.close))))
+
+(define (unsafe-resolution? [outcome : rooted.Outcome]) : bool
+  (match outcome
+    [(UnsafeResolution) true]
+    [_ false]))
+
+(define (absent? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind (IoNotFound _)) true]
+    [_ false]))
+
 (cfg
   windows
   (unsafe
@@ -298,6 +330,7 @@
               (rooted.ok? (rooted.directory-status (& nested)).operation)
               (no-write (& nested)))
             (return 53)))
+        (unless (identity? root "stage" (& stage)) (return 62))
         ;; Leave a different physical directory at the original name. Both
         ;; mutations must operate on the retained object after the move.
         (when (!= (fs.rename-status "stage" "relocated") 0) (return 54))
@@ -310,6 +343,11 @@
               (rooted.ok? (rooted.directory-status (& peer)).operation)
               (no-write (& peer)))
             (return 55)))
+        (unless
+          (and
+            (foreign? root "stage" (& stage))
+            (identity? root "relocated" (& stage)))
+          (return 63))
         (let
           [published : rooted.Mutation
             (rooted.publish-directory!
@@ -356,14 +394,99 @@
               (&mut rollback)
               rooted.never-cancelled)
             rooted.drop-directory])
-        (if (and
-          (not (rooted.ok? (rooted.directory-status (& stage)).operation))
-          (rooted.ok? rollback)
-          (match (fs.try-file-kind-no-follow "stage")
-            [(ErrFsFileKind (IoNotFound _)) true]
-            [_ false]))
+        (unless
+          (and
+            (not (rooted.ok? (rooted.directory-status (& stage)).operation))
+            (rooted.ok? rollback)
+            (absent? "stage"))
+          (return 61)))
+      (publication-tests root))))
+
+;; Linux publication renames by name, so a swapped source is refused before
+;; the rename, and a source swapped after that check is moved back.
+(cfg
+  linux
+  (define (publication-tests [root : (& rooted.Directory)]) : i64
+    (let
+      [rollback : rooted.Outcome rooted.Closed]
+      (native.linux-rooted-test-reset!)
+      (with
+        ([stage
+            (rooted.create-population-directory
+              root
+              "stage"
+              (&mut rollback)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (and
+            (rooted.ok? (rooted.directory-status (& stage)).operation)
+            (identity? root "stage" (& stage)))
+          (return 62))
+        (when (!= (fs.rename-status "stage" "relocated") 0) (return 63))
+        (with
+          ([peer
+              (rooted.create-directory root "stage" rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (rooted.ok? (rooted.directory-status (& peer)).operation)
+            (return 64)))
+        (unless
+          (and
+            (foreign? root "stage" (& stage))
+            (identity? root "relocated" (& stage)))
+          (return 65))
+        (let
+          [refused : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "stage"
+              (&mut stage)
+              root
+              "published"
+              rooted.never-cancelled)]
+          (unless
+            (and (unsafe-resolution? refused.operation) (absent? "published"))
+            (return 66)))
+        ;; The hook moves the checked source to publish-original and leaves
+        ;; a new directory at relocated before the rename.
+        (native.linux-rooted-test-enable-publish-swap!)
+        (let
+          [swapped : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "relocated"
+              (&mut stage)
+              root
+              "published"
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (native.linux-rooted-test-publish-swap-ok?)
+              (unsafe-resolution? swapped.operation)
+              (absent? "published")
+              (io.file-exists? "relocated")
+              (identity? root "publish-original" (& stage)))
+            (return 67)))
+        (let
+          [published : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "publish-original"
+              (&mut stage)
+              root
+              "published"
+              rooted.never-cancelled)]
+          (unless
+            (and
+              (rooted.ok? published.operation)
+              (rooted.ok? published.close)
+              (identity? root "published" (& stage))
+              (absent? "publish-original"))
+            (return 68)))
+        (if (rooted.ok? (rooted.close-directory! (&mut stage)))
           0
-          61)))))
+          69)))))
 
 (define (main) : i64
   (with

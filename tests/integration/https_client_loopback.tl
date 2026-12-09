@@ -358,6 +358,30 @@
     "\r\n\r\n"
     (string.copy body)))
 
+;: The URL of `file` in the scratch directory `dir`. On Windows `dir`
+;: joins its parts with `\`, which a URL path may not hold.
+(define (file-url [port : i64] [dir : (& str)] [file : (& str)]) : String
+  (let
+    [path (buf.new)]
+    (for [i (iterator.range 0 (string-length dir))]
+      (let
+        [ch (cast (string-ref dir i) : i64)]
+        (set!
+          path
+          (buf.push
+            path
+            (cast
+              (if (= ch 92)
+                47
+                ch)
+              : u8)))))
+    (str_cat.str-cat
+      (origin "localhost" port)
+      "/"
+      (buf.to-string path)
+      "/"
+      (string.copy file))))
+
 (define (origin [host-name : (& str)] [port : i64]) : String
   (str_cat.str-cat
     "https://"
@@ -975,7 +999,7 @@
       (fetch
         (&mut http-client)
         (&mut state)
-        (& (str_cat.str-cat (origin "localhost" port) "/" dir "/body.txt")))]
+        (& (file-url port (& dir) "body.txt")))]
     [stats (client.client-pool-stats (& http-client))]
     (client.client-close http-client)
     (cond
@@ -996,7 +1020,7 @@
       (match (send
         (&mut http-client)
         (&mut state)
-        (& (str_cat.str-cat (origin "localhost" port) "/" dir "/redirect.txt")))
+        (& (file-url port (& dir) "redirect.txt")))
         [(HttpClientOk response)
           (client.response-abandon! (&mut http-client) response)
           141]
@@ -1020,7 +1044,7 @@
       (fetch
         (&mut http-client)
         (&mut state)
-        (& (str_cat.str-cat (origin "localhost" port) "/" dir "/body.txt")))]
+        (& (file-url port (& dir) "body.txt")))]
     (client.client-close http-client)
     (if (fetched? (& result) "close-delimited body" false false)
       42

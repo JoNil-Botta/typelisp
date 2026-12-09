@@ -71619,7 +71619,8 @@
   [defs : (&mut OptIndDefs)]
   [b : i64]
   [p : i64]
-  [ins : (& ir.CompilerIrInstr)]) : unit
+  [ins : (& ir.CompilerIrInstr)])
+  (:cold) : unit
   (let
     [d : i64 (ir.compiler-ir-instr-dst ins)]
     (when
@@ -71733,7 +71734,8 @@
 
 (define (opt-ind-defs-build
   [func : (& ir.CompilerIrFunction)]
-  [ctx : (& OptCfgContext)]) : OptIndDefs
+  [ctx : (& OptCfgContext)])
+  (:cold) : OptIndDefs
   (match func
     [(Function _ params _ frame _ abi _)
       (let

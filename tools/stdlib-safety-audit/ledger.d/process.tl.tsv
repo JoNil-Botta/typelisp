@@ -3145,10 +3145,10 @@ scc	value:stdlib.process/process-exact-env-max-bytes	value:stdlib.process/proces
 scc	value:stdlib.process/process-linux-exec-string-max-bytes	value:stdlib.process/process-linux-exec-string-max-bytes
 scc	value:stdlib.process/process-storage-max-count	value:stdlib.process/process-storage-max-count
 scc	value:stdlib.process/process-storage-max-string-bytes	value:stdlib.process/process-storage-max-string-bytes
-unresolved-call	function:stdlib.process/apply-capture-limits	unknown@1565:12
+unresolved-call	function:stdlib.process/apply-capture-limits	unknown#1
 unresolved-call	function:stdlib.process/args-validation-error-from	function:stdlib.string/string-length
-unresolved-call	function:stdlib.process/child-result-error-message-or	unknown@974:8
-unresolved-call	function:stdlib.process/child-result-invalid-command?	unknown@964:8
+unresolved-call	function:stdlib.process/child-result-error-message-or	unknown#1
+unresolved-call	function:stdlib.process/child-result-invalid-command?	unknown#1
 unresolved-call	function:stdlib.process/command-validation-error	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-exact-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-validation-error-from	function:stdlib.string/string-length
@@ -6430,10 +6430,10 @@ scc	value:stdlib.process/process-exact-env-max-bytes	value:stdlib.process/proces
 scc	value:stdlib.process/process-linux-exec-string-max-bytes	value:stdlib.process/process-linux-exec-string-max-bytes
 scc	value:stdlib.process/process-storage-max-count	value:stdlib.process/process-storage-max-count
 scc	value:stdlib.process/process-storage-max-string-bytes	value:stdlib.process/process-storage-max-string-bytes
-unresolved-call	function:stdlib.process/apply-capture-limits	unknown@1565:12
+unresolved-call	function:stdlib.process/apply-capture-limits	unknown#1
 unresolved-call	function:stdlib.process/args-validation-error-from	function:stdlib.string/string-length
-unresolved-call	function:stdlib.process/child-result-error-message-or	unknown@974:8
-unresolved-call	function:stdlib.process/child-result-invalid-command?	unknown@964:8
+unresolved-call	function:stdlib.process/child-result-error-message-or	unknown#1
+unresolved-call	function:stdlib.process/child-result-invalid-command?	unknown#1
 unresolved-call	function:stdlib.process/command-validation-error	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-exact-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-validation-error-from	function:stdlib.string/string-length

@@ -385,7 +385,8 @@ run build --manifest-path "{{dir}}/typelisp.pkg"
 exit nonzero
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match math[/\\]src[/\\]lib\.tl:1:1
+stderr match cannot read import .*math[/\\]src[/\\]lib\.tl
+stderr match src[/\\]main\.tl:1:1
 
 # Since the tail-call forwarder inlining, `(math.inc 41)` folds to 42, so the
 # folded constant proves the upward-discovered module was compiled in.

@@ -28599,7 +28599,7 @@
       [_ unit])
     (let
       [resolved : ast.AstMaybeType
-        (tc_core.tc-let-binding-resolve-maybe-type ctx maybe-ty)]
+        (tc_core.tc-let-binding-resolve-maybe-type ctx type-env maybe-ty)]
       [source-ty : ast.AstType
         (try
           (lower-query-with-visible-lifetimes
@@ -43457,11 +43457,33 @@
                 [(Err message) (Err (lower-err-at scope.ctx origin message))]))]
           [(Err message) (Err (lower-err-at scope.ctx receiver message))]))]
     [_
-      (Err
-        (lower-err-at
-          scope.ctx
-          origin
-          "lower: set! target must be a storage place"))]))
+      ;; An implicit-deref `&mut`-returning expression (such as a call under
+      ;; `.field` or `tuple-ref`, #9051) evaluates directly to the referent's
+      ;; storage address.
+      (match (lower-expr-result-type-or-check scope state place)
+        [(Ok place-ty)
+          (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
+            [(MutRef _ referent-ty)
+              (match (try (lower-expr scope state (lower-clone-ast-expr place)))
+                [(Expr next-state ref-value _)
+                  (Ok
+                    (Expr
+                      next-state
+                      ref-value
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-context-type-get scope.ctx referent-ty))))])]
+            [_
+              (Err
+                (lower-err-at
+                  scope.ctx
+                  origin
+                  "lower: set! target must be a storage place"))])]
+        [(Err _)
+          (Err
+            (lower-err-at
+              scope.ctx
+              origin
+              "lower: set! target must be a storage place"))])]))
 
 (define (lower-struct-field-store-result
   [ctx : tc_core.TcContext]
@@ -60150,7 +60172,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           ctx
           (tc_core.tc-hygiene-global-env top-env)
           params)
@@ -60577,7 +60599,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -60717,7 +60739,7 @@
       (lower-bind-params params 1 (sym_i64_env.sym-i64-empty))]
     [type-env : tc_core.TcTypeEnv
       (tc_core.tc-bind-return-type
-        (tc_core.tc-bind-params
+        (tc_core.tc-bind-top-params
           helper-scope.ctx
           (tc_core.tc-hygiene-global-env helper-scope.top-env)
           params)
@@ -64668,7 +64690,7 @@
               helper-ctx
               function-state
               (sym_i64_env.sym-i64-empty)
-              (tc_core.tc-bind-params helper-ctx helper-env params)
+              (tc_core.tc-bind-top-params helper-ctx helper-env params)
               scan
               body)))]
       [_ unit])))
@@ -71532,6 +71554,7 @@
                                 local-types
                                 (tc_core.tc-let-binding-resolve-maybe-type
                                   ctx
+                                  local-types
                                   (lower-global-shared-view maybe-ty))
                                 (lower-context-expr-get ctx init)))]
                           (pointer_proof.pointer-proof-input-push-operand!
@@ -71968,6 +71991,55 @@
   [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
+  [written : tc_core.TcBodyParamWriteFact]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
+  (let
+    [body-id : i64
+      (match (& written)
+        [(tc_core.TcBodyParamWriteFact.Known id _) id]
+        [(tc_core.TcBodyParamWriteFact.Unknown id) id])]
+    [shadow-active? : bool
+      (or
+        (tc_core.tc-persistent-shadow-tracking-enabled?)
+        (tc_core.tc-body-shadowed-binder?
+          (tc_core.tc-context-body-state ctx)
+          body-id))]
+    [saved-shadow : i64
+      (tc_core.tc-persistent-shadow-tracking-enter! shadow-active?)]
+    [result : ResultLowerFunction
+      (lower-function-core
+        ctx
+        top-env
+        type-cache
+        function-state
+        logical-name
+        lexical-parent
+        debug-kind
+        cold?
+        params
+        ret
+        body
+        written
+        spans
+        names
+        mode)]
+    (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
+    result))
+
+(define (lower-function-core
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [type-cache : LowerTypeCache]
+  [function-state : CompilerLowerFunctionState]
+  [logical-name : i64]
+  [lexical-parent : i64]
+  [debug-kind : ir.CompilerDebugScopeKind]
+  [cold? : bool]
+  [params : ast.AstParamList]
+  [ret : ast.AstType]
+  [body : ast.AstExpr]
   [_written : tc_core.TcBodyParamWriteFact]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
@@ -72007,7 +72079,7 @@
       [sret-var : i64 ret-slot.sret-var]
       [type-env : tc_core.TcTypeEnv
         (tc_core.tc-bind-return-type
-          (tc_core.tc-bind-params
+          (tc_core.tc-bind-top-params
             ctx
             (tc_core.tc-hygiene-global-env top-env)
             params)

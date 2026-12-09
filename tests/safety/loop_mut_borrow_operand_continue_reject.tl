@@ -8,7 +8,7 @@
 ;: borrow stored before it, and the loop can exit from there (#8671).
 (define (bad
   [run : bool]
-  [items : (__tl_dyn-array i64)]
+  [items : (&mut items (__tl_dyn-array i64))]
   [refs : (__tl_dyn-array (&mut items i64))]) : i64
   (let
     [acc : i64 0]

@@ -7053,6 +7053,11 @@
       (io.panic
         "compiler-load: unconfigured local stdlib sibling spoof mismatch")))
   (unless
+    (compiler-load-synthetic-provenance-and-windows-paths-ok?)
+    (return
+      (io.panic
+        "compiler-load: synthetic provenance and Windows paths mismatch")))
+  (unless
     (compiler-load-embedded-provenance-observer-ok?)
     (return (io.panic "compiler-load: embedded provenance observer mismatch")))
   (unless
@@ -7530,3 +7535,159 @@
         ok?
         (io.panic
           "prelude load must stamp physical provenance and reject logical spoof paths")))))
+
+;; Synthetic provenance tags (`<embedded-stdlib>:...`, `<tli-stdlib>:...`,
+;; `<generated>`, `tli:...`, empty) must never be treated as disk files by
+;; generated-import resolution or disk checks (on Windows, probing `<` / `>` /
+;; `:` names returns ERROR_INVALID_NAME instead of expected absence), and
+;; Windows backslash / drive-qualified paths must normalize identically under
+;; configured roots and unconfigured local stdlib suffix tracking (#11186).
+(define (compiler-load-synthetic-provenance-and-windows-paths-ok?) : bool
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    (load.compiler-load-session-reset-pools!)
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (let
+      [embedded-prov-id : i64 (ci.intern "<embedded-stdlib>:stdlib/args.tl")]
+      [tli-prov-id : i64 (ci.intern "<tli-stdlib>:stdlib/args.tl")]
+      [generated-prov-id : i64 (ci.intern "<generated>")]
+      [tli-tag-id : i64 (ci.intern "tli:stdlib.args")]
+      [empty-prov-id : i64 (ci.intern "")]
+      [gen-from-embedded : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          embedded-prov-id)]
+      [gen-from-tli : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          tli-prov-id)]
+      [gen-from-generated : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          generated-prov-id)]
+      [gen-from-tli-tag : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          tli-tag-id)]
+      [gen-from-empty : String
+        (load.compiler-load-generated-import-source-path
+          "stdlib/args.tl"
+          empty-prov-id)]
+      [synthetic-not-disk? : bool
+        (and
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<embedded-stdlib>:stdlib/args.tl"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<tli-stdlib>:stdlib/args.tl"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "<generated>"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "tli:stdlib.args"))
+          (not
+            (load.compiler-load-module-source-on-disk?
+              (& load.compiler-load-active-session-state)
+              "")))]
+      ;; Unconfigured local stdlib with Windows backslash paths: embedded
+      ;; suffix resolves for `math.tl` only, never for sibling `evil.tl`.
+      [math-suffix-id : i64 (ci.intern "math.tl")]
+      [_note-win-rel : unit
+        (load.compiler-load-session-state-note-stdlib-path!
+          (& load.compiler-load-active-session-state)
+          math-suffix-id
+          "math.tl"
+          "stdlib\\math.tl")]
+      [win-rel-suffix-ok? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "stdlib\\math.tl")
+          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
+          [(CompilerLoadNoPath) false])]
+      [win-rel-evil-rejected? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "stdlib\\evil.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      [_reset-drive : unit
+        (load.compiler-load-session-state-embedded-provenance-reset!
+          (& load.compiler-load-active-session-state))]
+      [_note-win-drive : unit
+        (load.compiler-load-session-state-note-stdlib-path!
+          (& load.compiler-load-active-session-state)
+          math-suffix-id
+          "math.tl"
+          "D:\\work\\stdlib\\math.tl")]
+      [win-drive-suffix-ok? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "D:\\work\\stdlib\\math.tl")
+          [(CompilerLoadSomePath suffix) (string.eq (& suffix) "math.tl")]
+          [(CompilerLoadNoPath) false])]
+      [win-drive-evil-rejected? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "D:\\work\\stdlib\\evil.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      ;; Configured Windows backslash stdlib root: paths under the root are
+      ;; stdlib providers and bypass unconfigured disk suffix verification;
+      ;; prefix-collision siblings, `..` escapes, and synthetic tags are not.
+      [_note-win-root : unit
+        (load.compiler-load-session-state-note-stdlib-root!
+          (& load.compiler-load-active-session-state)
+          "C:\\fake-win-stdlib")]
+      [win-root-under-ok? : bool
+        (and
+          (load.compiler-load-stdlib-provider-path?
+            "C:\\fake-win-stdlib\\math.tl")
+          (load.compiler-load-stdlib-provider-path?
+            "C:/fake-win-stdlib/sub\\mod.tl")
+          (not
+            (load.compiler-load-stdlib-provider-path?
+              "C:\\fake-win-stdlib-evil\\evil.tl"))
+          (not
+            (load.compiler-load-stdlib-provider-path?
+              "C:\\fake-win-stdlib\\..\\evil.tl"))
+          (not (load.compiler-load-stdlib-provider-path? "<generated>"))
+          (not (load.compiler-load-stdlib-provider-path? "tli:stdlib.args"))
+          (not (load.compiler-load-stdlib-provider-path? "")))]
+      [win-root-skips-unconfigured? : bool
+        (match (load.compiler-load-unconfigured-stdlib-disk-suffix
+          (& (load.compiler-load-serial-test-session-state))
+          "C:\\fake-win-stdlib\\math.tl")
+          [(CompilerLoadNoPath) true]
+          [(CompilerLoadSomePath _) false])]
+      (load.compiler-load-session-reset-pools!)
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))
+      (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+      (and
+        (string.eq (& gen-from-embedded) "stdlib/args.tl")
+        (string.eq (& gen-from-tli) "stdlib/args.tl")
+        (string.eq (& gen-from-generated) "stdlib/args.tl")
+        (string.eq (& gen-from-tli-tag) "stdlib/args.tl")
+        (string.eq (& gen-from-empty) "stdlib/args.tl")
+        synthetic-not-disk?
+        (or
+          (not (ces.compiler-embedded-stdlib-contains? "math.tl"))
+          (and win-rel-suffix-ok? win-drive-suffix-ok?))
+        win-rel-evil-rejected?
+        win-drive-evil-rejected?
+        win-root-under-ok?
+        win-root-skips-unconfigured?))))
+
+(test
+  compiler-load-synthetic-provenance-and-windows-paths
+  (unless
+    (compiler-load-synthetic-provenance-and-windows-paths-ok?)
+    (io.panic
+      "synthetic provenance tags must not probe disk and Windows backslash paths must normalize consistently")))

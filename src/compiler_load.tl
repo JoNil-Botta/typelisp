@@ -2512,27 +2512,29 @@
 (define (compiler-load-dependency-catalog-handle-slot-for-provenance-path
   [handle : CompilerLoadDependencyCatalogHandle]
   [provenance-path : (& str)]) : i64
-  (let
-    [path : String (compiler-load-canonical-path provenance-path)]
-    [items : CompilerLoadDependencyCatalogList
-      (compiler-load-dependency-catalog-handle-items handle)]
-    [best : i64 -1]
-    [best-len : i64 -1]
-    (for [index (iterator.range 0 items.len)]
-      (let
-        [entry : (& items CompilerLoadDependencyCatalogEntry)
-          (& (array-ref items.slots index))]
-        [root : String entry.key.canonical-root]
-        [root-len : i64 (string.string-length root)]
-        (when
-          (and
-            (> root-len best-len)
-            (or
-              (string.eq path root)
-              (compiler-load-path-under-root? path root)))
-          (set! best index)
-          (set! best-len root-len))))
-    best))
+  (if (compiler-load-synthetic-provenance-path? provenance-path)
+    -1
+    (let
+      [path : String (compiler-load-canonical-path provenance-path)]
+      [items : CompilerLoadDependencyCatalogList
+        (compiler-load-dependency-catalog-handle-items handle)]
+      [best : i64 -1]
+      [best-len : i64 -1]
+      (for [index (iterator.range 0 items.len)]
+        (let
+          [entry : (& items CompilerLoadDependencyCatalogEntry)
+            (& (array-ref items.slots index))]
+          [root : String entry.key.canonical-root]
+          [root-len : i64 (string.string-length root)]
+          (when
+            (and
+              (> root-len best-len)
+              (or
+                (string.eq path root)
+                (compiler-load-path-under-root? path root)))
+            (set! best index)
+            (set! best-len root-len))))
+      best)))
 
 (define (compiler-load-dependency-catalog-handle-slot-for-provenance-id
   [handle : CompilerLoadDependencyCatalogHandle]
@@ -4898,9 +4900,10 @@
             (CompilerEmbeddedStdlibNoSource))]
         [(CompilerEmbeddedStdlibNoSource) (CompilerEmbeddedStdlibNoSource)]))))
 
-(define (compiler-load-stamp-verified-stdlib-disk-result
+(define (compiler-load-stamp-verified-stdlib-disk-result-id
   [load-state : (& CompilerLoadSessionState)]
   [result : ResultCompilerLoadWithPaths]
+  [from-id : i64]
   [path : (& str)]
   [verified-suffix : (& CompilerLoadMaybePath)]) : ResultCompilerLoadWithPaths
   (match verified-suffix
@@ -4917,11 +4920,24 @@
           (& active)
           (& logical)
           false)
-        (compiler-load-stamp-result-provenance
+        (compiler-load-stamp-result-provenance-id
           result
+          from-id
           path
           (& (compiler-load-embedded-stdlib-provenance-path (& logical)))))]
     [(CompilerLoadNoPath) result]))
+
+(define (compiler-load-stamp-verified-stdlib-disk-result
+  [load-state : (& CompilerLoadSessionState)]
+  [result : ResultCompilerLoadWithPaths]
+  [path : (& str)]
+  [verified-suffix : (& CompilerLoadMaybePath)]) : ResultCompilerLoadWithPaths
+  (compiler-load-stamp-verified-stdlib-disk-result-id
+    load-state
+    result
+    (compiler-load-source-path-id path)
+    path
+    verified-suffix))
 
 ;: Record that the stdlib module SUFFIX, interned as SUFFIX-ID, was read from
 ;: DISK-PATH. Every stdlib module resolution notes its module here, so the
@@ -6300,16 +6316,30 @@
                 (& normalized)))))
         true])))
 
+;; Synthetic provenance tags (`<embedded-stdlib>:...`, `<tli-stdlib>:...`,
+;; `<generated>`, `tli:...`, empty) never name physical disk files. On Windows,
+;; probing `<` / `>` / `:` names via `io.try-file-exists?` returns
+;; `ERROR_INVALID_NAME` (`ErrIoBool`) rather than expected absence, which would
+;; otherwise make `compiler-load-source-absent?` return `false`.
+(define (compiler-load-synthetic-provenance-path? [path : (& str)]) : bool
+  (or
+    (= (string.string-length path) 0)
+    (compiler-load-string-prefix-at? path "<" 0)
+    (compiler-load-string-prefix-at? path "tli:" 0)))
+
 ;; Whether the loader reads PATH from disk. A spelling the resolver settled on
 ;; the embedded stdlib never is, whatever file of that name the cwd holds
-;; (#10843); one it settled on disk always is.
+;; (#10843); one it settled on disk always is. Synthetic provenance tags never
+;; name disk files on any host.
 (define (compiler-load-module-source-on-disk?
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]) : bool
-  (match (compiler-load-session-state-resolved-source state path)
-    [(ResolvedEmbedded) false]
-    [(ResolvedDisk) true]
-    [(ResolvedUnknown) (not (compiler-load-source-absent? path))]))
+  (if (compiler-load-synthetic-provenance-path? path)
+    false
+    (match (compiler-load-session-state-resolved-source state path)
+      [(ResolvedEmbedded) false]
+      [(ResolvedDisk) true]
+      [(ResolvedUnknown) (not (compiler-load-source-absent? path))])))
 
 (define (compiler-load-resolved-source-conflict-diagnostic
   [path : (& path str)]) : (Box cdiag.CompilerDiagnostic)
@@ -7881,14 +7911,18 @@
         (string.substring (& normalized) 0 7))
       roots)))
 
-;; Replace declarations' provenance-id matching FROM-PROVENANCE-ID with
-;; TO-PROVENANCE-ID while preserving their logical display path and owner-id.
-;; Declarations from transitively imported modules keep their own provenance.
-(define (compiler-load-stamp-paths-provenance
+;; Replace declarations' provenance-id matching FROM-PROVENANCE-ID or
+;; ALT-FROM-PROVENANCE-ID with TO-PROVENANCE-ID while preserving their logical
+;; display path and owner-id. Declarations from transitively imported modules
+;; keep their own provenance.
+(define (compiler-load-stamp-paths-provenance-ids
   [paths : ast.AstDeclPathList]
   [from-provenance-id : i64]
+  [alt-from-provenance-id : i64]
   [to-provenance-id : i64]) : ast.AstDeclPathList
-  (if (= from-provenance-id to-provenance-id)
+  (if (and
+    (= from-provenance-id to-provenance-id)
+    (= alt-from-provenance-id to-provenance-id))
     paths
     (let
       [count : i64 (ast.ast-decl-path-list-len (& paths))]
@@ -7907,26 +7941,53 @@
               (& paths)
               index
               cbi.compiler-builtin-id-fix-empty)
-            (if (= prov-id from-provenance-id)
+            (if (or
+              (= prov-id from-provenance-id)
+              (= prov-id alt-from-provenance-id))
               to-provenance-id
               prov-id))))
       out)))
 
-(define (compiler-load-stamp-result-provenance
+(define (compiler-load-stamp-paths-provenance
+  [paths : ast.AstDeclPathList]
+  [from-provenance-id : i64]
+  [to-provenance-id : i64]) : ast.AstDeclPathList
+  (compiler-load-stamp-paths-provenance-ids
+    paths
+    from-provenance-id
+    from-provenance-id
+    to-provenance-id))
+
+(define (compiler-load-stamp-result-provenance-id
   [result : ResultCompilerLoadWithPaths]
+  [from-id : i64]
   [from-path : (& str)]
   [to-path : (& str)]) : ResultCompilerLoadWithPaths
   (match result
     [(Ok decls paths modules seen)
       (let
-        [from-id : i64 (compiler-load-source-path-id from-path)]
+        [alt-from-id : i64 (compiler-load-source-path-id from-path)]
         [to-id : i64 (compiler-load-source-path-id to-path)]
         (Ok
           decls
-          (compiler-load-stamp-paths-provenance paths from-id to-id)
+          (compiler-load-stamp-paths-provenance-ids
+            paths
+            from-id
+            alt-from-id
+            to-id)
           modules
           seen))]
     [(Err diag) (Err diag)]))
+
+(define (compiler-load-stamp-result-provenance
+  [result : ResultCompilerLoadWithPaths]
+  [from-path : (& str)]
+  [to-path : (& str)]) : ResultCompilerLoadWithPaths
+  (compiler-load-stamp-result-provenance-id
+    result
+    (compiler-load-source-path-id from-path)
+    from-path
+    to-path))
 
 ;; Prelude source selection is physical, but its loader path is deliberately
 ;; canonical. That keeps module identity, import restoration, diagnostics, and
@@ -9875,14 +9936,19 @@
   [provenance-id : i64]) : String
   ;; Package emission projects paths for symbol ownership, but generated
   ;; imports still resolve relative to the file that invoked the macro.
+  ;; Synthetic provenance tags (`<embedded-stdlib>:...`, `<tli-stdlib>:...`,
+  ;; `<generated>`, `tli:...`) never name disk files; fall back to
+  ;; `display-path` without probing them on disk.
   (when
     (ci.intern-renderable-id? provenance-id)
     (let
       [path : String (ci.intern-str provenance-id)]
       (when
-        (compiler-load-module-source-on-disk?
-          (& compiler-load-active-session-state)
-          (& path))
+        (and
+          (not (compiler-load-synthetic-provenance-path? (& path)))
+          (compiler-load-module-source-on-disk?
+            (& compiler-load-active-session-state)
+            (& path)))
         (return path))))
   display-path)
 
@@ -15349,9 +15415,10 @@
                   parse-cfgs
                   parse-identity)]
               (compiler-load-bind-path-dedup
-                (compiler-load-stamp-verified-stdlib-disk-result
+                (compiler-load-stamp-verified-stdlib-disk-result-id
                   (& (compiler-load-serial-test-session-state))
                   loaded
+                  source-path-id
                   (& path)
                   (& verified-suffix))
                 path-dedup
@@ -15376,7 +15443,7 @@
                             (& source)
                             parse-cfgs))))]
                   (compiler-load-bind-path-dedup
-                    (compiler-load-stamp-result-provenance
+                    (compiler-load-stamp-result-provenance-id
                       (compiler-load-program-with-paths-and-roots-expect-cfg-root
                         (& (string.copy path))
                         program
@@ -15386,6 +15453,7 @@
                         (string.copy import-root)
                         parse-cfgs
                         parse-identity)
+                      source-path-id
                       (& path)
                       (&
                         (compiler-load-embedded-stdlib-provenance-path (& path))))
@@ -15549,7 +15617,7 @@
                             parse-cfgs
                             pools)]))])]
               (compiler-load-bind-path-dedup
-                (compiler-load-stamp-verified-stdlib-disk-result
+                (compiler-load-stamp-verified-stdlib-disk-result-id
                   load-state
                   (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
                     load-state
@@ -15566,6 +15634,7 @@
                     parse-identity
                     (string.copy source-module-fallback)
                     source-module-fallback-id)
+                  source-path-id
                   (& path)
                   (& verified-suffix))
                 path-dedup
@@ -15604,7 +15673,7 @@
                               parse-cfgs
                               pools)])))]
                   (compiler-load-bind-path-dedup
-                    (compiler-load-stamp-result-provenance
+                    (compiler-load-stamp-result-provenance-id
                       (compiler-load-program-with-paths-and-roots-expect-cfg-root-fallback-with-pools
                         load-state
                         (& (string.copy path))
@@ -15620,6 +15689,7 @@
                         parse-identity
                         (string.copy source-module-fallback)
                         source-module-fallback-id)
+                      source-path-id
                       (& path)
                       (&
                         (compiler-load-embedded-stdlib-provenance-path (& path))))
@@ -17811,9 +17881,10 @@
             parse-identity
             (string.copy source-module-fallback)
             source-module-fallback-id)]
-        (compiler-load-stamp-verified-stdlib-disk-result
+        (compiler-load-stamp-verified-stdlib-disk-result-id
           (& (compiler-load-serial-test-session-state))
           loaded
+          source-path-id
           (& path)
           (& verified-suffix)))
       (match (compiler-load-embedded-stdlib-source-for-path
@@ -17851,7 +17922,7 @@
                         (unsafe
                           (ast.ast-node-pool-context-install! pools))
                         recovered)])))]
-            (compiler-load-stamp-result-provenance
+            (compiler-load-stamp-result-provenance-id
               (compiler-load-package-program-with-paths-and-roots-expect-fallback
                 (& (string.copy path))
                 program
@@ -17866,6 +17937,7 @@
                 parse-identity
                 (string.copy source-module-fallback)
                 source-module-fallback-id)
+              source-path-id
               (& path)
               (& (compiler-load-embedded-stdlib-provenance-path (& path)))))]
         [(CompilerEmbeddedStdlibNoSource)
@@ -21465,7 +21537,10 @@
   [state : (& state CompilerLoadSessionState)]
   [root : (& str)]) : unit
   (let
-    [canonical : String (compiler-load-canonical-path root)]
+    [canonical : String
+      (if (> (string.string-length (& state.invocation-paths.cwd)) 0)
+        (compiler-load-canonical-path-at (& state.invocation-paths.cwd) root)
+        (compiler-load-canonical-path root))]
     [count : i64
       (array-length (& (array-ref state.embedded-stdlib-provenance.roots 0)))]
     (unless
@@ -21854,7 +21929,9 @@
   (or
     (compiler-load-tli-stdlib-provider-path? path)
     (compiler-load-embedded-stdlib-provenance-path? path)
-    (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path)))))
+    (and
+      (not (compiler-load-synthetic-provenance-path? path))
+      (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path))))))
 
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it

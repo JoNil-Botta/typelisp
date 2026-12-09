@@ -115613,11 +115613,11 @@
         (if (= sret-index 0)
           (opt-inline-sret-arg-conflicts? (& pair.first) (& pair.second))
           (opt-inline-sret-arg-conflicts? (& pair.second) (& pair.first))))]
-    [(Array arr) (opt-inline-sret-array-alias-hazard? (& arr) sret-index)]
+    [(Array arr) (opt-inline-sret-array-alias-hazard? arr sret-index)]
     [(Sret arr call-sret-index)
       (or
         (!= call-sret-index sret-index)
-        (opt-inline-sret-array-alias-hazard? (& arr) sret-index))]))
+        (opt-inline-sret-array-alias-hazard? arr sret-index))]))
 
 (define (opt-inline-staged-arg
   [args : (& args ir.CompilerIrCallArgs)]

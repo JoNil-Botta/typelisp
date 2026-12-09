@@ -1121,6 +1121,16 @@ separately. A failed flush leaves the operation NotAttempted. Rejected informati
 Windows can report access denied for either a read-only destination or an
 ACL denial. Sharing violations have a separate outcome.
 
+Durability sequence: the backend never opens with FILE_FLAG_WRITE_THROUGH or
+FILE_WRITE_THROUGH and never requests a privileged whole-volume flush. A
+requested flush is one FlushFileBuffers on the file handle after every byte is
+written (`finish!`, `write-file!`), after the stage attributes are set and
+verified (`finish-with-source-attributes!`), or on the source before rename
+(`FileData`). That covers the file's data and its own metadata. Nothing
+flushes the directory entry: `Namespace` and `flush-directory` return
+Unsupported, so a committed rename is visible but not promised to survive a
+crash or power loss.
+
 Use `open-reader` with `drop-reader` and inspect `reader-status`. The open
 requests synchronous data/attribute reads and shares read, write and delete.
 It verifies the acquired disk file's attributes and refuses reparse entries.
@@ -1134,6 +1144,30 @@ exclusive-create handle and close it once. A renamed child remains the owned
 object. The selected root and independent readers have no cleanup authority.
 DispositionMarked records acceptance. Other open handles can delay removal.
 The close result is recorded independently. Cleanup never reacquires a name.
+
+#### Windows source-rewrite primitives
+
+`source-snapshot` reads FileIdInfo, FileBasicInfo and FileStandardInfo from a
+live reader. Identity is the volume serial plus the 128-bit file ID
+(`source-same-file?`); `source-compare` reports IdentityChanged for another
+file and SourceChanged for a changed length, link count or preserved attribute.
+The admitted policy (`source-attributes-admitted?`) is HIDDEN, ARCHIVE, NORMAL
+and NOT_CONTENT_INDEXED; anything else, including READONLY, is
+AttributesUnsupported. Security descriptors, streams, object IDs and timestamps
+are not preserved. `finish-with-source-attributes!` refuses an unadmitted
+source before writing, then writes, sets the preserved bits plus ARCHIVE,
+re-reads them (AttributeMismatch on drift), optionally flushes and closes once.
+
+`rename-entry-replace` and `rename-entry-no-replace` rename the entry at a name
+through one exact handle. `unlink-entry` removes one file or reparse entry by
+name through the handle it checked; a plain directory is WrongKind.
+`flush-directory` returns Unsupported for a live directory: Win32 offers no
+namespace-durability promise. `guard-acquire` creates or opens a permanent
+sidecar relative to the parent, refuses reparse, directory and device nodes,
+and takes one exclusive non-blocking LockFileEx; a held range is LockConflict.
+`guard-revalidate` reopens the name and compares file identity.
+`guard-release!` reports the unlock and the close separately. Process death
+releases the lock. Byte-range locks serialize cooperating writers only.
 
 ### Streaming file read allocation
 

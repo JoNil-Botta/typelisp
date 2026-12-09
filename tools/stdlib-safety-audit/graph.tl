@@ -184,5 +184,5 @@
     [lines (table.lines (io.arg 1))]
     [graph (load-events (& lines))]
     (publish (& graph))
-    (cost.report "graph" (* 32 1048576))
+    (cost.report "graph" (* 44 1048576))
     0))

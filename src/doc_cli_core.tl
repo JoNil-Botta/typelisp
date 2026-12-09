@@ -7,6 +7,7 @@
 (import test_cli_core)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
+(import package_policy_core as pkg_policy)
 
 ;; doc_cli_core.tl - Selfhost doc command logic.
 ;;
@@ -865,7 +866,6 @@
           (&mut cli-options.paths)
           (string.copy (& manifest-path))
           (& source-set.manifest)
-          (build_cli_core.BuildPackageLockPolicy.Default)
           (package_dep_core.PackageDepContext.NormalContext)
           (target_cfg.clone-compiler-target-cfg (& config.values.target)))
           [(Ok value) value]
@@ -1199,13 +1199,13 @@
   (:cold) : ResultDocTestCliConfig
   (when
     (and
-      options.has-profile
+      (cli_option.cli-package-mode-options? (& options))
       (or
         (not (doc_svec.is-empty? (& input-paths)))
         (match (& batch-list)
           [(Some _) true]
           [_ false])))
-    (return (Err (string.copy (& cli_option.cli-package-profile-mode-error)))))
+    (return (Err (string.copy (& cli_option.cli-package-mode-error)))))
   (match batch-list
     [(Some list-path)
       (if has-manifest
@@ -1249,12 +1249,12 @@
 (define (doc-test-cli-options) : String
   (str_cat.str-cat
     "--stdlib-root <dir> --manifest-path <file> --batch <file> --prefix-cache-stats"
-    (cli_option.cli-package-profile-options)))
+    (cli_option.cli-package-options)))
 
 (define (doc-default-cli-options) : String
   (str_cat.str-cat
     "--stdlib-root <dir> -o <out.md> --manifest-path <file> --open --no-deps"
-    (cli_option.cli-package-profile-options)))
+    (cli_option.cli-package-options)))
 
 (define (doc-test-config-from [base : i64] [count : i64])
   (:cold) : ResultDocTestCliConfig
@@ -1269,8 +1269,7 @@
     [prefix-stats : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(string.eq args.name "--manifest-path")
           (if has-manifest
@@ -1388,13 +1387,18 @@
         (package_dep_core.PackageDepContext.TestContext)
         (build_run_core.source-tool-backend-target-cfg
           (be_state.clone-compiler-backend-target (& target))))]
+    ;; The dependency worker already resolved and maintained the lock under
+    ;; the requested policy; this pass reads that lock.
+    [_policy : unit
+      (set!
+        paths.package-policy
+        (pkg_policy.package-policy-after-worker (& paths.package-policy)))]
     [resolved
       (try
         (build_cli_core.build-package-resolve-manifest-deps
           paths
           (string.copy (& path))
           manifest
-          (build_cli_core.BuildPackageLockPolicy.Default)
           (package_dep_core.PackageDepContext.TestContext)
           (build_run_core.source-tool-backend-target-cfg
             (be_state.clone-compiler-backend-target (& target)))))]
@@ -1600,8 +1604,7 @@
     [no-deps? : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
-          unit]
+        [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
         [(string.eq args.name "-o")
           (match output-path

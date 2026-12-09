@@ -441,6 +441,34 @@ recorded commit, or a `rev` pin's commit, or a tag or branch resolved with
 dependency before any cache or Git work. Run `--update-lock` once to replace
 a version 1 lockfile.
 
+Every package command (`build`, `run`, `check`, `test`, `doc`, `lint`,
+`config show`, and `fetch`) takes one package policy and hands it unchanged to
+its workers:
+
+| Flag | Lock | Network | Package cache |
+| --- | --- | --- | --- |
+| (none) | read and maintained | online | fetched and repaired as needed |
+| `--locked` | complete, never rewritten | online; may fetch a locked commit | fetched and repaired as needed |
+| `--offline` | maintained only when every row is provable locally | no `clone` or `ls-remote` | verified existing entries only |
+| `--frozen` | as `--locked` | as `--offline` | nothing created, repaired, or moved |
+| `--update-lock` | regenerated | online | fetched as needed |
+
+`--offline` accepts a `rev` pin, or a tag or branch with a matching lock entry,
+and combines with `--update-lock` only when every pin is a `rev`. A missing or
+corrupt cache entry fails offline, naming the alias, commit, and cache path,
+without the remote URL. Contradictory or repeated flags fail before any I/O.
+
+`typelisp fetch [--manifest-path <file>] [--target <target>]
+[--dependency-context normal|test]` resolves the active remote dependencies
+(default context `test`), publishes their verified sources, and maintains the
+lock, without compiling anything. After it, `--frozen` and `--offline`
+commands for that target need no network:
+
+```sh
+typelisp fetch --locked
+typelisp test --frozen
+```
+
 Macro-free packages use a metadata-only image. Macro-defining packages include
 one deterministic registration-table record per package-owned macro. Supported
 expression/value transformer bodies compile into native template (nested calls,

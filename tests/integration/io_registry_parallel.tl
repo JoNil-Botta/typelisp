@@ -40,7 +40,7 @@
       [(OkIoFile handle)
         (let
           [written : bool
-            (ok? (io.file-write handle (byte_buf.str-as-bytes payload)))]
+            (ok? (io.file-write (& handle) (byte_buf.str-as-bytes payload)))]
           [closed : bool (ok? (io.file-close handle))]
           (and written closed))])))
 
@@ -50,7 +50,7 @@
     [(OkIoFile handle)
       (let
         [matched : bool
-          (match (io.file-read-chunk handle 64)
+          (match (io.file-read-chunk (& handle) 64)
             [(OkIoRead read)
               (and
                 (not read.eof)
@@ -59,7 +59,7 @@
                   payload))]
             [(ErrIoRead _) false])]
         [eof : bool
-          (match (io.file-read-chunk handle 1)
+          (match (io.file-read-chunk (& handle) 1)
             [(OkIoRead read) (io.file-read-eof? read)]
             [(ErrIoRead _) false])]
         [closed : bool (ok? (io.file-close handle))]

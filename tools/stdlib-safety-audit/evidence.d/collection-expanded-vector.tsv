@@ -193,7 +193,7 @@ function:stdlib.vector.generated.i64/is-empty?	resource-state	-	-
 function:stdlib.vector.generated.i64/iterator	aliasing	-	fixture|tests/safety/vector_iter_shared_push_live_reject.tl|      (vec.push! values 7)
 function:stdlib.vector.generated.i64/iterator	lifetime-ownership	fixture|tests/integration/vector_shared_iterator.tl|      (set! first (i64-step-score (i64vec.next (&mut number-iter))))	-
 function:stdlib.vector.generated.i64/iterator	resource-state	-	-
-function:stdlib.vector.generated.i64/iterator-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_next_live_reject.tl|          (vec.next-mut (&mut iter))
+function:stdlib.vector.generated.i64/iterator-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_iterator_item_live_reject.tl|        [again : (vec.IterMut values) (vec.iterator-mut (&mut values))]
 function:stdlib.vector.generated.i64/iterator-mut	lifetime-ownership	-	-
 function:stdlib.vector.generated.i64/iterator-mut	resource-state	-	-
 function:stdlib.vector.generated.i64/last	memory-validity	-	-
@@ -218,7 +218,7 @@ function:stdlib.vector.generated.i64/new	resource-state	-	-
 function:stdlib.vector.generated.i64/next	lifetime-ownership	fixture|tests/integration/vector_shared_iterator.tl|      (set! first (i64-step-score (i64vec.next (&mut number-iter))))	-
 function:stdlib.vector.generated.i64/next	memory-validity	-	-
 function:stdlib.vector.generated.i64/next	resource-state	-	-
-function:stdlib.vector.generated.i64/next-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_second_next_live_reject.tl|          (vec.next-mut (&mut iter))
+function:stdlib.vector.generated.i64/next-mut	aliasing	-	fixture|tests/safety/vector_iter_mut_index_rewind_outside_reject.tl|          (set! iter.index 0)
 function:stdlib.vector.generated.i64/next-mut	memory-validity	-	-
 function:stdlib.vector.generated.i64/next-mut	resource-state	-	-
 function:stdlib.vector.generated.i64/pop-ref!	memory-validity	-	-

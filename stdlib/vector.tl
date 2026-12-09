@@ -149,20 +149,6 @@
     [reverse-helper-name : Expr
       (comptime.expr-string
         (comptime.string-append module-name-text ".reverse-ref!"))]
-    ;; `next-mut`'s iterator parameter: the item borrows the iterator, so its
-    ;; lifetime is the iterator borrow's. A compiler without
-    ;; `compiler-reborrow-bound` (the bootstrap seed) types the element
-    ;; reborrow with the vector's lifetime instead and builds the earlier
-    ;; form, whose item names that.
-    [next-mut-state : Expr
-      (let
-        ;; The seed's value: a compiler that enables the cfg overwrites it.
-        ;; lint-allow: unused-assignment
-        [lending? : bool false]
-        (cfg compiler-reborrow-bound (set! lending? true))
-        (if lending?
-          `(&mut item (IterMut source))
-          `(&mut state (IterMut item))))]
     [cleanup-owning : bool (type-cleanup-owning? T)]
     [cleanup-function : String
       (if (type-cleanup-owning? T)
@@ -349,15 +335,17 @@
               (:lifetimes source)
               (Done)
               (Item (& source ,T)))
+            ;; The fields are opaque: `next-mut` hands out each slot once,
+            ;; so only this module may move the cursor or reach the slots.
             (defstruct IterMut
               (:lifetimes source)
-              (slots (&mut source (__tl_dyn-array ,T)))
-              (len i64)
-              (index i64))
+              (slots (&mut source (__tl_dyn-array ,T)) (:opaque))
+              (len i64 (:opaque))
+              (index i64 (:opaque)))
             (defenum IterMutNext
-              (:lifetimes item)
+              (:lifetimes source)
               (Done)
-              (Item (&mut item ,T)))
+              (Item (&mut source ,T)))
             ;; Consuming cleanup storage is intentionally reachable only through
             ;; a raw state pointer. All declared fields are source-visible, so a
             ;; typed Vec/dynamic-array field here would let safe callers project a
@@ -424,14 +412,31 @@
                     (IterNext.Item (& (array-ref iter.slots index)))))))
             (define (iterator-mut [v : (&mut source Vec)]) : (IterMut source)
               (IterMut (&mut v.state.slots) v.len 0))
-            (define (next-mut [iter : ,next-mut-state]) : (IterMutNext item)
+            (define (next-mut [iter : (&mut state (IterMut source))]) : (IterMutNext
+                source)
               (let
                 [index : i64 iter.index]
                 (if (>= index iter.len)
                   (IterMutNext.Done)
                   (begin
                     (set! iter.index (+ index 1))
-                    (IterMutNext.Item (&mut (array-ref iter.slots index)))))))
+                    (let
+                      [item : (&mut state ,T)
+                        (&mut (array-ref iter.slots index))]
+                      (IterMutNext.Item
+                        ;; SAFETY: as Rust's `IterMut`, the item gets the
+                        ;; source's lifetime, not the iterator borrow's. The
+                        ;; iterator holds the only exclusive borrow of the
+                        ;; slots for `source`, `index` only grows, so each slot
+                        ;; is handed out once, and the opaque fields keep
+                        ;; other code from rewinding the cursor or reaching the
+                        ;; slots. Items are therefore disjoint from each other
+                        ;; and from everything the iterator still touches.
+                        (unsafe
+                          (ptr-read
+                            (ptr-cast
+                              (ptr-addr-of item)
+                              : (MutPtr (&mut source ,T)))))))))))
             (define (into-iterator [v : Vec]) : IntoIter
               (let
                 [state-cell : (__tl_dyn-array IntoIterState)
@@ -717,6 +722,12 @@
                   (match kind
                     ["string" (expr-var "str")]
                     [_ `,T])]
+                ;; `next-mut`'s element reborrow, at the iterator borrow's
+                ;; lifetime and at the source's.
+                [iter-mut-state-item : Expr
+                  `(,iter-mut-borrow-name state ,iter-mut-item-type)]
+                [iter-mut-source-item : Expr
+                  `(,iter-mut-borrow-name source ,iter-mut-item-type)]
                 ;; A unit value has no reference form, so the equality hook
                 ;; takes unit elements by value.
                 [unit-element? : bool (string-eq kind "unit")]
@@ -783,22 +794,21 @@
                     (:lifetimes source)
                     (Done)
                     (Item (& source ,iter-item-type)))
-                  ;; This state owns the vector's exclusive source borrow. `next-mut`
-                  ;; reborrows one element through the state, so the item keeps the
-                  ;; state's borrow: an exclusive reference reached through another
-                  ;; lives no longer than the outer one.
+                  ;; This state owns the vector's exclusive source borrow. The
+                  ;; fields are opaque: `next-mut` hands out each slot once, so
+                  ;; only this module may move the cursor or reach the slots.
                   (defstruct ,iter-mut-name
                     (:lifetimes source)
-                    (slots (&mut source (__tl_dyn-array ,T)))
-                    (len i64)
-                    (index i64))
-                  ;; Mutable iteration is lending: an Item keeps the state's borrow
-                  ;; live, so callers must finish with it before asking for the next
-                  ;; item.
+                    (slots (&mut source (__tl_dyn-array ,T)) (:opaque))
+                    (len i64 (:opaque))
+                    (index i64 (:opaque)))
+                  ;; As Rust's `IterMut`, an Item borrows the vector, not the
+                  ;; iterator: items from one iterator may be live together, and
+                  ;; the vector stays exclusively borrowed while any is.
                   (defenum ,iter-mut-next-name
-                    (:lifetimes item)
+                    (:lifetimes source)
                     (Done)
-                    (Item (,iter-mut-borrow-name item ,iter-mut-item-type)))
+                    (Item ,iter-mut-source-item))
                   ;; Consuming iteration owns the moved backing storage. The bitmap
                   ;; records which live-prefix slots still own values, so each Item
                   ;; can move exactly once through private `__tl_array-take!`.
@@ -833,16 +843,34 @@
                   (define (iterator-mut [v : (&mut source ,vec-name)]) : (,iter-mut-name
                       source)
                     (,iter-mut-name (&mut v.slots) v.len 0))
-                  (define (next-mut [iter : ,next-mut-state]) : (,iter-mut-next-name
-                      item)
+                  (define (next-mut
+                    [iter : (&mut state (,iter-mut-name source))]) : (,iter-mut-next-name
+                      source)
                     (let
                       [index : i64 iter.index]
                       (if (>= index iter.len)
                         (,iter-mut-done-name)
                         (begin
                           (set! iter.index (+ index 1))
-                          (,iter-mut-item-name
-                            (,iter-mut-borrow-name (array-ref iter.slots index)))))))
+                          (let
+                            [item : ,iter-mut-state-item
+                              (,iter-mut-borrow-name
+                                (array-ref iter.slots index))]
+                            (,iter-mut-item-name
+                              ;; SAFETY: as Rust's `IterMut`, the item gets the
+                              ;; source's lifetime, not the iterator borrow's.
+                              ;; The iterator holds the only exclusive borrow of
+                              ;; the slots for `source`, `index` only grows, so
+                              ;; each slot is handed out once, and the opaque
+                              ;; fields keep other code from rewinding the
+                              ;; cursor or reaching the slots. Items are
+                              ;; therefore disjoint from each other and from
+                              ;; everything the iterator still touches.
+                              (unsafe
+                                (ptr-read
+                                  (ptr-cast
+                                    (ptr-addr-of item)
+                                    : (MutPtr ,iter-mut-source-item))))))))))
                   (define (into-live-slots [len : i64]) : (__tl_dyn-array bool)
                     (let
                       [live : (__tl_dyn-array bool) (__tl_make-array bool len)]

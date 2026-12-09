@@ -465,7 +465,9 @@
                 [job-target : i64 (% job-id 2)]
                 (match (thread.spawn-string
                   (lambda () : String
-                    (run-inspector-encoded job-mask job-target)))
+                    ;; Batch globals are published before spawn and every worker joins before teardown.
+                    (unsafe
+                      (run-inspector-encoded job-mask job-target))))
                   [(thread.ThreadStringSpawnOk worker)
                     (set!
                       (array-ref handles slot)

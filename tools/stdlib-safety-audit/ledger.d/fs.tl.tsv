@@ -367,208 +367,208 @@ call	macro:stdlib.fs/path-join-fold	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.fs/path-join-fold	function:stdlib.comptime/expr-list-nth
 call	macro:stdlib.fs/path-join-many	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.fs/path-join-many	function:stdlib.comptime/expr-list-nth
-decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1368	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2270	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsWindowsNtCreateResult	enum	stdlib/fs.tl	496	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2045	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2290	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2285	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileTryLock	enum	stdlib/fs.tl	2877	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2295	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1356	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2258	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsWindowsNtCreateResult	enum	stdlib/fs.tl	484	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2033	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2278	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2273	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileTryLock	enum	stdlib/fs.tl	2865	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2283	1	ordinary	-	-	-
 decl	enum:stdlib.fs/ResultIoStringVector	enum	stdlib/fs.tl	53	1	ordinary	-	-	-
 decl	extern:stdlib.fs/fs-windows-get-current-directory	extern	stdlib/fs.tl	378	3	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-windows-get-current-process-id	extern	stdlib/fs.tl	374	1	ordinary	-	-	-
-decl	function:stdlib.fs/atomic-replace-status-owned	function	stdlib/fs.tl	1047	1	ordinary	-	-	-
-decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2632	1	ordinary	-	-	-
-decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1259	3	unsafe	-	-	-
-decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3139	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2254	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2210	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2166	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2250	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2172	1	ordinary	-	-	-
-decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2619	1	ordinary	-	-	-
-decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2645	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2111	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2087	5	unsafe	-	-	-
-decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2970	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2976	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2964	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2136	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2142	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2661	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2853	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-acquire-shared	function	stdlib/fs.tl	2870	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1170	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-open-mode	function	stdlib/fs.tl	1087	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1164	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2901	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-try-acquire	function	stdlib/fs.tl	2883	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-try-acquire-mode	function	stdlib/fs.tl	2887	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2132	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2118	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2150	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2146	1	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-nt-create-result-from-status	function	stdlib/fs.tl	595	1	ordinary	-	-	-
-decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2603	1	ordinary	-	-	-
-decl	function:stdlib.fs/linux-dirent-name	function	stdlib/fs.tl	1395	5	unsafe	-	-	-
-decl	function:stdlib.fs/linux-dirent-reclen	function	stdlib/fs.tl	1381	5	unsafe	-	-	-
-decl	function:stdlib.fs/linux-file-kind-from-mode	function	stdlib/fs.tl	1861	3	ordinary	-	-	-
-decl	function:stdlib.fs/linux-file-metadata-probe	function	stdlib/fs.tl	1873	5	unsafe	-	-	-
-decl	function:stdlib.fs/linux-open-dir-owned	function	stdlib/fs.tl	1403	5	unsafe	-	-	-
-decl	function:stdlib.fs/linux-read-dir	function	stdlib/fs.tl	1502	3	ordinary	-	-	-
-decl	function:stdlib.fs/linux-read-dir-append-page!	function	stdlib/fs.tl	1430	3	ordinary	-	-	-
-decl	function:stdlib.fs/linux-read-dir-fd	function	stdlib/fs.tl	1470	5	unsafe	-	-	-
-decl	function:stdlib.fs/linux-read-dir-status	function	stdlib/fs.tl	1416	3	ordinary	-	-	-
+decl	function:stdlib.fs/atomic-replace-status-owned	function	stdlib/fs.tl	1035	1	ordinary	-	-	-
+decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2620	1	ordinary	-	-	-
+decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1247	3	unsafe	-	-	-
+decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3127	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2242	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2198	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2154	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2238	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2160	1	ordinary	-	-	-
+decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2607	1	ordinary	-	-	-
+decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2633	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2099	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2075	5	unsafe	-	-	-
+decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2958	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2964	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2952	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2124	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2130	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2649	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2841	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire-shared	function	stdlib/fs.tl	2858	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1158	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-mode	function	stdlib/fs.tl	1075	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1152	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2889	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire	function	stdlib/fs.tl	2871	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire-mode	function	stdlib/fs.tl	2875	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2120	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2106	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2138	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2134	1	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-nt-create-result-from-status	function	stdlib/fs.tl	583	1	ordinary	-	-	-
+decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2591	1	ordinary	-	-	-
+decl	function:stdlib.fs/linux-dirent-name	function	stdlib/fs.tl	1383	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-dirent-reclen	function	stdlib/fs.tl	1369	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-file-kind-from-mode	function	stdlib/fs.tl	1849	3	ordinary	-	-	-
+decl	function:stdlib.fs/linux-file-metadata-probe	function	stdlib/fs.tl	1861	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-open-dir-owned	function	stdlib/fs.tl	1391	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-read-dir	function	stdlib/fs.tl	1490	3	ordinary	-	-	-
+decl	function:stdlib.fs/linux-read-dir-append-page!	function	stdlib/fs.tl	1418	3	ordinary	-	-	-
+decl	function:stdlib.fs/linux-read-dir-fd	function	stdlib/fs.tl	1458	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-read-dir-status	function	stdlib/fs.tl	1404	3	ordinary	-	-	-
 decl	function:stdlib.fs/linux-syscall-flock	function	stdlib/fs.tl	132	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getcwd	function	stdlib/fs.tl	153	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getdents64	function	stdlib/fs.tl	192	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getpid	function	stdlib/fs.tl	141	1	ordinary	-	-	-
 decl	function:stdlib.fs/linux-syscall-mkdir	function	stdlib/fs.tl	88	3	unsafe	-	-	-
-decl	function:stdlib.fs/linux-syscall-newfstatat	function	stdlib/fs.tl	1802	5	unsafe	-	-	-
+decl	function:stdlib.fs/linux-syscall-newfstatat	function	stdlib/fs.tl	1790	5	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-openat	function	stdlib/fs.tl	174	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-rename	function	stdlib/fs.tl	121	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-rmdir	function	stdlib/fs.tl	110	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-unlink	function	stdlib/fs.tl	99	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1755	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2982	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1750	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1777	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1743	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1762	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2986	1	ordinary	-	-	-
-decl	function:stdlib.fs/mkdir-status	function	stdlib/fs.tl	969	1	ordinary	-	-	-
-decl	function:stdlib.fs/mkdir-status-owned	function	stdlib/fs.tl	954	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2349	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2339	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2328	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2542	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2565	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2445	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2381	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2510	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1908	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2528	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2377	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2362	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2304	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2310	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2316	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2322	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2407	1	ordinary	-	-	-
-decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1213	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1685	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1314	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1290	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-bytes-string	function	stdlib/fs.tl	1373	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1268	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1691	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	3022	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	3045	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1681	1	ordinary	-	-	-
-decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2931	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-dir-status	function	stdlib/fs.tl	1011	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-dir-status-owned	function	stdlib/fs.tl	996	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-file-status	function	stdlib/fs.tl	990	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-file-status-owned	function	stdlib/fs.tl	975	1	ordinary	-	-	-
-decl	function:stdlib.fs/rename-status	function	stdlib/fs.tl	1036	1	ordinary	-	-	-
-decl	function:stdlib.fs/rename-status-owned	function	stdlib/fs.tl	1017	1	ordinary	-	-	-
-decl	function:stdlib.fs/status-from-result	function	stdlib/fs.tl	948	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1743	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2970	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1738	3	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1765	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1731	3	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1750	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2974	1	ordinary	-	-	-
+decl	function:stdlib.fs/mkdir-status	function	stdlib/fs.tl	957	1	ordinary	-	-	-
+decl	function:stdlib.fs/mkdir-status-owned	function	stdlib/fs.tl	942	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2337	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2327	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2316	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2530	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2553	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2433	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2369	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2498	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1896	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2516	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2365	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2350	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2292	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2298	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2304	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2310	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2395	1	ordinary	-	-	-
+decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1201	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1673	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1302	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1278	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-bytes-string	function	stdlib/fs.tl	1361	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1256	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1679	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	3010	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	3033	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1669	1	ordinary	-	-	-
+decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2919	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-dir-status	function	stdlib/fs.tl	999	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-dir-status-owned	function	stdlib/fs.tl	984	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-file-status	function	stdlib/fs.tl	978	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-file-status-owned	function	stdlib/fs.tl	963	1	ordinary	-	-	-
+decl	function:stdlib.fs/rename-status	function	stdlib/fs.tl	1024	1	ordinary	-	-	-
+decl	function:stdlib.fs/rename-status-owned	function	stdlib/fs.tl	1005	1	ordinary	-	-	-
+decl	function:stdlib.fs/status-from-result	function	stdlib/fs.tl	936	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-contains?	function	stdlib/fs.tl	71	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-get	function	stdlib/fs.tl	63	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-len	function	stdlib/fs.tl	58	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-new	function	stdlib/fs.tl	41	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-push!	function	stdlib/fs.tl	46	1	ordinary	-	-	-
-decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3129	1	ordinary	-	-	-
-decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3099	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2820	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3181	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3191	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3121	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2942	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2954	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	3006	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2992	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2673	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2689	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	3054	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	3067	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2912	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2775	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3085	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2705	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3071	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2792	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-access-denied?	function	stdlib/fs.tl	657	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-already-exists?	function	stdlib/fs.tl	639	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-failed?	function	stdlib/fs.tl	664	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-handle-or	function	stdlib/fs.tl	631	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-not-found?	function	stdlib/fs.tl	651	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	625	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	645	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	591	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2300	1	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2585	1	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2573	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2040	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2281	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1710	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2276	1	ordinary	-	-	-
+decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3117	1	ordinary	-	-	-
+decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3087	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2808	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3169	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3179	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3109	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2930	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2942	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	2994	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2980	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2661	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2677	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	3042	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	3055	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2900	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2763	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3073	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2693	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3059	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2780	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-access-denied?	function	stdlib/fs.tl	645	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-already-exists?	function	stdlib/fs.tl	627	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-failed?	function	stdlib/fs.tl	652	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-handle-or	function	stdlib/fs.tl	619	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-not-found?	function	stdlib/fs.tl	639	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	613	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	633	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2288	1	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2573	1	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2561	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2028	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2269	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1698	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2264	1	ordinary	-	-	-
 decl	struct:stdlib.fs/FsStringVector	struct	stdlib/fs.tl	37	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsIoStatusBlock	struct	stdlib/fs.tl	490	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsObjectAttributes	struct	stdlib/fs.tl	481	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsUnicodeString	struct	stdlib/fs.tl	475	1	ordinary	-	-	-
-decl	value:stdlib.fs/file-lock-busy-status	value	stdlib/fs.tl	1077	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2158	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2162	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1702	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1706	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1698	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-empty-path	value	stdlib/fs.tl	1832	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1220	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-symlink-nofollow	value	stdlib/fs.tl	1856	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1253	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1249	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1224	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-buffer-size	value	stdlib/fs.tl	1820	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-device-offset	value	stdlib/fs.tl	1824	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-directory-mode	value	stdlib/fs.tl	1852	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-inode-offset	value	stdlib/fs.tl	1828	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-mode-kind-mask	value	stdlib/fs.tl	1844	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-mode-offset	value	stdlib/fs.tl	1836	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-regular-mode	value	stdlib/fs.tl	1848	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-stat-size-offset	value	stdlib/fs.tl	1840	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1228	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2258	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2154	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2266	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1717	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1721	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-normal	value	stdlib/fs.tl	543	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1725	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1729	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-create	value	stdlib/fs.tl	523	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-directory-file	value	stdlib/fs.tl	531	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-list-directory	value	stdlib/fs.tl	571	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-non-directory-file	value	stdlib/fs.tl	535	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-open	value	stdlib/fs.tl	527	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-open-reparse-point	value	stdlib/fs.tl	519	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-read-data	value	stdlib/fs.tl	563	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-delete	value	stdlib/fs.tl	555	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-read	value	stdlib/fs.tl	547	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-write	value	stdlib/fs.tl	551	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1733	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1737	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-synchronous-io-nonalert	value	stdlib/fs.tl	539	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-write-data	value	stdlib/fs.tl	567	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1240	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1236	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1232	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1245	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-obj-case-insensitive	value	stdlib/fs.tl	511	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-obj-dont-reparse	value	stdlib/fs.tl	515	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-synchronize	value	stdlib/fs.tl	559	1	ordinary	-	-	-
-decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2262	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsIoStatusBlock	struct	stdlib/fs.tl	478	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsObjectAttributes	struct	stdlib/fs.tl	469	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsUnicodeString	struct	stdlib/fs.tl	463	1	ordinary	-	-	-
+decl	value:stdlib.fs/file-lock-busy-status	value	stdlib/fs.tl	1065	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2146	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2150	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1690	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1694	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1686	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-empty-path	value	stdlib/fs.tl	1820	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1208	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-symlink-nofollow	value	stdlib/fs.tl	1844	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1241	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1237	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1212	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-buffer-size	value	stdlib/fs.tl	1808	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-device-offset	value	stdlib/fs.tl	1812	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-directory-mode	value	stdlib/fs.tl	1840	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-inode-offset	value	stdlib/fs.tl	1816	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-mode-kind-mask	value	stdlib/fs.tl	1832	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-mode-offset	value	stdlib/fs.tl	1824	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-regular-mode	value	stdlib/fs.tl	1836	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-stat-size-offset	value	stdlib/fs.tl	1828	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1216	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2246	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2142	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2254	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1705	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1709	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-normal	value	stdlib/fs.tl	531	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1713	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1717	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-create	value	stdlib/fs.tl	511	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-directory-file	value	stdlib/fs.tl	519	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-list-directory	value	stdlib/fs.tl	559	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-non-directory-file	value	stdlib/fs.tl	523	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-open	value	stdlib/fs.tl	515	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-open-reparse-point	value	stdlib/fs.tl	507	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-read-data	value	stdlib/fs.tl	551	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-delete	value	stdlib/fs.tl	543	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-read	value	stdlib/fs.tl	535	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-write	value	stdlib/fs.tl	539	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1721	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1725	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-synchronous-io-nonalert	value	stdlib/fs.tl	527	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-write-data	value	stdlib/fs.tl	555	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1228	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1224	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1220	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1233	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-obj-case-insensitive	value	stdlib/fs.tl	499	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-obj-dont-reparse	value	stdlib/fs.tl	503	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-synchronize	value	stdlib/fs.tl	547	1	ordinary	-	-	-
+decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2250	1	ordinary	-	-	-
 extern-link	extern:stdlib.fs/fs-windows-get-current-directory	GetCurrentDirectoryA
 extern-link	extern:stdlib.fs/fs-windows-get-current-process-id	GetCurrentProcessId
 operation	function:stdlib.fs/atomic-replace-status-owned	surface:__tl_array-data
@@ -1004,6 +1004,7 @@ reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:+
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:-
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:/
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:<
+reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:<=
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:=
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:>
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:>=
@@ -1012,6 +1013,7 @@ reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_array-set
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:begin
+reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:bit-or
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:cast
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:if
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:not
@@ -1863,11 +1865,13 @@ reaches-operation	function:stdlib.fs/path-ends-separator?	surface:string-ref
 reaches-operation	function:stdlib.fs/path-join	surface:+
 reaches-operation	function:stdlib.fs/path-join	surface:-
 reaches-operation	function:stdlib.fs/path-join	surface:<
+reaches-operation	function:stdlib.fs/path-join	surface:<=
 reaches-operation	function:stdlib.fs/path-join	surface:=
 reaches-operation	function:stdlib.fs/path-join	surface:>
 reaches-operation	function:stdlib.fs/path-join	surface:>=
 reaches-operation	function:stdlib.fs/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join	surface:begin
+reaches-operation	function:stdlib.fs/path-join	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join	surface:cast
 reaches-operation	function:stdlib.fs/path-join	surface:if
 reaches-operation	function:stdlib.fs/path-join	surface:not
@@ -1887,11 +1891,13 @@ reaches-operation	function:stdlib.fs/path-join	surface:while
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:+
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:-
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:begin
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:cast
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:if
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:not
@@ -1922,6 +1928,7 @@ reaches-operation	function:stdlib.fs/path-normalize	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-ref
 reaches-operation	function:stdlib.fs/path-normalize	surface:begin
+reaches-operation	function:stdlib.fs/path-normalize	surface:bit-or
 reaches-operation	function:stdlib.fs/path-normalize	surface:cast
 reaches-operation	function:stdlib.fs/path-normalize	surface:if
 reaches-operation	function:stdlib.fs/path-normalize	surface:not
@@ -2023,6 +2030,7 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:__tl_string_len
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-length
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-ref
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:begin
+reaches-operation	function:stdlib.fs/path-safe-relative?	surface:bit-or
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:cast
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:if
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:not
@@ -2042,12 +2050,14 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-offset
@@ -2062,12 +2072,14 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-offset
@@ -2206,22 +2218,20 @@ reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:ptr-read
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:unsafe
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:while
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:+
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:-
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:<
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:=
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:>
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_array-data
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:array-length
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:array-ref
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:if
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:ptr-cast
+reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:string-from-bytes
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:unsafe
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:while
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:!=
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:=
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:cast
@@ -2535,11 +2545,13 @@ reaches-operation	function:stdlib.fs/temp-name	surface:+
 reaches-operation	function:stdlib.fs/temp-name	surface:-
 reaches-operation	function:stdlib.fs/temp-name	surface:/
 reaches-operation	function:stdlib.fs/temp-name	surface:<
+reaches-operation	function:stdlib.fs/temp-name	surface:<=
 reaches-operation	function:stdlib.fs/temp-name	surface:=
 reaches-operation	function:stdlib.fs/temp-name	surface:>
 reaches-operation	function:stdlib.fs/temp-name	surface:>=
 reaches-operation	function:stdlib.fs/temp-name	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/temp-name	surface:begin
+reaches-operation	function:stdlib.fs/temp-name	surface:bit-or
 reaches-operation	function:stdlib.fs/temp-name	surface:cast
 reaches-operation	function:stdlib.fs/temp-name	surface:if
 reaches-operation	function:stdlib.fs/temp-name	surface:ptr-cast
@@ -2588,6 +2600,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:+
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:-
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:/
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>=
@@ -2596,6 +2609,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:begin
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:bit-or
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:cast
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:if
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:ptr->int
@@ -2625,6 +2639,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:atomic-load
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:int->ptr
@@ -2651,6 +2666,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:+
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:-
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:/
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:<
+reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:<=
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:=
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:>
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:>=
@@ -2659,6 +2675,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_array-s
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:not
@@ -3045,6 +3062,7 @@ reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:unsafe
 reaches-operation	function:stdlib.fs/try-rename	surface:+
 reaches-operation	function:stdlib.fs/try-rename	surface:-
 reaches-operation	function:stdlib.fs/try-rename	surface:<
+reaches-operation	function:stdlib.fs/try-rename	surface:<=
 reaches-operation	function:stdlib.fs/try-rename	surface:=
 reaches-operation	function:stdlib.fs/try-rename	surface:>
 reaches-operation	function:stdlib.fs/try-rename	surface:>=
@@ -3053,6 +3071,7 @@ reaches-operation	function:stdlib.fs/try-rename	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-rename	surface:begin
+reaches-operation	function:stdlib.fs/try-rename	surface:bit-or
 reaches-operation	function:stdlib.fs/try-rename	surface:cast
 reaches-operation	function:stdlib.fs/try-rename	surface:if
 reaches-operation	function:stdlib.fs/try-rename	surface:ptr->int
@@ -3400,6 +3419,7 @@ unsafe-declaration-path	function:stdlib.fs/path-unc-anchor-end	present
 unsafe-declaration-path	function:stdlib.fs/read-dir	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-append-bounded-entry!	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-append-entry!	present
+unsafe-declaration-path	function:stdlib.fs/read-dir-bytes-string	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-dot-entry?	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-payload	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-split	present
@@ -3858,92 +3878,91 @@ call	macro:stdlib.fs/path-join-fold	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.fs/path-join-fold	function:stdlib.comptime/expr-list-nth
 call	macro:stdlib.fs/path-join-many	function:stdlib.comptime/expr-list-length
 call	macro:stdlib.fs/path-join-many	function:stdlib.comptime/expr-list-nth
-decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1368	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2270	1	ordinary	-	-	-
-decl	enum:stdlib.fs/FsWindowsNtCreateResult	enum	stdlib/fs.tl	496	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2045	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2290	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2285	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsFileTryLock	enum	stdlib/fs.tl	2877	1	ordinary	-	-	-
-decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2295	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsDirectoryPayload	enum	stdlib/fs.tl	1356	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsFileKind	enum	stdlib/fs.tl	2258	1	ordinary	-	-	-
+decl	enum:stdlib.fs/FsWindowsNtCreateResult	enum	stdlib/fs.tl	484	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileIdentity	enum	stdlib/fs.tl	2033	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileKind	enum	stdlib/fs.tl	2278	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileLock	enum	stdlib/fs.tl	2273	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsFileTryLock	enum	stdlib/fs.tl	2865	1	ordinary	-	-	-
+decl	enum:stdlib.fs/ResultFsMetadata	enum	stdlib/fs.tl	2283	1	ordinary	-	-	-
 decl	enum:stdlib.fs/ResultIoStringVector	enum	stdlib/fs.tl	53	1	ordinary	-	-	-
 decl	extern:stdlib.fs/fs-win-are-file-apis-ansi	extern	stdlib/fs.tl	392	3	ordinary	-	-	-
-decl	extern:stdlib.fs/fs-win-close-handle	extern	stdlib/fs.tl	464	5	unsafe	-	-	-
+decl	extern:stdlib.fs/fs-win-close-handle	extern	stdlib/fs.tl	452	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-create-directory	extern	stdlib/fs.tl	217	5	unsafe	-	-	-
-decl	extern:stdlib.fs/fs-win-create-file	extern	stdlib/fs.tl	431	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-delete-file	extern	stdlib/fs.tl	227	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-find-close	extern	stdlib/fs.tl	279	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-find-first-file	extern	stdlib/fs.tl	269	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-find-next-file	extern	stdlib/fs.tl	274	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-get-file-attributes-ex	extern	stdlib/fs.tl	261	5	unsafe	-	-	-
-decl	extern:stdlib.fs/fs-win-get-file-information	extern	stdlib/fs.tl	469	5	unsafe	-	-	-
+decl	extern:stdlib.fs/fs-win-get-file-information	extern	stdlib/fs.tl	457	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-get-last-error	extern	stdlib/fs.tl	229	14	ordinary	-	-	-
-decl	extern:stdlib.fs/fs-win-lock-file-ex	extern	stdlib/fs.tl	443	5	unsafe	-	-	-
+decl	extern:stdlib.fs/fs-win-lock-file-ex	extern	stdlib/fs.tl	431	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-move-file-ex	extern	stdlib/fs.tl	385	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-multi-byte-to-wide-char	extern	stdlib/fs.tl	397	5	unsafe	-	-	-
-decl	extern:stdlib.fs/fs-win-nt-create-file	extern	stdlib/fs.tl	577	5	unsafe	-	-	-
+decl	extern:stdlib.fs/fs-win-nt-create-file	extern	stdlib/fs.tl	565	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-remove-directory	extern	stdlib/fs.tl	222	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-set-file-information	extern	stdlib/fs.tl	421	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-sleep	extern	stdlib/fs.tl	234	3	ordinary	-	-	-
-decl	extern:stdlib.fs/fs-win-unlock-file-ex	extern	stdlib/fs.tl	454	5	unsafe	-	-	-
+decl	extern:stdlib.fs/fs-win-unlock-file-ex	extern	stdlib/fs.tl	442	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-win-wide-char-to-multi-byte	extern	stdlib/fs.tl	408	5	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-windows-get-current-directory	extern	stdlib/fs.tl	378	3	unsafe	-	-	-
 decl	extern:stdlib.fs/fs-windows-get-current-process-id	extern	stdlib/fs.tl	374	1	ordinary	-	-	-
-decl	function:stdlib.fs/atomic-replace-status-owned	function	stdlib/fs.tl	1047	1	ordinary	-	-	-
-decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2632	1	ordinary	-	-	-
-decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1259	3	unsafe	-	-	-
-decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3139	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2254	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2210	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2166	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2250	1	ordinary	-	-	-
-decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2172	1	ordinary	-	-	-
-decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2619	1	ordinary	-	-	-
-decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2645	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2111	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2052	5	unsafe	-	-	-
-decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2970	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2976	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2964	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2136	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2142	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2661	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2853	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-acquire-shared	function	stdlib/fs.tl	2870	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1170	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-open-mode	function	stdlib/fs.tl	1087	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1164	3	unsafe	-	-	-
-decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2901	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-try-acquire	function	stdlib/fs.tl	2883	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-lock-try-acquire-mode	function	stdlib/fs.tl	2887	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2132	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2118	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2150	1	ordinary	-	-	-
-decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2146	1	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-atomic-path-status	function	stdlib/fs.tl	790	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-atomic-replace	function	stdlib/fs.tl	896	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-error-status	function	stdlib/fs.tl	1526	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-file-kind-from-attributes	function	stdlib/fs.tl	1956	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-file-metadata-probe	function	stdlib/fs.tl	1987	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-file-size-from-data	function	stdlib/fs.tl	1970	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-find-data-name	function	stdlib/fs.tl	1565	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-finish-atomic-replace	function	stdlib/fs.tl	841	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-last-error-status	function	stdlib/fs.tl	1543	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-legacy-atomic-replace	function	stdlib/fs.tl	804	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-metadata-error-status	function	stdlib/fs.tl	1947	3	ordinary	-	-	-
+decl	function:stdlib.fs/atomic-replace-status-owned	function	stdlib/fs.tl	1035	1	ordinary	-	-	-
+decl	function:stdlib.fs/basename	function	stdlib/fs.tl	2620	1	ordinary	-	-	-
+decl	function:stdlib.fs/c-string-byte	function	stdlib/fs.tl	1247	3	unsafe	-	-	-
+decl	function:stdlib.fs/create-temp-dir-loop	function	stdlib/fs.tl	3127	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir	function	stdlib/fs.tl	2242	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-loop	function	stdlib/fs.tl	2198	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-next-capacity	function	stdlib/fs.tl	2154	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status	function	stdlib/fs.tl	2238	1	ordinary	-	-	-
+decl	function:stdlib.fs/current-dir-status-loop	function	stdlib/fs.tl	2160	1	ordinary	-	-	-
+decl	function:stdlib.fs/dirname	function	stdlib/fs.tl	2607	1	ordinary	-	-	-
+decl	function:stdlib.fs/extension	function	stdlib/fs.tl	2633	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity	function	stdlib/fs.tl	2099	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-identity-from-path	function	stdlib/fs.tl	2040	5	unsafe	-	-	-
+decl	function:stdlib.fs/file-kind-directory?	function	stdlib/fs.tl	2958	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-other?	function	stdlib/fs.tl	2964	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-regular?	function	stdlib/fs.tl	2952	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status	function	stdlib/fs.tl	2124	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-no-follow	function	stdlib/fs.tl	2130	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-kind-status-result	function	stdlib/fs.tl	2649	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire	function	stdlib/fs.tl	2841	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-acquire-shared	function	stdlib/fs.tl	2858	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-close-status	function	stdlib/fs.tl	1158	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-mode	function	stdlib/fs.tl	1075	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-open-owned	function	stdlib/fs.tl	1152	3	unsafe	-	-	-
+decl	function:stdlib.fs/file-lock-release	function	stdlib/fs.tl	2889	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire	function	stdlib/fs.tl	2871	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-lock-try-acquire-mode	function	stdlib/fs.tl	2875	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe	function	stdlib/fs.tl	2120	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-metadata-probe-with-links	function	stdlib/fs.tl	2106	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-size	function	stdlib/fs.tl	2138	1	ordinary	-	-	-
+decl	function:stdlib.fs/file-size-status	function	stdlib/fs.tl	2134	1	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-atomic-path-status	function	stdlib/fs.tl	778	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-atomic-replace	function	stdlib/fs.tl	884	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-error-status	function	stdlib/fs.tl	1514	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-file-kind-from-attributes	function	stdlib/fs.tl	1944	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-file-metadata-probe	function	stdlib/fs.tl	1975	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-file-size-from-data	function	stdlib/fs.tl	1958	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-find-data-name	function	stdlib/fs.tl	1553	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-finish-atomic-replace	function	stdlib/fs.tl	829	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-last-error-status	function	stdlib/fs.tl	1531	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-legacy-atomic-replace	function	stdlib/fs.tl	792	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-metadata-error-status	function	stdlib/fs.tl	1935	3	ordinary	-	-	-
 decl	function:stdlib.fs/fs-windows-mkdir	function	stdlib/fs.tl	288	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-nonzero-status	function	stdlib/fs.tl	1549	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-nt-create-result-from-status	function	stdlib/fs.tl	595	1	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-read-dir	function	stdlib/fs.tl	1615	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-read-dir-pattern	function	stdlib/fs.tl	1557	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-read-dir-status	function	stdlib/fs.tl	1586	3	ordinary	-	-	-
-decl	function:stdlib.fs/fs-windows-rename	function	stdlib/fs.tl	731	5	unsafe	-	-	-
-decl	function:stdlib.fs/fs-windows-replace-with-info	function	stdlib/fs.tl	858	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-nonzero-status	function	stdlib/fs.tl	1537	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-nt-create-result-from-status	function	stdlib/fs.tl	583	1	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-read-dir	function	stdlib/fs.tl	1603	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-read-dir-pattern	function	stdlib/fs.tl	1545	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-read-dir-status	function	stdlib/fs.tl	1574	3	ordinary	-	-	-
+decl	function:stdlib.fs/fs-windows-rename	function	stdlib/fs.tl	719	5	unsafe	-	-	-
+decl	function:stdlib.fs/fs-windows-replace-with-info	function	stdlib/fs.tl	846	5	unsafe	-	-	-
 decl	function:stdlib.fs/fs-windows-rmdir	function	stdlib/fs.tl	352	5	unsafe	-	-	-
 decl	function:stdlib.fs/fs-windows-transient-error-code?	function	stdlib/fs.tl	248	3	ordinary	-	-	-
 decl	function:stdlib.fs/fs-windows-transient-retry-pause	function	stdlib/fs.tl	255	3	ordinary	-	-	-
 decl	function:stdlib.fs/fs-windows-unlink	function	stdlib/fs.tl	314	5	unsafe	-	-	-
-decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2603	1	ordinary	-	-	-
+decl	function:stdlib.fs/last-separator-index	function	stdlib/fs.tl	2591	1	ordinary	-	-	-
 decl	function:stdlib.fs/linux-syscall-flock	function	stdlib/fs.tl	132	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getcwd	function	stdlib/fs.tl	153	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-getdents64	function	stdlib/fs.tl	192	3	unsafe	-	-	-
@@ -3953,145 +3972,144 @@ decl	function:stdlib.fs/linux-syscall-openat	function	stdlib/fs.tl	174	3	unsafe	
 decl	function:stdlib.fs/linux-syscall-rename	function	stdlib/fs.tl	121	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-rmdir	function	stdlib/fs.tl	110	3	unsafe	-	-	-
 decl	function:stdlib.fs/linux-syscall-unlink	function	stdlib/fs.tl	99	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1755	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2982	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1750	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1777	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1743	3	unsafe	-	-	-
-decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1762	1	ordinary	-	-	-
-decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2986	1	ordinary	-	-	-
-decl	function:stdlib.fs/mkdir-status	function	stdlib/fs.tl	969	1	ordinary	-	-	-
-decl	function:stdlib.fs/mkdir-status-owned	function	stdlib/fs.tl	954	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2349	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2339	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2328	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2542	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2565	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2445	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2381	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2510	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1908	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2528	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2377	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2362	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2304	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2310	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2316	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2322	1	ordinary	-	-	-
-decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2407	1	ordinary	-	-	-
-decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1213	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1685	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1314	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1290	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-bytes-string	function	stdlib/fs.tl	1373	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1268	3	unsafe	-	-	-
-decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1691	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	3022	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	3045	1	ordinary	-	-	-
-decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1681	1	ordinary	-	-	-
-decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2931	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-dir-status	function	stdlib/fs.tl	1011	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-dir-status-owned	function	stdlib/fs.tl	996	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-file-status	function	stdlib/fs.tl	990	1	ordinary	-	-	-
-decl	function:stdlib.fs/remove-file-status-owned	function	stdlib/fs.tl	975	1	ordinary	-	-	-
-decl	function:stdlib.fs/rename-status	function	stdlib/fs.tl	1036	1	ordinary	-	-	-
-decl	function:stdlib.fs/rename-status-owned	function	stdlib/fs.tl	1017	1	ordinary	-	-	-
-decl	function:stdlib.fs/status-from-result	function	stdlib/fs.tl	948	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-byte-at	function	stdlib/fs.tl	1743	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-kind	function	stdlib/fs.tl	2970	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-at	function	stdlib/fs.tl	1738	3	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-i64-from	function	stdlib/fs.tl	1765	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-at	function	stdlib/fs.tl	1731	3	unsafe	-	-	-
+decl	function:stdlib.fs/metadata-read-u32-from	function	stdlib/fs.tl	1750	1	ordinary	-	-	-
+decl	function:stdlib.fs/metadata-size	function	stdlib/fs.tl	2974	1	ordinary	-	-	-
+decl	function:stdlib.fs/mkdir-status	function	stdlib/fs.tl	957	1	ordinary	-	-	-
+decl	function:stdlib.fs/mkdir-status-owned	function	stdlib/fs.tl	942	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-absolute?	function	stdlib/fs.tl	2337	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-drive-qualified?	function	stdlib/fs.tl	2327	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-ends-separator?	function	stdlib/fs.tl	2316	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-join	function	stdlib/fs.tl	2530	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-join-owned-pair	function	stdlib/fs.tl	2553	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize	function	stdlib/fs.tl	2433	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalize-segment	function	stdlib/fs.tl	2369	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-normalized-escapes?	function	stdlib/fs.tl	2498	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-refers-to-stdout?	function	stdlib/fs.tl	1896	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-safe-relative?	function	stdlib/fs.tl	2516	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render	function	stdlib/fs.tl	2365	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-segment-vec-render-from	function	stdlib/fs.tl	2350	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator	function	stdlib/fs.tl	2292	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator-char	function	stdlib/fs.tl	2298	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-separator?	function	stdlib/fs.tl	2304	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-starts-separator?	function	stdlib/fs.tl	2310	1	ordinary	-	-	-
+decl	function:stdlib.fs/path-unc-anchor-end	function	stdlib/fs.tl	2395	1	ordinary	-	-	-
+decl	function:stdlib.fs/process-id	function	stdlib/fs.tl	1201	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir	function	stdlib/fs.tl	1673	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-append-bounded-entry!	function	stdlib/fs.tl	1302	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-append-entry!	function	stdlib/fs.tl	1278	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-bytes-string	function	stdlib/fs.tl	1361	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-dot-entry?	function	stdlib/fs.tl	1256	3	unsafe	-	-	-
+decl	function:stdlib.fs/read-dir-payload	function	stdlib/fs.tl	1679	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split	function	stdlib/fs.tl	3010	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-split-vec	function	stdlib/fs.tl	3033	1	ordinary	-	-	-
+decl	function:stdlib.fs/read-dir-status	function	stdlib/fs.tl	1669	1	ordinary	-	-	-
+decl	function:stdlib.fs/regular-file-matches?	function	stdlib/fs.tl	2919	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-dir-status	function	stdlib/fs.tl	999	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-dir-status-owned	function	stdlib/fs.tl	984	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-file-status	function	stdlib/fs.tl	978	1	ordinary	-	-	-
+decl	function:stdlib.fs/remove-file-status-owned	function	stdlib/fs.tl	963	1	ordinary	-	-	-
+decl	function:stdlib.fs/rename-status	function	stdlib/fs.tl	1024	1	ordinary	-	-	-
+decl	function:stdlib.fs/rename-status-owned	function	stdlib/fs.tl	1005	1	ordinary	-	-	-
+decl	function:stdlib.fs/status-from-result	function	stdlib/fs.tl	936	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-contains?	function	stdlib/fs.tl	71	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-get	function	stdlib/fs.tl	63	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-len	function	stdlib/fs.tl	58	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-new	function	stdlib/fs.tl	41	1	ordinary	-	-	-
 decl	function:stdlib.fs/string-vector-push!	function	stdlib/fs.tl	46	1	ordinary	-	-	-
-decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3129	1	ordinary	-	-	-
-decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3099	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2820	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3181	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3191	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3121	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2942	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2954	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	3006	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2992	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2673	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2689	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	3054	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	3067	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2912	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2775	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3085	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2705	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3071	1	ordinary	-	-	-
-decl	function:stdlib.fs/try-remove-read-only-file	function	stdlib/fs.tl	2722	3	ordinary	-	-	-
-decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2792	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-full-path-units	function	stdlib/fs.tl	816	3	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-access-denied?	function	stdlib/fs.tl	657	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-already-exists?	function	stdlib/fs.tl	639	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-failed?	function	stdlib/fs.tl	664	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-file-relative	function	stdlib/fs.tl	675	5	unsafe	-	-	-
-decl	function:stdlib.fs/windows-nt-create-handle-or	function	stdlib/fs.tl	631	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-not-found?	function	stdlib/fs.tl	651	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	625	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	645	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	591	1	ordinary	-	-	-
-decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2300	1	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2585	1	ordinary	-	-	-
-decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2573	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2040	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2281	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1710	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2276	1	ordinary	-	-	-
+decl	function:stdlib.fs/temp-name	function	stdlib/fs.tl	3117	1	ordinary	-	-	-
+decl	function:stdlib.fs/temp-root	function	stdlib/fs.tl	3087	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-atomic-replace	function	stdlib/fs.tl	2808	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir	function	stdlib/fs.tl	3169	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-create-temp-dir-in	function	stdlib/fs.tl	3179	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-current-dir	function	stdlib/fs.tl	3109	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind	function	stdlib/fs.tl	2930	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-kind-no-follow	function	stdlib/fs.tl	2942	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata	function	stdlib/fs.tl	2994	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-file-metadata-no-follow	function	stdlib/fs.tl	2980	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir	function	stdlib/fs.tl	2661	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-mkdir-if-missing	function	stdlib/fs.tl	2677	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir	function	stdlib/fs.tl	3042	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-read-dir-vec	function	stdlib/fs.tl	3055	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-regular-file-matches?	function	stdlib/fs.tl	2900	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir	function	stdlib/fs.tl	2763	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-dir-if-exists	function	stdlib/fs.tl	3073	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file	function	stdlib/fs.tl	2693	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-file-if-exists	function	stdlib/fs.tl	3059	1	ordinary	-	-	-
+decl	function:stdlib.fs/try-remove-read-only-file	function	stdlib/fs.tl	2710	3	ordinary	-	-	-
+decl	function:stdlib.fs/try-rename	function	stdlib/fs.tl	2780	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-full-path-units	function	stdlib/fs.tl	804	3	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-access-denied?	function	stdlib/fs.tl	645	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-already-exists?	function	stdlib/fs.tl	627	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-failed?	function	stdlib/fs.tl	652	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-file-relative	function	stdlib/fs.tl	663	5	unsafe	-	-	-
+decl	function:stdlib.fs/windows-nt-create-handle-or	function	stdlib/fs.tl	619	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-not-found?	function	stdlib/fs.tl	639	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	613	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	633	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2288	1	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-fold	macro	stdlib/fs.tl	2573	1	ordinary	-	-	-
+decl	macro:stdlib.fs/path-join-many	macro	stdlib/fs.tl	2561	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileIdentity	struct	stdlib/fs.tl	2028	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileLock	struct	stdlib/fs.tl	2269	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsFileMetadataProbe	struct	stdlib/fs.tl	1698	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsMetadata	struct	stdlib/fs.tl	2264	1	ordinary	-	-	-
 decl	struct:stdlib.fs/FsStringVector	struct	stdlib/fs.tl	37	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsIoStatusBlock	struct	stdlib/fs.tl	490	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsObjectAttributes	struct	stdlib/fs.tl	481	1	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsRenameInfo	struct	stdlib/fs.tl	777	3	ordinary	-	-	-
-decl	struct:stdlib.fs/FsWindowsUnicodeString	struct	stdlib/fs.tl	475	1	ordinary	-	-	-
-decl	value:stdlib.fs/file-lock-busy-status	value	stdlib/fs.tl	1077	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2158	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2162	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1702	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1706	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1698	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1220	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1253	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1249	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1224	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1228	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2258	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2154	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2266	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1717	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1721	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-normal	value	stdlib/fs.tl	543	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1725	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1729	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-create	value	stdlib/fs.tl	523	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-directory-file	value	stdlib/fs.tl	531	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-list-directory	value	stdlib/fs.tl	571	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-non-directory-file	value	stdlib/fs.tl	535	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-open	value	stdlib/fs.tl	527	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-open-reparse-point	value	stdlib/fs.tl	519	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-read-data	value	stdlib/fs.tl	563	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-delete	value	stdlib/fs.tl	555	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-read	value	stdlib/fs.tl	547	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-share-write	value	stdlib/fs.tl	551	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1733	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1737	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-synchronous-io-nonalert	value	stdlib/fs.tl	539	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-file-write-data	value	stdlib/fs.tl	567	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1240	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1236	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1232	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1245	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-obj-case-insensitive	value	stdlib/fs.tl	511	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-obj-dont-reparse	value	stdlib/fs.tl	515	1	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-rename-max-units	value	stdlib/fs.tl	785	3	ordinary	-	-	-
-decl	value:stdlib.fs/fs-windows-synchronize	value	stdlib/fs.tl	559	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsIoStatusBlock	struct	stdlib/fs.tl	478	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsObjectAttributes	struct	stdlib/fs.tl	469	1	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsRenameInfo	struct	stdlib/fs.tl	765	3	ordinary	-	-	-
+decl	struct:stdlib.fs/FsWindowsUnicodeString	struct	stdlib/fs.tl	463	1	ordinary	-	-	-
+decl	value:stdlib.fs/file-lock-busy-status	value	stdlib/fs.tl	1065	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-initial-capacity	value	stdlib/fs.tl	2146	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-current-dir-max-capacity	value	stdlib/fs.tl	2150	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-directory-code	value	stdlib/fs.tl	1690	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-other-code	value	stdlib/fs.tl	1694	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-file-kind-regular-code	value	stdlib/fs.tl	1686	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-at-fdcwd	value	stdlib/fs.tl	1208	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-min-size	value	stdlib/fs.tl	1241	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-dirent-name-offset	value	stdlib/fs.tl	1237	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-linux-open-directory	value	stdlib/fs.tl	1212	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-read-dir-buffer-size	value	stdlib/fs.tl	1216	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-already-exists	value	stdlib/fs.tl	2246	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-status-range	value	stdlib/fs.tl	2142	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-temp-attempt-limit	value	stdlib/fs.tl	2254	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-data-size	value	stdlib/fs.tl	1705	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-directory	value	stdlib/fs.tl	1709	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-normal	value	stdlib/fs.tl	531	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attribute-reparse-point	value	stdlib/fs.tl	1713	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-attributes-offset	value	stdlib/fs.tl	1717	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-create	value	stdlib/fs.tl	511	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-directory-file	value	stdlib/fs.tl	519	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-list-directory	value	stdlib/fs.tl	559	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-non-directory-file	value	stdlib/fs.tl	523	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-open	value	stdlib/fs.tl	515	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-open-reparse-point	value	stdlib/fs.tl	507	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-read-data	value	stdlib/fs.tl	551	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-delete	value	stdlib/fs.tl	543	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-read	value	stdlib/fs.tl	535	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-share-write	value	stdlib/fs.tl	539	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-high-offset	value	stdlib/fs.tl	1721	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-size-low-offset	value	stdlib/fs.tl	1725	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-synchronous-io-nonalert	value	stdlib/fs.tl	527	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-file-write-data	value	stdlib/fs.tl	555	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-capacity	value	stdlib/fs.tl	1228	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-name-offset	value	stdlib/fs.tl	1224	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-data-size	value	stdlib/fs.tl	1220	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-find-name-byte-capacity	value	stdlib/fs.tl	1233	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-obj-case-insensitive	value	stdlib/fs.tl	499	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-obj-dont-reparse	value	stdlib/fs.tl	503	1	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-rename-max-units	value	stdlib/fs.tl	773	3	ordinary	-	-	-
+decl	value:stdlib.fs/fs-windows-synchronize	value	stdlib/fs.tl	547	1	ordinary	-	-	-
 decl	value:stdlib.fs/fs-windows-transient-retry-attempts	value	stdlib/fs.tl	240	3	ordinary	-	-	-
-decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2262	1	ordinary	-	-	-
+decl	value:stdlib.fs/owned-tree-max-depth	value	stdlib/fs.tl	2250	1	ordinary	-	-	-
 extern-link	extern:stdlib.fs/fs-win-are-file-apis-ansi	AreFileApisANSI
 extern-link	extern:stdlib.fs/fs-win-close-handle	CloseHandle
 extern-link	extern:stdlib.fs/fs-win-create-directory	CreateDirectoryW
-extern-link	extern:stdlib.fs/fs-win-create-file	CreateFileA
 extern-link	extern:stdlib.fs/fs-win-delete-file	DeleteFileW
 extern-link	extern:stdlib.fs/fs-win-find-close	FindClose
 extern-link	extern:stdlib.fs/fs-win-find-first-file	FindFirstFileW
@@ -4658,6 +4676,7 @@ reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:atomic-cas!
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:atomic-load
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:atomic-store!
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:begin
+reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:bit-or
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:cast
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:if
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:int->ptr
@@ -5336,12 +5355,14 @@ reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:>=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:array
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:array-length
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:array-ref
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:begin
+reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:int->ptr
@@ -5360,10 +5381,12 @@ reaches-operation	function:stdlib.fs/fs-windows-read-dir	surface:while
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:+
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:-
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:<
+reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:<=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:>=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:begin
+reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:bit-or
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:ptr-cast
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-pattern	surface:ptr-offset
@@ -5378,6 +5401,7 @@ reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:!=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:+
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:-
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:<
+reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:<=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:=
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:>
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:>=
@@ -5389,6 +5413,7 @@ reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:array
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:array-length
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:array-ref
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:begin
+reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:bit-or
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:int->ptr
@@ -5613,11 +5638,13 @@ reaches-operation	function:stdlib.fs/path-ends-separator?	surface:string-ref
 reaches-operation	function:stdlib.fs/path-join	surface:+
 reaches-operation	function:stdlib.fs/path-join	surface:-
 reaches-operation	function:stdlib.fs/path-join	surface:<
+reaches-operation	function:stdlib.fs/path-join	surface:<=
 reaches-operation	function:stdlib.fs/path-join	surface:=
 reaches-operation	function:stdlib.fs/path-join	surface:>
 reaches-operation	function:stdlib.fs/path-join	surface:>=
 reaches-operation	function:stdlib.fs/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join	surface:begin
+reaches-operation	function:stdlib.fs/path-join	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join	surface:cast
 reaches-operation	function:stdlib.fs/path-join	surface:if
 reaches-operation	function:stdlib.fs/path-join	surface:not
@@ -5637,11 +5664,13 @@ reaches-operation	function:stdlib.fs/path-join	surface:while
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:+
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:-
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:begin
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:cast
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:if
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:not
@@ -5672,6 +5701,7 @@ reaches-operation	function:stdlib.fs/path-normalize	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-ref
 reaches-operation	function:stdlib.fs/path-normalize	surface:begin
+reaches-operation	function:stdlib.fs/path-normalize	surface:bit-or
 reaches-operation	function:stdlib.fs/path-normalize	surface:cast
 reaches-operation	function:stdlib.fs/path-normalize	surface:if
 reaches-operation	function:stdlib.fs/path-normalize	surface:not
@@ -5752,6 +5782,7 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:__tl_string_len
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-length
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-ref
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:begin
+reaches-operation	function:stdlib.fs/path-safe-relative?	surface:bit-or
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:cast
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:if
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:not
@@ -5771,12 +5802,14 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-offset
@@ -5791,12 +5824,14 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-offset
@@ -5888,12 +5923,14 @@ reaches-operation	function:stdlib.fs/read-dir	surface:>=
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/read-dir	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir	surface:array
 reaches-operation	function:stdlib.fs/read-dir	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir	surface:array-ref
 reaches-operation	function:stdlib.fs/read-dir	surface:begin
+reaches-operation	function:stdlib.fs/read-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/read-dir	surface:cast
 reaches-operation	function:stdlib.fs/read-dir	surface:if
 reaches-operation	function:stdlib.fs/read-dir	surface:int->ptr
@@ -5934,22 +5971,20 @@ reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:ptr-read
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:unsafe
 reaches-operation	function:stdlib.fs/read-dir-append-entry!	surface:while
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:+
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:-
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:<
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:=
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:>
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_array-data
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:array-length
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:array-ref
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:if
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:ptr-cast
+reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:string-from-bytes
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:unsafe
-reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:while
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:!=
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:=
 reaches-operation	function:stdlib.fs/read-dir-dot-entry?	surface:cast
@@ -5968,12 +6003,14 @@ reaches-operation	function:stdlib.fs/read-dir-payload	surface:>=
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:array
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:array-ref
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:begin
+reaches-operation	function:stdlib.fs/read-dir-payload	surface:bit-or
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:cast
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:if
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:int->ptr
@@ -6041,6 +6078,7 @@ reaches-operation	function:stdlib.fs/read-dir-status	surface:!=
 reaches-operation	function:stdlib.fs/read-dir-status	surface:+
 reaches-operation	function:stdlib.fs/read-dir-status	surface:-
 reaches-operation	function:stdlib.fs/read-dir-status	surface:<
+reaches-operation	function:stdlib.fs/read-dir-status	surface:<=
 reaches-operation	function:stdlib.fs/read-dir-status	surface:=
 reaches-operation	function:stdlib.fs/read-dir-status	surface:>
 reaches-operation	function:stdlib.fs/read-dir-status	surface:>=
@@ -6052,6 +6090,7 @@ reaches-operation	function:stdlib.fs/read-dir-status	surface:array
 reaches-operation	function:stdlib.fs/read-dir-status	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir-status	surface:array-ref
 reaches-operation	function:stdlib.fs/read-dir-status	surface:begin
+reaches-operation	function:stdlib.fs/read-dir-status	surface:bit-or
 reaches-operation	function:stdlib.fs/read-dir-status	surface:cast
 reaches-operation	function:stdlib.fs/read-dir-status	surface:if
 reaches-operation	function:stdlib.fs/read-dir-status	surface:int->ptr
@@ -6343,11 +6382,13 @@ reaches-operation	function:stdlib.fs/temp-name	surface:+
 reaches-operation	function:stdlib.fs/temp-name	surface:-
 reaches-operation	function:stdlib.fs/temp-name	surface:/
 reaches-operation	function:stdlib.fs/temp-name	surface:<
+reaches-operation	function:stdlib.fs/temp-name	surface:<=
 reaches-operation	function:stdlib.fs/temp-name	surface:=
 reaches-operation	function:stdlib.fs/temp-name	surface:>
 reaches-operation	function:stdlib.fs/temp-name	surface:>=
 reaches-operation	function:stdlib.fs/temp-name	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/temp-name	surface:begin
+reaches-operation	function:stdlib.fs/temp-name	surface:bit-or
 reaches-operation	function:stdlib.fs/temp-name	surface:cast
 reaches-operation	function:stdlib.fs/temp-name	surface:if
 reaches-operation	function:stdlib.fs/temp-name	surface:ptr-cast
@@ -6393,6 +6434,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:+
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:-
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:/
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>=
@@ -6405,6 +6447,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:array
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:array-length
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:array-ref
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:begin
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:bit-or
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:cast
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:comptime
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:if
@@ -6442,6 +6485,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:atomic-cas!
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:atomic-load
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:atomic-store!
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:int->ptr
@@ -6482,6 +6526,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:atomic-cas!
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:atomic-load
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:atomic-store!
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:int->ptr
@@ -6718,12 +6763,14 @@ reaches-operation	function:stdlib.fs/try-read-dir	surface:>=
 reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-read-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-read-dir	surface:array
 reaches-operation	function:stdlib.fs/try-read-dir	surface:array-length
 reaches-operation	function:stdlib.fs/try-read-dir	surface:array-ref
 reaches-operation	function:stdlib.fs/try-read-dir	surface:begin
+reaches-operation	function:stdlib.fs/try-read-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/try-read-dir	surface:cast
 reaches-operation	function:stdlib.fs/try-read-dir	surface:if
 reaches-operation	function:stdlib.fs/try-read-dir	surface:int->ptr
@@ -6751,12 +6798,14 @@ reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:>=
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:array
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:array-length
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:array-ref
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:begin
+reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:bit-or
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:cast
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:if
 reaches-operation	function:stdlib.fs/try-read-dir-vec	surface:int->ptr
@@ -6980,6 +7029,7 @@ reaches-operation	function:stdlib.fs/try-rename	surface:atomic-cas!
 reaches-operation	function:stdlib.fs/try-rename	surface:atomic-load
 reaches-operation	function:stdlib.fs/try-rename	surface:atomic-store!
 reaches-operation	function:stdlib.fs/try-rename	surface:begin
+reaches-operation	function:stdlib.fs/try-rename	surface:bit-or
 reaches-operation	function:stdlib.fs/try-rename	surface:cast
 reaches-operation	function:stdlib.fs/try-rename	surface:if
 reaches-operation	function:stdlib.fs/try-rename	surface:int->ptr
@@ -7084,7 +7134,6 @@ scc	enum:stdlib.fs/ResultIoStringVector	enum:stdlib.fs/ResultIoStringVector
 scc	extern:stdlib.fs/fs-win-are-file-apis-ansi	extern:stdlib.fs/fs-win-are-file-apis-ansi
 scc	extern:stdlib.fs/fs-win-close-handle	extern:stdlib.fs/fs-win-close-handle
 scc	extern:stdlib.fs/fs-win-create-directory	extern:stdlib.fs/fs-win-create-directory
-scc	extern:stdlib.fs/fs-win-create-file	extern:stdlib.fs/fs-win-create-file
 scc	extern:stdlib.fs/fs-win-delete-file	extern:stdlib.fs/fs-win-delete-file
 scc	extern:stdlib.fs/fs-win-find-close	extern:stdlib.fs/fs-win-find-close
 scc	extern:stdlib.fs/fs-win-find-first-file	extern:stdlib.fs/fs-win-find-first-file
@@ -7333,7 +7382,6 @@ unresolved-call	function:stdlib.fs/try-create-temp-dir-in	function:stdlib.string
 unresolved-call	function:stdlib.fs/try-rename	function:stdlib.string/string-length
 unsafe-declaration-path	extern:stdlib.fs/fs-win-close-handle	present
 unsafe-declaration-path	extern:stdlib.fs/fs-win-create-directory	present
-unsafe-declaration-path	extern:stdlib.fs/fs-win-create-file	present
 unsafe-declaration-path	extern:stdlib.fs/fs-win-delete-file	present
 unsafe-declaration-path	extern:stdlib.fs/fs-win-find-close	present
 unsafe-declaration-path	extern:stdlib.fs/fs-win-find-first-file	present
@@ -7414,6 +7462,7 @@ unsafe-declaration-path	function:stdlib.fs/path-unc-anchor-end	present
 unsafe-declaration-path	function:stdlib.fs/read-dir	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-append-bounded-entry!	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-append-entry!	present
+unsafe-declaration-path	function:stdlib.fs/read-dir-bytes-string	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-dot-entry?	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-payload	present
 unsafe-declaration-path	function:stdlib.fs/read-dir-split	present

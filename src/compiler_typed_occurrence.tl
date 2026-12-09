@@ -469,11 +469,17 @@
   ;; point (checked != owner: conditional MarkLive on the owner's unjoined
   ;; marker). No child, and the result is unit.
   (ThreadUsersIfLive TypedBinderId TypedBinderId)
-  ;; Registers a local or pattern binder (first) holding a thread handle or
-  ;; spawn result of atomic arena owner (second) so every scope exit leaving it
-  ;; and every `set!` overwriting it marks the owner's unjoined marker if live.
+  ;; Registers a local, `with`, or pattern binder (first) holding a thread
+  ;; handle or spawn result of atomic arena owner (second). When the third flag
+  ;; is false, every scope exit leaving it and every `set!` overwriting it marks
+  ;; the owner's unjoined marker if live; when true (a `with` binding whose
+  ;; cleanup provably joins param 0), only `set!` overwrites mark the owner.
   ;; No child, and the result is unit.
-  (TrackThreadUser TypedBinderId TypedBinderId)
+  (TrackThreadUser TypedBinderId TypedBinderId bool)
+  ;; Wraps a call argument holding a thread handle of atomic arena owner (one
+  ;; child, same type) so a later operand's early exit marks the owner's
+  ;; unjoined marker if the evaluated temporary is still live.
+  (TrackOperandThreadUser TypedBinderId)
   ;; Before a safe destroy or rewind of an atomic arena owner (the second
   ;; binder), the first must be released: the owner itself when it has no
   ;; thread users left, or a live thread handle holding its region when it was
@@ -1703,10 +1709,13 @@
           (try (typed-binder-ok store checked))
           (try (typed-binder-ok store owner))
           (= count 0)]
-        [(TypedOperation.TrackThreadUser user owner)
+        [(TypedOperation.TrackThreadUser user owner _)
           (try (typed-binder-ok store user))
           (try (typed-binder-ok store owner))
           (= count 0)]
+        [(TypedOperation.TrackOperandThreadUser owner)
+          (try (typed-binder-ok store owner))
+          (= count 1)]
         [(TypedOperation.RequireReleased checked owner)
           (try (typed-binder-ok store checked))
           (try (typed-binder-ok store owner))

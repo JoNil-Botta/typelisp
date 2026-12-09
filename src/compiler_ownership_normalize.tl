@@ -1534,9 +1534,13 @@
   ;; A thread handle of the atomic arena owner (second) was lost (when first ==
   ;; second) or may still be live (first != second: conditional MarkLive).
   (ThreadUsersIfLive (Box NormalizeBinderPair))
-  ;; Track a local/pattern binder (first) holding a thread handle of atomic
-  ;; arena owner (second) across scope exits and `set!` overwrites.
-  (TrackThreadUser (Box NormalizeBinderPair))
+  ;; Track a local/`with`/pattern binder (first) holding a thread handle of
+  ;; atomic arena owner (second): kind 0 tracks exits and `set!` overwrites,
+  ;; kind 1 (`with` whose cleanup joins param 0) tracks `set!` overwrites only.
+  (TrackThreadUser (Box NormalizeBinderPairKind))
+  ;; Track an evaluated call operand holding a thread handle of atomic arena
+  ;; owner across later-operand early exits (`normalize-operands!`).
+  (TrackOperandThreadUser typed.TypedBinderId)
   ;; The first binder is released before the atomic arena owner (the second)
   ;; is: the owner's thread-users marker, or a thread handle, is empty.
   (RequireReleased (Box NormalizeBinderPair))
@@ -1652,13 +1656,20 @@
             (NormalizeBinderPair
               (typed.TypedBinderId (normalize-handle-copy checked.handle))
               (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
-    [(typed.TypedOperation.TrackThreadUser user owner)
+    [(typed.TypedOperation.TrackThreadUser user owner exit-joined?)
       (Ok
         (NormalizeOperation.TrackThreadUser
           (box
-            (NormalizeBinderPair
+            (NormalizeBinderPairKind
               (typed.TypedBinderId (normalize-handle-copy user.handle))
-              (typed.TypedBinderId (normalize-handle-copy owner.handle))))))]
+              (typed.TypedBinderId (normalize-handle-copy owner.handle))
+              (if exit-joined?
+                1
+                0)))))]
+    [(typed.TypedOperation.TrackOperandThreadUser owner)
+      (Ok
+        (NormalizeOperation.TrackOperandThreadUser
+          (typed.TypedBinderId (normalize-handle-copy owner.handle))))]
     [(typed.TypedOperation.RequireReleased checked owner)
       (Ok
         (NormalizeOperation.RequireReleased
@@ -4270,18 +4281,20 @@
         (Ok marker)))))
 
 ;; Track a thread-handle/spawn-result binder `place` for atomic arena owner's
-;; unjoined-thread `marker` (owner kind 11): scope exits and `set!` overwrites
-;; mark `marker` if `place` is not definitely empty.
+;; unjoined-thread `marker`: `kind` 11 marks on scope exits and `set!`
+;; overwrites; `kind` 12 (`with` whose cleanup joins param 0) marks on `set!`
+;; overwrites only.
 (define (normalize-track-thread-user!
   [state : (&mut state NormalizeState)]
   [place : i64]
-  [marker : i64]) : NormalizeUnit
+  [marker : i64]
+  [kind : i64]) : NormalizeUnit
   (let
     [index : i64 0]
     (while (< index state.owner-count)
       (when
         (and
-          (= (array-ref state.owner-kinds index) 11)
+          (= (array-ref state.owner-kinds index) kind)
           (= (array-ref state.owner-places index) place)
           (= (array-ref state.owner-markers index) marker))
         (return (Ok unit)))
@@ -4290,12 +4303,12 @@
     (if (< state.owner-count (array-length state.owner-places))
       (begin
         (set! (array-ref state.owner-places state.owner-count) place)
-        (set! (array-ref state.owner-kinds state.owner-count) 11)
+        (set! (array-ref state.owner-kinds state.owner-count) kind)
         (set! (array-ref state.owner-depths state.owner-count) state.loop-depth)
         (set! (array-ref state.owner-markers state.owner-count) marker))
       (begin
         (normalize-push! state.owner-places place)
-        (normalize-push! state.owner-kinds 11)
+        (normalize-push! state.owner-kinds kind)
         (normalize-push! state.owner-depths state.loop-depth)
         (normalize-push! state.owner-markers marker)))
     (set! state.owner-count (+ state.owner-count 1))
@@ -4429,6 +4442,9 @@
                   (normalize-place-id state place)
                   (normalize-place-id state marker))
                 source))]
+          ;; A `with` thread handle whose cleanup provably joins param 0:
+          ;; tracked for `set!` overwrites only, joined at scope exit.
+          [(= (array-ref state.owner-kinds index) 12) unit]
           ;; A box, array or tuple owner has no cleanup function of its own:
           ;; each part that moved out took its share, so it is discharged
           ;; once its owning parts are empty, whether it moved whole or part
@@ -5829,13 +5845,15 @@
                 (& node.source))))
           ;; Overwriting a live tracked thread handle drops it unjoined.
           (when
-            assign?
+            (and assign? (> (array-length w.state.unjoined-owners) 0))
             (let
               [tracked : i64 0]
               (while (< tracked w.state.owner-count)
                 (when
                   (and
-                    (= (array-ref w.state.owner-kinds tracked) 11)
+                    (let
+                      [kind : i64 (array-ref w.state.owner-kinds tracked)]
+                      (or (= kind 11) (= kind 12)))
                     (= (array-ref w.state.owner-places tracked) dest))
                   (try
                     (normalize-emit!
@@ -9621,7 +9639,7 @@
                   (& node.source))))))
         (set! index (+ index 1))))
     (when
-      (and normalize-body-has-cleanup? (!= w.state.owner-count owner-mark))
+      (!= w.state.owner-count owner-mark)
       (set! w.state.owner-count owner-mark))
     ;; Reservations the evaluated operands made are never activated, and a
     ;; store's receiver formed before the exit is never reserved. An implicit
@@ -10395,7 +10413,8 @@
              (NormalizeOperation.RequireUnheld _))
           (= count 0)]
         [(or (NormalizeOperation.Initialize _) (NormalizeOperation.Assign _)
-             (NormalizeOperation.Unary _))
+             (NormalizeOperation.Unary _)
+             (NormalizeOperation.TrackOperandThreadUser _))
           (= count 1)]
         [(NormalizeOperation.Binary _) (= count 2)]
         [(NormalizeOperation.If) (= count 3)]
@@ -10534,7 +10553,7 @@
           (normalize-value! w.state block node.type (& node.source)))]
       [(NormalizeOperation.TrackThreadUser pair-box)
         (let
-          [pair : (& pair-box NormalizeBinderPair) (& (deref pair-box))]
+          [pair : (& pair-box NormalizeBinderPairKind) (& (deref pair-box))]
           [user : i64
             (try
               (normalize-binder!
@@ -10546,10 +10565,36 @@
               (normalize-binder!
                 w
                 (typed.TypedBinderId
-                  (typed.typed-handle-copy (& pair.owner.handle)))))]
+                  (typed.typed-handle-copy (& pair.arena.handle)))))]
           [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
-          (try (normalize-track-thread-user! w.state user marker))
+          (try
+            (normalize-track-thread-user!
+              w.state
+              user
+              marker
+              (if (= pair.kind 0)
+                11
+                12)))
           (normalize-value! w.state block node.type (& node.source)))]
+      [(NormalizeOperation.TrackOperandThreadUser owner-binder)
+        (unless
+          (= (array-length node.children) 1)
+          (return (normalize-value-type-error)))
+        (let
+          [value : NormalizeValue
+            (try (normalize-walk-child! w (& node) 0 block depth))]
+          (when
+            (and (!= value.type 13) (>= value.place 0))
+            (let
+              [owner : i64
+                (try
+                  (normalize-binder!
+                    w
+                    (typed.TypedBinderId
+                      (typed.typed-handle-copy (& owner-binder.handle)))))]
+              [marker : i64 (try (normalize-unjoined-marker! w.state owner))]
+              (try (normalize-track-thread-user! w.state value.place marker 11))))
+          (Ok value))]
       ;; Exit 9 (destroy), 10 (rewind) or 11 (an `:invalidate` call): the
       ;; owner must be empty here.
       [(NormalizeOperation.RequireUnheld pair-box)

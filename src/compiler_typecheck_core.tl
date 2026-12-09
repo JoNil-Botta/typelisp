@@ -129679,8 +129679,11 @@
     cfgs))
 
 (define (tc-provenance-display-path [provenance-id : i64]) : String
-  (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
-    (& (ci.intern-str provenance-id))))
+  (let
+    [stripped : String
+      (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
+        (& (ci.intern-str provenance-id)))]
+    (cload.compiler-load-strip-embedded-stdlib-provenance-prefix (& stripped))))
 
 (defenum MacroTliFallbackBody
   (:must-use)

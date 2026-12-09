@@ -13445,6 +13445,111 @@
       ctfe-ref-rejected?
       ctfe-to-int-rejected?)))
 
+(define (compiler-typecheck-program-with-display-and-provenance
+  [display-path : String]
+  [provenance-path : String]
+  [src : String]) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-prefix-snapshot-cache-clear!)
+  (ast.ty-node-dedup-clear!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (let
+    [result : tc_core.ResultCompilerTypecheck
+      (match (parser.parse-ast-source-diagnostic
+        (string.copy (& display-path))
+        (& src))
+        [(Ok program)
+          (let
+            [count : i64
+              (match (& program)
+                [(Program decls-box) (ast.ast-decl-list-len decls-box)])]
+            [prov-id : i64 (ci.intern (string.copy (& provenance-path)))]
+            [paths : ast.AstDeclPathList
+              (ast.ast-decl-path-list-with-capacity count)]
+            (for [_ (iterator.range 0 count)]
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (&mut paths)
+                (string.copy (& display-path))
+                cbi.compiler-builtin-id-fix-empty
+                prov-id))
+            (tc_api.typecheck-compiler-program-with-paths program paths))]
+        [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (tc_core.compiler-typecheck-reset-file-state!)
+    result))
+
+(define (compiler-typecheck-prelude-spoof-matrix-ok?) : bool
+  (let
+    [saved-roots : svec.Vec (load.compiler-load-session-stdlib-roots-snapshot)]
+    [user-len : String
+      "(module spoof)\n(define (main) : i64 (__tl_string_length \"hello\"))"]
+    [_reset-1 : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-mod-root : unit
+      (load.compiler-load-session-state-note-stdlib-root!
+        (& load.compiler-load-active-session-state)
+        "modified-root/stdlib")]
+    [_claim-runtime : unit
+      (load.compiler-load-note-embedded-equivalent-if-matching!
+        "runtime.tl"
+        "modified-root/stdlib/runtime.tl")]
+    [spoof-logical-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [spoof-dot-macros-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "./stdlib/core_macros.tl"
+        "./stdlib/core_macros.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [stamped-disk-prelude-ok? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "modified-root/stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Ok _) true]
+        [(Err _) false])]
+    [_reset-2 : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-emb : unit
+      (load.compiler-load-note-embedded-module! "stdlib/runtime.tl")]
+    [spoof-emb-logical-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        "stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [spoof-emb-dot-rejected? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "./stdlib/runtime.tl"
+        "./stdlib/runtime.tl"
+        (string.copy (& user-len)))
+        [(Err _) true]
+        [(Ok _) false])]
+    [stamped-emb-prelude-ok? : bool
+      (match (compiler-typecheck-program-with-display-and-provenance
+        "stdlib/runtime.tl"
+        (load.compiler-load-embedded-stdlib-provenance-path "stdlib/runtime.tl")
+        user-len)
+        [(Ok _) true]
+        [(Err _) false])]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+    (and
+      spoof-logical-rejected?
+      spoof-dot-macros-rejected?
+      stamped-disk-prelude-ok?
+      spoof-emb-logical-rejected?
+      spoof-emb-dot-rejected?
+      stamped-emb-prelude-ok?)))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -13452,6 +13557,9 @@
   (if (compiler-typecheck-private-intrinsic-admission-matrix-ok?)
     unit
     (io.panic "typecheck: private intrinsic admission matrix test failed"))
+  (if (compiler-typecheck-prelude-spoof-matrix-ok?)
+    unit
+    (io.panic "typecheck: prelude provenance spoof matrix test failed"))
   (if (compiler-typecheck-inlay-hint-state-isolation-ok?)
     unit
     (io.panic "typecheck: inlay hint state isolation test failed"))

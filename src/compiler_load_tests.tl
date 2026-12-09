@@ -6723,8 +6723,42 @@
       (load.compiler-load-session-state-note-configured-stdlib-roots!
         (& load.compiler-load-active-session-state)
         (& (compiler-load-string-vec-one "modified-root/stdlib")))]
-    [rooted-prelude : i64
+    [spoof-logical-runtime : i64
       (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [spoof-dot-runtime : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/runtime.tl")]
+    [spoof-dot-core-macros : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/core_macros.tl")]
+    [spoof-logical-runtime-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path? "stdlib/runtime.tl")]
+    [physical-rooted-prelude : i64
+      (load.compiler-load-provider-id-for-path
+        "modified-root/stdlib/runtime.tl")]
+    [physical-rooted-prelude-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path?
+        "modified-root/stdlib/runtime.tl")]
+    [_reset-embedded : unit
+      (load.compiler-load-session-state-embedded-provenance-reset!
+        (& load.compiler-load-active-session-state))]
+    [_note-embedded-runtime : unit
+      (load.compiler-load-note-embedded-module! "stdlib/runtime.tl")]
+    [embedded-prov-path : String
+      (load.compiler-load-embedded-stdlib-provenance-path "stdlib/runtime.tl")]
+    [embedded-prov-provider : i64
+      (load.compiler-load-provider-id-for-path (& embedded-prov-path))]
+    [embedded-prov-stdlib? : bool
+      (load.compiler-load-stdlib-provider-path? (& embedded-prov-path))]
+    [embedded-prov-origin : i64
+      (load.compiler-load-embedded-stdlib-path-origin (& embedded-prov-path))]
+    [unloaded-embedded-prov : i64
+      (load.compiler-load-provider-id-for-path
+        "<embedded-stdlib>:stdlib/vector.tl")]
+    [spoof-embedded-logical : i64
+      (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")]
+    [spoof-embedded-dot : i64
+      (load.compiler-load-provider-id-for-path "./stdlib/runtime.tl")]
+    [spoof-embedded-dot-origin : i64
+      (load.compiler-load-embedded-stdlib-path-origin "./stdlib/runtime.tl")]
     [windows-case-ok : bool
       (cfg
         windows
@@ -6749,7 +6783,19 @@
       (not (= unrooted-after-dummy (load.compiler-load-provider-stdlib)))
       (= rooted (load.compiler-load-provider-stdlib))
       (!= unrooted-prelude (load.compiler-load-provider-stdlib))
-      (= rooted-prelude (load.compiler-load-provider-stdlib))
+      (!= spoof-logical-runtime (load.compiler-load-provider-stdlib))
+      (!= spoof-dot-runtime (load.compiler-load-provider-stdlib))
+      (!= spoof-dot-core-macros (load.compiler-load-provider-stdlib))
+      (not spoof-logical-runtime-stdlib?)
+      (= physical-rooted-prelude (load.compiler-load-provider-stdlib))
+      physical-rooted-prelude-stdlib?
+      (= embedded-prov-provider (load.compiler-load-provider-stdlib))
+      embedded-prov-stdlib?
+      (= embedded-prov-origin load.compiler-load-stdlib-origin-embedded)
+      (= unloaded-embedded-prov (load.compiler-load-provider-unknown))
+      (!= spoof-embedded-logical (load.compiler-load-provider-stdlib))
+      (!= spoof-embedded-dot (load.compiler-load-provider-stdlib))
+      (= spoof-embedded-dot-origin 0)
       windows-case-ok
       (=
         (load.compiler-load-provider-id-for-path "<generated test harness>")
@@ -7188,3 +7234,67 @@
     (unless
       (compiler-load-core-macros-loaded? (& embedded))
       (io.panic "an embedded stdlib load must load the core-macro prelude"))))
+
+;; Loading a prelude from a configured `--stdlib-root` must keep its logical
+;; display path (`stdlib/runtime.tl`) while stamping declarations' provenance
+;; with the physical disk path under that root so a user file at
+;; `stdlib/runtime.tl` or `./stdlib/core_macros.tl` outside `--stdlib-root`
+;; cannot spoof stdlib provenance (#11186).
+(test
+  compiler-load-prelude-stamps-physical-provenance-without-spoofing
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-prelude-provenance")
+  (load.compiler-load-test-mkdir
+    "target/exp/compiler-load-prelude-provenance/modified-stdlib")
+  (let
+    [root : String
+      "target/exp/compiler-load-prelude-provenance/modified-stdlib"]
+    [runtime-disk : String
+      "target/exp/compiler-load-prelude-provenance/modified-stdlib/runtime.tl"]
+    (compiler-load-write-file-text
+      (string.copy (& runtime-disk))
+      "(module stdlib.runtime)\n(define (prelude_marker) : i64 7)\n")
+    (load.compiler-load-session-reset-pools!)
+    (load.compiler-load-session-reset-interns!)
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (let
+      [loaded : load.ResultCompilerLoadWithPaths
+        (load.compiler-load-stdlib-prelude-file-with-roots-cfg
+          "stdlib/runtime.tl"
+          (sym_i64_env.sym-i64-empty)
+          (& (compiler-load-string-vec-one (string.copy (& root))))
+          (parser.compiler-cfg-empty))]
+      [ok? : bool
+        (match (& loaded)
+          [(Ok _ paths _ _)
+            (let
+              [display : String (ast.ast-decl-path-list-get paths 0 "")]
+              [prov-id : i64 (ast.ast-decl-path-list-provenance-id paths 0 -1)]
+              [prov-path : String
+                (if (>= prov-id 0)
+                  (ci.intern-str prov-id)
+                  "")]
+              (and
+                (string.eq (& display) "stdlib/runtime.tl")
+                (string.eq (& prov-path) (& runtime-disk))
+                (=
+                  (load.compiler-load-provider-id-for-path (& prov-path))
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path "stdlib/runtime.tl")
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path
+                    "./stdlib/runtime.tl")
+                  (load.compiler-load-provider-stdlib))
+                (!=
+                  (load.compiler-load-provider-id-for-path
+                    "./stdlib/core_macros.tl")
+                  (load.compiler-load-provider-stdlib))))]
+          [(Err _) false])]
+      (load.compiler-load-session-reset-pools!)
+      (load.compiler-load-session-reset-interns!)
+      (unless
+        ok?
+        (io.panic
+          "prelude load must stamp physical provenance and reject logical spoof paths")))))

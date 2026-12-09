@@ -742,6 +742,70 @@
       "hard-linked destination refused")
     (expect (old-set? root) "link refusals change nothing")))
 
+;; Set or clear attributes with attrib.exe, which wants backslashes.
+(cfg
+  windows
+  (define (attrib! [flag : (& str)] [root : (& str)] [path : (& str)]) : unit
+    (run!
+      "C:\\Windows\\System32\\attrib.exe"
+      flag
+      (& (string.replace (child root path) "/" "\\"))
+      "")
+    unit))
+
+;; The attribute mask of `dir`/`name` below `root`, observed through a rooted
+;; snapshot; 0 when it cannot be opened.
+(cfg
+  windows
+  (define (attributes [root : (& str)] [dir : (& str)] [name : (& str)]) : u32
+    (with
+      ([d
+          (win.open-root (& (child root dir)) tx.never-cancelled)
+          win.drop-directory])
+      (with
+        ([r (win.open-reader (& d) name 255 tx.never-cancelled) win.drop-reader])
+        (win.source-attributes
+          (& (win.source-snapshot (& r) tx.never-cancelled)))))))
+
+(cfg
+  windows
+  (define (has? [mask : u32] [bit : u32]) : bool
+    (= (bit-and mask bit) bit)))
+
+;; A HIDDEN source keeps HIDDEN through a publish; a READONLY source is
+;; refused at admission and left untouched.
+(cfg
+  windows
+  (define (attribute-tests [root : (& str)]) : unit
+    (fixture root)
+    (attrib! "+h" root "a/x")
+    (expect-kind
+      (commit-with root (& (three)) tx.no-faults)
+      "Committed"
+      "hidden source commits")
+    (expect
+      (and
+        (new-set? root)
+        (has? (attributes root "a" "x") (cast 2 : u32))
+        (not (has? (attributes root "a" "y") (cast 2 : u32)))
+        (all-clean? root))
+      "hidden kept")
+    (attrib! "-h" root "a/x")
+    (fixture root)
+    (attrib! "+r" root "a/y")
+    (expect
+      (match (commit-with root (& (three)) tx.no-faults)
+        [(Unsupported why) (string.eq (& why) "a/y: unsupported metadata")]
+        [_ false])
+      "read-only source refused with the admission diagnostic")
+    (expect
+      (and
+        (old-set? root)
+        (has? (attributes root "a" "y") (cast 1 : u32))
+        (all-clean? root))
+      "read-only source untouched")
+    (attrib! "-r" root "a/y")))
+
 (cfg
   windows
   (define (remove-fixture! [root : (& str)]) : unit
@@ -776,6 +840,6 @@
     (stale-cutover-tests (& root))
     (tamper-tests (& root))
     (concurrency-tests (& root))
-    (cfg (not windows) (link-tests (& root)) unit)
+    (cfg windows (attribute-tests (& root)) (link-tests (& root)))
     (remove-fixture! (& root)))
   failures)

@@ -28,6 +28,7 @@
   (Experiments String bool bool))
 
 (defenum ResultCleanConfig
+  (:must-use)
   (Ok CleanConfig)
   (Err String))
 
@@ -188,7 +189,9 @@
     right
     left))
 
-(define (clean-source-artifact-safe? [source : String] [path : (& path str)])
+(define (clean-source-artifact-safe?
+  [source : (& source str)]
+  [path : (& path str)])
   (:cold) : bool
   (and
     (not (clean-dangerous-path? path))
@@ -196,7 +199,7 @@
     (not (source_text.ends-with? path ".tl"))))
 
 (define (clean-remove-source-artifact
-  [source : String]
+  [source : (& source str)]
   [dry-run : bool]
   [path : String])
   (:cold) : i64
@@ -213,65 +216,65 @@
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
           (build_run.source-tool-replace-extension
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& source))
             ".s"))))
     (set!
       status
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
           (build_run.source-tool-replace-extension
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& source))
             ".ir"))))
     (set!
       status
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
           (build_run.source-tool-replace-extension
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& source))
             ".o"))))
     (set!
       status
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
           (build_run.source-tool-replace-extension
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& source))
             ".obj"))))
     (set!
       status
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
-          (build_run.source-tool-replace-extension
-            (owned_view.compiler-owned-shared-view source)
-            ""))))
+          (build_run.source-tool-replace-extension (string.copy (& source)) ""))))
     (set!
       status
       (clean-merge-status
         status
         (clean-remove-source-artifact
-          (owned_view.compiler-owned-shared-view source)
+          (& source)
           dry-run
-          (build_run.source-tool-replace-extension source ".exe"))))
+          (build_run.source-tool-replace-extension
+            (string.copy (& source))
+            ".exe"))))
     status))
 
-(define (clean-package-name-safe? [name : String])
+(define (clean-package-name-safe? [name : (& name str)])
   (:cold) : bool
   (and
-    (load.compiler-load-package-token-valid? (& name))
+    (load.compiler-load-package-token-valid? name)
     (not (string.contains name "/"))
     (not (string.contains name "\\"))))
 
@@ -544,33 +547,31 @@
 
 (define (clean-package-from-path [manifest-path : String] [dry-run : bool])
   (:cold) : i64
-  (match (build_cli_core.build-load-manifest
-    (owned_view.compiler-owned-shared-view manifest-path))
-    [(Err failure)
-      (build_cli_core.build-package-print-failure failure)
-      1]
-    [(Ok manifest)
-      (let
-        [manifest-dir : String (load.compiler-load-dirname manifest-path)]
-        [name : String manifest.name]
-        (if (not
-          (clean-package-name-safe?
-            (owned_view.compiler-owned-shared-view name)))
-          (begin
-            (events.report-error
-              (str_cat.str-cat "clean: refusing unsafe package name " name ""))
-            1)
-          (clean-merge-status
-            (clean-package-profile
-              (string.copy (& manifest-dir))
-              (string.copy (& name))
-              dry-run
-              (pkg_profile.PackageProfile.Dev))
-            (clean-package-profile
-              manifest-dir
-              name
-              dry-run
-              (pkg_profile.PackageProfile.Release)))))]))
+  (let
+    [manifest-dir : String (load.compiler-load-dirname (& manifest-path))]
+    (match (build_cli_core.build-load-manifest manifest-path)
+      [(Err failure)
+        (build_cli_core.build-package-print-failure failure)
+        1]
+      [(Ok manifest)
+        (let
+          [name : String manifest.name]
+          (if (not (clean-package-name-safe? (& name)))
+            (begin
+              (events.report-error
+                (str_cat.str-cat "clean: refusing unsafe package name " name ""))
+              1)
+            (clean-merge-status
+              (clean-package-profile
+                (string.copy (& manifest-dir))
+                (string.copy (& name))
+                dry-run
+                (pkg_profile.PackageProfile.Dev))
+              (clean-package-profile
+                manifest-dir
+                name
+                dry-run
+                (pkg_profile.PackageProfile.Release)))))])))
 
 (define (clean-missing-manifest)
   (:cold) : i64

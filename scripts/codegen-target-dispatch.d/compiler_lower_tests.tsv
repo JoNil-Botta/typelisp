@@ -35,3 +35,4 @@ src/compiler_lower_tests.tl	lower-test-unit-field-return-count	test	test-only	Co
 src/compiler_lower_tests.tl	compiler-lower-unified-sret-mode-ok?	test	test-only	CompilerLowerMode[.]LinuxScalar	*	Inline lowerer unified sret shape test pins the SysV scalar lower mode.
 src/compiler_lower_tests.tl	compiler-lower-unified-sret-mode-ok?	test	test-only	CompilerLowerMode[.]WindowsScalar	*	Inline lowerer unified sret shape test pins the Win64 scalar lower mode.
 src/compiler_lower_tests.tl	compiler-lower-lazy-hydrated-windows-ok?	test	test-only	CompilerLowerMode[.]WindowsScalar	*	Inline lowerer lazy hydrated extern test pins Win64 scalar sret materialization.
+src/compiler_lower_tests.tl	<toplevel>	test	test-only	[(]Linux[)]|[(]Windows[)]	*	Lower-mode table test enumerates every LowerModeAbi variant.

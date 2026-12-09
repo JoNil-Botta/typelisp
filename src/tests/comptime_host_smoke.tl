@@ -67,6 +67,20 @@
     host-smoke-cookie
     (ctfe.ctfe-reflect-info-list-empty)))
 
+;; A fresh owned copy of the operands, so one array can seed several sessions.
+(define (host-smoke-operands-copy
+  [operands : (& (__tl_dyn-array ctfe.CompilerCtfeValue))]) : (__tl_dyn-array
+    ctfe.CompilerCtfeValue)
+  (let
+    [count : i64 (array-length operands)]
+    [copy : (__tl_dyn-array ctfe.CompilerCtfeValue)
+      (__tl_make-array ctfe.CompilerCtfeValue count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref copy index)
+        (ctfe.ctfe-value-owned-copy (& (array-ref operands index)))))
+    copy))
+
 (define (host-smoke-close [ok : bool]) : bool
   (host.compiler-comptime-host-session-close!)
   ok)
@@ -705,7 +719,7 @@
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 0)]
     [type-name : String "T"]
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 0 16)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 0 16)
     (and
       (host-smoke-close
         (and
@@ -776,7 +790,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 0)]
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 0 8)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 0 8)
     (and
       (host-smoke-close
         (and
@@ -786,7 +800,7 @@
           (host-smoke-commit?)
           (host-smoke-result-var-args? "Borrowed" "text" "" 1)))
       (begin
-        (host-smoke-open! pools (ast.ast-place-shared-view operands) 0 8)
+        (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 0 8)
         (host-smoke-close
           (and
             (=
@@ -833,7 +847,7 @@
     (set! (array-ref operands 0) (host-smoke-expr target))
     (set! (array-ref operands 1) (host-smoke-expr live))
     (set! (array-ref operands 2) (host-smoke-expr index))
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 3 16)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 3 16)
     (and
       (host-smoke-close
         (and
@@ -887,7 +901,7 @@
     (set! (array-ref operands 0) (host-smoke-expr init-node))
     (set! (array-ref operands 1) (host-smoke-expr type-node))
     (set! (array-ref operands 2) (host-smoke-expr bad-type-node))
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 3 16)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 3 16)
     (and
       (host-smoke-close
         (and
@@ -956,7 +970,7 @@
       (ctfe.CompilerCtfeValue.CapturedExpr begin-node (Expr) pools))
     (set! (array-ref operands 2) (ctfe.CompilerCtfeValue.Bool true))
     (set! (array-ref operands 3) (host-smoke-expr int-node))
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 4 32)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 4 32)
     (and
       (host-smoke-close
         (and
@@ -1035,7 +1049,7 @@
               0)
             0)))
       (begin
-        (host-smoke-open! pools (ast.ast-place-shared-view operands) 4 8)
+        (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 4 8)
         (host-smoke-close
           (host-smoke-rejected?
             (host-smoke-invoke
@@ -1043,7 +1057,7 @@
               2
               0))))
       (begin
-        (host-smoke-open! pools (ast.ast-place-shared-view operands) 4 8)
+        (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 4 8)
         (host-smoke-close
           (and
             (host-smoke-push? 2)
@@ -1075,7 +1089,7 @@
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 1)]
     (set! (array-ref operands 0) (ctfe.CompilerCtfeValue.Bool true))
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 1 8)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 1 8)
     (and
       (host-smoke-close
         (and
@@ -1234,7 +1248,7 @@
       (ctfe.CompilerCtfeValue.Name "name-field" name-id))
     (set! (array-ref operands 2) (host-smoke-expr value-node))
     (set! (array-ref operands 3) (ctfe.CompilerCtfeValue.Bool false))
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 4 16)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 4 16)
     (and
       (host-smoke-close
         (and
@@ -1599,7 +1613,7 @@
         (if (= variant 1)
           (I64 1)
           (host-smoke-expr inner)))
-      (host-smoke-open! pools (ast.ast-place-shared-view operands) 1 8)
+      (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 1 8)
       (when (> variant 0) (set! ok (and ok (host-smoke-push? 0))))
       (set!
         ok
@@ -1688,7 +1702,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 1)]
-    (host-smoke-open! pools (ast.ast-place-shared-view operands) 0 1)
+    (host-smoke-open! pools (host-smoke-operands-copy (& operands)) 0 1)
     (and
       (=
         (host.compiler-comptime-host-callback-expr-list-empty 0x9999 0 0 0)

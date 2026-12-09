@@ -1,5 +1,6 @@
-;; compiler_object_must_use_tests.tl - must-use declaration gate for the
-;; object, unwind and machine-check modules (#7605).
+;; compiler_object_must_use_tests.tl - must-use declaration gates for the
+;; object, unwind and machine-check modules (#7605) and for the compiler
+;; driver, its command frontends and the loader (#7457).
 ;;
 ;; See tests/tlci/must-use-inventory.md for the decisions.
 (import stdlib.iterator)
@@ -11,12 +12,13 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 
-(defstruct ObjectMustUseDecision
+(defstruct MustUseDecision
   (module String)
   (name String)
   (marked bool))
 
-(define (object-must-use-enum-has-err? [variants : (& ast.AstVariantDefList)]) : bool
+(define (must-use-inventory-enum-has-err?
+  [variants : (& ast.AstVariantDefList)]) : bool
   (let
     [found false]
     (for [index (iterator.range 0 variants.len)]
@@ -25,9 +27,9 @@
           (when (string.eq (& (ci.intern-str name-id)) "Err") (set! found true))]))
     found))
 
-(define (object-must-use-check-module!
+(define (must-use-inventory-check-module!
   [module : (& str)]
-  [expected : (& (Slice ObjectMustUseDecision))]
+  [expected : (& (Slice MustUseDecision))]
   [seen : (&mut (__tl_dyn-array bool))]) : unit
   (let
     [source
@@ -57,7 +59,7 @@
                   [(or (DefEnum _ id _ variants)
                        (DefEnumLifetimes _ id _ _ variants))
                     (when
-                      (object-must-use-enum-has-err? (& variants))
+                      (must-use-inventory-enum-has-err? (& variants))
                       (set! required true))
                     id]
                   [(or (DefStruct _ id _ _ _) (DefStructLifetimes _ id _ _ _ _))
@@ -85,7 +87,7 @@
                     (and required (< slot 0))
                     (io.panic
                       (str_cat.str-cat
-                        "Object must-use inventory has no entry for "
+                        "Must-use inventory has no entry for "
                         (string.copy module)
                         "."
                         name)))
@@ -93,129 +95,217 @@
                   (when
                     (array-ref seen slot)
                     (io.panic
-                      (str_cat.str-cat
-                        "Duplicate object must-use declaration "
-                        name)))
+                      (str_cat.str-cat "Duplicate must-use declaration " name)))
                   (unless
                     (= marked (array-ref expected slot).marked)
                     (io.panic
                       (str_cat.str-cat
                         (if marked
-                          "Excluded object declaration is marked must-use: "
-                          "Object must-use declaration missing or unmarked: ")
+                          "Excluded declaration is marked must-use: "
+                          "Must-use declaration missing or unmarked: ")
                         name)))
                   (set! (array-ref seen slot) true))))))])
     (ast.ast-node-pool-context-destroy-storage! pools)))
 
-(define (compiler-object-check-must-use-inventory!) : unit
+(define (must-use-inventory-check! [expected : (& (Slice MustUseDecision))]) : unit
+  ;; Parse each listed module once, in the order the decisions name it.
   (let
-    [modules
-      (array
-        "compiler_object_elf"
-        "compiler_object_coff"
-        "compiler_object_archive"
-        "compiler_eh_frame"
-        "compiler_sframe_v3"
-        "compiler_machine_x64"
-        "compiler_windows_coff_core"
-        "compiler_assemble_linux_x64")]
-    [expected
-      (array
-        (ObjectMustUseDecision
-          "compiler_object_elf"
-          "ResultCompilerObjectElf"
-          true)
-        (ObjectMustUseDecision
-          "compiler_object_elf"
-          "ResultElfSectionHeader"
-          true)
-        (ObjectMustUseDecision
-          "compiler_object_coff"
-          "ResultCompilerObjectCoff"
-          true)
-        (ObjectMustUseDecision "compiler_object_archive" "ResultObject" true)
-        (ObjectMustUseDecision "compiler_object_archive" "ResultMember" true)
-        (ObjectMustUseDecision "compiler_object_archive" "ResultExport" true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameImage"
-          true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameOutput"
-          true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameHeaderBytes"
-          true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameHeader"
-          true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameRows"
-          true)
-        (ObjectMustUseDecision
-          "compiler_eh_frame"
-          "ResultCompilerEhFrameCieParse"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3Image"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3Plan"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3Bytes"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3Rule"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3RowIndex"
-          true)
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "ResultCompilerSframeV3RowPlan"
-          true)
-        (ObjectMustUseDecision "compiler_machine_x64" "MachineCheck" true)
-        (ObjectMustUseDecision
-          "compiler_windows_coff_core"
-          "ResultCompilerWindowsBatchArtifact"
-          true)
-        (ObjectMustUseDecision
-          "compiler_assemble_linux_x64"
-          "ResultTables"
-          true)
-        ;; Exclusions: values and descriptions, not failures.
-        (ObjectMustUseDecision
-          "compiler_sframe_v3"
-          "CompilerSframeV3Rule"
-          false)
-        (ObjectMustUseDecision "compiler_machine_x64" "MachineWidth" false)
-        (ObjectMustUseDecision "compiler_machine_x64" "MachineInstr" false))]
     [seen (__tl_make-array bool (array-length expected))]
-    (for [index (iterator.range 0 (array-length modules))]
-      (object-must-use-check-module!
-        (& (array-ref modules index))
-        (& expected)
-        (&mut seen)))
+    (for [index (iterator.range 0 (array-length expected))]
+      (let
+        [first : bool true]
+        (for [earlier (iterator.range 0 index)]
+          (when
+            (string.eq
+              (& (array-ref expected earlier).module)
+              (& (array-ref expected index).module))
+            (set! first false)
+            (break)))
+        (when
+          first
+          (must-use-inventory-check-module!
+            (& (array-ref expected index).module)
+            expected
+            (&mut seen)))))
     (for [index (iterator.range 0 (array-length expected))]
       (unless
         (array-ref seen index)
         (io.panic
           (str_cat.str-cat
-            "Object must-use declaration missing: "
+            "Must-use declaration missing: "
             (string.copy (& (array-ref expected index).module))
             "."
             (string.copy (& (array-ref expected index).name))))))))
 
+(define (compiler-object-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        (MustUseDecision "compiler_object_elf" "ResultCompilerObjectElf" true)
+        (MustUseDecision "compiler_object_elf" "ResultElfSectionHeader" true)
+        (MustUseDecision "compiler_object_coff" "ResultCompilerObjectCoff" true)
+        (MustUseDecision "compiler_object_archive" "ResultObject" true)
+        (MustUseDecision "compiler_object_archive" "ResultMember" true)
+        (MustUseDecision "compiler_object_archive" "ResultExport" true)
+        (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameImage" true)
+        (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameOutput" true)
+        (MustUseDecision
+          "compiler_eh_frame"
+          "ResultCompilerEhFrameHeaderBytes"
+          true)
+        (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameHeader" true)
+        (MustUseDecision "compiler_eh_frame" "ResultCompilerEhFrameRows" true)
+        (MustUseDecision
+          "compiler_eh_frame"
+          "ResultCompilerEhFrameCieParse"
+          true)
+        (MustUseDecision
+          "compiler_sframe_v3"
+          "ResultCompilerSframeV3Image"
+          true)
+        (MustUseDecision "compiler_sframe_v3" "ResultCompilerSframeV3Plan" true)
+        (MustUseDecision
+          "compiler_sframe_v3"
+          "ResultCompilerSframeV3Bytes"
+          true)
+        (MustUseDecision "compiler_sframe_v3" "ResultCompilerSframeV3Rule" true)
+        (MustUseDecision
+          "compiler_sframe_v3"
+          "ResultCompilerSframeV3RowIndex"
+          true)
+        (MustUseDecision
+          "compiler_sframe_v3"
+          "ResultCompilerSframeV3RowPlan"
+          true)
+        (MustUseDecision "compiler_machine_x64" "MachineCheck" true)
+        (MustUseDecision
+          "compiler_windows_coff_core"
+          "ResultCompilerWindowsBatchArtifact"
+          true)
+        (MustUseDecision "compiler_assemble_linux_x64" "ResultTables" true)
+        ;; Exclusions: values and descriptions, not failures.
+        (MustUseDecision "compiler_sframe_v3" "CompilerSframeV3Rule" false)
+        (MustUseDecision "compiler_machine_x64" "MachineWidth" false)
+        (MustUseDecision "compiler_machine_x64" "MachineInstr" false))]
+    (must-use-inventory-check! (& expected))))
+
 (test
   compiler-object-must-use-inventory
   (compiler-object-check-must-use-inventory!))
+
+(define (compiler-driver-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        (MustUseDecision "compiler_driver_core" "ResultCompilerDriver" true)
+        (MustUseDecision
+          "compiler_driver_core"
+          "ResultCompilerDriverBuffer"
+          true)
+        (MustUseDecision "compiler_driver_core" "ResultCompilerDriverPic" true)
+        (MustUseDecision
+          "compiler_driver_core"
+          "ResultCompilerDriverLowered"
+          true)
+        (MustUseDecision "compiler_driver_core" "ResultCompilerDriverEmit" true)
+        (MustUseDecision "compiler_driver_core" "CompilerDriverEmitted" true)
+        (MustUseDecision
+          "compiler_driver_core"
+          "ResultCompilerDriverPackagePaths"
+          true)
+        (MustUseDecision
+          "compile_cli_core"
+          "ResultCompileCliBatchEntryList"
+          true)
+        (MustUseDecision
+          "compile_cli_core"
+          "ResultCompileCliWindowsBatchEntryList"
+          true)
+        (MustUseDecision
+          "compile_cli_core"
+          "ResultCompileCliWindowsBatchEntry"
+          true)
+        (MustUseDecision "compile_cli_core" "ResultCompileCliConfig" true)
+        (MustUseDecision "compile_cli_core" "ResultCompileCliBatchConfig" true)
+        (MustUseDecision "compile_cli_core" "CompileCliAction" true)
+        (MustUseDecision "clean_cli_core" "ResultCleanConfig" true)
+        (MustUseDecision "cli_option_core" "ResultCliBackendMode" true)
+        (MustUseDecision "repl_cli_core" "ReplLineResult" true)
+        (MustUseDecision "repl_cli_core" "ResultReplString" true)
+        (MustUseDecision "repl_cli_core" "ResultReplDeclList" true)
+        ;; Exclusions: observations and option matches, not failures.
+        (MustUseDecision "cache_cli_core" "CacheDirectory" false)
+        (MustUseDecision "cli_option_core" "CliOptionMatch" false))]
+    (must-use-inventory-check! (& expected))))
+
+(test
+  compiler-driver-must-use-inventory
+  (compiler-driver-check-must-use-inventory!))
+
+(define (compiler-load-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        (MustUseDecision "compiler_load" "ResultCompilerLoad" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadWithPaths" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadFilePath" true)
+        (MustUseDecision "compiler_load" "ResultPkgResolve" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadResolvedImport"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadPackageEntry" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageSpmdInterface"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadInclude" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadModuleId" true)
+        (MustUseDecision "compiler_load" "ResultCompilerLoadAliasCheck" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadSurfaceSummary"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadDependencyCatalogUnit"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageTliHydrate"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadPackageDepImport"
+          true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerLoadIncludeHistory"
+          true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgLink" true)
+        (MustUseDecision "compiler_load" "ResultPkgStrVec" true)
+        (MustUseDecision "compiler_load" "ResultResolvedCompilerOrigin" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgField" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgOverrides" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgTarget" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgStringList" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgManifest" true)
+        (MustUseDecision
+          "compiler_load"
+          "ResultCompilerPkgManifestDiagnostic"
+          true)
+        (MustUseDecision "compiler_load" "ResultPkgString" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgKind" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgDeps" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgSpannedLink" true)
+        (MustUseDecision "compiler_load" "ResultCompilerPkgSettings" true)
+        ;; Exclusion: classifies a macro's result shape, not a failure.
+        (MustUseDecision
+          "compiler_load"
+          "CompilerLoadSurfaceMacroResultKind"
+          false))]
+    (must-use-inventory-check! (& expected))))
+
+(test
+  compiler-load-must-use-inventory
+  (compiler-load-check-must-use-inventory!))

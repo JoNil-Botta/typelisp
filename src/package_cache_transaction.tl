@@ -69,10 +69,12 @@
 
 (defenum ResultStage
   (:cleanup drop-result-stage)
+  (:must-use)
   (Ok Stage (:owned))
   (Err String))
 
 (defenum Admission
+  (:must-use)
   (Admitted cache.PackageVerifiedInventory)
   (Invalid String)
   (Unavailable String))
@@ -86,6 +88,7 @@
   (proof cache.PackageVerifiedInventory))
 
 (defenum ResultPublication
+  (:must-use)
   (Ok PublishedEntry)
   (Err String))
 
@@ -276,6 +279,7 @@
   "cache quarantine collision limit reached")
 
 (defenum PublishAttempt
+  (:must-use)
   (Occupied)
   (Done ResultPublication))
 

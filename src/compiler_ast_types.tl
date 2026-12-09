@@ -1913,55 +1913,49 @@
 ;; memory corruption, not a type error. `ast-node-stride-pinned?` cross-checks
 ;; both against the layout the compiler actually gives an array slot.
 ;;
-;; These are zero-argument FUNCTIONS, not globals, and that is deliberate.
-;; Two other spellings have been investigated:
-;;
-;;   * A literal-initialised global folds to the same immediate, but naming the
-;;     stride that way perturbs the SEED compiler's inliner: the stage0
-;;     compiler then inlines `ty-node-get` into `ty-node-shallow-eq?`, and the
-;;     resulting stage1 segfaults in `tc-move-check-expr`.
-;;   * A `defmacro` was blocked because the macro expander did not descend into
-;;     `(int->ptr x : (Ptr T))` operands. That traversal gap is fixed; changing
-;;     this performance-sensitive representation still requires its own
-;;     bootstrap check rather than riding that fix.
-;;
-;; A zero-arg function inlines and folds to the same immediate the literal
-;; produced.
-(define (ast-expr-node-bytes) : i64
-  (if (= (comptime (size-of (type String))) 16)
-    40
-    32))
+;; They are macros that expand to a compile-time constant, so every use carries
+;; an immediate, not a call. In particular the segment-bases getters' lowered
+;; bodies stay small enough for the single-block inliner, which prices them
+;; before any pass could fold a call away. A literal-initialised global is not
+;; used: naming the stride that way perturbed the seed compiler's inliner, so
+;; that stage1 miscompiled `tc-move-check-expr`.
+(defmacro (ast-expr-node-bytes) : Expr
+  '(comptime
+    (if (= (size-of (type String)) 16)
+      40
+      32)))
 
 (define (ast-expr-node-words) : i64
   (/ (ast-expr-node-bytes) 8))
 
-(define (ast-type-node-bytes) : i64
-  24)
+(defmacro (ast-type-node-bytes) : Expr
+  '24)
 
 ;; Raw expression-node read keyed by the pool's segment-bases pointer rather
 ;; than a pool value, mirroring `ast-type-segment-bases-get` on the type side.
 (define (ast-expr-segment-bases-get [segment-bases : i64] [id : i64]) : AstExpr
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr segment-bases : (Ptr i64))
-            (shr id ast-expr-node-pool-segment-shift))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (Ptr AstExpr))))))
+  (unsafe
+    (ptr-read
+      (int->ptr
+        (+
+          (ptr-read
+            (ptr-offset
+              (int->ptr segment-bases : (Ptr i64))
+              (shr id ast-expr-node-pool-segment-shift)))
+          (* id (ast-expr-node-bytes)))
+        : (Ptr AstExpr)))))
 
 ;; Raw type-node read keyed by the pool's segment-bases pointer rather than a
 ;; pool value. Identical addressing to `ty-node-get`.
 (define (ast-type-segment-bases-get [segment-bases : i64] [id : i64]) : AstType
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) (shr id 10))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (Ptr AstType))))))
+  (unsafe
+    (ptr-read
+      (int->ptr
+        (+
+          (ptr-read
+            (ptr-offset (int->ptr segment-bases : (Ptr i64)) (shr id 10)))
+          (* id (ast-type-node-bytes)))
+        : (Ptr AstType)))))
 
 (define ast-expr-node-pool-segment-bytes : i64
   ;; Arena allocation per segment, plus the array's separately profiled
@@ -6737,10 +6731,10 @@
   [type-kinds : AstMacroTypeKindList]) : AstMacroParam
   (Param name ty variadic type-kinds))
 
-(define (ast-macro-param [name : i64] [ty : (& AstType)] [variadic : bool]) : AstMacroParam
+(define (ast-macro-param [name : i64] [ty : AstType] [variadic : bool]) : AstMacroParam
   (ast-macro-param-with-type-kinds
     name
-    (owned_view.compiler-owned-reference-shared-view ty)
+    ty
     variadic
     (ast-macro-type-kind-list-empty)))
 
@@ -11751,8 +11745,8 @@
 
 (define (ast-compaction-remap-maybe-type
   [remap : (& remap AstProgramCompactionRemap)]
-  [maybe-ty : (& AstMaybeType)]) : AstMaybeType
-  (match (owned_view.compiler-owned-reference-shared-view maybe-ty)
+  [maybe-ty : AstMaybeType]) : AstMaybeType
+  (match maybe-ty
     [(No) No]
     [(Some ty) (Some (ast-compaction-remap-type remap ty))]))
 
@@ -11763,8 +11757,8 @@
 
 (define (ast-compaction-remap-macro-param
   [remap : (& remap AstProgramCompactionRemap)]
-  [param : (& AstMacroParam)]) : AstMacroParam
-  (match (owned_view.compiler-owned-reference-shared-view param)
+  [param : AstMacroParam]) : AstMacroParam
+  (match param
     [(Param name ty variadic type-kinds)
       (Param
         name
@@ -11796,13 +11790,13 @@
       out
       (ast-compaction-remap-macro-param
         remap
-        (& (ast-macro-param-list-get params index (ast-macro-param-fallback)))))
+        (ast-macro-param-list-get params index (ast-macro-param-fallback))))
     (ast-compaction-remap-macro-param-list-into remap params (+ index 1) out)))
 
 (define (ast-compaction-remap-field-def
   [remap : (& remap AstProgramCompactionRemap)]
-  [field : (& AstFieldDef)]) : AstFieldDef
-  (match (owned_view.compiler-owned-reference-shared-view field)
+  [field : AstFieldDef]) : AstFieldDef
+  (match field
     [(Def name ty cleanup opaque?)
       (Def
         name
@@ -11827,7 +11821,7 @@
       out
       (ast-compaction-remap-field-def
         remap
-        (& (ast-field-def-list-get fields index (ast-field-def-fallback)))))
+        (ast-field-def-list-get fields index (ast-field-def-fallback))))
     (ast-compaction-remap-field-def-list-into remap fields (+ index 1) out)))
 
 (define (ast-compaction-remap-field-def-list
@@ -11948,8 +11942,8 @@
 
 (define (ast-compaction-remap-variant-def
   [remap : (& remap AstProgramCompactionRemap)]
-  [variant : (& AstVariantDef)]) : AstVariantDef
-  (match (owned_view.compiler-owned-reference-shared-view variant)
+  [variant : AstVariantDef]) : AstVariantDef
+  (match variant
     [(Def name fields cleanups)
       (Def
         name
@@ -11976,7 +11970,7 @@
       out
       (ast-compaction-remap-variant-def
         remap
-        (& (ast-variant-def-list-get variants index (ast-variant-def-fallback)))))
+        (ast-variant-def-list-get variants index (ast-variant-def-fallback))))
     (ast-compaction-remap-variant-def-list-into remap variants (+ index 1) out)))
 
 (define (ast-compaction-remap-struct-cleanup [cleanup : AstStructCleanup]) : AstStructCleanup
@@ -12018,8 +12012,8 @@
 
 (define (ast-compaction-remap-import-spec
   [remap : (& remap AstProgramCompactionRemap)]
-  [spec : (& AstImportSpec)]) : AstImportSpec
-  (match (owned_view.compiler-owned-reference-shared-view spec)
+  [spec : AstImportSpec]) : AstImportSpec
+  (match spec
     [(Spec kind path module-name alias span)
       (Spec
         (ast-compaction-remap-import-kind remap kind)
@@ -12077,7 +12071,7 @@
   [pattern : AstPattern]) : AstPattern
   (match pattern
     [(Var name maybe-ty)
-      (Var name (ast-compaction-remap-maybe-type remap (& maybe-ty)))]
+      (Var name (ast-compaction-remap-maybe-type remap maybe-ty))]
     [(Tuple items)
       (Tuple (box (ast-compaction-remap-pattern-list remap (& (deref items)))))]
     [(Array items)
@@ -12280,7 +12274,7 @@
       (Def
         (ast-compaction-remap-decl-meta remap (& decl-meta))
         name
-        (ast-compaction-remap-maybe-type remap (& maybe-ty))
+        (ast-compaction-remap-maybe-type remap maybe-ty)
         (ast-compaction-remap-expr-id remap value))]
     [(DefFn decl-meta name params ret body metadata)
       (DefFn
@@ -12335,7 +12329,7 @@
     [(Import decl-meta spec)
       (Import
         (ast-compaction-remap-decl-meta remap (& decl-meta))
-        (ast-compaction-remap-import-spec remap (& spec)))]
+        (ast-compaction-remap-import-spec remap spec))]
     [(IncludeStr name path) (IncludeStr name (ast-compaction-copy-string path))]
     [(IncludeStrComptime name path)
       (IncludeStrComptime name (ast-compaction-copy-string path))]

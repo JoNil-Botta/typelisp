@@ -1,0 +1,59 @@
+# #9744: `typelisp test --manifest-path` links what `build` links for the
+# package: its path dependencies' archives and their native `(link ...)`
+# inputs (gate stage2-public-tool-cli-transcripts-1).
+do none
+target -
+opt -
+
+# The original report: an explicit-module path dependency called from a test.
+case test-path-dependency-explicit-module
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (libd "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import libd.src.lib as l)
+(define (main) : i64 (+ (l.lv) 1))
+(test root-alias (test.assert-i64-eq (+ (l.lv) 1) 42 "root"))
+end-file
+file lib/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind staticlib))
+end-file
+file lib/src/lib.tl
+(module libx)
+(define (lv) : i64 41)
+end-file
+step test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains package tests passed: 1 test(s)
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+
+# A dependency whose manifest links a native library: `build` passes it to the
+# link, so the test harness must too.
+case test-path-dependency-native-link
+hosts linux
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (deep "../deep")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import deep.src.lib as d)
+(define (main) : i64 (d.dv))
+(test native-link (test.assert-i64-eq (d.dv) 2 "labs"))
+end-file
+file deep/typelisp.pkg
+(package (name "deep") (version "0.1.0") (kind staticlib) (link (linux-libraries "m")))
+end-file
+file deep/src/lib.tl
+(module deepm)
+(extern (labs [x : i64]) : i64)
+(define (dv) : i64 (labs -2))
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+step test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains package tests passed: 1 test(s)

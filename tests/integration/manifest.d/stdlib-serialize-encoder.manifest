@@ -1,0 +1,2 @@
+# serialize.encoder output matches the full serializer's encoder byte for byte.
+stdlib_serialize_encoder|all|-|tests/integration/stdlib_serialize_encoder.tl|42|-|-|stdlib/json.tl stdlib/serialize.tl stdlib/string.tl serialize_enum_fixture.tl|-

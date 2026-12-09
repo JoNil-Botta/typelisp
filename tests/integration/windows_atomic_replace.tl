@@ -95,7 +95,7 @@
     (let
       [bytes : (__tl_dyn-array u8) (io.c-string path)]
       (unsafe
-        (fs.fs-win-create-file
+        (io.windows-create-file
           (io.array-const-ptr bytes)
           0x80000000
           sharing
@@ -146,7 +146,7 @@
       [(OkIoFile reader)
         (let
           [status : i64 (replace-status source destination)]
-          [result : io.ResultIoRead (io.file-read-chunk reader 32)]
+          [result : io.ResultIoRead (io.file-read-chunk (& reader) 32)]
           (when
             (= status 0)
             (check-text destination "new payload")

@@ -1168,19 +1168,20 @@
 ;; Reuse two real compile states with different target/custom cfg sets. Main's
 ;; source cfg selects names that exist only in the matching generated branch,
 ;; so successful compilation proves selection rather than just parsing syntax.
-(define (compiler-driver-generated-cfg-job-ok?
+;; Emit PATH on STATE at opt0 in scalar mode; the custom cfg flag is on when
+;; ENABLED. Returns the assembly, or "" after reporting the diagnostic.
+(define (compiler-driver-state-job-asm
   [state : (& state driver.CompilerDriverState)]
+  [path : String]
   [target : be_state.CompilerBackendTarget]
-  [enabled : bool]
-  [debug? : bool]) : bool
+  [enabled : bool]) : String
   (let
     [state : driver.CompilerDriverState
       (owned_view.compiler-owned-reference-shared-view state)]
     (compiler-driver-reader-context-smoke-prepare-state! (& state))
     (let
       [intern-cells : (__tl_dyn-array ci.InternCompatState)
-        (driver.compiler-driver-state-intern-cells
-          (owned_view.compiler-owned-shared-view state))]
+        (driver.compiler-driver-state-intern-cells (& state))]
       [cfgs : sym_i64_env.SymI64Env
         (if enabled
           (compiler_cfg_core.compiler-cfg-enable-with-intern-state
@@ -1190,7 +1191,7 @@
           (compiler_cfg_core.compiler-cfg-empty))]
       (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
         state
-        "tests/integration/generated_cfg.tl"
+        path
         target
         true
         (compiler-driver-pic-smoke-roots)
@@ -1198,25 +1199,38 @@
         Scalar
         cfgs
         true)
-        [(Ok buffer _)
-          (let
-            [asm : String (text_buf.render buffer)]
-            [debug-location : String
-              (match target
-                [(Linux) "    .loc "]
-                [(Windows) "    .cv_loc "])]
-            (and
-              (=
-                (compiler-driver-pic-smoke-contains? (& asm) (& debug-location))
-                debug?)
-              (=
-                (compiler-driver-pic-smoke-contains?
-                  (& asm)
-                  "tl_backtrace_string_data_begin:")
-                debug?)))]
+        [(Ok buffer _) (text_buf.render buffer)]
         [(Err diagnostic _)
           (compiler-driver-reader-context-smoke-fail
-            (cdiag.compiler-diagnostic-render (deref diagnostic)))]))))
+            (cdiag.compiler-diagnostic-render (deref diagnostic)))
+          ""]))))
+
+(define (compiler-driver-generated-cfg-job-ok?
+  [state : (& state driver.CompilerDriverState)]
+  [target : be_state.CompilerBackendTarget]
+  [enabled : bool]
+  [debug? : bool]) : bool
+  (let
+    [asm : String
+      (compiler-driver-state-job-asm
+        state
+        "tests/integration/generated_cfg.tl"
+        target
+        enabled)]
+    [debug-location : String
+      (match target
+        [(Linux) "    .loc "]
+        [(Windows) "    .cv_loc "])]
+    (and
+      (> (string.string-length asm) 0)
+      (=
+        (compiler-driver-pic-smoke-contains? (& asm) (& debug-location))
+        debug?)
+      (=
+        (compiler-driver-pic-smoke-contains?
+          (& asm)
+          "tl_backtrace_string_data_begin:")
+        debug?))))
 
 (define (compiler-driver-generated-cfg-isolation-ok?) : bool
   (let
@@ -1278,6 +1292,59 @@
   (unless
     (compiler-driver-generated-cfg-isolation-ok?)
     (io.panic "compiler-driver: generated cfg isolation failed"))
+  42)
+
+;; A self-referential struct makes lowering emit a forward debug node beside
+;; the struct node. Both carry the nominal display name, a view into
+;; intern-owned storage. Compiling the same file again on a reused debug state,
+;; after another state ran in between, must render names the debug graph owns.
+(define (compiler-driver-debug-recursive-nominal-ok?) : bool
+  (let
+    [paths : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
+    [_debug : unit (set! paths.debug-info true)]
+    [state-a : driver.CompilerDriverState
+      (driver.compiler-driver-state-new-for-compile-with-load-session
+        (compiler_load.compiler-load-session-state-new-with-paths
+          false
+          (& paths)))]
+    [state-b : driver.CompilerDriverState
+      (driver.compiler-driver-state-new-for-compile)]
+    [first : String
+      (compiler-driver-state-job-asm
+        state-a
+        "tests/fixtures/dwarf-parameters/structs.tl"
+        Linux
+        false)]
+    [other : String
+      (compiler-driver-state-job-asm
+        state-b
+        "tests/fixtures/dwarf-parameters/structs.tl"
+        Windows
+        false)]
+    [again : String
+      (compiler-driver-state-job-asm
+        state-a
+        "tests/fixtures/dwarf-parameters/structs.tl"
+        Linux
+        false)]
+    (and
+      (> (string.string-length other) 0)
+      (compiler-driver-pic-smoke-contains?
+        (& first)
+        "    .tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains?
+        (& again)
+        "    .tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains? (& again) "\"Node\"\n")
+      (compiler-driver-pic-smoke-contains? (& again) "    .tl_dwarf_member ")
+      (string.eq first again))))
+
+(define (compiler-driver-debug-recursive-nominal-smoke-main) : i64
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (unless
+    (compiler-driver-debug-recursive-nominal-ok?)
+    (io.panic "compiler-driver: debug recursive nominal reuse failed"))
   42)
 
 ;; #9171: uncached checked-pool retirement must hand allocation back to the

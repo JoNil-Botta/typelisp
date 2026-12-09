@@ -8,7 +8,6 @@
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
-(import compiler_owned_view as owned)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
@@ -24,7 +23,7 @@
 (define (check-reference [which : i64] [mode : i64]) : unit
   (let
     [name : String (leaf-name which)]
-    [link : i64 (ci.intern (owned.compiler-owned-shared-view name))]
+    [link : i64 (ci.intern (string.copy (& name)))]
     [alias : i64 (ci.intern "runtime-leaf-alias")]
     [source : i64 (ci.intern "runtime-leaf-source")]
     [state
@@ -145,7 +144,7 @@
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))
       (ir.compiler-ir-function-seq-empty)
-      (owned.compiler-owned-shared-view externs))
+      (ir.clone-compiler-ir-extern-seq (& externs)))
       [(Ok plan)
         (let
           [executable

@@ -24,7 +24,7 @@
     (let
       [path-bytes : (__tl_dyn-array u8) (io.c-string _path)]
       (unsafe
-        (fs.fs-win-create-file
+        (io.windows-create-file
           (io.array-const-ptr path-bytes)
           2147483648
           7

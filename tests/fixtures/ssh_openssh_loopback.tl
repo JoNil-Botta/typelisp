@@ -47,12 +47,14 @@
         (home.put! (& root) "known_hosts" (buf.str-as-bytes (& pinned)))))
     root))
 
-;: A non-interactive policy over `root`: 90 s for the key unlock (an RSA-3072
-;: import takes about 8 s on one uncontended core and over 20 s on a busy
-;: hosted runner), then `connect-ms` for each connection.
+;: A non-interactive policy over `root` that allows `connect-ms` for the key
+;: unlock and for each connection. An RSA-3072 import runs 64 constant-time
+;: Miller-Rabin rounds on each factor plus a pairwise sign and verify: under
+;: 2 s on one uncontended desktop core, so 20 s keeps a 10x margin.
 (define (sources-policy [root : (& str)] [connect-ms : i64]) : sources.Policy
   (let
     [p (sources.policy root "git" false sources.no-passphrase)]
+    (set! p.unlock-ms connect-ms)
     (set! p.connect-ms connect-ms)
     p))
 

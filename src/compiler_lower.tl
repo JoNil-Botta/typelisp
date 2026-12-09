@@ -29617,14 +29617,12 @@
                 [(Err message)
                   (let
                     [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-                    (match (tc_core.tc-checked-expr-type-fact
+                    (match (tc_core.tc-checked-expr-type-fact-erased
                       scope.ctx
                       (lower-checked-type-key-id scope.ctx inner-box)
                       (& no-expected)
                       false)
-                      [(Hit fact-ty)
-                        (tc_core.tc-type-without-regions
-                          (tc_core.tc-resolve-type scope.ctx fact-ty))]
+                      [(Hit fact-ty) fact-ty]
                       [(Miss) (return (Err message))]))])]
             (set! (array-ref storage.rtf-generations slot) generation)
             (set! (array-ref storage.rtf-ids slot) inner-box)
@@ -29642,15 +29640,12 @@
         [(Err message)
           (let
             [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-            (match (tc_core.tc-checked-expr-type-fact
+            (match (tc_core.tc-checked-expr-type-fact-erased
               scope.ctx
               (lower-checked-type-key-id scope.ctx inner-box)
               (& no-expected)
               false)
-              [(Hit fact-ty)
-                (Ok
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type scope.ctx fact-ty)))]
+              [(Hit fact-ty) (Ok fact-ty)]
               [(Miss) (Err message)]))])]
     [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
     [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
@@ -32792,42 +32787,35 @@
     [checked : tc_core.ResultTcType
       (if fast?
         fast-checked
-        (match (tc_core.tc-checked-expr-type-fact
+        (match (tc_core.tc-checked-expr-type-fact-erased
           scope.ctx
           expr-id
           (& fact-expected)
           false)
-          [(Hit fact-ty)
-            (Ok
-              (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type scope.ctx fact-ty)))]
+          [(Hit fact-ty) (Ok fact-ty)]
           [(Miss)
             (let
               [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-              (match (tc_core.tc-checked-expr-type-fact
+              (match (tc_core.tc-checked-expr-type-fact-erased
                 scope.ctx
                 expr-id
                 (& no-expected)
                 false)
-                [(Hit fact-ty)
-                  (let
-                    [erased-fact : ast.AstType
-                      (tc_core.tc-type-without-regions
-                        (tc_core.tc-resolve-type scope.ctx fact-ty))]
-                    (if (>
-                      (lower-type-coercion-fast-mode
+                [(Hit erased-fact)
+                  (if (>
+                    (lower-type-coercion-fast-mode
+                      scope.ctx
+                      (& erased-fact)
+                      (& expected))
+                    0)
+                    (Ok erased-fact)
+                    (lower-query-with-visible-lifetimes
+                      scope.type-env
+                      (tc_core.tc-expr-with-expected-or-actual
                         scope.ctx
-                        (& erased-fact)
-                        (& expected))
-                      0)
-                      (Ok erased-fact)
-                      (lower-query-with-visible-lifetimes
                         scope.type-env
-                        (tc_core.tc-expr-with-expected-or-actual
-                          scope.ctx
-                          scope.type-env
-                          (lower-global-shared-view expr)
-                          (ast.clone-ast-type expected-ty)))))]
+                        (lower-global-shared-view expr)
+                        (ast.clone-ast-type expected-ty))))]
                 [(Miss)
                   (lower-query-with-visible-lifetimes
                     scope.type-env
@@ -72620,6 +72608,7 @@
                                   place
                                   lt
                                   (tc_core.tc-type-strip-region resolved)))))]
+                        [(or (Tuple _) (Func _ _)) unit]
                         [_
                           (when
                             (or
@@ -79824,8 +79813,8 @@
     [intern-state : ci.InternCompatState intern-state-input]
     [typecheck-intern-state : ci.InternCompatState
       (ci.intern-global-shared-view intern-state)]
-    [result : ResultCompilerLower
-      (match (tc_core.tc-typecheck-specialized-program-with-selected-lowering
+    [checked-program : tc_core.ResultCompilerTypecheckChecked
+      (tc_core.tc-typecheck-specialized-program-with-selected-lowering
         load-state
         prefix-cache
         driver.job-state
@@ -79837,13 +79826,15 @@
         driver.source-names
         typecheck-intern-state
         true
-        false)
+        false)]
+    [_end-expr-type-facts : unit
+      (tc_core.tc-checked-expr-type-fact-recording-end!)]
+    [result : ResultCompilerLower
+      (match checked-program
         [(Ok summary ctx top-env _)
           (let
             [_freeze-let-facts : unit
-              (begin
-                (tc_core.tc-checked-expr-type-fact-recording-end!)
-                (tc_core.tc-checked-let-binding-facts-freeze! let-facts))]
+              (tc_core.tc-checked-let-binding-facts-freeze! let-facts)]
             [_install-pools : unit
               (unsafe
                 (ast.ast-node-pool-context-install! driver.pools))]
@@ -79949,14 +79940,12 @@
                               entry-path))))])))))]
         [(Partial diag _ _ _)
           (begin
-            (tc_core.tc-checked-expr-type-fact-recording-end!)
             (cfg
               compile-profile
               (compiler-lower-profile-finish driver.lower-state "typecheck"))
             (Err (box (cdiag.compiler-diagnostic-list-first (deref diag)))))]
         [(Err diag)
           (begin
-            (tc_core.tc-checked-expr-type-fact-recording-end!)
             (cfg
               compile-profile
               (compiler-lower-profile-finish driver.lower-state "typecheck"))

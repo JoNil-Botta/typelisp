@@ -54595,3 +54595,178 @@ entry:
           "phi parallel move emits reg-to-reg read of %r12 before zeroing %r12")]
       [(Err _)
         (test.assert-true false "phi edge copy emission unexpectedly failed")])))
+
+;; #10676: spilled-dst immediate BinOp reuses a register-homed `lhs` in-place
+;; iff `lhs` dies at this instruction AND no other live/coalesced value occupies
+;; its register at the next instruction (avoiding emergency save/restore).
+(test
+  backend-spill-binop-dying-lhs-reuse
+  (let
+    [all-gp : i64
+      (bit-or
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r9")
+            (be_operand.compiler-backend-scavenge-reg-bit "%rcx"))
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%rdx")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r10")))
+        (bit-or
+          (bit-or
+            (be_operand.compiler-backend-scavenge-reg-bit "%r11")
+            (be_operand.compiler-backend-scavenge-reg-bit "%r8"))
+          (bit-or
+            (bit-or
+              (be_operand.compiler-backend-scavenge-reg-bit "%r12")
+              (be_operand.compiler-backend-scavenge-reg-bit "%r13"))
+            (bit-or
+              (bit-or
+                (be_operand.compiler-backend-scavenge-reg-bit "%r14")
+                (be_operand.compiler-backend-scavenge-reg-bit "%r15"))
+              (bit-or
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rbx")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rsi"))
+                (bit-or
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rdi")
+                  (be_operand.compiler-backend-scavenge-reg-bit "%rax")))))))]
+    [r9-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%r9")]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-make 4)
+          0
+          (Register cabi.compiler-reg-id-r9))
+        1
+        (Spill 5))]
+    ;; Case 1: lhs (%r9) dies at point 0 and %r9 is free at next-idx=1.
+    (let
+      [state1 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn1 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state1)]
+      [masks1 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends1 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks1 0) all-gp)
+      (set! (array-ref masks1 1) (bit-xor all-gp r9-bit))
+      (set! (array-ref ends1 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks1)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn1
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends1)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn1
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state1)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    rorl $25, %r9d\n")
+            "dying %r9 lhs rotates in-place without staging copy")
+          (test.assert-true
+            (not (asm-has? asm "%xmm"))
+            "dying %r9 lhs avoids emergency xmm park")]
+        [(Err _)
+          (test.assert-true false "dying-lhs spill immediate binop failed")]))
+    ;; Case 2: lhs (%r9) is still live after point 0 (ends[0] == 2).
+    (let
+      [state2 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn2 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state2)]
+      [masks2 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends2 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks2 0) all-gp)
+      (set! (array-ref masks2 1) all-gp)
+      (set! (array-ref ends2 0) 2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks2)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn2
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends2)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn2
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state2)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "live %r9 lhs must not be clobbered in-place")]
+        [(Err _)
+          (test.assert-true false "live-lhs spill immediate binop failed")]))
+    ;; Case 3: lhs ends at 0, but another coalesced alias keeps %r9 occupied at next-idx=1.
+    (let
+      [state3 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn3 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state3)]
+      [masks3 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends3 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks3 0) all-gp)
+      (set! (array-ref masks3 1) all-gp)
+      (set! (array-ref ends3 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks3)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn3
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends3)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn3
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        r9-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-immediate
+        (ast.ast-node-pool-reader-type-segment-bases)
+        assignments
+        1
+        ""
+        (Rotr)
+        (Var 0)
+        (I64 25)
+        (U32)
+        (U32)
+        "$25"
+        state3)
+        [(Ok asm)
+          (test.assert-true
+            (not (asm-has? asm "    rorl $25, %r9d\n"))
+            "coalesced alias in %r9 at next-idx prevents in-place overwrite")]
+        [(Err _)
+          (test.assert-true
+            false
+            "coalesced-alias spill immediate binop failed")]))))

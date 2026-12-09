@@ -29,6 +29,10 @@ c254_9262_call_operand_early_exit_reject|check-fail|tests/safety/c254_9262_call_
 c254_9262_shadowed_atomic_owner_reject|check-fail|tests/safety/c254_9262_shadowed_atomic_owner_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_non_atomic_shadow_drop_reject|check-fail|tests/safety/c254_9262_non_atomic_shadow_drop_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_shadowed_atomic_owner_rewind_reject|check-fail|tests/safety/c254_9262_shadowed_atomic_owner_rewind_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
+c254_9262_with_shadow_owner_rewind_reject|check-fail|tests/safety/c254_9262_with_shadow_owner_rewind_reject.tl|-|a with cleanup cannot end atomic arena `p`
+c254_9262_with_shadow_atomic_destroy_reject|check-fail|tests/safety/c254_9262_with_shadow_atomic_destroy_reject.tl|-|a with cleanup cannot end atomic arena `owner`
+c254_9262_with_shadow_phase_rewind_reject|check-fail|tests/safety/c254_9262_with_shadow_phase_rewind_reject.tl|-|a with cleanup cannot end atomic arena `p`
+c254_9262_with_shadow_moved_atomic_destroy_reject|check-fail|tests/safety/c254_9262_with_shadow_moved_atomic_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-

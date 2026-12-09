@@ -69128,6 +69128,62 @@
     message
     (tc-ctx-locate-error ctx (& (tc-context-expr-get ctx cleanup-id)) message)))
 
+;; The operand and atomic-arena checks for a `with` binding whose cleanup
+;; (`cleanup-id`) ends an arena (`kind`), evaluated in `env` where `name` has
+;; type `ty`, before any later `with` binding can shadow `name` or its owner.
+(define (tc-with-cleanup-end-binding-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [kind : i64]
+  [name : i64]
+  [cleanup-id : i64]
+  [ty : ast.AstType]) : ResultTcUnit
+  (let
+    [destroy? : bool (= kind (tc-arena-safe-call-kind-destroy))]
+    [checked : ResultTcType
+      (if destroy?
+        (tc-destroy-safe-operand
+          ctx
+          env
+          (ast.AstExpr.Var name)
+          (ast.clone-ast-type (& ty)))
+        (tc-rewind-safe-operand
+          ctx
+          env
+          (ast.AstExpr.Var name)
+          (ast.clone-ast-type (& ty))))]
+    (match checked
+      [(ResultTcType.Err message)
+        (ResultTcUnit.Err (tc-with-cleanup-end-message ctx cleanup-id message))]
+      [(ResultTcType.Ok _)
+        (let
+          [target : TcSelectedEndTarget
+            (tc-selected-end-target
+              ctx
+              env
+              destroy?
+              name
+              (ast.AstExpr.Var name)
+              (ResultTcType.Ok ty))]
+          [atomic-owner : i64
+            (if destroy?
+              target.owner
+              target.phase-owner)]
+          (if (and
+            (>= atomic-owner 0)
+            (tc-atomic-arena-owner-any-active-id? env atomic-owner))
+            (ResultTcUnit.Err
+              (tc-with-cleanup-end-message
+                ctx
+                cleanup-id
+                (tc-kind-message
+                  (ArenaOwnership)
+                  (str_cat.str-cat
+                    "typecheck: a with cleanup cannot end atomic arena `"
+                    (tc-env-key-name-text name)
+                    "`; end it with a direct call"))))
+            ResultTcUnit.Ok))])))
+
 ;; The typing checks of the end a `with` exit is for binding `name` whose
 ;; cleanup (expression `cleanup-id`) ends an arena (`kind`), after a body of
 ;; type `result-ty`: those of a direct call of the cleanup on the binder,
@@ -69143,65 +69199,50 @@
   [result-ty : ast.AstType]) : ResultTcUnit
   (let
     [destroy? : bool (= kind (tc-arena-safe-call-kind-destroy))]
-    [checked : ResultTcType
-      (if destroy?
-        (let
-          [ty (try (tc-expr ctx env (ast.AstExpr.Var name)))]
-          (tc-destroy-safe-operand ctx env (ast.AstExpr.Var name) ty))
-        (let
-          [ty (try (tc-expr ctx env (ast.AstExpr.Var name)))]
-          (tc-rewind-safe-operand ctx env (ast.AstExpr.Var name) ty)))]
-    [target : TcSelectedEndTarget
-      (tc-selected-end-target
-        ctx
-        env
-        destroy?
-        name
-        (ast.AstExpr.Var name)
-        (tc-expr ctx env (ast.AstExpr.Var name)))]
-    (match checked
-      [(ResultTcType.Err message)
-        (ResultTcUnit.Err (tc-with-cleanup-end-message ctx cleanup-id message))]
-      [(ResultTcType.Ok _)
-        (cond
-          [(tc-atomic-arena-owner-active-id?
-              env
-              (if destroy?
-                target.owner
-                target.phase-owner))
-            (ResultTcUnit.Err
-              (tc-with-cleanup-end-message
-                ctx
-                cleanup-id
-                (tc-kind-message
-                  (ArenaOwnership)
-                  (str_cat.str-cat
-                    "typecheck: a with cleanup cannot end atomic arena `"
-                    (tc-env-key-name-text name)
-                    "`; end it with a direct call"))))]
-          [(tc-selected-type-ends-region?
-              env
-              result-ty
-              (if (>= target.owner 0)
-                (tc-name-id-list-add TcNameIdList.Nil target.owner)
-                TcNameIdList.Nil)
-              target.region)
-            (ResultTcUnit.Err
-              (tc-with-cleanup-end-message
-                ctx
-                cleanup-id
-                (tc-kind-message
-                  (ArenaOwnership)
-                  (str_cat.str-cat
-                    "typecheck: the with result holds values of `"
-                    (tc-env-key-name-text name)
-                    "`, which its cleanup "
-                    (tc-end-kind-operation
-                      (if destroy?
-                        0
-                        1))
-                    " ends when the scope exits"))))]
-          [else ResultTcUnit.Ok])])))
+    (match (tc-expr ctx env (ast.AstExpr.Var name))
+      [(ResultTcType.Err message) (ResultTcUnit.Err message)]
+      [(ResultTcType.Ok ty)
+        (match (tc-with-cleanup-end-binding-check
+          ctx
+          env
+          kind
+          name
+          cleanup-id
+          (ast.clone-ast-type (& ty)))
+          [(ResultTcUnit.Err message) (ResultTcUnit.Err message)]
+          [(ResultTcUnit.Ok)
+            (let
+              [target : TcSelectedEndTarget
+                (tc-selected-end-target
+                  ctx
+                  env
+                  destroy?
+                  name
+                  (ast.AstExpr.Var name)
+                  (ResultTcType.Ok ty))]
+              (if (tc-selected-type-ends-region?
+                env
+                result-ty
+                (if (>= target.owner 0)
+                  (tc-name-id-list-add TcNameIdList.Nil target.owner)
+                  TcNameIdList.Nil)
+                target.region)
+                (ResultTcUnit.Err
+                  (tc-with-cleanup-end-message
+                    ctx
+                    cleanup-id
+                    (tc-kind-message
+                      (ArenaOwnership)
+                      (str_cat.str-cat
+                        "typecheck: the with result holds values of `"
+                        (tc-env-key-name-text name)
+                        "`, which its cleanup "
+                        (tc-end-kind-operation
+                          (if destroy?
+                            0
+                            1))
+                        " ends when the scope exits"))))
+                ResultTcUnit.Ok))])])))
 
 ;; The typing checks of every arena end `bindings`' scope exit is
 ;; (`tc-with-cleanup-end-check`), in `env`, the scope's body environment.
@@ -76769,29 +76810,41 @@
       (& cleanup-param)
       (ast.clone-ast-type (& init-ty)))
     (tc-semantic-observe-binding-site! ctx env init-box)
-    (ResultTcEnv.Ok
-      (let
-        [ty : ast.AstType (tc-with-binding-type end-kind init-ty)]
-        (if (= end-kind (tc-arena-safe-call-kind-none))
+    (let
+      [ty : ast.AstType (tc-with-binding-type end-kind init-ty)]
+      (if (= end-kind (tc-arena-safe-call-kind-none))
+        (ResultTcEnv.Ok
           (tc-bind-id
             (tc-bind-id env (tc-cleanup-owner-marker-id) (Var name))
             name
-            ty)
-          (tc-bind-id
-            (tc-bind-arena-binder-env
-              ctx
-              (if (tc-in-loop-target? env)
-                (tc-bind-runtime-marker-id
-                  env
-                  (tc-loop-target-id)
-                  (Var name)
-                  Other)
-                env)
+            ty))
+        (let
+          [check-ty : ast.AstType (ast.clone-ast-type (& ty))]
+          [next-env : TcTypeEnv
+            (tc-bind-id
+              (tc-bind-arena-binder-env
+                ctx
+                (if (tc-in-loop-target? env)
+                  (tc-bind-runtime-marker-id
+                    env
+                    (tc-loop-target-id)
+                    (Var name)
+                    Other)
+                  env)
+                name
+                (& ty)
+                init)
               name
-              (& ty)
-              init)
+              ty)]
+          (match (tc-with-cleanup-end-binding-check
+            ctx
+            next-env
+            end-kind
             name
-            ty))))))
+            cleanup-box
+            check-ty)
+            [(ResultTcUnit.Err message) (ResultTcEnv.Err message)]
+            [(ResultTcUnit.Ok) (ResultTcEnv.Ok next-env)]))))))
 
 (define (tc-spmd-require-uniform [class : TcSpmdClass] [message : String]) : ResultTcUnit
   (if (tc-spmd-varying? class)

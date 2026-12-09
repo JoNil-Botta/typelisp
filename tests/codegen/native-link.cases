@@ -264,8 +264,9 @@ test ! -e "{{dir}}/duplicate.s"
 
 case string-runtime
 file input.tl
+(import stdlib.string)
 (define (main) : i64
-  (+ (__tl_string_length "0123456789") (cast (__tl_string_ref " x" 0) : i64)))
+  (+ (string.string-length "0123456789") (cast (string.string-ref " x" 0) : i64)))
 end-file
 # The runtime helpers checked below are emitted only with the source stdlib;
 # a prebuilt-stdlib compile leaves them to the sysroot's libstdlib.a.
@@ -376,7 +377,8 @@ stderr empty
 
 case string-oob
 file string-oob.tl
-(define (main) : i64 (cast (__tl_string_ref "x" 1) : i64))
+(import stdlib.string)
+(define (main) : i64 (cast (string.string-ref "x" 1) : i64))
 end-file
 run compile "{{dir}}/string-oob.tl" -o "{{dir}}/string-oob.s"
 stdout is Wrote {{dir}}/string-oob.s
@@ -385,7 +387,7 @@ sh cc_link_static "{{dir}}/string-oob.s" "{{dir}}/program"
 exec "{{dir}}/program"
 exit 134
 stdout empty
-stderr is tl: {{dir}}/string-oob.tl:1:28: array index out of bounds: index=1 length=1
+stderr is tl: {{dir}}/string-oob.tl:2:28: array index out of bounds: index=1 length=1
 
 case immutable-ref
 each ref_return ref_param_identity ref_tuple_return ref_fixed_array_return

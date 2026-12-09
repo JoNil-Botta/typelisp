@@ -17,7 +17,7 @@
 ;: True when the call expands in `T`'s canonical owner module.
 (defmacro (owned-here? [T : type]) : bool
   (comptime.expr-bool
-    (__tl_string_eq (comptime.current-module) (type-nominal-module T))))
+    (string-eq (comptime.current-module) (type-nominal-module T))))
 
 (define (provider-where) : String
   (where))

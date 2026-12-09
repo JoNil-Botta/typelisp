@@ -1,0 +1,17 @@
+# Safety corpus cases: #11186 / #8205 definition-site admission for
+# compiler-private intrinsics and non-capturable CTFE shared-value binders.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c254_private_intrinsic_direct_reject|check-fail|tests/safety/c254_private_intrinsic_direct_reject.tl|-|error[E0201]: typecheck: unbound name __tl_float_sqrt
+c254_private_intrinsic_forged_math_reject|check-fail|tests/safety/c254_private_intrinsic_forged_math_reject.tl|-|error[E0201]: typecheck: unbound name __tl_float_sqrt
+c254_private_intrinsic_forged_runtime_macro_reject|check-fail|tests/safety/c254_private_intrinsic_forged_runtime_macro_reject.tl|-|typecheck: call
+c254_private_intrinsic_user_macro_expr_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_expr_reject.tl|-|error[E0201]: typecheck: unbound name __tl_string_eq
+c254_private_intrinsic_user_macro_decls_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_decls_reject.tl|-|error[E0201]: typecheck: unbound name __tl_string_length
+c254_private_intrinsic_user_macro_ctfe_reject|check-fail|tests/safety/c254_private_intrinsic_user_macro_ctfe_reject.tl|-|unsupported compile-time call __tl_string_length
+c254_private_intrinsic_forged_eq_macro_reject|check-fail|tests/safety/c254_private_intrinsic_forged_eq_macro_reject.tl|-|error[E0201]: typecheck: unbound name __tl_string_eq
+c254_private_intrinsic_foreach_reject|check-fail|tests/safety/c254_private_intrinsic_foreach_reject.tl|-|error[E0201]: typecheck: unbound name __tl_float_sqrt
+c254_private_intrinsic_comptime_string_reject|check-fail|tests/safety/c254_private_intrinsic_comptime_string_reject.tl|-|unsupported compile-time call __tl_string_length
+c254_private_intrinsic_comptime_sqrt_reject|check-fail|tests/safety/c254_private_intrinsic_comptime_sqrt_reject.tl|-|unsupported compile-time call __tl_float_sqrt
+c254_private_intrinsic_shared_call_no_capture_reject|check-fail|tests/safety/c254_private_intrinsic_shared_call_no_capture_reject.tl|-|error[E0201]: typecheck: unbound name __tl_shared_call_value
+c254_private_intrinsic_shared_scope_no_capture_reject|check-fail|tests/safety/c254_private_intrinsic_shared_scope_no_capture_reject.tl|-|error[E0201]: typecheck: unbound name __tl_shared_scope_value
+c254_private_intrinsic_stdlib_macro_and_shadow_ok|run-exit|tests/safety/c254_private_intrinsic_stdlib_macro_and_shadow_ok.tl|42|-

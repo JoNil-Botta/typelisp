@@ -52,6 +52,7 @@
   (address i64))
 
 (define (compiler-ctfe-macro-state-new) : CompilerCtfeMacroState
+  (set! ctfe-shared-local-ordinal 0)
   (let
     [cell : (__tl_dyn-array CompilerCtfeMacroStateData)
       (__tl_make-array CompilerCtfeMacroStateData 1)]
@@ -100,6 +101,26 @@
         (cast state.address : u64)
         : (MutPtr CompilerCtfeMacroStateData))
       data)))
+
+(define ctfe-shared-local-ordinal : i64
+  0)
+
+(define (ctfe-fresh-shared-local-id
+  [session : cis.InternStructuralSessionHandle]) : i64
+  (let
+    [active-session : cis.InternStructuralSessionHandle
+      (if (cis.intern-structural-session-valid? session)
+        session
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-capture-active-handle)))]
+    [ordinal : i64 ctfe-shared-local-ordinal]
+    (set! ctfe-shared-local-ordinal (+ ordinal 1))
+    (cbi.compiler-builtin-refresh!)
+    (cis.intern-fresh-local-identity-raw
+      (cis.intern-structural-session-fresh-local-identity
+        active-session
+        ordinal
+        cbi.compiler-builtin-id-fix-value))))
 
 (define (compiler-ctfe-macro-state-bind-source-names!
   [state : CompilerCtfeMacroState]
@@ -1521,6 +1542,7 @@
 (defstruct CtfeRepresentation
   (module i64)
   (provider i64)
+  (private-intrinsic-provider i64)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1620,6 +1642,7 @@
     macro-state
     (CtfeRepresentation
       (ctfe-representation-unchecked)
+      -1
       -1
       (ctfe-empty-module-providers))))
 
@@ -2360,6 +2383,42 @@
 ;; it keeps the module-family test, not the provider's (#8733).
 (define (ctfe-provider-admitted) : i64
   -5)
+
+;; The loader's stdlib provider (`compiler-load-provider-stdlib`, #11186).
+(define (ctfe-provider-stdlib) : i64
+  -2)
+
+;; Update only the private-intrinsic definition-site provider on `env` while
+;; preserving its caller-side (:opaque) representation authority (#11186).
+(define (ctfe-env-with-private-intrinsic-provider
+  [env : CtfeEnv]
+  [provider : i64]) : CtfeEnv
+  (let
+    [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
+    (set! metadata.representation.private-intrinsic-provider provider)
+    (set! env.metadata (ctfe-env-metadata-box-new metadata))
+    env))
+
+(define (ctfe-private-intrinsic-admitted?
+  [env : (& env CtfeEnv)]
+  [head-id : i64]) : bool
+  (let
+    [view : CtfeEnv (deref env)]
+    [provider : i64
+      (__tl-project-field
+        (__tl-project-field
+          (ctfe-env-metadata-read view.metadata)
+          representation)
+        private-intrinsic-provider)]
+    (or
+      (= provider (ctfe-provider-admitted))
+      (= provider (ctfe-provider-stdlib))
+      (match (cis.intern-structural-session-macro-global-record-for-raw
+        (ctfe-env-structural-session env)
+        head-id)
+        [(Some record)
+          (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)]
+        [(No) false]))))
 
 ;; The representation module of an evaluation no module's code runs, such as
 ;; a lowering-time refold of a comptime form typecheck already admitted.
@@ -8479,7 +8538,10 @@
       (& (ast.ast-expr-cons value-node (& (ast.ast-expr-list-new)))))
     (let
       [value-name : i64
-        (ctfe-materialize-generated-name-id "__tl_shared_call_value")]
+        (ctfe-fresh-shared-local-id
+          (cis.intern-structural-session-handle-from-source-names
+            (unsafe
+              (deref (compiler-ctfe-macro-state-view state)).source-names)))]
       [bindings : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
       [local-node : i64
         (ast.ast-node-pool-context-expr-push pools (Var value-name))]
@@ -9925,9 +9987,15 @@
     [direct? : bool
       (ctfe-expr-borrowable-place-node-with-pools? (& pools) init-node)]
     [owner-name : i64
-      (ctfe-materialize-generated-name-id "__tl_shared_scope_value")]
+      (if direct?
+        -1
+        (ctfe-fresh-shared-local-id
+          (cis.intern-structural-session-handle-from-source-names
+            (ci.intern-source-name-session-capture-active-handle))))]
     [owner-node : i64
-      (ast.ast-node-pool-context-expr-push pools (Var owner-name))]
+      (if direct?
+        -1
+        (ast.ast-node-pool-context-expr-push pools (Var owner-name)))]
     [borrow-node : i64
       (ast.ast-expr-borrow-with-pools
         pools
@@ -10767,10 +10835,16 @@
                 (if (= call-id lookup-id)
                   (string.copy lookup-name)
                   (ci.intern-str call-id))]
+              [private-admitted? : bool
+                (or
+                  (not (cbi.compiler-builtin-private-intrinsic-id? lookup-id))
+                  (ctfe-private-intrinsic-admitted? (& env) name))]
               [string-helper-candidate : bool
-                (ctfe-string-helper-candidate-name-id?
-                  (& lookup-name)
-                  lookup-id)]
+                (and
+                  private-admitted?
+                  (ctfe-string-helper-candidate-name-id?
+                    (& lookup-name)
+                    lookup-id))]
               (cond
                 [(or
                     (string.eq call-name "expr-for-owned-state")
@@ -10882,7 +10956,9 @@
                     fuel)]
                 [(ctfe-builtin-comptime-error-id? call-id)
                   (ctfe-eval-comptime-error-call args expr env fuel)]
-                [(cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id)
+                [(and
+                    private-admitted?
+                    (cbi.compiler-builtin-typecheck-float-sqrt-id? lookup-id))
                   (ctfe-eval-error
                     expr
                     "compile-time square root is not supported; use __tl_float_sqrt at runtime")]

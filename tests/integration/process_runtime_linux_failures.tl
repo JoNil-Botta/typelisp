@@ -1763,9 +1763,9 @@
     (while (< iteration 32)
       (match (process.start (missing-command))
         [(ErrProcessChild error)
-          (test.assert-true
+          (unless
             (process.error-spawn-failed? error)
-            "concurrent failed exec returns spawn error")]
+            (io.panic "concurrent failed exec returns spawn error"))]
         [(OkProcessChild child)
           (with
             ([unexpected child process.cleanup-process-child])
@@ -1774,7 +1774,14 @@
         ([child
             (child-or-panic (process.start (true-command)) "concurrent start")
             process.cleanup-process-child])
-        (assert-output-ok (process.wait (&mut child)) 0 "" "" "concurrent wait"))
+        ;; Harness assertion mutates unsynchronized `stdlib.runtime/runtime-test-case-failed`.
+        (unsafe
+          (assert-output-ok
+            (process.wait (&mut child))
+            0
+            ""
+            ""
+            "concurrent wait")))
       (set! iteration (+ iteration 1)))
     42))
 
@@ -1845,10 +1852,15 @@
 ;; default disposition, so a leaked SIGPIPE kills the fixture.
 (define (sigpipe-writer [first? : bool]) : i64
   (let
-    [mask : u64 (thread-signal-mask)]
+    ;; Harness helper calls `test.assert-*` (unsynchronized `runtime-test-case-failed`).
+    [mask : u64
+      (unsafe
+        (thread-signal-mask))]
     [prior : u64
       (if first?
-        (raise-blocked-sigpipe!)
+        ;; Harness helper calls `test.assert-*` (unsynchronized `runtime-test-case-failed`).
+        (unsafe
+          (raise-blocked-sigpipe!))
         mask)]
     [tid : i64
       (unsafe
@@ -1857,14 +1869,16 @@
       (if first?
         (atomic-store! (ptr-addr-of sigpipe-writer-a) tid)
         (atomic-store! (ptr-addr-of sigpipe-writer-b) tid)))
-    (assert-output-ok
-      (process.output (sigpipe-held-command))
-      0
-      ""
-      ""
-      "overlapping EPIPE writer returns")
+    ;; Harness assertions mutate unsynchronized `stdlib.runtime/runtime-test-case-failed`.
+    (unsafe
+      (assert-output-ok
+        (process.output (sigpipe-held-command))
+        0
+        ""
+        ""
+        "overlapping EPIPE writer returns"))
     (if first?
-      (begin
+      (unsafe
         (test.assert-true
           (sigpipe-pending?)
           "overlap keeps pre-pending SIGPIPE")
@@ -1872,8 +1886,10 @@
           (= (thread-signal-mask) (bit-or prior sigpipe-bit))
           "overlap restores the blocked mask exactly")
         (discard-blocked-sigpipe! prior))
-      (test.assert-true (not (sigpipe-pending?)) "overlap leaks no SIGPIPE"))
-    (test.assert-true (= (thread-signal-mask) mask) "overlap writer mask")
+      (unsafe
+        (test.assert-true (not (sigpipe-pending?)) "overlap leaks no SIGPIPE")))
+    (unsafe
+      (test.assert-true (= (thread-signal-mask) mask) "overlap writer mask"))
     42))
 
 (define (spawn-sigpipe-writer [first? : bool]) : reservation_thread.Handle

@@ -21715,6 +21715,231 @@
         (lower.LowerModeSimd.Scalar)))
     "Win64 C-export wrappers capture emitted-function pointer-proof metadata"))
 
+(define (lower-test-vector-map-local-array-id
+  [locals : (& locals lower.LowerVectorMapLocals)]
+  [name : i64]) : i64
+  (match (lower.lower-vector-map-local-lookup locals name)
+    [(Some plan)
+      (match plan
+        [(Array id) id]
+        [(BinOp _ lhs rhs)
+          (match (deref lhs)
+            [(Array a)
+              (match (deref rhs)
+                [(Array b) (+ (* a 1000) b)]
+                [_ -2])]
+            [_ -2])]
+        [_ -2])]
+    [(No) -1]))
+
+(test
+  compiler-lower-vector-map-locals-indexed-scoping
+  (let
+    [locals : lower.LowerVectorMapLocals (lower.lower-vector-map-locals-empty)]
+    [base : i64 4611686029164871679]
+    [high-id : i64 9223372036854775807]
+    ;; Missing bindings on empty scope (zero, negative, sparse, high IDs).
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) 0)
+      -1
+      "empty vector-map locals misses id 0")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) -1)
+      -1
+      "empty vector-map locals misses id -1")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) high-id)
+      -1
+      "empty vector-map locals misses max i64 id")
+    ;; Zero, negative, sparse, high IDs, and growth across multiple resizes.
+    (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 100))
+    (lower.lower-vector-map-locals-bind! (&mut locals) -1 (Array 101))
+    (lower.lower-vector-map-locals-bind! (&mut locals) high-id (Array 102))
+    (for [idx (iterator.range 0 40)]
+      (let
+        [sparse-id : i64 (+ base (* idx 65536))]
+        (lower.lower-vector-map-locals-bind!
+          (&mut locals)
+          sparse-id
+          (Array (+ 200 idx)))))
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) 0)
+      100
+      "id 0 resolves after growth")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) -1)
+      101
+      "id -1 resolves after growth")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) high-id)
+      102
+      "max i64 id resolves after growth")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) (+ base (* 39 65536)))
+      239
+      "last grown sparse id resolves")
+    (test.assert-i64-eq
+      (lower-test-vector-map-local-array-id (& locals) (+ base (* 40 65536)))
+      -1
+      "uninserted sparse id stays absent after growth")
+    ;; Retained older scope snapshot must stay isolated from later mutations.
+    (let
+      [retained : lower.LowerVectorMapLocals
+        (lower.lower-vector-map-locals-clone (& locals))]
+      [cp-outer : i64 (lower.lower-vector-map-locals-checkpoint (& locals))]
+      ;; Nested shadowing on id 0 and sparse id, plus fresh nested local.
+      (lower.lower-vector-map-locals-bind!
+        (&mut locals)
+        0
+        (BinOp (Add) (box (Array 7)) (box (Array 9))))
+      (lower.lower-vector-map-locals-bind! (&mut locals) 777777 (Array 300))
+      (let
+        [cp-inner : i64 (lower.lower-vector-map-locals-checkpoint (& locals))]
+        (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 555))
+        (lower.lower-vector-map-locals-bind! (&mut locals) high-id (Array 556))
+        (test.assert-i64-eq
+          (lower-test-vector-map-local-array-id (& locals) 0)
+          555
+          "innermost shadow wins")
+        (test.assert-i64-eq
+          (lower-test-vector-map-local-array-id (& locals) high-id)
+          556
+          "innermost high-id shadow wins")
+        ;; Restore inner scope: middle shadow of 0 and original high-id return.
+        (lower.lower-vector-map-locals-restore! (&mut locals) cp-inner)
+        (test.assert-i64-eq
+          (lower-test-vector-map-local-array-id (& locals) 0)
+          7009
+          "restoring inner scope recovers middle compound plan")
+        (test.assert-i64-eq
+          (lower-test-vector-map-local-array-id (& locals) high-id)
+          102
+          "restoring inner scope recovers outer high-id")
+        (test.assert-i64-eq
+          (lower-test-vector-map-local-array-id (& locals) 777777)
+          300
+          "middle binding survives inner restore"))
+      ;; Restore outer scope: original 0 returns, middle-only 777777 disappears.
+      (lower.lower-vector-map-locals-restore! (&mut locals) cp-outer)
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) 0)
+        100
+        "restoring outer scope recovers original id 0")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) 777777)
+        -1
+        "restoring outer scope removes inner-only binding")
+      ;; Sibling scope reuses backing trail cleanly after restore.
+      (lower.lower-vector-map-locals-bind! (&mut locals) 888888 (Array 400))
+      (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 401))
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) 888888)
+        400
+        "sibling binding resolves")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) 0)
+        401
+        "sibling shadow resolves")
+      ;; Retained snapshot was never aliased or mutated by any nested/sibling op.
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& retained) 0)
+        100
+        "retained older scope keeps original id 0")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& retained) 888888)
+        -1
+        "retained older scope does not see sibling binding")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& retained) high-id)
+        102
+        "retained older scope keeps high-id")
+      ;; Restore back to empty: everything disappears cleanly.
+      (lower.lower-vector-map-locals-restore! (&mut locals) 0)
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) 0)
+        -1
+        "restoring to 0 clears id 0")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id (& locals) high-id)
+        -1
+        "restoring to 0 clears high-id")
+      (test.assert-i64-eq
+        (lower-test-vector-map-local-array-id
+          (& retained)
+          (+ base (* 17 65536)))
+        217
+        "retained older scope still holds bindings after newer scope clears"))))
+
+(test
+  compiler-lower-vector-map-let-scoping-and-fallback
+  (let
+    [shadow-src : String
+      "(define (fill
+  [a : (& a (__tl_dyn-array i64))]
+  [b : (& b (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (let [x : i64 (array-ref a i)]
+        [x : i64 (+ x 1)]
+        (+ (let [x : i64 (+ x 10)] x)
+           (+ (let [y : i64 (array-ref b i)] y) x))))))
+(define (main) : i64 0)"]
+    [masked-shadow-src : String
+      "(define (fill
+  [a : (& a (__tl_dyn-array i64))]
+  [b : (& b (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (< (array-ref a i) 10)
+      (set! (array-ref out i)
+        (let [x : i64 (array-ref a i)]
+          [x : i64 (+ x 1)]
+          (+ (let [x : i64 (+ x 10)] x)
+             (+ (let [y : i64 (array-ref b i)] y) x))))
+      (set! (array-ref out i) 0))))
+(define (main) : i64 0)"]
+    [fallback-src : String
+      "(define (fill
+  [a : (& a (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (let [x : i64 (array-ref a i)]
+        [bad : i64 (+ (let [x : i64 (+ x 1)] (/ x 3)) x)]
+        (+ x bad)))))
+(define (main) : i64 0)"]
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& shadow-src))
+        (lower.CompilerLowerMode.Avx2))
+      "nested/sibling shadowing let in direct map lowers under AVX2")
+    (test.assert-true
+      (lower-test-source-mode-ok? shadow-src (lower.CompilerLowerMode.Avx512))
+      "nested/sibling shadowing let in direct map lowers under AVX-512")
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& masked-shadow-src))
+        (lower.CompilerLowerMode.Avx2))
+      "nested/sibling shadowing let in masked map lowers under AVX2")
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        masked-shadow-src
+        (lower.CompilerLowerMode.Avx512))
+      "nested/sibling shadowing let in masked map lowers under AVX-512")
+    (test.assert-true
+      (lower-test-source-mode-ok?
+        (string.copy (& fallback-src))
+        (lower.CompilerLowerMode.Scalar))
+      "unsupported let plan in foreach falls back cleanly in scalar mode")
+    (test.assert-true
+      (not
+        (lower-test-source-mode-ok? fallback-src (lower.CompilerLowerMode.Avx2)))
+      "unsupported let plan rejects direct-map SIMD lowering cleanly")))
+
 (test
   compiler-lower-reach-plan-scratch
   (let

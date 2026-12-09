@@ -121439,9 +121439,37 @@
   [expr : ast.AstExpr]) : ResultTcType
   (let
     [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
-    [result : ResultTcType (tc-expr ctx env expr)]
+    [result : ResultTcType (macro-operand-type-probe ctx env expr)]
     (tc-discarding-errors-exit! ctx env observer)
     result))
+
+;; A macro operand is typed before expansion, away from the position its
+;; expansion puts it in, where the checked expansion gives the verdict
+;; (#10965). Its root takes the permissive position of each position-dependent
+;; rule: a `&mut` of a by-value place is typed as an immediate call argument,
+;; and a lambda's reference captures as a `let` initializer's. Nested forms keep
+;; their own positions' checks.
+(define (macro-operand-type-probe
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : ast.AstExpr]) : ResultTcType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& expr))
+    [(ast.AstExpr.Borrow _ _ _)
+      (tc-infer-query-value ctx env expr ast.AstMaybeType.No true)]
+    [(ast.AstExpr.Lambda lambda-box)
+      (match (__tl-box-place lambda-box)
+        [(ast.AstLambda.Lambda params maybe-ret body-box)
+          (tc-lambda-expr-with-capture-check
+            ctx
+            env
+            params
+            maybe-ret
+            (tc-context-expr-get ctx body-box)
+            body-box
+            true)])]
+    [_ (tc-expr ctx env expr)]))
 
 ;; Open a check whose errors are dropped unseen: unbound-name suggestions are
 ;; suppressed and the semantic observer, returned for the exit, is suspended.

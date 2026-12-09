@@ -1,0 +1,4 @@
+# expr-type leaves its operand's position verdict to the expansion (#10965).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+macro_expr_type_mut_borrow_let_reject|check-fail|tests/safety/macro_expr_type_mut_borrow_let_reject.tl|tests/safety/macro_expr_type_mut_borrow_let_reject.tl:17:20|error[E0207]: typecheck: mutable borrow of by-value place is only supported as an immediate call argument
+macro_expr_type_closure_escape_reject|check-fail|tests/safety/macro_expr_type_closure_escape_reject.tl|tests/safety/macro_expr_type_closure_escape_reject.tl:15:5|error[E0205]: typecheck: lambda cannot capture immutable reference; reference value would escape lexical scope

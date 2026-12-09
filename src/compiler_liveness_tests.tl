@@ -153,21 +153,21 @@
           (compiler-live-test-words-copy (& words))
           copy-count
           (compiler-live-set3 1 64 130)))]
-    [union : live.CompilerLiveI64Set (compiler-live-set5 1 64 65 130 191)]
-    [union-count : i64 (live.compiler-live-scratch-copy-set! (& words) union)]
-    [union-ok : bool
+    [grown : live.CompilerLiveI64Set (compiler-live-set5 1 64 65 130 191)]
+    [grown-count : i64 (live.compiler-live-scratch-copy-set! (& words) grown)]
+    [grown-ok : bool
       (and
-        (= union-count 6)
+        (= grown-count 6)
         (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
-          union-count
+          grown-count
           (compiler-live-set5 1 64 65 130 191)))]
     [step-uses : live.CompilerLiveI64Set (live.compiler-live-set1 0)]
     [step-defs : live.CompilerLiveI64Set (compiler-live-set2 1 130)]
     [step-count : i64
       (live.compiler-live-scratch-step!
         (& words)
-        union-count
+        grown-count
         step-uses
         step-defs)]
     [step-ok : bool
@@ -193,7 +193,7 @@
     [_cleared : unit (live.compiler-live-scratch-clear! (& words))]
     (and
       copy-ok
-      union-ok
+      grown-ok
       step-ok
       short-ok
       (= (live.compiler-live-set-trim-length words 6) 0))))

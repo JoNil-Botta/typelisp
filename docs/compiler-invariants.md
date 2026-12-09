@@ -1378,9 +1378,8 @@ including failed imports, the driver captures the live pool/interner/builtin
 state before cleanup can inspect it. It captures again after path/export
 preparation, before generation installs that explicit interner. Published
 dependency facts are copied into the retained runtime state before source
-retirement, preserving composite-prefix status and clone observations. Cfg snapshots re-intern copied names;
-`sym-i64-copy` detaches the import environment's backing chain while its symbol
-IDs remain valid. Linker strings are deep-copied into the caller's arena.
+retirement, preserving composite-prefix status and clone observations. Cfg snapshots re-intern copied names.
+Linker strings are deep-copied into the caller's arena.
 
 Composite dependency facts cover the declarations copied from admitted fragments,
 not every declaration before the last fragment. The reusable span can also contain

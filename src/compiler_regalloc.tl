@@ -5327,7 +5327,7 @@
 ;;
 ;; Liveness is the least fixpoint of live-in(b) = uses(b) | (live-out(b) & ~defs(b))
 ;; and live-out(b) = the union of live-in(s) over b's successors s, over the block
-;; uses/defs of `compiler-live-instr-use-def-ids!`. It is solved for 64
+;; uses/defs of `compiler-live-block-use-def-seq-with-scratch`. It is solved for 64
 ;; variables at a time (#8417): a backward walk from the blocks with an
 ;; upward-exposed use marks each predecessor live-out and enters it live-in
 ;; unless it defines the variable, carrying one bit per variable in a block

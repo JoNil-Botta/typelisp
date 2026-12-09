@@ -9,6 +9,12 @@
 (import compiler_ir_types as ir)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
+
+;; Poisoning stays enabled for the rest of the test process once a test turns
+;; it on, so every test that runs later runs poisoned too: a read of IR left in
+;; a reset or destroyed arena region fails instead of passing silently (#11212).
+(extern (tl_arena_poison_enable) : unit)
+
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
@@ -91079,6 +91085,7 @@ exit:
 
 (test
   full-verifier-pass-mutation-coverage
+  (tl_arena_poison_enable)
   (opt.opt-verify-test-start!)
   (test.assert-i64-eq
     (compiler-optimize-ctor-adopt-loop-self-test)

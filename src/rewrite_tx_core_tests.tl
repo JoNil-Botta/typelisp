@@ -15,7 +15,8 @@
 (import (vector.vector tx.Entry core) as entry_vec)
 (import (vector.vector String) as string_vec)
 (cfg (not windows) (import stdlib.fs_rooted_linux as lx))
-(cfg (not windows) (import stdlib.time))
+(cfg windows (import stdlib.fs_rooted_windows as win))
+(import stdlib.time)
 
 (define failures : i64
   0)
@@ -163,7 +164,8 @@
   (expect (string.eq (& (tx.ancestor "a" 2)) "?") "ancestor outside root"))
 
 ;; ---------------------------------------------------------------------------
-;; Filesystem fixtures (Linux).
+;; Filesystem fixtures. Windows has no POSIX modes or tools: its fixture uses
+;; stdlib.fs, and the mode checks hold on Linux only.
 (define (child [root : (& str)] [path : (& str)]) : String
   (str_cat.str-cat root "/" path))
 
@@ -191,8 +193,53 @@
     [(OkIoBytes buf) (byte_buf.to-string buf)]
     [(ErrIoBytes _) "<missing>"]))
 
-(define (mode [root : (& str)] [path : (& str)]) : String
-  (string.trim (& (run! "/usr/bin/stat" "-c" "%a" (& (child root path))))))
+(cfg
+  (not windows)
+  (define (mode? [root : (& str)] [path : (& str)] [want : (& str)]) : bool
+    (string.eq
+      (&
+        (string.trim (& (run! "/usr/bin/stat" "-c" "%a" (& (child root path))))))
+      want)))
+
+(cfg
+  windows
+  (define (mode? [_root : (& str)] [_path : (& str)] [_want : (& str)]) : bool
+    true))
+
+;; Remove every file in `dir` below `root`; directories stay.
+(cfg
+  windows
+  (define (clear-files! [root : (& str)] [dir : (& str)]) : unit
+    (let
+      [base : String
+        (if (= (string.string-length dir) 0)
+          (string.copy root)
+          (child root dir))]
+      [listing : String (fs.read-dir (string.copy (& base)))]
+      [start : i64 0]
+      (while (< start (string.string-length (& listing)))
+        (let
+          [end : i64 (string.index-of-byte (& listing) start (cast '\n' : u8))]
+          [stop : i64
+            (if (< end 0)
+              (string.string-length (& listing))
+              end)]
+          [name : String
+            (string.copy
+              (string.substring-view (& listing) start (- stop start)))]
+          (when
+            (> (string.string-length (& name)) 0)
+            (match (fs.try-remove-file-if-exists (& (child (& base) (& name))))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit _) unit]))
+          (set! start (+ stop 1)))))))
+
+(cfg
+  windows
+  (define (make-dir! [path : (& str)]) : unit
+    (match (fs.try-mkdir-if-missing path)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "rewrite_tx: fixture directory failed")])))
 
 ;; No record, guard included, remains once a transaction resolves.
 (define (clean? [root : (& str)] [dir : (& str)]) : bool
@@ -211,17 +258,34 @@
   (array "ax-old\r\n" "ay-old\n" "bz-old é\n"))
 
 ;; root/a/x (0755), root/a/y (0600), root/b/z (0644).
-(define (fixture [root : (& str)]) : unit
-  (run! "/bin/rm" "-rf" root "")
-  (run! "/bin/mkdir" "-p" (& (child root "a")) "")
-  (run! "/bin/mkdir" "-p" (& (child root "b")) "")
-  (write! root "a/x" (& (array-ref originals 0)))
-  (write! root "a/y" (& (array-ref originals 1)))
-  (write! root "b/z" (& (array-ref originals 2)))
-  (run! "/bin/chmod" "755" (& (child root "a/x")) "")
-  (run! "/bin/chmod" "600" (& (child root "a/y")) "")
-  (run! "/bin/chmod" "644" (& (child root "b/z")) "")
-  unit)
+(cfg
+  (not windows)
+  (define (fixture [root : (& str)]) : unit
+    (run! "/bin/rm" "-rf" root "")
+    (run! "/bin/mkdir" "-p" (& (child root "a")) "")
+    (run! "/bin/mkdir" "-p" (& (child root "b")) "")
+    (write! root "a/x" (& (array-ref originals 0)))
+    (write! root "a/y" (& (array-ref originals 1)))
+    (write! root "b/z" (& (array-ref originals 2)))
+    (run! "/bin/chmod" "755" (& (child root "a/x")) "")
+    (run! "/bin/chmod" "600" (& (child root "a/y")) "")
+    (run! "/bin/chmod" "644" (& (child root "b/z")) "")
+    unit))
+
+;; root/a/x, root/a/y and root/b/z, with every other file removed.
+(cfg
+  windows
+  (define (fixture [root : (& str)]) : unit
+    (make-dir! root)
+    (make-dir! (& (child root "a")))
+    (make-dir! (& (child root "b")))
+    (clear-files! root "")
+    (clear-files! root "a")
+    (clear-files! root "b")
+    (write! root "a/x" (& (array-ref originals 0)))
+    (write! root "a/y" (& (array-ref originals 1)))
+    (write! root "b/z" (& (array-ref originals 2)))
+    unit))
 
 (define (three) : candidate_vec.Vec
   (let
@@ -245,9 +309,9 @@
 
 (define (modes-kept? [root : (& str)]) : bool
   (and
-    (string.eq (& (mode root "a/x")) "755")
-    (string.eq (& (mode root "a/y")) "600")
-    (string.eq (& (mode root "b/z")) "644")))
+    (mode? root "a/x" "755")
+    (mode? root "a/y" "600")
+    (mode? root "b/z" "644")))
 
 (define (commit-with
   [root : (& str)]
@@ -308,9 +372,7 @@
     "Committed"
     "single-file commit")
   (expect
-    (and
-      (string.eq (& (read root "a/y")) "one\n")
-      (string.eq (& (mode root "a/y")) "600"))
+    (and (string.eq (& (read root "a/y")) "one\n") (mode? root "a/y" "600"))
     "single-file bytes and mode")
   (fixture root)
   (expect-kind
@@ -464,18 +526,26 @@
 (define race-replace : bool
   false)
 
+;; Atomically replace `to` with `from`.
+(define (move! [from : (& str)] [to : (& str)]) : unit
+  (cfg
+    windows
+    (match (fs.try-rename from to)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "rewrite_tx: fixture rename failed")])
+    (begin
+      (run! "/bin/mv" from to "")
+      unit)))
+
 (define (race [step : i64] [index : i64]) : tx.Fault
   (when
     (and (= step tx.step-replace) (= index 1))
     (if race-replace
       (begin
         (write! (& race-root) "a/y.tmp" (& (array-ref originals 1)))
-        (run!
-          "/bin/mv"
+        (move!
           (& (child (& race-root) "a/y.tmp"))
-          (& (child (& race-root) "a/y"))
-          "")
-        unit)
+          (& (child (& race-root) "a/y"))))
       (write! (& race-root) "a/y" "edited\n")))
   Continue)
 
@@ -500,7 +570,7 @@
               (string.copy (& (array-ref originals 1)))
               (string.copy "edited\n"))))
         (string.eq (& (read root "b/z")) (& (array-ref originals 2)))
-        (string.eq (& (mode root "a/x")) "755")
+        (mode? root "a/x" "755")
         (all-clean? root))
       "edit kept, replaced destinations restored")))
 
@@ -538,10 +608,33 @@
     "RecoveryRequired"
     "orphan record blocks later writers"))
 
+;; Writers while the test holds a/'s guard.
+(define (held-guard-tests [root : (& str)]) : unit
+  (expect-kind
+    (commit-with root (& (three)) tx.no-faults)
+    "Conflict"
+    "concurrent writer refused")
+  (let
+    [deadline : i64
+      (match (time.monotonic-ms)
+        [(OkTimeMs ms) (+ ms 40)]
+        [(ErrTimeMs _) 0])]
+    (expect-kind
+      (rtx.commit
+        root
+        (& (planned (& (three))))
+        (& (three))
+        tx.no-faults
+        tx.never-cancelled
+        deadline)
+      "Conflict"
+      "bounded wait times out")))
+
+;; Hold a/'s guard around `held-guard-tests`; like every holder, unlink the
+;; guard before releasing it.
 (cfg
   (not windows)
-  (define (concurrency-tests [root : (& str)]) : unit
-    (fixture root)
+  (define (hold-guard [root : (& str)]) : unit
     (with
       ([dir
           (lx.linux-rooted-open-root (& (child root "a")) tx.never-cancelled)
@@ -554,114 +647,199 @@
               tx.never-cancelled)
             lx.cleanup-linux-rooted-guard])
         (expect (lx.linux-rooted-guard-locked? (& guard)) "test holds guard")
-        (expect-kind
-          (commit-with root (& (three)) tx.no-faults)
-          "Conflict"
-          "concurrent writer refused")
-        (let
-          [deadline : i64
-            (match (time.monotonic-ms)
-              [(OkTimeMs ms) (+ ms 40)]
-              [(ErrTimeMs _) 0])]
-          (expect-kind
-            (rtx.commit
-              root
-              (& (planned (& (three))))
-              (& (three))
-              tx.no-faults
-              tx.never-cancelled
-              deadline)
-            "Conflict"
-            "bounded wait times out"))
-        ;; Like every holder, unlink the guard before releasing it.
+        (held-guard-tests root)
         (expect
           (lx.linux-rooted-result-ok?
             (lx.linux-rooted-unlink-entry
               (& dir)
               ".tlrw.lock"
               tx.never-cancelled))
-          "test unlinks its guard")))
+          "test unlinks its guard")))))
+
+(cfg
+  windows
+  (define (hold-guard [root : (& str)]) : unit
+    (with
+      ([dir
+          (win.open-root (& (child root "a")) tx.never-cancelled)
+          win.drop-directory])
+      (with
+        ([guard
+            (win.guard-acquire (& dir) ".tlrw.lock" 255 tx.never-cancelled)
+            win.drop-guard])
+        (expect
+          (win.ok-outcome? (win.guard-status (& guard)).operation)
+          "test holds guard")
+        (held-guard-tests root)
+        (expect
+          (win.ok-outcome?
+            (win.unlink-entry (& dir) ".tlrw.lock" tx.never-cancelled).operation)
+          "test unlinks its guard")))))
+
+(define (concurrency-tests [root : (& str)]) : unit
+  (fixture root)
+  (hold-guard root)
+  (expect
+    (and (old-set? root) (all-clean? root))
+    "refused writer changes nothing")
+  (expect-kind
+    (commit-with root (& (three)) tx.no-faults)
+    "Committed"
+    "guard released")
+  ;; An orphan touching a/ and b/ blocks a writer that overlaps only b/,
+  ;; whose own coordinator differs, until recovery from b/ resolves it.
+  (fixture root)
+  (expect-kind
+    (commit-with root (& (three)) (fault-at tx.step-replaced 2 Crash))
+    "Interrupted"
+    "orphan for overlap")
+  (let
+    [w : candidate_vec.Vec (one "b/z" (& (array-ref originals 2)) "w\n")]
+    (expect-kind
+      (commit-with root (& w) tx.no-faults)
+      "RecoveryRequired"
+      "overlap blocked")
+    (expect-kind
+      (rtx.recover root "b" tx.no-faults tx.never-cancelled 0)
+      "Recovered"
+      "recover from one parent")
     (expect
       (and (old-set? root) (all-clean? root))
-      "refused writer changes nothing")
+      "overlap recovery restores old set")
+    (expect-kind
+      (commit-with root (& w) tx.no-faults)
+      "Committed"
+      "overlap proceeds")))
+
+;; Symlinks need a privilege on Windows, so link refusals are tested on Linux.
+(cfg
+  (not windows)
+  (define (link-tests [root : (& str)]) : unit
+    (fixture root)
+    (run! "/bin/ln" "-s" "x" (& (child root "a/link")))
+    (expect-kind
+      (commit-with
+        root
+        (& (one "a/link" (& (array-ref originals 0)) "z"))
+        tx.no-faults)
+      "Invalid"
+      "symlink destination refused")
+    (run! "/bin/ln" "-s" "a" (& (child root "s")))
+    (expect-kind
+      (commit-with
+        root
+        (& (one "s/x" (& (array-ref originals 0)) "z"))
+        tx.no-faults)
+      "Invalid"
+      "symlinked parent refused")
+    (run! "/bin/ln" (& (child root "a/y")) (& (child root "b/hard")) "")
+    (expect-kind
+      (commit-with
+        root
+        (& (one "a/y" (& (array-ref originals 1)) "z"))
+        tx.no-faults)
+      "Unsupported"
+      "hard-linked destination refused")
+    (expect (old-set? root) "link refusals change nothing")))
+
+;; Set or clear attributes with attrib.exe, which wants backslashes.
+(cfg
+  windows
+  (define (attrib! [flag : (& str)] [root : (& str)] [path : (& str)]) : unit
+    (run!
+      "C:\\Windows\\System32\\attrib.exe"
+      flag
+      (& (string.replace (child root path) "/" "\\"))
+      "")
+    unit))
+
+;; The attribute mask of `dir`/`name` below `root`, observed through a rooted
+;; snapshot; 0 when it cannot be opened.
+(cfg
+  windows
+  (define (attributes [root : (& str)] [dir : (& str)] [name : (& str)]) : u32
+    (with
+      ([d
+          (win.open-root (& (child root dir)) tx.never-cancelled)
+          win.drop-directory])
+      (with
+        ([r (win.open-reader (& d) name 255 tx.never-cancelled) win.drop-reader])
+        (win.source-attributes
+          (& (win.source-snapshot (& r) tx.never-cancelled)))))))
+
+(cfg
+  windows
+  (define (has? [mask : u32] [bit : u32]) : bool
+    (= (bit-and mask bit) bit)))
+
+;; A HIDDEN source keeps HIDDEN through a publish; a READONLY source is
+;; refused at admission and left untouched.
+(cfg
+  windows
+  (define (attribute-tests [root : (& str)]) : unit
+    (fixture root)
+    (attrib! "+h" root "a/x")
     (expect-kind
       (commit-with root (& (three)) tx.no-faults)
       "Committed"
-      "guard released")
-    ;; An orphan touching a/ and b/ blocks a writer that overlaps only b/,
-    ;; whose own coordinator differs, until recovery from b/ resolves it.
+      "hidden source commits")
+    (expect
+      (and
+        (new-set? root)
+        (has? (attributes root "a" "x") (cast 2 : u32))
+        (not (has? (attributes root "a" "y") (cast 2 : u32)))
+        (all-clean? root))
+      "hidden kept")
+    (attrib! "-h" root "a/x")
     (fixture root)
-    (expect-kind
-      (commit-with root (& (three)) (fault-at tx.step-replaced 2 Crash))
-      "Interrupted"
-      "orphan for overlap")
-    (let
-      [w : candidate_vec.Vec (one "b/z" (& (array-ref originals 2)) "w\n")]
-      (expect-kind
-        (commit-with root (& w) tx.no-faults)
-        "RecoveryRequired"
-        "overlap blocked")
-      (expect-kind
-        (rtx.recover root "b" tx.no-faults tx.never-cancelled 0)
-        "Recovered"
-        "recover from one parent")
-      (expect
-        (and (old-set? root) (all-clean? root))
-        "overlap recovery restores old set")
-      (expect-kind
-        (commit-with root (& w) tx.no-faults)
-        "Committed"
-        "overlap proceeds"))))
+    (attrib! "+r" root "a/y")
+    (expect
+      (match (commit-with root (& (three)) tx.no-faults)
+        [(Unsupported why) (string.eq (& why) "a/y: unsupported metadata")]
+        [_ false])
+      "read-only source refused with the admission diagnostic")
+    (expect
+      (and
+        (old-set? root)
+        (has? (attributes root "a" "y") (cast 1 : u32))
+        (all-clean? root))
+      "read-only source untouched")
+    (attrib! "-r" root "a/y")))
 
-(define (link-tests [root : (& str)]) : unit
-  (fixture root)
-  (run! "/bin/ln" "-s" "x" (& (child root "a/link")))
-  (expect-kind
-    (commit-with
-      root
-      (& (one "a/link" (& (array-ref originals 0)) "z"))
-      tx.no-faults)
-    "Invalid"
-    "symlink destination refused")
-  (run! "/bin/ln" "-s" "a" (& (child root "s")))
-  (expect-kind
-    (commit-with
-      root
-      (& (one "s/x" (& (array-ref originals 0)) "z"))
-      tx.no-faults)
-    "Invalid"
-    "symlinked parent refused")
-  (run! "/bin/ln" (& (child root "a/y")) (& (child root "b/hard")) "")
-  (expect-kind
-    (commit-with
-      root
-      (& (one "a/y" (& (array-ref originals 1)) "z"))
-      tx.no-faults)
-    "Unsupported"
-    "hard-linked destination refused")
-  (expect (old-set? root) "link refusals change nothing"))
+(cfg
+  windows
+  (define (remove-fixture! [root : (& str)]) : unit
+    (clear-files! root "a")
+    (clear-files! root "b")
+    (clear-files! root "")
+    (for [dir (array "a" "b")]
+      (match (fs.try-remove-dir-if-exists (& (child root dir)))
+        [(OkIoUnit) unit]
+        [(ErrIoUnit _) unit]))
+    (match (fs.try-remove-dir-if-exists root)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) unit])))
+
+(cfg
+  (not windows)
+  (define (remove-fixture! [root : (& str)]) : unit
+    (run! "/bin/rm" "-rf" root "")
+    unit))
 
 (define (run) : i64
   (plan-tests)
   (codec-tests)
-  (cfg
-    windows
-    (expect-kind
-      (commit-with "." (& (one "a" "1" "2")) tx.no-faults)
-      "Unsupported"
-      "windows commit unsupported")
-    (let
-      [root : String
-        (match (fs.try-create-temp-dir-in (& (fs.current-dir)) "rewrite-tx")
-          [(OkIoString path) path]
-          [(ErrIoString _) (io.panic "rewrite_tx: temporary directory")])]
-      (success-tests (& root))
-      (crash-tests (& root))
-      (rollback-tests (& root))
-      (stale-cutover-tests (& root))
-      (tamper-tests (& root))
-      (concurrency-tests (& root))
-      (link-tests (& root))
-      (run! "/bin/rm" "-rf" (& root) "")
-      unit))
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir-in (& (fs.current-dir)) "rewrite-tx")
+        [(OkIoString path) path]
+        [(ErrIoString _) (io.panic "rewrite_tx: temporary directory")])]
+    (success-tests (& root))
+    (crash-tests (& root))
+    (rollback-tests (& root))
+    (stale-cutover-tests (& root))
+    (tamper-tests (& root))
+    (concurrency-tests (& root))
+    (cfg windows (attribute-tests (& root)) (link-tests (& root)))
+    (remove-fixture! (& root)))
   failures)

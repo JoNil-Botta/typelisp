@@ -1097,6 +1097,25 @@
       [(cancel) Cancelled]
       [else Unsupported])))
 
+;: Whether `dir` can hold a rooted publication: renames are admitted only on a
+;: local NTFS or ReFS volume, so a live directory on a network share, FAT,
+;: exFAT or any other file system is Unsupported. A closed handle is Closed.
+(cfg
+  windows
+  (define (publication-volume [dir : (& Directory)]) : Outcome
+    (let
+      [status : Status (directory-status dir)]
+      [handle : i64
+        (unsafe
+          (deref dir.state).handle)]
+      (cond
+        [(= handle -1) Closed]
+        [(not (ok-outcome? status.operation)) status.operation]
+        [(unsafe
+            (local-publication-volume? handle))
+          Ok]
+        [else Unsupported]))))
+
 ;: Consume only the original exclusive-create authority. Deletion may remain
 ;: pending behind a reader even after our close succeeds.
 (cfg

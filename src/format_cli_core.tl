@@ -46,17 +46,6 @@
     [(OkIoUnit) Ok]
     [(ErrIoUnit error) (Err (fmt-write-error-message path error))]))
 
-(define (fmt-write-formatted-file [path : String] [formatted : String])
-  (:cold) : i64
-  (match (fmt-try-write-formatted-file path formatted)
-    [(Ok) 0]
-    [(Err message)
-      (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolWrite)
-          (str_cat.str-cat message "\n")))
-      1]))
-
 (define (fmt-source-error-message
   [path : String]
   [err : tokens.FormatSourceError])
@@ -218,13 +207,6 @@
         [file-status : i64
           (cond
             [(not file.changed) file.status]
-            ;; Windows lacks the rooted file identity, attribute and guard
-            ;; operations (#7560), durable namespace publication and owned
-            ;; entry reopen/cleanup (#7410, #7109), and a directory reopen
-            ;; (#10683) that rewrite_tx needs, so each file is still written
-            ;; on its own there, without stale-input detection or rollback.
-            [(cfg windows true false)
-              (fmt-write-formatted-file path file.formatted)]
             [else
               (fmt_cvec.push-ref!
                 (&mut changes)

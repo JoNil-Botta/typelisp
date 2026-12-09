@@ -151,23 +151,24 @@
                     (cast hint.name-offset : u32))))))
           (Ok))])))
 
-(define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
+;; Index one archive's bytes under `path`.
+(define (add-archive! [libs : (&mut Libraries)] [path : (& str)] [raw : String]) : graph.Status
   (paths.push-ref! (&mut libs.paths) (string.copy path))
+  (let
+    [size (string.string-length (& raw))]
+    (when
+      (> size (- input.max-bytes libs.bytes))
+      (return
+        (Err (index.diagnostic path -1 -1 0 "COFF archives exceed input limit"))))
+    (try (index! libs path (& raw)))
+    (+= libs.bytes size)
+    (files.push-ref! (&mut libs.files) (Library (string.copy path) raw))
+    (Ok)))
+
+(define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
   (match (io.try-read-file path)
     [(ErrIoBytes error) (Err (io.error-message error))]
-    [(OkIoBytes contents)
-      (let
-        [raw (buf.to-string contents)]
-        [size (string.string-length (& raw))]
-        (when
-          (> size (- input.max-bytes libs.bytes))
-          (return
-            (Err
-              (index.diagnostic path -1 -1 0 "COFF archives exceed input limit"))))
-        (try (index! libs path (& raw)))
-        (+= libs.bytes size)
-        (files.push-ref! (&mut libs.files) (Library (string.copy path) raw))
-        (Ok))]))
+    [(OkIoBytes contents) (add-archive! libs path (buf.to-string contents))]))
 
 (define (missing-definition [path : (& str)] [hint : SymbolHint]) : graph.Status
   (Err

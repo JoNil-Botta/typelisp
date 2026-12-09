@@ -266,6 +266,7 @@
 
 (import compiler_optimize)
 (import compiler_opt_level as opt_level)
+(import stdlib.fs)
 (import stdlib.text_buf)
 (import sym_i64_env)
 
@@ -3871,8 +3872,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& compiler_load.compiler-load-active-session-state)
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-file-with-runtime
   [input-path : String]
@@ -3910,8 +3921,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& compiler_load.compiler-load-active-session-state)
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-runtime-prelude-cold-with-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -4122,8 +4143,18 @@
                   (& prelude-modules)
                   (& entry-modules))
                 seen)]
-            [(Err diag) (Err diag)]))]
-      [(Err diag) (Err diag)])))
+            [(Err diag)
+              (compiler-driver-load-failed
+                (compiler_load.compiler-load-session-take-load-diagnostics
+                  load-state
+                  (__tl-box-place diag))
+                diag)]))]
+      [(Err diag)
+        (compiler-driver-load-failed
+          (compiler_load.compiler-load-session-take-load-diagnostics
+            load-state
+            (__tl-box-place diag))
+          diag)])))
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -4162,8 +4193,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              load-state
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          load-state
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-load-source-with-runtime-with-pools
   [input-path : String]
@@ -4212,8 +4253,18 @@
               (& prelude-modules)
               (& entry-modules))
             seen)]
-        [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
+        [(Err diag)
+          (compiler-driver-load-failed
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              load-state
+              (__tl-box-place diag))
+            diag)])]
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          load-state
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-apply-tli-hydrated-lowered-result!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -5548,7 +5599,14 @@
             emit-entry
             cfgs)))]
     (compiler-driver-package-runtime-capture-frontend! scope)
-    loaded))
+    (match loaded
+      [(Err diag)
+        (compiler-driver-load-failed
+          (compiler_load.compiler-load-session-take-load-diagnostics
+            (& compiler_load.compiler-load-active-session-state)
+            (__tl-box-place diag))
+          diag)]
+      [(Ok decls paths modules seen) (Ok decls paths modules seen)])))
 
 (define (compiler-driver-package-runtime-load
   [scope : CompilerDriverPackageRuntimeScope]
@@ -5920,7 +5978,12 @@
             (& decls)
             (& paths))]
         (Ok decls owned-paths modules seen))]
-    [(Err diag) (Err diag)]))
+    [(Err diag)
+      (compiler-driver-load-failed
+        (compiler_load.compiler-load-session-take-load-diagnostics
+          (& compiler_load.compiler-load-active-session-state)
+          (__tl-box-place diag))
+        diag)]))
 
 (define (compiler-driver-ir-summary-line [name : String] [value : i64]) : String
   (str_cat.str-cat name " " (string.int->string value) "\n"))
@@ -6308,10 +6371,201 @@
     opt-level
     dump-pass))
 
+;; Outcome of publishing one compile output file (#7638). Committed and
+;; CommittedWarning leave the complete new bytes at the destination; the
+;; warning names a failure after the replacement, such as stage cleanup.
+;; NotCommitted leaves the destination exactly as it was.
+(defenum CompilePublish
+  (Committed)
+  (CommittedWarning String)
+  (NotCommitted String))
+
+;; A compile output is written into a private directory created beside its
+;; destination, so it shares the destination's filesystem, and then renamed
+;; over the destination. The directory is named from the process id and a
+;; retry counter local to its creation. Nothing writes the destination itself.
+(define (compiler-driver-publish-stage-dir [path : (& str)]) : io.ResultIoString
+  (fs.try-create-temp-dir-in (& (fs.dirname path)) ".typelisp-compile"))
+
+(define (compiler-driver-publish-stage-path [dir : (& str)] [path : (& str)]) : String
+  (fs.path-join dir (& (fs.basename path))))
+
+;; Remove the stage file, if any, and its private directory. Returns "" or the
+;; first failure.
+(define (compiler-driver-publish-remove-stage [dir : (& str)] [stage : (& str)]) : String
+  (match (fs.try-remove-file-if-exists stage)
+    [(ErrIoUnit error) (io.error-message error)]
+    [(OkIoUnit)
+      (match (fs.try-remove-dir-if-exists dir)
+        [(ErrIoUnit error) (io.error-message error)]
+        [(OkIoUnit) ""])]))
+
+;; Give up before the rename: the destination was never touched.
+(define (compiler-driver-publish-abandon
+  [dir : (& str)]
+  [stage : (& str)]
+  [failure : String]) : CompilePublish
+  (let
+    [cleanup : String (compiler-driver-publish-remove-stage dir stage)]
+    (NotCommitted
+      (if (= (string.string-length (& cleanup)) 0)
+        failure
+        (str_cat.str-cat failure "; cannot remove stage " dir ": " cleanup)))))
+
+;; Close the stage handle after its writes. Returns "" or the first failure.
+(define (compiler-driver-publish-close
+  [handle : io.FileHandle]
+  [stage : (& str)]
+  [write-status : i64]) : String
+  (let
+    [closed : io.ResultIoUnit (io.file-close handle)]
+    (if (= write-status io.io-status-ok)
+      (match closed
+        [(OkIoUnit) ""]
+        [(ErrIoUnit error) (io.error-message error)])
+      (io.error-message (io.error-from-status stage write-status)))))
+
+;; Check the closed stage holds exactly the produced bytes as a regular file,
+;; then rename it over `path`. Every failure before the rename removes the
+;; stage and leaves `path` untouched; after it the new bytes stay.
+(define (compiler-driver-publish-commit
+  [path : (& str)]
+  [dir : (& str)]
+  [stage : (& str)]
+  [write-error : String]
+  [expected : i64]) : CompilePublish
+  (let
+    [failure : String
+      (if (> (string.string-length (& write-error)) 0)
+        write-error
+        (match (fs.try-file-metadata-no-follow stage)
+          [(OkFsMetadata metadata)
+            (match (fs.metadata-kind metadata)
+              [(FsFileRegular)
+                (if (= (fs.metadata-size metadata) expected)
+                  ""
+                  (str_cat.str-cat
+                    "staged output has "
+                    (string.int->string (fs.metadata-size metadata))
+                    " bytes, expected "
+                    (string.int->string expected)))]
+              [_ "staged output is not a regular file"])]
+          [(ErrFsMetadata error) (io.error-message error)]))]
+    (when
+      (> (string.string-length (& failure)) 0)
+      (return (compiler-driver-publish-abandon dir stage failure)))
+    (let
+      [status : i64
+        (fs.atomic-replace-status-owned (string.copy stage) (string.copy path))]
+      (cond
+        [(> status 0)
+          (compiler-driver-publish-abandon
+            dir
+            stage
+            (io.error-message (io.error-from-status path status)))]
+        [else
+          (let
+            [cleanup : String (compiler-driver-publish-remove-stage dir stage)]
+            (cond
+              [(< status 0)
+                (CommittedWarning
+                  (str_cat.str-cat
+                    "close after atomic replacement failed (Windows error "
+                    (string.int->string (- 0 status))
+                    ")"))]
+              [(> (string.string-length (& cleanup)) 0)
+                (CommittedWarning
+                  (str_cat.str-cat "cannot remove stage " dir ": " cleanup))]
+              [else (Committed)]))]))))
+
+;; Publish borrowed bytes as the compile output `path`.
+(define (compiler-driver-publish-bytes [path : (& str)] [contents : (& bytes)]) : CompilePublish
+  (match (compiler-driver-publish-stage-dir path)
+    [(ErrIoString error) (NotCommitted (io.error-message error))]
+    [(OkIoString dir)
+      (let
+        [stage : String (compiler-driver-publish-stage-path (& dir) path)]
+        [write-error : String
+          (match (io.file-open (& stage) (io.OpenWriteCreateNew))
+            [(OkIoFile handle)
+              (let
+                [status : i64 (io.file-write-handle-status (& handle) contents)]
+                (compiler-driver-publish-close handle (& stage) status))]
+            [(ErrIoFile error) (io.error-message error)])]
+        (compiler-driver-publish-commit
+          path
+          (& dir)
+          (& stage)
+          write-error
+          (byte_buf.bytes-length contents)))]))
+
+;; Publish a TextBuf as the compile output `path`, streaming its chunks into
+;; the stage through text_buf's bounded batch without rendering it.
+(define (compiler-driver-publish-text-buf
+  [path : (& str)]
+  [buf : (& text_buf.TextBuf)]) : CompilePublish
+  (match (compiler-driver-publish-stage-dir path)
+    [(ErrIoString error) (NotCommitted (io.error-message error))]
+    [(OkIoString dir)
+      (let
+        [stage : String (compiler-driver-publish-stage-path (& dir) path)]
+        [limit : i64 (text_buf.batched-write-threshold)]
+        [write-error : String
+          (match (io.file-open (& stage) (io.OpenWriteCreateNew))
+            [(OkIoFile handle)
+              (let
+                [status : i64
+                  (text_buf.write-chunks
+                    (& handle)
+                    (& buf.chunks)
+                    (if (< buf.len limit)
+                      buf.len
+                      limit))]
+                (compiler-driver-publish-close handle (& stage) status))]
+            [(ErrIoFile error) (io.error-message error)])]
+        (compiler-driver-publish-commit
+          path
+          (& dir)
+          (& stage)
+          write-error
+          buf.len))]))
+
+;; Report a publication outcome. Returns true when the new output is at `path`.
+(define (compiler-driver-report-publish
+  [path : (& str)]
+  [outcome : CompilePublish]) : bool
+  (match outcome
+    [(Committed) true]
+    [(CommittedWarning message)
+      (let
+        [text : String (str_cat.str-cat "compile: wrote " path " but " message)]
+        (if (events.machine?)
+          (compiler_diagnostic.compiler-diagnostic-emit!
+            (&
+              (compiler_diagnostic.compiler-diagnostic-with-level
+                (&
+                  (compiler_diagnostic.compiler-diagnostic-simple
+                    (string.copy path)
+                    0
+                    0
+                    text))
+                CompilerDiagnosticWarning))
+            "")
+          (io.print-error (str_cat.str-cat "warning: " text "\n"))))
+      true]
+    [(NotCommitted message)
+      (events.report-error
+        (str_cat.str-cat "compile: cannot write " path ": " message "\n"))
+      false]))
+
 (define (compiler-driver-write-text-buf
   [output-path : (& output-path str)]
   [buf : text_buf.TextBuf]) : i64
-  (text_buf.write-file output-path buf))
+  (if (compiler-driver-report-publish
+    output-path
+    (compiler-driver-publish-text-buf output-path (& buf)))
+    0
+    1))
 
 ;; Human-facing compiler commands render the diagnostic against its primary
 ;; source file. Keep `compiler-diagnostic-render` as the stable flat form for
@@ -6490,6 +6744,19 @@
   [diag : compiler_diagnostic.CompilerDiagnostic]) : unit
   (events.report-error (compiler-driver-emit-or-render-source-diagnostic diag)))
 
+;; A load that reported several independent failures returns only the last
+;; one; `taken` is what the session handed over for it. Report the earlier ones
+;; here, in order, so the caller's ordinary report of the returned diagnostic
+;; completes the list.
+(define (compiler-driver-load-failed
+  [taken : compiler_diagnostic.CompilerDiagnosticList]
+  [diag : (Box compiler_diagnostic.CompilerDiagnostic)])
+  (:cold) : compiler_load.ResultCompilerLoadWithPaths
+  (for [index (iterator.range 0 (- taken.len 1))]
+    (compiler-driver-report-source-diagnostic
+      (compiler_diagnostic.compiler-diagnostic-list-get (& taken) index)))
+  (Err diag))
+
 (define (compiler-driver-emit-diagnostic-list-entry!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
@@ -6612,33 +6879,26 @@
   [target : be_state.CompilerBackendTarget]
   [path : (& str)]
   [status : i64]) : unit
-  (if (= status 0)
-    (compiler-driver-report-compile-written target "assembly" path)
-    (when
-      (events.machine?)
-      (events.report-error
-        (string.concat3-borrowed "compile: cannot write " path "\n")))))
+  (when
+    (= status 0)
+    (compiler-driver-report-compile-written target "assembly" path)))
 
-;; Match the legacy raw writer's failure status. Machine mode returns to the
-;; dispatcher so a partial publication can still have a terminal record.
+;; Keep the legacy raw writer's failure status 134, now as a reported outcome
+;; so a partial publication still reaches the dispatcher's terminal record.
 (define (compiler-driver-write-compile-bytes
   [target : be_state.CompilerBackendTarget]
   [kind : (& str)]
   [path : (& str)]
   [contents : (& bytes)]) : i64
-  (if (events.machine?)
-    (let
-      [status : i64 (io.write-file-status path contents)]
-      (if (= status 0)
-        (begin
-          (compiler-driver-compile-artifact! target kind path)
-          0)
-        (begin
-          (events.report-error (io.write-file-failure-message path status))
-          134)))
+  (if (compiler-driver-report-publish
+    path
+    (compiler-driver-publish-bytes path contents))
     (begin
-      (io.write-file path contents)
-      0)))
+      (when
+        (events.machine?)
+        (compiler-driver-compile-artifact! target kind path))
+      0)
+    134))
 
 (define (compiler-driver-write-result
   [_profile-state : profile_state.CompilerProfileState]

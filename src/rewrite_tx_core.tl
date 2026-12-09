@@ -61,6 +61,27 @@
   (Fail)
   (Crash))
 
+;; A platform effect's read of one bounded regular entry.
+(defenum Read
+  (Found String)
+  (Missing)
+  (Unreadable))
+
+;; A platform effect's result; a failure carries its reason for diagnostics.
+(defenum Effect
+  (Done)
+  (Failure String))
+
+;; One platform attempt at a directory's guard. Busy is held by another
+;; writer; Stale was locked but no longer carries the guard's name. Every
+;; refusal carries its reason for diagnostics.
+(defenum GuardTry
+  (Held)
+  (Busy String)
+  (Stale String)
+  (Cancelled String)
+  (Failed String))
+
 (define step-pointer : i64
   1)
 (define step-stage : i64
@@ -588,7 +609,3 @@
             (Ok checked)
             (Err (RecoveryRequired (shown coord)))))]
       [(Err _) (Err (RecoveryRequired (shown coord)))])))
-
-(define (windows-unsupported) : Outcome
-  (Unsupported
-    "rooted source snapshots and guards are not available on Windows (#7560, #7109)"))

@@ -65,6 +65,7 @@
 
 ;: The outcome of retiring the replay factory.
 (defenum ChainFactoryClose
+  (:must-use)
   (NoFactoryClose)
   (FactoryClosed source.HttpBodyClose))
 
@@ -107,6 +108,7 @@
 
 ;: Return an upload to drive, an unread final response, or a terminal failure.
 (defenum ChainStep
+  (:must-use)
   (:cleanup drop-chain-step)
   (ChainUploading ChainUpload (:owned))
   (ChainResponse ChainProgress exchange.HttpExchangeBody (:owned))
@@ -158,6 +160,7 @@
 
 ;: Advance only while the same chain deadline and operation budget allow it.
 (defenum ChainGate
+  (:must-use)
   (Proceed)
   (Stop wire.AuthFailure))
 
@@ -742,6 +745,7 @@
 
 ;: Classify the initial request after checking its owned body capability.
 (defenum InitialBodyAction
+  (:must-use)
   (InitialBodyAllowed redirect.HttpRedirectBodyAction)
   (InitialBodyRejected))
 

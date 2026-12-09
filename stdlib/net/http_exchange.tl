@@ -62,6 +62,7 @@
 ;: A terminal or WouldBlock transfers zero bytes. Progress must be positive
 ;: and no larger than the offered view, for both reads and writes.
 (defenum HttpExchangeIo
+  (:must-use)
   (HttpExchangeProgress i64)
   (HttpExchangeWouldBlock)
   (HttpExchangeTerminal body.HttpBodyTerminalSignal))
@@ -179,6 +180,7 @@
 ;: Outcome of a nonblocking idle-socket check before reusing a connection.
 ;: Only Ready returns the live connection; Closed and UnexpectedData close it.
 (defenum HttpExchangeIdleProbe
+  (:must-use)
   (:cleanup exchange-drop-idle-probe)
   (HttpExchangeIdleReady HttpExchangeConnection (:owned))
   (HttpExchangeIdleClosed)
@@ -547,12 +549,14 @@
 
 ;: Return an active exchange or a setup error with the original idle connection.
 (defenum HttpExchangeStart
+  (:must-use)
   (:cleanup exchange-drop-start)
   (HttpExchangeStarted HttpExchangePending (:owned))
   (HttpExchangeRejected HttpExchangeRejection HttpExchangeConnection (:owned)))
 
 ;: Return the next I/O interest, an informational head, the final response owner, or an error.
 (defenum HttpExchangeHeadStep
+  (:must-use)
   (:cleanup exchange-drop-head-step)
   (HttpExchangeHeadPending HttpExchangeInterest HttpExchangePending (:owned))
   (HttpExchangeInformational http.HttpResponseHead HttpExchangePending (:owned))
@@ -567,6 +571,7 @@
 
 ;: Report progress into caller storage, readiness, completion with connection disposition, or failure.
 (defenum HttpExchangeBodyStep
+  (:must-use)
   (:cleanup exchange-drop-body-step)
   (HttpExchangeBodyPending HttpExchangeInterest HttpExchangeBody (:owned))
   (HttpExchangeBodyData i64 HttpExchangeBody (:owned))
@@ -619,6 +624,7 @@
 
 ;: On preflight rejection the source is closed and the idle connection is returned.
 (defenum HttpExchangeSourceStart
+  (:must-use)
   (:lifetimes input)
   (:cleanup exchange-drop-source-start)
   (HttpExchangeSourceStarted (HttpExchangeSourcePending input) (:owned))
@@ -631,6 +637,7 @@
 ;: Final responses transfer the unread body and its connection owner. A failed
 ;: head step closes the connection. In both cases the source is already retired.
 (defenum HttpExchangeSourceStep
+  (:must-use)
   (:lifetimes input)
   (:cleanup exchange-drop-source-step)
   (HttpExchangeSourcePendingStep
@@ -649,6 +656,7 @@
 
 ;: Pair decoder construction with its exchange-level framing or trailer error.
 (defenum HttpExchangeDecoderResult
+  (:must-use)
   (ExchangeDecoderOk body.HttpBodyDecoder)
   (ExchangeDecoderErr HttpExchangeFailure))
 
@@ -750,6 +758,7 @@
 ;: Return a checked public request or its preflight rejection before a
 ;: connection is supplied.
 (defenum HttpExchangePreparation
+  (:must-use)
   (HttpPrepared HttpPreparedExchange)
   (HttpPreparationRejected HttpExchangeRejection))
 
@@ -1670,6 +1679,7 @@
 
 ;: Report whether encoding input or finish failed before any write.
 (defenum HttpExchangeStageResult
+  (:must-use)
   (ExchangeStageOk)
   (ExchangeStageSourceEnd)
   (ExchangeStageEncoderErr encode.HttpRequestBodyError)

@@ -389,6 +389,7 @@
 
 ;: One exchange's response with the body owner kept for later redirects.
 (defenum SendOutcome
+  (:must-use)
   (:lifetimes input)
   (:cleanup drop-send-outcome)
   (Sent pool.HttpPooledResponse (:owned) (chain.ChainBodyInput input) (:owned))
@@ -531,8 +532,10 @@
   [owner : (chain.ChainBodyInput input)]
   [failure : HttpClientFailure]
   [progress : HttpClientProgress]) : HttpClientResult
-  (chain.retire-body owner)
-  (HttpClientFailed (HttpClientError failure progress)))
+  ;; The failure is already terminal, so it outranks a body close status.
+  (let
+    [_closed (chain.retire-body owner)]
+    (HttpClientFailed (HttpClientError failure progress))))
 
 ;: Follow approved redirects from `response` until a final response.
 ;: A 401 is returned to the caller. The #7339 origin-authentication retry
@@ -557,8 +560,10 @@
         (& history))]
     (match decision
       [(HttpDoNotRedirect _)
-        (chain.retire-body owner)
-        (HttpClientOk (HttpClientResponse progress response))]
+        ;; The final response stands; the client reports no body close status.
+        (let
+          [_closed (chain.retire-body owner)]
+          (HttpClientOk (HttpClientResponse progress response)))]
       [(HttpRedirectRejected reason)
         (pool.pool-response-abandon! (&mut client.pool) response)
         (fail owner (ClientRedirectFailed reason) progress)]
@@ -597,16 +602,19 @@
     [(ClientReplayable _ capability)
       (redirect.capability-matches-plan? capability plan)]))
 
-;: Close a body owner that was never sent.
+;: Close a body owner that was never sent. The caller reports the rejected
+;: request, which outranks a close status.
 (define (retire-client-body [body : (HttpClientBody input)]) : unit
   (match body
     [(ClientNoBody) unit]
     [(ClientOneShot attempt _)
-      (source.body-close attempt)
-      unit]
+      (let
+        [_closed (source.body-close attempt)]
+        unit)]
     [(ClientReplayable factory _)
-      (source.body-factory-close factory)
-      unit]))
+      (let
+        [_closed (source.body-factory-close factory)]
+        unit)]))
 
 ;: Send `request` with its body owner and return the first final response.
 ;: The body must match the request framing before any network work.

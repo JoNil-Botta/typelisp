@@ -552,6 +552,7 @@
 
 ;: Result of connecting to an HTTP origin.
 (defenum HttpConnectResult
+  (:must-use)
   (:cleanup drop-connect-result)
   (HttpConnectOk HttpConnectedStream (:owned))
   (HttpConnectErr HttpTransportError))
@@ -891,6 +892,7 @@
 
 ;: Result of preparing a detached resolver plan for an `HttpOrigin` host.
 (defenum OriginPlanResult
+  (:must-use)
   (OriginPlanReady resolver.PreparedPlan)
   (OriginPlanErr HttpTransportError))
 
@@ -947,6 +949,7 @@
 
 ;: The transport policy of an origin, decided without touching any trust store.
 (defenum SecurityCheck
+  (:must-use)
   (SecurityCheckPlain)
   (SecurityCheckTls i64)
   (SecurityCheckRejected HttpTransportError))
@@ -1002,6 +1005,7 @@
 
 ;: A ready exchange adapter, or the error after its socket was closed.
 (defenum SecureResult
+  (:must-use)
   (:cleanup drop-secure-result)
   (SecureReady exchange.HttpExchangeAdapter (:owned))
   (SecureFailed HttpTransportError))

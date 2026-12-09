@@ -399,6 +399,7 @@
 
 ;: Result of constructing a validated `HttpPool`.
 (defenum HttpPoolNewResult
+  (:must-use)
   (:cleanup drop-pool-new-result)
   (HttpPoolOk HttpPool (:owned))
   (HttpPoolErr connector.HttpTransportError))
@@ -795,6 +796,7 @@
 
 ;: Result of checking out a connection lease from an `HttpPool`.
 (defenum HttpPoolCheckoutResult
+  (:must-use)
   (:cleanup drop-checkout-result)
   (HttpPoolLeased HttpPoolLease (:owned))
   (HttpPoolCheckoutErr HttpPoolError))
@@ -1612,6 +1614,7 @@
 
 ;: Result of reading the next decoded body chunk from an `HttpPooledResponse`.
 (defenum HttpPoolBodyRead
+  (:must-use)
   (:cleanup drop-pool-body-read)
   (PoolBodyData i64 HttpPooledResponse (:owned))
   (PoolBodyComplete
@@ -1633,17 +1636,20 @@
 
 ;: Result of collecting a bounded pooled response body into memory.
 (defenum HttpPoolCollectResult
+  (:must-use)
   (PoolCollected HttpPooledCollected)
   (PoolCollectErr HttpPoolError))
 
 ;: Result of executing a bodyless, byte-body, redirect, or auth-target pooled request.
 (defenum HttpPoolRequestResult
+  (:must-use)
   (:cleanup drop-pool-request-result)
   (PoolResponseOk HttpPooledResponse (:owned))
   (PoolResponseErr HttpPoolError))
 
 ;: Result of executing a `#7342` `HttpBodySource` request through an `HttpPool`.
 (defenum HttpPoolSourceResult
+  (:must-use)
   (:cleanup drop-pool-source-result)
   (PoolSourceResponseOk
     HttpPooledResponse
@@ -1654,6 +1660,7 @@
 ;: Result of executing a `#7342` `HttpBodyFactory` request through an `HttpPool`.
 ;: The serialized factory owner is always returned to the caller.
 (defenum HttpPoolFactoryResult
+  (:must-use)
   (:lifetimes input)
   (:cleanup drop-pool-factory-result)
   (PoolFactoryResponseOk
@@ -2029,6 +2036,7 @@
 
 ;: Outcome of driving a single head/upload attempt on one leased connection.
 (defenum DriveHeadOutcome
+  (:must-use)
   (:cleanup drop-drive-head-outcome)
   (DriveHeadResponse exchange.HttpExchangeBody (:owned))
   (DriveHeadExchangeErr exchange.HttpExchangeError)
@@ -2229,6 +2237,7 @@
 
 ;: Outcome of driving a single `#7342` source-driven head/upload attempt.
 (defenum DriveSourceOutcome
+  (:must-use)
   (:cleanup drop-drive-source-outcome)
   (DriveSourceResponse
     exchange.HttpExchangeBody

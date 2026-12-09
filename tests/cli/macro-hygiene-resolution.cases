@@ -1,0 +1,26 @@
+# Generated defdispatch variants resolve as template references do (SPEC
+# 3.7.2, #10623): a variant that names nothing at the macro's definition site
+# is not captured by a same-spelling use-site function.
+do none
+opt -
+target -
+
+case generated-defdispatch-use-site-variant-is-unbound
+file genm.tl
+(defmacro (gen-use) : Decls
+  `(defdispatch twu (scalar uv)))
+end-file
+file main.tl
+(import genm)
+
+(define (uv [x : i64]) : i64
+  (* x 5))
+
+(genm.gen-use)
+
+(define (main) : i64
+  (twu 1))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant uv

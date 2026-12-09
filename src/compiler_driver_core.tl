@@ -6482,17 +6482,9 @@
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [reported : i64]) : unit
   (if (compiler_diagnostic.compiler-diagnostic-budget-summary? diag)
-    (let
-      [out : events.EventRecord (events.begin-record "diagnostic-summary")]
-      (events.string-field (&mut out) "code" "E0900")
-      (events.string-field (&mut out) "phase" "parse")
-      (events.int-field (&mut out) "reported_errors" reported)
-      ;; The parser emits this trailer only after spending the entire budget.
-      (events.int-field (&mut out) "budget" reported)
-      (events.field (&mut out) "truncated")
-      (events.append (&mut out) "true")
-      (events.int-field (&mut out) "suppressed_declarations" 0)
-      (events.finish-record! out))
+    ;; The parser emits this trailer only after spending the entire budget.
+    (events.diagnostic-summary!
+      (events.DiagnosticSummary (events.Parse) reported reported true 0))
     (compiler-driver-emit-diagnostic-from! sources diag "")))
 
 (define (compiler-driver-emit-diagnostics!

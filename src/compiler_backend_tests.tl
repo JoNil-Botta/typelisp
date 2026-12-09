@@ -54769,4 +54769,97 @@ entry:
         [(Err _)
           (test.assert-true
             false
-            "coalesced-alias spill immediate binop failed")]))))
+            "coalesced-alias spill immediate binop failed")]))
+    ;; Case 4: 2-operand Mul spill-direct-source with dying %rax lhs and spilled rhs
+    ;; reuses %rax in-place (imulq never requires %rax/%rdx exclusion).
+    (let
+      [rax-bit : i64 (be_operand.compiler-backend-scavenge-reg-bit "%rax")]
+      [mul-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Register cabi.compiler-reg-id-rax))
+            1
+            (Spill 2))
+          2
+          (Spill 3))]
+      [state4 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [fn4 : be_state.CompilerBackendFunctionState
+        (be_state.compiler-backend-state-function-state state4)]
+      [masks4 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [ends4 : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      (set! (array-ref masks4 0) all-gp)
+      (set! (array-ref masks4 1) (bit-xor all-gp rax-bit))
+      (set! (array-ref ends4 0) 0)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks
+        masks4)
+      (be_state.compiler-backend-function-scratch-set-i64-array!
+        fn4
+        be_state.compiler-backend-scratch-i64-array-scavenge-ends
+        ends4)
+      (be_state.compiler-backend-function-scratch-set-i64!
+        fn4
+        be_state.compiler-backend-scratch-i64-current-instr-reserved-mask
+        rax-bit)
+      (match (be_scalar.compiler-backend-emit-binop-spill-direct-source
+        (ast.ast-node-pool-reader-type-segment-bases)
+        mul-assign
+        2
+        "imul"
+        (Mul)
+        (Var 0)
+        (Var 1)
+        (I64)
+        (I64)
+        state4)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm ", %rax\n")
+            "dying %rax lhs in 2-operand imulq reuses %rax directly")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, %r8\n"))
+            "dying %rax lhs in 2-operand imulq avoids staging copy to %r8")]
+        [(Err _) (test.assert-true false "dying-rax spill source imul failed")]))
+    ;; Case 5: commutative BitXor with spilled lhs and rhs already in dst-home (%rax)
+    ;; folds the memory operand directly (`xorq slot, %rax`) without staging %rax.
+    (let
+      [comm-assign : regalloc.CompilerRegAssignmentTable
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              0
+              (Spill 2))
+            1
+            (Register cabi.compiler-reg-id-rax))
+          2
+          (Register cabi.compiler-reg-id-rax))]
+      [state5 : be_state.CompilerBackendState
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (match (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        comm-assign
+        2
+        (BitXor)
+        (Var 0)
+        (Var 1)
+        (I64)
+        state5)
+        [(Ok asm)
+          (test.assert-true
+            (asm-has? asm "    xorq ")
+            "commutative spilled-lhs BitXor emits direct xorq")
+          (test.assert-true
+            (not (asm-has? asm "    movq %rax, "))
+            "commutative spilled-lhs BitXor does not stage rhs out of dst-home")]
+        [(Err _)
+          (test.assert-true false "commutative spilled-lhs BitXor failed")]))))

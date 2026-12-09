@@ -12830,11 +12830,11 @@
   [backend-state : be_state.CompilerBackendState]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [lhs-reg : (& lhs-reg str)]
-  [exclude : (& (__tl_dyn-array String))]
-  [exclude-n : i64]) : String
+  [exclude-reg : (& exclude-reg str)]) : String
   (when
     (or
       (string.eq lhs-reg "")
+      (and (not (string.eq exclude-reg "")) (string.eq lhs-reg exclude-reg))
       (compiler-backend-value-live-after-here? backend-state lhs))
     (return ""))
   (let
@@ -12849,8 +12849,6 @@
     [next-idx : i64 (+ (/ point 2) 1)]
     [reg-id : i64 (compiler_abi.compiler-abi-register-id-from-spelling lhs-reg)]
     [bit : i64 (be_operand.compiler-backend-scavenge-reg-id-bit reg-id)]
-    [exclude-mask : i64
-      (be_operand.compiler-backend-scavenge-exclude-mask exclude exclude-n)]
     [plan-mask : i64
       (be_state.compiler-backend-function-scratch-i64
         function-state
@@ -12861,7 +12859,6 @@
       (< next-idx (array-length occupied-masks))
       (!= bit 0)
       (be_operand.compiler-backend-scavenge-narrow-window? function-state)
-      (= (bit-and exclude-mask bit) 0)
       (=
         (bit-and
           (be_operand.compiler-backend-scavenge-phi-edge-mask function-state)
@@ -12887,8 +12884,6 @@
   [imm : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [exclude : (__tl_dyn-array String)
-      (compiler-backend-binop-scavenge-exclude-for-op op)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
@@ -12899,14 +12894,13 @@
         backend-state
         (& lhs)
         (& lhs-reg)
-        (& exclude)
-        5)]
+        "")]
     [result-reg : String
       (if (not (string.eq (& dying-lhs) ""))
         dying-lhs
         (be_operand.compiler-backend-scavenge-reg
           dst
-          exclude
+          (compiler-backend-binop-scavenge-exclude-for-op op)
           5
           "%r8"
           backend-state))]
@@ -13039,14 +13033,6 @@
         rhs
         operand-ty
         backend-state)]
-    [exclude : (__tl_dyn-array String)
-      (if (string.eq rhs-reg "")
-        (compiler-backend-binop-scavenge-exclude-for-op op)
-        (compiler-backend-scavenge-exclude-with rhs-reg))]
-    [exclude-n : i64
-      (if (string.eq rhs-reg "")
-        5
-        6)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
@@ -13057,15 +13043,18 @@
         backend-state
         (& lhs)
         (& lhs-reg)
-        (& exclude)
-        exclude-n)]
+        (& rhs-reg))]
     [result-reg : String
       (if (not (string.eq (& dying-lhs) ""))
         dying-lhs
         (be_operand.compiler-backend-scavenge-reg
           dst
-          exclude
-          exclude-n
+          (if (string.eq rhs-reg "")
+            (compiler-backend-binop-scavenge-exclude-for-op op)
+            (compiler-backend-scavenge-exclude-with rhs-reg))
+          (if (string.eq rhs-reg "")
+            5
+            6)
           "%r8"
           backend-state))]
     [lhs-asm
@@ -13822,30 +13811,44 @@
                             (be_operand.compiler-backend-type-size
                               type-segment-bases
                               operand-ty)))]
+                      [lhs-operand : String
+                        (if (string.eq rhs-reg dst-home)
+                          (compiler-backend-binop-spill-source-operand
+                            type-segment-bases
+                            assignments
+                            lhs
+                            operand-ty
+                            backend-state)
+                          "")]
                       ;; lint-allow: nested-if-ladder
                       (if (and
+                        (string.eq rhs-reg dst-home)
+                        (not (string.eq lhs-operand ""))
                         (or
                           (string.eq mnem "and")
                           (string.eq mnem "or")
-                          (string.eq mnem "xor"))
-                        (not (string.eq lhs-reg ""))
-                        (string.eq rhs-reg dst-home))
+                          (string.eq mnem "xor")
+                          (string.eq mnem "imul")
+                          (and
+                            (string.eq mnem "add")
+                            (or
+                              (string.eq lhs-reg "")
+                              (and
+                                (string.eq lhs-reg "%rbp")
+                                (string.eq rhs-reg "%rbp"))))))
                         ;; commutative shortcut: rhs-home == dst-home, so dst-home already
-                        ;; holds rhs; for and/or/xor emit "<op> lhs, dst" directly -- no
-                        ;; scav-rhs copy and no lhs->dst copy (dst = rhs <op> lhs = lhs <op>
-                        ;; rhs, commutative). Saves two movs + a scratch register vs the
-                        ;; scav path below.
+                        ;; holds rhs; for commutative ops emit "<op> lhs-operand, dst"
+                        ;; directly (covering both register-homed and spilled/global lhs)
+                        ;; -- no scav-rhs copy and no lhs->dst copy (dst = rhs <op> lhs =
+                        ;; lhs <op> rhs). Saves two movs + a scratch register vs the scav
+                        ;; path below.
                         (Ok
                           (compiler-backend-binop-reg-asm
                             (be_operand.compiler-backend-type-size
                               type-segment-bases
                               operand-ty)
                             mnem
-                            (compiler-backend-register-part
-                              lhs-reg
-                              (be_operand.compiler-backend-type-size
-                                type-segment-bases
-                                operand-ty))
+                            lhs-operand
                             (compiler-backend-register-part
                               dst-home
                               (be_operand.compiler-backend-type-size

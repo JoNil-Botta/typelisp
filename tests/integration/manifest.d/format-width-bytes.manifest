@@ -1,0 +1,4 @@
+# Width counts bytes in format options: the approved byte-versus-scalar difference from Rust.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+format_width_bytes|all|-|tests/integration/format_width_bytes.tl|42|-|-|stdlib/format.tl stdlib/string.tl|-

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/tail_call_lifetime_sret.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Lifetime-differing tail-call sret forwarding and frameless tail jump are pinned through asm-shape.d/c242-9488-tail-call-lifetime.cases.

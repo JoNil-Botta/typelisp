@@ -28,8 +28,8 @@ adversarial_arena_owner_moved_into_holder_destroy_reject|check-fail|tests/safety
 adversarial_arena_owner_brand_erased_by_call_destroy_reject|check-fail|tests/safety/adversarial_arena_owner_brand_erased_by_call_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
 adversarial_arena_bare_holder_field_destroy_reject|check-fail|tests/safety/adversarial_arena_bare_holder_field_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
 adversarial_arena_in_arena_selected_target_destroy_reject|check-fail|tests/safety/adversarial_arena_in_arena_selected_target_destroy_reject.tl|-|use of moved value `t`
-adversarial_arena_escape_destroy_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_destroy_own_target_reject.tl|-|arena `s` ends here while a value allocated in it is used
-adversarial_arena_escape_invalidate_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_invalidate_own_target_reject.tl|-|arena `s` ends here while a value allocated in it is used
+adversarial_arena_escape_destroy_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_destroy_own_target_reject.tl|-|arena.destroy-safe! cannot run inside the arena it destroys
+adversarial_arena_escape_invalidate_own_target_reject|check-fail|tests/safety/adversarial_arena_escape_invalidate_own_target_reject.tl|-|an :invalidate call cannot run inside the arena it destroys
 adversarial_arena_current_handle_destroy_reject|check-fail|tests/safety/adversarial_arena_current_handle_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or
 adversarial_arena_escape_reference_result_reject|check-fail|tests/safety/adversarial_arena_escape_reference_result_reject.tl|-|with-escape clone-out of (& k str): result cannot contain a
 adversarial_arena_spawn_in_escape_reject|check-fail|tests/safety/adversarial_arena_spawn_in_escape_reject.tl|-|thread.spawn-string cannot spawn from scoped arena; closure

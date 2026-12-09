@@ -466,8 +466,8 @@
   (ThreadUsers TypedBinderId)
   ;; A thread handle or spawn result for atomic arena owner (second binder) was
   ;; lost (when checked == owner, unconditionally) or may still be live at this
-  ;; point (checked != owner: conditional MarkLive on the owner's unjoined
-  ;; marker). No child, and the result is unit.
+  ;; point (checked != owner: conditional mark on the owner's unjoined marker).
+  ;; No child, and the result is unit.
   (ThreadUsersIfLive TypedBinderId TypedBinderId)
   ;; Registers a local, `with`, or pattern binder (first) holding a thread
   ;; handle or spawn result of atomic arena owner (second). When the third flag

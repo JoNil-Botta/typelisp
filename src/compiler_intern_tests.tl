@@ -2086,6 +2086,32 @@
       (set! ok false))
     ok))
 
+(define (intern-capture-active-generation-isolation-tests-ok?) : bool
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [_inst : unit (ci.intern-compat-state-install! (& state))]
+    [_r0 : unit (ci.intern-reset!)]
+    [captured : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [gen0 : i64 (ci.intern-compat-state-generation (& captured))]
+    [_r1 : unit (ci.intern-reset!)]
+    [gen1 : i64 (ci.intern-generation)]
+    [isolated? : bool
+      (and
+        (!= gen0 gen1)
+        (= (ci.intern-compat-state-generation (& captured)) gen0))]
+    [_cap : unit (ci.intern-compat-state-capture-from-globals! (&mut captured))]
+    [captured-sync? : bool
+      (= (ci.intern-compat-state-generation (& captured)) gen1)]
+    [_r2 : unit (ci.intern-compat-state-reset! (&mut captured))]
+    [gen2 : i64 (ci.intern-generation)]
+    [reset-sync? : bool
+      (and
+        (!= gen2 gen1)
+        (= (ci.intern-compat-state-generation (& captured)) gen2))]
+    [_rest : unit (ci.intern-compat-state-install! (& saved))]
+    (and isolated? captured-sync? reset-sync?)))
+
 (define (intern-qualified-metadata-tests-ok?) : bool
   (ci.intern-reset!)
   (let
@@ -2154,6 +2180,7 @@
         (intern-generated-segment-growth-tests-ok?)
         (intern-hash-map-growth-rehash-tests-ok?)
         (intern-captured-views-across-growth-tests-ok?)
-        (intern-persistent-floor-growth-tests-ok?))]
+        (intern-persistent-floor-growth-tests-ok?)
+        (intern-capture-active-generation-isolation-tests-ok?))]
     (ci.intern-reset!)
     ok))

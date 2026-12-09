@@ -4461,16 +4461,22 @@
   (StaleGeneration)
   (InvalidIdentity))
 
+(define (intern-compat-state-from-core-cell-with-reset-gen
+  [core-cell : (__tl_dyn-array CompilerInternCore)]
+  [reset-gen : (__tl_dyn-array i64)]) : InternCompatState
+  (let
+    [structural-cell : (__tl_dyn-array InternStructuralTable)
+      (owned_view.compiler-owned-reference-shared-view
+        (& (array-ref core-cell 0).structural-table-cell))]
+    (InternCompatState core-cell reset-gen structural-cell)))
+
 (define (intern-compat-state-from-core-cell
   [core-cell : (__tl_dyn-array CompilerInternCore)]) : InternCompatState
   (let
     [reset-gen : (__tl_dyn-array i64)
       (owned_view.compiler-owned-reference-shared-view
         (& (array-ref core-cell 0).reset-generation-cell))]
-    [structural-cell : (__tl_dyn-array InternStructuralTable)
-      (owned_view.compiler-owned-reference-shared-view
-        (& (array-ref core-cell 0).structural-table-cell))]
-    (InternCompatState core-cell reset-gen structural-cell)))
+    (intern-compat-state-from-core-cell-with-reset-gen core-cell reset-gen)))
 
 (cfg
   (any compile-profile test)
@@ -4489,9 +4495,18 @@
       (intern-generation-allocate!)
       (cast 0 : u64))))
 
+;; Capture the currently installed compatibility table as a serial/test view.
+;; The underlying core cell is shared with the active table while
+;; `reset-generation` is snapshotted into a fresh scalar cell so later global
+;; resets on another standalone job do not mutate a captured view's observed
+;; generation.
 (define (intern-compat-state-capture-active) : InternCompatState
-  (intern-compat-state-from-core-cell
-    (intern-global-shared-view intern-active-core)))
+  (let
+    [core-cell : (__tl_dyn-array CompilerInternCore)
+      (intern-global-shared-view intern-active-core)]
+    [reset-gen : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref reset-gen 0) (array-ref core-cell 0).reset-generation)
+    (intern-compat-state-from-core-cell-with-reset-gen core-cell reset-gen)))
 
 (define (intern-compat-state-pool-len [state : (& state InternCompatState)]) : i64
   (array-ref state.core 0).pool-count)
@@ -4542,12 +4557,18 @@
   (intern-core-persistent-arena-reset! (&mut state.core)))
 
 (define (intern-compat-state-reset! [state : (&mut state InternCompatState)]) : unit
-  (intern-core-reset! (&mut (array-ref state.core 0)) true))
+  (intern-core-reset! (&mut (array-ref state.core 0)) true)
+  (set!
+    (array-ref state.reset-generation 0)
+    (array-ref state.core 0).reset-generation))
 
 (define (intern-compat-state-reset-to!
   [state : (&mut state InternCompatState)]
   [mark : i64]) : unit
-  (intern-core-reset-to! (&mut (array-ref state.core 0)) mark))
+  (intern-core-reset-to! (&mut (array-ref state.core 0)) mark)
+  (set!
+    (array-ref state.reset-generation 0)
+    (array-ref state.core 0).reset-generation))
 
 (define (intern-compat-state-persistent-substring-ref
   [state : (& state InternCompatState)]
@@ -4578,12 +4599,12 @@
 
 (define (intern-compat-state-ensure-ready!
   [state : (&mut state InternCompatState)]) : unit
-  (intern-core-ensure-ready! (&mut (array-ref state.core 0))))
+  (unless (array-ref state.core 0).map-ready (intern-compat-state-reset! state)))
 
 (define (intern-compat-state-intern
   [state : (&mut state InternCompatState)]
   [name : (& str)]) : i64
-  (intern-core-ensure-ready! (&mut (array-ref state.core 0)))
+  (intern-compat-state-ensure-ready! state)
   (intern-core-intern-ready! (&mut (array-ref state.core 0)) name))
 
 (define (intern-compat-state-intern-slice-ready-ref
@@ -4622,7 +4643,7 @@
   [text : (& text str)]
   [start : i64]
   [len : i64]) : InternId
-  (intern-core-ensure-ready! (&mut (array-ref state.core 0)))
+  (intern-compat-state-ensure-ready! state)
   (intern-compat-state-source-slice-id-ready-ref state text start len))
 
 (define (intern-compat-state-lookup
@@ -4742,12 +4763,13 @@
     (intern-core-install-finalize! (&mut (array-ref intern-active-core 0)))))
 
 ;; `state.core` is shared live with `intern-active-core` whenever installed, so
-;; no scalar copy-back is needed.
+;; only a snapshotted `reset-generation` cell (from `capture-active`) needs
+;; resynchronization.
 (define (intern-compat-state-capture-from-globals!
   [state : (&mut state InternCompatState)]) : unit
-  (let
-    [_unused : i64 (array-ref state.core 0).pool-count]
-    unit))
+  (set!
+    (array-ref state.reset-generation 0)
+    (array-ref state.core 0).reset-generation))
 
 (define (intern-persistent-arena-reset!) : unit
   (intern-core-persistent-arena-reset! (&mut intern-active-core)))
@@ -5320,7 +5342,7 @@
   [state : (&mut state InternCompatState)]
   [role : i64]
   [components : i64]) : i64
-  (intern-core-ensure-ready! (&mut (array-ref state.core 0)))
+  (intern-compat-state-ensure-ready! state)
   (let
     [key : i64 (intern-compat-state-generated-role-key state role 0 components)]
     (intern-core-generated-role-symbol-id-from-key!
@@ -5341,7 +5363,7 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-compat-state-generated-role-qualified-symbol-id: invalid qualified role name component\n")
     (begin
-      (intern-core-ensure-ready! (&mut (array-ref state.core 0)))
+      (intern-compat-state-ensure-ready! state)
       (let
         [qualification : i64
           (intern-compat-state-composite-pair-id state module-id base-id)]

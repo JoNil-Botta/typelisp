@@ -245,10 +245,11 @@
     ;; input bits below 32 + s, so the high part first xors its top half onto
     ;; its bottom half; otherwise keys that differ only above bit 32 + s
     ;; (`j << 48`, #10640) share a home slot. The top half is multiplied by
-    ;; the odd 32-bit constant 0x9E3779B1 first: a bare xor cancels when the
-    ;; top half equals the bottom half above the mask (`(j << 16) * (2^32 + 1)`)
-    ;; and sends that whole family down one probe chain. Below 2^32 the fold is
-    ;; the identity. The low multiply uses the multiplier's low 32 bits: they are
+    ;; the odd constant 0x61C88647 first: a bare xor cancels when the top half
+    ;; equals the bottom half above the mask (`(j << 16) * (2^32 + 1)`) and
+    ;; sends that whole family down one probe chain. The constant is below
+    ;; 2^31, so it encodes as a sign-extended imul immediate and takes no
+    ;; register in the probe loop. Below 2^32 the fold is the identity. The low multiply uses the multiplier's low 32 bits: they are
     ;; the only bits that reach the masked result, and a 32-bit immediate
     ;; multiplies without first loading a 64-bit constant.
     ;; String and adapter hashes are already reduced modulo a prime.
@@ -261,7 +262,7 @@
               (* hash 1284865837)
               (shr
                 (*
-                  (bit-xor high (* (shr high 32) 2654435761))
+                  (bit-xor high (* (shr high 32) 1640531527))
                   6364136223846793005)
                 32))
             mask))

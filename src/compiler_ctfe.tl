@@ -1350,12 +1350,16 @@
 ;; A nominal declaration whose layout was unknown when its entry was recorded:
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
 ;; unknown sentinel until the names its layout needs are published (#11055).
+;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
+;; -2 when not named), resolved in the context of nominal `alias-owner`.
 (defstruct CtfeLayoutPending
   (key String)
   (key-id i64)
   (slot i64)
   (name String)
-  (alias-slot i64))
+  (alias-slot i64)
+  (alias-name i64)
+  (alias-owner i64))
 
 (defstruct CtfeLayoutInfoList
   (slots (__tl_dyn-array CtfeLayoutInfo))

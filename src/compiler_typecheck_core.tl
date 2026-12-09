@@ -6312,7 +6312,7 @@
         (tc-box-type ctx env inner expected)
         109
         (tc-selected-ids1 inner)
-        (tc-selected-ids1 6))]
+        (tc-selected-ids1 7))]
     [(ast.AstExpr.BoxSet box-id value-id)
       (tc-infer-selected-typed-form
         ctx
@@ -16476,13 +16476,16 @@
           [(ResultTcArrayReceiver.Ok (TcArrayReceiver _ elem))
             (ast.AstMaybeType.Some elem)]
           [(ResultTcArrayReceiver.Err _) ast.AstMaybeType.No])]
-      ;; An element of an array literal: the literal's element type.
+      ;; An element of an array literal or box constructor: the constructed
+      ;; container's element type without projecting the container's region.
       [(= mode 7)
         (match (tc-type-strip-region (tc-resolve-type-ref ctx (& container)))
           [(ast.AstType.Array elem _)
             (ast.AstMaybeType.Some (ast.ty-node-get elem))]
           [(ast.AstType.DynArray elem)
             (ast.AstMaybeType.Some (ast.ty-node-get elem))]
+          [(ast.AstType.Box inner)
+            (ast.AstMaybeType.Some (ast.ty-node-get inner))]
           [_ ast.AstMaybeType.No])]
       ;; A value stored through a box (or a reborrowed mutable referent).
       [(= mode 6)
@@ -59935,74 +59938,119 @@
           source
           sink)]
       [(ast.AstMaybeType.Some operand-ty)
-        (match (tc-infer-selected
-          ctx
-          env
-          (tc-context-expr-get ctx left-id)
-          (typed.TypedSyntax.Source left-id)
-          (ast.AstMaybeType.Some (tc-global-shared-view operand-ty))
-          (tc-global-shared-view source)
-          false
-          sink)
-          [(TcSelectedResult.Ok left-ty left-occurrence next)
+        (match (match sink
+          [(TcSelectedSink.Query)
+            (TcSelectedProbeStart.Ok TcSelectedProbe.Query TcSelectedSink.Query)]
+          [(TcSelectedSink.Capture store lease bindings)
+            (match (typed.typed-attempt-begin!
+              store
+              lease
+              typed.TypedMode.Executable)
+              [(typed.TypedAttemptResult.Err error)
+                (TcSelectedProbeStart.Err
+                  (tc-selected-error error)
+                  (TcSelectedSink.Capture store lease bindings))]
+              [(typed.TypedAttemptResult.Ok attempt)
+                (TcSelectedProbeStart.Ok
+                  (TcSelectedProbe.Attempt attempt bindings.len)
+                  (TcSelectedSink.Capture store lease bindings))])])
+          [(TcSelectedProbeStart.Err message ready)
+            (TcSelectedResult.Err message ready)]
+          [(TcSelectedProbeStart.Ok probe started)
             (match (tc-infer-selected
               ctx
               env
-              (tc-context-expr-get ctx right-id)
-              (typed.TypedSyntax.Source right-id)
-              ;; A shift's computed count keeps its own type; only the shifted
-              ;; value takes the result's. A literal count takes it too, as
-              ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
-              (if (and (tc-shift-binop? op) (not literal-right?))
-                ast.AstMaybeType.No
-                (ast.AstMaybeType.Some operand-ty))
+              (tc-context-expr-get ctx left-id)
+              (typed.TypedSyntax.Source left-id)
+              (ast.AstMaybeType.Some (tc-global-shared-view operand-ty))
               (tc-global-shared-view source)
               false
-              next)
-              [(TcSelectedResult.Ok right-ty right-occurrence ready)
-                ;; Only arithmetic, shifts and boolean connectives select an
-                ;; operand type from their result. Equality uses the plain route.
-                (match (tc-binop-type
-                  op
-                  (tc-global-shared-view left-ty)
-                  (tc-global-shared-view right-ty))
-                  [(ResultTcType.Ok result-ty)
-                    (let
-                      [expected-tag (tc-checked-binary-scalar-tag (& expected))]
-                      (when
-                        (> expected-tag 0)
-                        (tc-checked-binary-fact-record!
-                          ctx
-                          (& expr)
-                          (& op)
-                          expected-tag
-                          (& left-ty)
-                          (& right-ty)
-                          (& result-ty))))
-                    (tc-selected-publish-binary
-                      (if (tc-type-compatible-ref? (& expected) (& result-ty))
-                        (ResultTcType.Ok
-                          (tc-contextual-result-type-inline expected result-ty))
-                        (ResultTcType.Ok result-ty))
-                      syntax
-                      source
+              started)
+              [(TcSelectedResult.Ok left-ty left-occurrence next)
+                (match (tc-infer-selected
+                  ctx
+                  env
+                  (tc-context-expr-get ctx right-id)
+                  (typed.TypedSyntax.Source right-id)
+                  ;; A shift's computed count keeps its own type; only the shifted
+                  ;; value takes the result's. A literal count takes it too, as
+                  ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
+                  (if (and (tc-shift-binop? op) (not literal-right?))
+                    ast.AstMaybeType.No
+                    (ast.AstMaybeType.Some operand-ty))
+                  (tc-global-shared-view source)
+                  false
+                  next)
+                  [(TcSelectedResult.Ok right-ty right-occurrence ready)
+                    ;; Only arithmetic, shifts and boolean connectives select an
+                    ;; operand type from their result. Equality uses the plain route.
+                    (match (tc-binop-type
                       op
-                      left-occurrence
-                      right-occurrence
-                      ready)]
-                  [(ResultTcType.Err _)
-                    (tc-selected-unrepresented
-                      (tc-infer-binary-actual
-                        ctx
-                        env
-                        op
-                        (tc-context-expr-get ctx left-id)
-                        (tc-context-expr-get ctx right-id))
-                      ready)])]
-              [(TcSelectedResult.Err message ready)
-                (TcSelectedResult.Err message ready)])]
-          [(TcSelectedResult.Err message next)
-            (TcSelectedResult.Err message next)])])))
+                      (tc-global-shared-view left-ty)
+                      (tc-global-shared-view right-ty))
+                      [(ResultTcType.Ok result-ty)
+                        (let
+                          [expected-tag
+                            (tc-checked-binary-scalar-tag (& expected))]
+                          (when
+                            (> expected-tag 0)
+                            (tc-checked-binary-fact-record!
+                              ctx
+                              (& expr)
+                              (& op)
+                              expected-tag
+                              (& left-ty)
+                              (& right-ty)
+                              (& result-ty))))
+                        (tc-selected-probe-finish
+                          probe
+                          true
+                          (tc-selected-publish-binary
+                            (if (tc-type-compatible-ref?
+                              (& expected)
+                              (& result-ty))
+                              (ResultTcType.Ok
+                                (tc-contextual-result-type-inline
+                                  expected
+                                  result-ty))
+                              (ResultTcType.Ok result-ty))
+                            syntax
+                            source
+                            op
+                            left-occurrence
+                            right-occurrence
+                            ready))]
+                      [(ResultTcType.Err _)
+                        (match (tc-selected-probe-finish
+                          probe
+                          false
+                          (TcSelectedResult.Ok
+                            ast.AstType.Unit
+                            TcSelectedOccurrence.Unrepresented
+                            ready))
+                          [(TcSelectedResult.Err message after)
+                            (TcSelectedResult.Err message after)]
+                          [(TcSelectedResult.Ok _ _ after)
+                            (tc-infer-selected-binary-plain
+                              ctx
+                              env
+                              expr
+                              syntax
+                              op
+                              left-id
+                              right-id
+                              source
+                              after)])])]
+                  [(TcSelectedResult.Err message ready)
+                    (tc-selected-probe-finish
+                      probe
+                      false
+                      (TcSelectedResult.Err message ready))])]
+              [(TcSelectedResult.Err message next)
+                (tc-selected-probe-finish
+                  probe
+                  false
+                  (TcSelectedResult.Err message next))])])])))
 
 (define (tc-unop-contextual-operand-type
   [op : ast.AstUnOp]

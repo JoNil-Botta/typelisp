@@ -152,7 +152,6 @@ function validate_pair(batch_file, plan_file, label,    prefix, src_in, obj_in, 
                 if (file_exists(asm_abs)) {
                     fail("FAIL: Windows COFF object row also wrote assembly for " cname)
                 }
-                direct_objects++
             } else {
                 if (!file_nonempty(sel_abs)) {
                     fail("FAIL: Windows COFF plan omitted assembly for " cname ": " psel)
@@ -193,7 +192,6 @@ BEGIN {
     FS = "|"
     OFS = "|"
     plan_rows = 0
-    direct_objects = 0
     fallback_assemblies = 0
     forced_assemblies = 0
     pairs_seen = 0
@@ -249,7 +247,7 @@ END {
         exit 1
     }
     if (counts_out != "") {
-        print plan_rows "|" direct_objects "|" fallback_assemblies "|" forced_assemblies > counts_out
+        print plan_rows "|" fallback_assemblies "|" forced_assemblies > counts_out
         if (close(counts_out) != 0) {
             exit 1
         }

@@ -41,7 +41,7 @@
     (match (io.file-open (& path) (OpenRead))
       [(OkIoFile handle)
         (let
-          [read : io.ResultIoRead (io.file-read-chunk handle 4096)]
+          [read : io.ResultIoRead (io.file-read-chunk (& handle) 4096)]
           [closed : io.ResultIoUnit (io.file-close handle)]
           (match read
             [(OkIoRead chunk)

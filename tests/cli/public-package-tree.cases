@@ -1,0 +1,271 @@
+# `typelisp tree`: the read-only declared and active direct dependency view
+# (gate stage2-public-tool-cli-transcripts-2). Refs #8331.
+# pt1 local/remote/missing/unlocked/inactive edges, duplicates and inversion,
+# target and context selection, subdirectory discovery, and a Git trap with a
+# filesystem snapshot proving every query is read-only; pt2 an empty package;
+# pt3 invalid input.
+# Short case/step names preserve the Windows staging-path budget.
+do none
+target -
+opt -
+file git-stub.tl
+(import stdlib.io)
+(import stdlib.env)
+(import stdlib.byte_buf)
+(define (main) : i64
+  (io.write-file
+    (& (env.var-value "TYPELISP_TEST_GIT_LOG"))
+    (byte_buf.str-as-bytes "git called\n"))
+  91)
+end-file
+file tree-fixtures
+set -eu
+"$1" build ../git-stub.tl --target "$2" --opt-level 0 -o "git$3" 2> stub.stderr ||
+    { cat stub.stderr >&2; exit 1; }
+if [ -s stub.stderr ]; then
+    cat stub.stderr >&2
+    exit 1
+fi
+rm stub.stderr
+end-file
+prepare tree-fixtures
+
+case pt1
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "tree fixture"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh printf '(define (answer) : i64 43)\n' > "{{dir}}/d/src/lib.tl" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -a -m "second"
+sh CCV_rev2=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/core.git
+    insteadOf = https://github.com/a/tagged.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file util/typelisp.pkg
+(package (name "util") (version "0.2.0") (kind staticlib))
+end-file
+file util/src/lib.tl
+(define (two) : i64 2)
+end-file
+file -x p/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies
+    (util "../util")
+    (util2 "../util")
+    (helper "../util" (context test))
+    (winonly "../winx" (targets {{other}}))
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (znew "https://github.com/a/core.git#rev={{rev2}}")
+    (tagged (github "a/tagged" (tag "v1")) (context test) (targets {{other}}))))
+end-file
+file p/src/main.tl
+(define (main) : i64 0)
+end-file
+step pt-fetch
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+stdout empty
+stderr empty
+test -f "{{dir}}/p/typelisp.lock"
+# A missing local dependency and an unlocked remote join after the fetch.
+file -x p/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies
+    (util "../util")
+    (util2 "../util")
+    (helper "../util" (context test))
+    (gone "../gone")
+    (winonly "../winx" (targets {{other}}))
+    (zcore "https://github.com/a/core.git#rev={{rev}}")
+    (znew "https://github.com/a/core.git#rev={{rev2}}")
+    (later (github "a/core" (tag "v1")))
+    (tagged (github "a/tagged" (tag "v1")) (context test) (targets {{other}}))))
+end-file
+file -x expected-test
+app 1 (target {{host-target}}, dependency context test)
+  util -> util 0.2.0 (path "../util")  active
+  util2 -> util 0.2.0 (path "../util")  active
+  helper -> util 0.2.0 (path "../util")  active
+  gone -> ? (path "../gone")  unresolved: no typelisp.pkg in the dependency directory
+  winonly -> ? (path "../winx")  omitted: targets {{other}}, inactive for {{host-target}}
+  zcore -> pin_dep 1 (git "https://github.com/a/core.git" rev "{{rev}}") locked {{rev}}  active
+  znew -> pin_dep 1 (git "https://github.com/a/core.git" rev "{{rev2}}") locked {{rev2}}  active
+  later -> ? (git "https://github.com/a/core.git" tag "v1")  unresolved: no typelisp.lock row
+  tagged -> ? (git "https://github.com/a/tagged.git" tag "v1") locked {{rev}}  omitted: targets {{other}}, inactive for {{host-target}}
+end-file
+file snapshot
+# Every file under the package, the cache, and the dependencies with size and
+# mtime, and every directory.
+{ for root in "$@"; do find "$root" -type f -printf '%p %s %T@\n' -o -type d -printf '%p/\n'; done | LC_ALL=C sort; } > "$SNAPSHOT_OUT"
+end-file
+file -x trapped
+#!/bin/sh
+# Run `tree` with Git trapped: any Git invocation logs and fails.
+PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" exec "$@"
+end-file
+sh SNAPSHOT_OUT="{{dir}}/before" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
+step pt-normal
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+same "{{dir}}/expected-test" "{{stdout}}"
+stderr empty
+cwd {{dir}}/p/src
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --target {{host-target}}
+same "{{dir}}/expected-test" "{{stdout}}"
+stderr empty
+cwd {{dir}}
+step pt-normal-context
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
+stdout contains app 1 (target {{host-target}}, dependency context normal)
+stdout contains   helper -> ? (path "../util")  omitted: test-only, inactive in dependency context normal
+stdout contains   tagged -> ? (git "https://github.com/a/tagged.git" tag "v1") locked {{rev}}  omitted: test-only, inactive in dependency context normal; targets {{other}}, inactive for {{host-target}}
+stdout contains   util -> util 0.2.0 (path "../util")  active
+stderr empty
+step pt-other-target
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{other}}
+stdout contains app 1 (target {{other}}, dependency context test)
+stdout contains   winonly -> ? (path "../winx")  unresolved: no typelisp.pkg in the dependency directory
+stdout contains   tagged -> ? (git "https://github.com/a/tagged.git" tag "v1") locked {{rev}}  unresolved: not in the package cache
+stderr empty
+step pt-duplicates
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --duplicates
+stdout contains   util -> util 0.2.0 (path "../util")  active; duplicate: same source as `util2`
+stdout contains   util2 -> util 0.2.0 (path "../util")  active; duplicate: same source as `util`
+stdout contains   helper -> util 0.2.0 (path "../util")  active; duplicate: same source as `util`
+stdout contains   zcore -> pin_dep 1 (git "https://github.com/a/core.git" rev "{{rev}}") locked {{rev}}  active; duplicate: package name also provided by `znew`
+stdout contains   later -> ? (git "https://github.com/a/core.git" tag "v1")  unresolved: no typelisp.lock row; duplicate: same remote at another pin as `zcore`
+stdout not-contains gone
+stdout not-contains winonly
+stderr empty
+step pt-invert
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --invert util
+stdout contains util 0.2.0 (path "../util")
+stdout contains   <- app via util  active
+stdout contains   <- app via util2  active
+stdout contains   <- app via helper  active
+stdout not-contains zcore
+stderr empty
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --invert znew
+stdout contains pin_dep 1 (git "https://github.com/a/core.git" rev "{{rev2}}") locked {{rev2}}
+stdout contains   <- app via znew  active
+stdout not-contains via zcore
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --invert pin_dep
+exit 1
+stdout empty
+stderr contains tree: package "pin_dep" is ambiguous: it comes from several sources; select one by alias: zcore, znew
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --invert nothing
+exit 1
+stdout empty
+stderr contains tree: no dependency alias or package name matches "nothing"; candidates: util (package util), util2 (package util), helper (package util), gone, winonly, zcore (package pin_dep), znew (package pin_dep), later, tagged
+step pt-cold
+# A copy with the lock and no package cache reports the locked remotes as
+# unresolved; without the lock, as unlocked.
+sh mkdir -p "{{dir}}/q" && cp -R "{{dir}}/p/src" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock" "{{dir}}/q/"
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/q/typelisp.pkg" --target {{host-target}}
+stdout contains   zcore -> ? (git "https://github.com/a/core.git" rev "{{rev}}") locked {{rev}}  unresolved: not in the package cache
+test ! -e "{{dir}}/q/target"
+sh rm "{{dir}}/q/typelisp.lock"
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/q/typelisp.pkg" --target {{host-target}}
+stdout contains   zcore -> ? (git "https://github.com/a/core.git" rev "{{rev}}")  unresolved: no typelisp.lock
+test ! -e "{{dir}}/q/typelisp.lock"
+test ! -e "{{dir}}/q/target"
+step pt-readonly
+sh SNAPSHOT_OUT="{{dir}}/after" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
+same "{{dir}}/before" "{{dir}}/after"
+test ! -f "{{dir}}/git.log"
+step pt-corrupt
+sh printf '(typelisp-lock (version' > "{{dir}}/p/typelisp.lock"
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exit 1
+stdout empty
+stderr contains invalid package lock
+sh printf '(package (name "util")\n' > "{{dir}}/util/typelisp.pkg"
+sh rm "{{dir}}/p/typelisp.lock"
+exec sh "{{dir}}/trapped" "{{compiler}}" tree --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exit 1
+stdout contains   util -> ? (path "../util")  unresolved: invalid typelisp.pkg
+stderr contains error
+test ! -f "{{dir}}/git.log"
+
+case pt2
+file typelisp.pkg
+(package (name "solo") (version "0.1.0") (kind bin))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+run tree --manifest-path "{{dir}}/typelisp.pkg" --target linux-x86_64
+stdout contains solo 0.1.0 (target linux-x86_64, dependency context test)
+stdout contains   (no dependencies)
+stderr empty
+run tree --manifest-path "{{dir}}/typelisp.pkg" --duplicates
+stdout contains   (no duplicate dependencies)
+stderr empty
+run tree --manifest-path "{{dir}}/typelisp.pkg" --invert solo
+exit 1
+stderr contains tree: no dependency alias or package name matches "solo"; the package declares no dependencies
+test ! -e "{{dir}}/target"
+test ! -e "{{dir}}/typelisp.lock"
+
+case pt3
+file typelisp.pkg
+(package (name "solo") (version "0.1.0") (kind bin))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file bad/typelisp.pkg
+(package (name "bad")
+end-file
+file pin/typelisp.pkg
+(package (name "pin") (version "1") (kind bin)
+  (dependencies (odd "https://github.com/a/b.git#bogus=1")))
+end-file
+file pin/src/main.tl
+(define (main) : i64 0)
+end-file
+run tree --manifest-path "{{dir}}/typelisp.pkg" --invert
+exit 1
+stderr contains --invert
+run tree --manifest-path "{{dir}}/typelisp.pkg" --invert ""
+exit 1
+stderr contains tree: --invert needs a dependency alias or package name
+run tree --manifest-path "{{dir}}/typelisp.pkg" --invert x --duplicates
+exit 1
+stderr contains tree: --invert and --duplicates cannot be combined
+run tree --manifest-path "{{dir}}/typelisp.pkg" --invert x --invert y
+exit 1
+stderr contains tree: --invert was provided more than once
+run tree --manifest-path "{{dir}}/typelisp.pkg" --target linux-x86_64 --target linux-x86_64
+exit 1
+stderr contains tree: --target was provided more than once
+run tree --manifest-path "{{dir}}/typelisp.pkg" --dependency-context bench
+exit 1
+stderr contains unknown dependency context `bench`; expected normal or test
+run tree --manifest-path "{{dir}}/typelisp.pkg" --locked
+exit 1
+stderr contains tree: unknown flag --locked
+run tree "{{dir}}/src/main.tl"
+exit 1
+stderr contains tree: accepts no source file; use --manifest-path
+run tree --manifest-path "{{dir}}/bad/typelisp.pkg"
+exit 1
+stdout empty
+stderr contains error
+# A source that fails to parse stays selectable by its alias.
+run tree --manifest-path "{{dir}}/pin/typelisp.pkg" --invert odd
+exit 1
+stdout contains ? (git
+stdout contains   <- pin via odd  unresolved: invalid dependency source
+stderr contains GitHub dependency `odd` has invalid pin kind
+run tree --help
+stderr contains typelisp tree [--manifest-path <typelisp.pkg>]
+stderr contains --duplicates

@@ -6,6 +6,7 @@
 (import linker_elf_static_dwarf as dwarf)
 (import linker_elf_static_backtrace as backtrace)
 (import linker_elf_static_unwind as unwind)
+(import linker_elf_static_sframe as sframe)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.string)
@@ -228,11 +229,30 @@
       (build_id.write-note! out note))
     (let
       [index : (& p plan.Range) (& (array-ref p.ranges input.unwind-index))]
+      [table : (& p plan.Range) (& (array-ref p.ranges input.sframe))]
+      ;; Unlike GNU ld 2.47, whose PT_GNU_SFRAME spans the input table sizes,
+      ;; the segment describes exactly the emitted merged bytes.
+      (when
+        (> table.alignment 0)
+        (phdr!
+          out
+          (- p.headers 1)
+          plan.gnu-sframe
+          4
+          table.start
+          (+ plan.image-base table.start)
+          (- table.end table.start)
+          (- table.end table.start)
+          table.alignment))
       (when
         (> index.alignment 0)
         (phdr!
           out
-          (- p.headers 1)
+          (-
+            p.headers
+            (if (> table.alignment 0)
+              2
+              1))
           plan.gnu-eh-frame
           4
           index.start
@@ -281,8 +301,10 @@
   (try (backtrace.prepare! g))
   (let
     [frames : unwind.Prepared (try (unwind.prepare! g))]
+    [tables : sframe.Prepared (try (sframe.prepare! g))]
     [p : plan.Plan (try (plan.plan! g entry))]
     (try (unwind.relocate! g (& p) (& frames)))
+    (try (sframe.relocate! g (& p) tables))
     ;; With start-stop-gc the reference cannot root the rows. Only a
     ;; surviving output table can provide either boundary symbol.
     (when

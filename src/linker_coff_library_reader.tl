@@ -10,6 +10,7 @@
 (import linker_coff_import_member_writer as imports)
 (import linker_coff_import_reader as coff)
 (import linker_coff_object_reader as cor)
+(import stdlib.byte_le as le)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
@@ -112,6 +113,12 @@
   (ImportDescriptor String)
   (NullImportDescriptor)
   (NullThunk String)
+  ;; GNU dlltool members (#11108): a per-symbol import; a head (its symbol
+  ;; and the DLL-name symbol it references); a tail (that symbol, the DLL
+  ;; spelling and its ASCII-folded key).
+  (GnuImport GnuImportMember)
+  (GnuHead String String)
+  (GnuTail String String String)
   (Rejected String i64))
 
 ;; The full signature decides the shape: bigobj and short imports share their
@@ -140,6 +147,11 @@
         (if (< first 0)
           (Object o)
           (long-import raw (& o) first)))]))
+
+(define (rejected? [m : (& CoffMember)]) : bool
+  (match m
+    [(Rejected _ _) true]
+    [_ false]))
 
 (define (near-miss) : String
   "unsupported long-format import member")
@@ -389,9 +401,348 @@
             (ImportDescriptor (string.copy (& spelling)))
             reject))))))
 
-;; Exactly one of the three maintained shapes; anything else carrying an
-;; `.idata$` section (including per-symbol long-format imports) is rejected at
-;; the first such section header.
+;; GNU binutils dlltool (#11108) writes one object per import instead of a
+;; short import: a `.text` jump thunk (code only), `.idata$5`/`.idata$4`
+;; slots relocated to the `.idata$6` hint/name (or holding the ordinal with
+;; bit 63 set) and an `.idata$7` reference to the library's head symbol. The
+;; head's `.idata$2` descriptor names the DLL through a symbol that the
+;; library's tail defines in `.idata$7`. A resolver follows head and tail
+;; through the same archive's index to obtain the DLL.
+(defstruct GnuImportMember
+  (plan imports.CoffImportPlan)
+  (head String))
+
+(define gnu-sections : (Array String 7)
+  (array ".text" ".data" ".bss" ".idata$7" ".idata$5" ".idata$4" ".idata$6"))
+
+(define (in-raw? [raw : (& r (__tl_dyn-array u8))] [s : (& co cor.CoffSection)]) : bool
+  (or
+    (= s.size 0)
+    (and (>= s.offset 0) (<= s.size (- (array-length raw) s.offset)))))
+
+(define (zero-bytes?
+  [raw : (& r (__tl_dyn-array u8))]
+  [start : i64]
+  [end : i64]) : bool
+  (for [at (iterator.range start end)]
+    (when (!= (array-ref raw at) (cast 0 : u8)) (return false)))
+  true)
+
+;; Section `i` has `size` bytes, no line numbers and exactly `count`
+;; relocations; when `count` is 1 the row is `kind` at `offset` against
+;; primary symbol `target` or `alternate`.
+(define (gnu-section?
+  [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]
+  [i : i64]
+  [size : i64]
+  [count : i64]
+  [offset : i64]
+  [kind : i64]
+  [target : i64]
+  [alternate : i64]) : bool
+  (let
+    [s : (& co cor.CoffSection) (& (array-ref o.sections.slots i))]
+    (unless
+      (and
+        (string.eq (& s.name) (& (array-ref gnu-sections i)))
+        (= s.size size)
+        (= s.relocation-count count)
+        (= s.line-count 0)
+        (in-raw? raw s))
+      (return false))
+    (or
+      (= count 0)
+      (let
+        [row : (& co cor.CoffRelocation)
+          (& (array-ref o.relocations.slots s.first-relocation))]
+        [to (cor.primary-at o row.symbol)]
+        (and
+          (= row.offset offset)
+          (= row.kind kind)
+          (or (= to target) (= to alternate)))))))
+
+(define gnu-thunk : (Array i64 8)
+  (array 0xff 0x25 0 0 0 0 0x90 0x90))
+
+;; The import name and hint from `.idata$6` (section 6): a u16 hint, the
+;; name, its NUL and at most one zero pad byte. Empty on any other shape.
+(define (gnu-hint-name
+  [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]) : String
+  (let
+    [s : (& co cor.CoffSection) (& (array-ref o.sections.slots 6))]
+    [end : i64 (+ s.offset 2)]
+    (while (and
+      (< end (+ s.offset s.size))
+      (!= (array-ref raw end) (cast 0 : u8)))
+      (+= end 1))
+    (if (and
+      (> end (+ s.offset 2))
+      (< end (+ s.offset s.size))
+      (<= (- (+ s.offset s.size) end) 2)
+      (zero-bytes? raw end (+ s.offset s.size)))
+      (coff.copy-text raw (+ s.offset 2) (- end (+ s.offset 2)) false)
+      "")))
+
+(define (gnu-import
+  [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]
+  [reject : CoffMember]) : CoffMember
+  (unless (= o.sections.len 7) (return reject))
+  (let
+    [text : (& co cor.CoffSection) (& (array-ref o.sections.slots 0))]
+    [code : bool (= text.size 8)]
+    [imp : i64
+      (if code
+        8
+        7)]
+    [head : i64 (+ imp 1)]
+    [named : bool (> (array-ref o.sections.slots 6).size 0)]
+    [slot-relocs : i64
+      (if named
+        1
+        0)]
+    (unless (= o.symbols.len (+ head 1)) (return reject))
+    (for [i (iterator.range 0 7)]
+      (unless
+        (symbol-is? o i (& (array-ref gnu-sections i)) (+ i 1) 0 3)
+        (return reject)))
+    (let
+      [imp-name (& (array-ref o.symbols.slots imp).name)]
+      [imp-size (string.string-length imp-name)]
+      [public
+        (if (> imp-size 6)
+          (string.substring imp-name 6 (- imp-size 6))
+          "")]
+      (unless
+        (and
+          (string.is-string-prefix-at imp-name "__imp_" 0)
+          (imports.coff-import-valid-name? (& public) true)
+          (symbol-is? o imp imp-name 5 0 2)
+          (or (not code) (symbol-is? o 7 (& public) 1 0 2))
+          (> (string.string-length (& (array-ref o.symbols.slots head).name)) 0)
+          (symbol-is? o head (& (array-ref o.symbols.slots head).name) 0 0 2)
+          (gnu-section?
+            raw
+            o
+            0
+            (if code
+              8
+              0)
+            (if code
+              1
+              0)
+            2
+            4
+            4
+            imp)
+          (gnu-section? raw o 1 0 0 0 0 0 0)
+          (gnu-section? raw o 2 0 0 0 0 0 0)
+          (gnu-section? raw o 3 4 1 0 3 head head)
+          (zero-bytes?
+            raw
+            (array-ref o.sections.slots 3).offset
+            (+ (array-ref o.sections.slots 3).offset 4))
+          (gnu-section? raw o 4 8 slot-relocs 0 3 6 6)
+          (gnu-section? raw o 5 8 slot-relocs 0 3 6 6)
+          (gnu-section? raw o 6 (array-ref o.sections.slots 6).size 0 0 0 0 0))
+        (return reject))
+      (when
+        code
+        (for [i (iterator.range 0 8)]
+          (when
+            (!=
+              (cast (array-ref raw (+ text.offset i)) : i64)
+              (array-ref gnu-thunk i))
+            (return reject))))
+      (let
+        [iat (array-ref o.sections.slots 4).offset]
+        [lookup (array-ref o.sections.slots 5).offset]
+        [kind : i64
+          (if code
+            0
+            1)]
+        (if named
+          (let
+            [name (gnu-hint-name raw o)]
+            [mode (imports.coff-import-name-mode (& public) (& name))]
+            (if (and
+              (zero-bytes? raw iat (+ iat 8))
+              (zero-bytes? raw lookup (+ lookup 8))
+              (> (string.string-length (& name)) 0)
+              (> mode 0))
+              (GnuImport
+                (GnuImportMember
+                  (imports.CoffImportPlan
+                    public
+                    name
+                    0
+                    (le.read-u16 raw (array-ref o.sections.slots 6).offset)
+                    kind
+                    mode)
+                  (string.copy (& (array-ref o.symbols.slots head).name))))
+              reject))
+          (let
+            [ordinal (le.read-u16 raw iat)]
+            (if (and
+              (> ordinal 0)
+              (zero-bytes? raw (+ iat 2) (+ iat 7))
+              (= (cast (array-ref raw (+ iat 7)) : i64) 0x80)
+              (= (le.read-u32 raw iat) (le.read-u32 raw lookup))
+              (= (le.read-u32 raw (+ iat 4)) (le.read-u32 raw (+ lookup 4))))
+              (GnuImport
+                (GnuImportMember
+                  (imports.CoffImportPlan public "" ordinal 0 kind 0)
+                  (string.copy (& (array-ref o.symbols.slots head).name))))
+              reject)))))))
+
+;; The one symbol of `storage` class 2 defined in (one-based) `section`, or
+;; -1 when there is none, several, or another defined external symbol.
+(define (only-definition [o : (& co cor.CoffObject)] [section : i64]) : i64
+  (let
+    [found : i64 -1]
+    (for [i (iterator.range 0 o.symbols.len)]
+      (let
+        [s : (& co cor.CoffSymbol) (& (array-ref o.symbols.slots i))]
+        (when
+          (and (= s.storage 2) (!= s.section 0))
+          (when (or (>= found 0) (!= s.section section)) (return -1))
+          (set! found i))))
+    found))
+
+;; Every `.idata$` section other than `keep` is empty and relocation-free.
+(define (idata-only?
+  [o : (& co cor.CoffObject)]
+  [keep : (& str)]
+  [slots : bool]) : i64
+  (let
+    [found : i64 -1]
+    (for [i (iterator.range 0 o.sections.len)]
+      (let
+        [s : (& co cor.CoffSection) (& (array-ref o.sections.slots i))]
+        (when
+          (string.is-string-prefix-at (& s.name) ".idata$" 0)
+          (cond
+            [(string.eq (& s.name) keep)
+              (when (>= found 0) (return -2))
+              (set! found i)]
+            [(and
+                slots
+                (or
+                  (string.eq (& s.name) ".idata$4")
+                  (string.eq (& s.name) ".idata$5"))
+                (= s.relocation-count 0)
+                (or (= s.size 0) (= s.size 8)))
+              unit]
+            [(and (not slots) (= s.size 0) (= s.relocation-count 0)) unit]
+            [else (return -2)]))))
+    found))
+
+;; dlltool's assembled head: a zeroed 20-byte `.idata$2` descriptor defining
+;; the library's one external symbol at 0, with image-relative rows at 0, 12
+;; and 16; the row at 12 names the undefined DLL-name symbol.
+(define (gnu-head
+  [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]
+  [reject : CoffMember]) : CoffMember
+  (let
+    [table (idata-only? o ".idata$2" false)]
+    (unless (>= table 0) (return reject))
+    (let
+      [s : (& co cor.CoffSection) (& (array-ref o.sections.slots table))]
+      [label (only-definition o (+ table 1))]
+      [name : i64 -1]
+      [seen : i64 0]
+      (unless
+        (and
+          (= s.size 20)
+          (= s.relocation-count 3)
+          (= s.line-count 0)
+          (in-raw? raw s)
+          (zero-bytes? raw s.offset (+ s.offset 20))
+          (>= label 0)
+          (= (array-ref o.symbols.slots label).value 0)
+          (= (array-ref o.symbols.slots label).aux-count 0))
+        (return reject))
+      (for [r (iterator.range s.first-relocation (+ s.first-relocation 3))]
+        (let
+          [row : (& co cor.CoffRelocation)
+            (& (array-ref o.relocations.slots r))]
+          [bit : i64
+            (cond
+              [(= row.offset 0) 1]
+              [(= row.offset 12) 2]
+              [(= row.offset 16) 4]
+              [else 8])]
+          (unless
+            (and (= row.kind 3) (< bit 8) (= (bit-and seen bit) 0))
+            (return reject))
+          (+= seen bit)
+          (when (= row.offset 12) (set! name (cor.primary-at o row.symbol)))))
+      (if (and
+        (>= name 0)
+        (> (string.string-length (& (array-ref o.symbols.slots name).name)) 0)
+        (symbol-is? o name (& (array-ref o.symbols.slots name).name) 0 0 2))
+        (GnuHead
+          (string.copy (& (array-ref o.symbols.slots label).name))
+          (string.copy (& (array-ref o.symbols.slots name).name)))
+        reject))))
+
+;; dlltool's assembled tail: zeroed 8-byte `.idata$4`/`.idata$5` terminators
+;; and the library's one external symbol in a relocation-free `.idata$7`,
+;; naming the NUL-terminated DLL basename it starts.
+(define (gnu-tail
+  [raw : (& r (__tl_dyn-array u8))]
+  [o : (& co cor.CoffObject)]
+  [reject : CoffMember]) : CoffMember
+  (let
+    [names (idata-only? o ".idata$7" true)]
+    (unless (>= names 0) (return reject))
+    (for [i (iterator.range 0 o.sections.len)]
+      (let
+        [s : (& co cor.CoffSection) (& (array-ref o.sections.slots i))]
+        (unless
+          (and
+            (in-raw? raw s)
+            (or
+              (not (string.is-string-prefix-at (& s.name) ".idata$" 0))
+              (= i names)
+              (zero-bytes? raw s.offset (+ s.offset s.size))))
+          (return reject))))
+    (let
+      [s : (& co cor.CoffSection) (& (array-ref o.sections.slots names))]
+      [label (only-definition o (+ names 1))]
+      (unless
+        (and
+          (= s.relocation-count 0)
+          (= s.line-count 0)
+          (>= label 0)
+          (= (array-ref o.symbols.slots label).aux-count 0)
+          (>= (array-ref o.symbols.slots label).value 0)
+          (< (array-ref o.symbols.slots label).value s.size))
+        (return reject))
+      (let
+        [start (+ s.offset (array-ref o.symbols.slots label).value)]
+        [end start]
+        (while (and
+          (< end (+ s.offset s.size))
+          (!= (array-ref raw end) (cast 0 : u8)))
+          (+= end 1))
+        (if (and (< end (+ s.offset s.size)) (> end start))
+          (let
+            [spelling (coff.copy-text raw start (- end start) false)]
+            (if (imports.coff-import-valid-dll-part? (& spelling))
+              (GnuTail
+                (string.copy (& (array-ref o.symbols.slots label).name))
+                spelling
+                (coff.copy-text raw start (- end start) true))
+              reject))
+          reject)))))
+
+;; Exactly one of the three maintained shapes or the three GNU dlltool shapes;
+;; anything else carrying an `.idata$` section is rejected at the first such
+;; section header.
 (define (long-import
   [raw : (& r (__tl_dyn-array u8))]
   [o : (& co cor.CoffObject)]
@@ -400,8 +751,25 @@
     [at (array-ref o.sections.slots first).header]
     [name (& (array-ref o.sections.slots first).name)]
     (cond
-      [(string.eq name ".idata$2") (descriptor raw o (Rejected (near-miss) at))]
-      [(string.eq name ".idata$5") (null-thunk raw o (Rejected (near-miss) at))]
+      [(string.eq name ".idata$2")
+        (let
+          [found (descriptor raw o (Rejected (near-miss) at))]
+          (if (rejected? (& found))
+            (gnu-head raw o (Rejected (near-miss) at))
+            found))]
+      [(string.eq name ".idata$5")
+        (let
+          [found (null-thunk raw o (Rejected (near-miss) at))]
+          (if (rejected? (& found))
+            (gnu-tail raw o (Rejected (near-miss) at))
+            found))]
+      [(string.eq name ".idata$4") (gnu-tail raw o (Rejected (near-miss) at))]
+      [(string.eq name ".idata$7")
+        (let
+          [found (gnu-import raw o (Rejected (near-miss) at))]
+          (if (rejected? (& found))
+            (gnu-tail raw o (Rejected (near-miss) at))
+            found))]
       [(string.eq name ".idata$3")
         (let
           [sections (core-sections o 1)]

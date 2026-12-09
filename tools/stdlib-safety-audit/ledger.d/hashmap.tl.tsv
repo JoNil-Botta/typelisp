@@ -3,10 +3,10 @@ blocked-call-closure	macro:stdlib.hashmap/hashmap	unknown
 call	macro:stdlib.hashmap/hashmap	function:stdlib.comptime/comptime-error
 call	macro:stdlib.hashmap/hashmap	function:stdlib.comptime/string-append
 call	macro:stdlib.hashmap/hashmap	function:stdlib.string/eq
-decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	95	1	ordinary	-	-	-
-decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	91	1	ordinary	-	-	-
-decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	87	1	ordinary	-	-	-
-decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	99	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	96	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	92	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	88	1	ordinary	-	-	-
+decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	100	1	ordinary	-	-	-
 operation	macro:stdlib.hashmap/hashmap	surface:if
 operation	macro:stdlib.hashmap/hashmap	surface:quasiquote
 reaches-operation	macro:stdlib.hashmap/hashmap	surface:+
@@ -39,10 +39,10 @@ blocked-call-closure	macro:stdlib.hashmap/hashmap	unknown
 call	macro:stdlib.hashmap/hashmap	function:stdlib.comptime/comptime-error
 call	macro:stdlib.hashmap/hashmap	function:stdlib.comptime/string-append
 call	macro:stdlib.hashmap/hashmap	function:stdlib.string/eq
-decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	95	1	ordinary	-	-	-
-decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	91	1	ordinary	-	-	-
-decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	87	1	ordinary	-	-	-
-decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	99	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	96	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	92	1	ordinary	-	-	-
+decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	88	1	ordinary	-	-	-
+decl	macro:stdlib.hashmap/hashmap	macro	stdlib/hashmap.tl	100	1	ordinary	-	-	-
 operation	macro:stdlib.hashmap/hashmap	surface:if
 operation	macro:stdlib.hashmap/hashmap	surface:quasiquote
 reaches-operation	macro:stdlib.hashmap/hashmap	surface:+

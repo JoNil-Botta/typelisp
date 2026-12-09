@@ -404,7 +404,6 @@ surface:in-arena	parser/dispatch,parser/expression	-	-	public	unassessed	conditi
 surface:include-bin	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
 surface:include-str	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
 surface:include-str-comptime	parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
-surface:include-str-comptime-lzss	parser/declaration,parser/dispatch	-	-	transitional	unassessed	unavailable	docs/public-language-surface.md	-	-	-	#7069	-	declaration	parse	src/compiler_parse_core.tl
 surface:include-str-lzss	parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
 surface:index-param	builtin/ctfe,parser/slot/parse-ast-spmd-specialization-fields	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	specialization-field	parse	src/compiler_parse_core.tl
 surface:info	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl

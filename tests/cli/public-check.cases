@@ -663,6 +663,19 @@ file removed-syntax.tl
 (define (main) : i64
   (box-get (box 42)))
 end-file
+file unknown-metadata.tl
+(defstruct Point
+  (:bogus c)
+  (x i64))
+(define (main) : i64 0)
+end-file
+file duplicate-metadata.tl
+(defstruct Point
+  (:repr c)
+  (:repr c)
+  (x i64))
+(define (main) : i64 0)
+end-file
 file mixed.tl
 (define (bad-form) : i64 (if true 1))
 (define (bad-pattern [items : (& (Slice i64))]) : i64
@@ -700,6 +713,16 @@ run check "{{dir}}/removed-syntax.tl"
 exit nonzero
 stdout empty
 stderr contains error[E0107]: parse: box-get was removed
+step unknown-metadata
+run check "{{dir}}/unknown-metadata.tl"
+exit nonzero
+stdout empty
+stderr contains error[E0105]: parse: unknown defstruct metadata :bogus
+step duplicate-metadata
+run check "{{dir}}/duplicate-metadata.tl"
+exit nonzero
+stdout empty
+stderr contains error[E0106]: parse: duplicate defstruct :repr metadata
 step mixed-recovery-order
 run check "{{dir}}/mixed.tl"
 exit nonzero

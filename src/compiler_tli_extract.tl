@@ -99,8 +99,9 @@
   ;; of a write list.
   (write-sets write_sets.Vec)
   (write-set-slots i64_map.Map)
-  ;; The arena-store union nodes that already have a lambda callback row.
-  (lambda-nodes i64_map.Map))
+  ;; The (arena-store union node, return type id) pairs that already have a
+  ;; lambda callback row, flattened; the id is -1 for an undeclared return.
+  (lambda-rows indices.Vec))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -1288,8 +1289,14 @@
     (< node (array-length (deref reach)))
     (!= (array-ref (deref reach) node) 0)))
 
-;; The callback row of the bucket of a lambda with parameters `params`, once
-;; per bucket and module.
+;; The callback row of the lambdas with parameters `params` and return `ret`,
+;; once per arena-store bucket, return type and module. A consumer's spawn
+;; check files a callback under its parameter and return types, as a source
+;; lambda joins them, so the row declares the lambda's return (#11201). An
+;; undeclared return makes a source lambda a wild candidate, which every
+;; bucket reaches: its row returns a type variable no source spells, which a
+;; consumer files there too. All rows of one arena-store bucket share its
+;; summary.
 (define (tli-extract-lambda-row!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1300,42 +1307,62 @@
   [decl-path : (& str)]
   [is-stdlib : bool]
   [package-archive : bool]
-  [params : (& ast.AstParamList)])
+  [params : (& ast.AstParamList)]
+  [ret : (& ast.AstMaybeType)])
   (:cold) : unit
   (let
     [node : i64
       (tc.tc-arena-store-param-list-node ctx facts.arena-graph.indirect params)]
-    (unless
-      (i64_map.contains? (& out.lambda-nodes) node)
+    [resolved : ast.AstType
+      (match ret
+        [(Some ty) (tc.tc-resolve-type-ref ctx ty)]
+        [(No) (ast.AstType.Unit)])]
+    [ret-id : i64
+      (match ret
+        [(Some _) (ast.ty-node-push (& resolved))]
+        [(No) -1])]
+    [rows : i64 (/ (indices.len (& out.lambda-rows)) 2)]
+    (for [k (iterator.range 0 rows)]
       (let
-        [ordinal : i64 (i64_map.len (& out.lambda-nodes))]
-        [spelling : String (tli.tli-lambda-callback-name module-name ordinal)]
-        [fn-symbol : String
-          (tli-extract-native-symbol
-            is-stdlib
-            package-archive
-            module-name
-            raw-module-name
-            decl-path
-            (& (tli.tli-lambda-callback-symbol module-name ordinal)))]
-        [summary : tli.TliFnSummary
-          (tli-extract-lambda-summary out ctx roots facts node)]
-        (i64_map.insert-ref! (&mut out.lambda-nodes) node 0)
-        (functions.push-ref!
-          (&mut out.functions)
-          (tli.TliFnDecl
-            spelling
-            (string.copy module-name)
-            fn-symbol
-            0
-            0
-            ""
-            false
-            0
-            (__tl_make-array tli.TliExternLinkInput 0)
-            (tli-extract-params ctx roots params)
-            (tli-extract-type-in ctx roots (ast.AstType.Unit))
-            summary))))))
+        [seen : i64 (indices.get (& out.lambda-rows) (+ (* k 2) 1) -1)]
+        (when
+          (and
+            (= (indices.get (& out.lambda-rows) (* k 2) -1) node)
+            (if (or (< seen 0) (< ret-id 0))
+              (= seen ret-id)
+              (tc.tc-type-eq-id seen ret-id)))
+          (return unit))))
+    (let
+      [spelling : String (tli.tli-lambda-callback-name module-name rows)]
+      [fn-symbol : String
+        (tli-extract-native-symbol
+          is-stdlib
+          package-archive
+          module-name
+          raw-module-name
+          decl-path
+          (& (tli.tli-lambda-callback-symbol module-name rows)))]
+      [summary : tli.TliFnSummary
+        (tli-extract-lambda-summary out ctx roots facts node)]
+      (indices.push-ref! (&mut out.lambda-rows) node)
+      (indices.push-ref! (&mut out.lambda-rows) ret-id)
+      (functions.push-ref!
+        (&mut out.functions)
+        (tli.TliFnDecl
+          spelling
+          (string.copy module-name)
+          fn-symbol
+          0
+          0
+          ""
+          false
+          0
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (tli-extract-params ctx roots params)
+          (if (< ret-id 0)
+            (tli.TliType.Var (tli.tli-lambda-callback-return-var))
+            (tli-extract-type-in ctx roots resolved))
+          summary)))))
 
 ;; Whether body `root` holds a lambda, and with `emit` the callback rows of
 ;; its lambdas. Quoted and comptime code holds no runtime lambda, as for the
@@ -1369,7 +1396,7 @@
               (when
                 emit
                 (match (__tl-box-place payload)
-                  [(Lambda params _ _)
+                  [(Lambda params ret _)
                     (tli-extract-lambda-row!
                       out
                       ctx
@@ -1380,7 +1407,8 @@
                       decl-path
                       is-stdlib
                       package-archive
-                      (& params))]))
+                      (& params)
+                      (& ret))]))
               emit]
             [_ true])]
         (+= cursor 1)
@@ -2899,7 +2927,7 @@
     (i64_map.with-capacity 0)
     (write_sets.new)
     (i64_map.with-capacity 0)
-    (i64_map.with-capacity 0)))
+    (indices.new)))
 
 (define (tli-extract-open-modules
   [request : (& request api.TypecheckRequest)]

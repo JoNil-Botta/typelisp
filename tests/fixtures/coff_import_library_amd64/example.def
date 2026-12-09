@@ -1,0 +1,8 @@
+LIBRARY example.dll
+EXPORTS
+  Func @1
+  Data @2 DATA
+  Ord @7 NONAME
+  Alias = Func @4
+  Hidden @5 PRIVATE
+  Const @6 CONSTANT

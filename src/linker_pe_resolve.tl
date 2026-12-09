@@ -178,6 +178,46 @@
       (cast hint.offset : i64)
       "COFF archive index names missing definition")))
 
+;; GNU dlltool import members (#11108) name their DLL indirectly: the head
+;; symbol's member references the DLL-name symbol that the library's tail
+;; defines. Both must come from the importing member's archive; neither is
+;; admitted as an object. The folded DLL key, or "" when the chain breaks.
+(define (gnu-classify
+  [libs : (& lib Libraries)]
+  [file : i64]
+  [symbol : (& str)]) : mslib.CoffMember
+  (let
+    [hint
+      (hints.lookup-value-or
+        (hints.get-borrowed (& libs.index) symbol)
+        (SymbolHint -1 0 0))]
+    (if (or
+      (< hint.member 0)
+      (!= (array-ref libs.members.slots hint.member).file file))
+      (Rejected "" 0)
+      (let
+        [m : (& lib Member) (& (array-ref libs.members.slots hint.member))]
+        [raw
+          (buf.to-array
+            (buf.from-bytes-range
+              (buf.str-as-bytes (& (array-ref libs.files.slots file).bytes))
+              m.offset
+              m.size))]
+        (mslib.classify (& raw) (ar.clone-archive-member-id (& m.id)))))))
+
+(define (gnu-dll [libs : (& lib Libraries)] [file : i64] [head : (& str)]) : String
+  (match (gnu-classify libs file head)
+    [(GnuHead label name)
+      (if (string.eq (& label) head)
+        (match (gnu-classify libs file (& name))
+          [(GnuTail label dll key)
+            (if (string.eq (& label) (& name))
+              key
+              "")]
+          [_ ""])
+        "")]
+    [_ ""]))
+
 (define (extract!
   [g : (&mut graph.Graph)]
   [libs : (&mut lib Libraries)]
@@ -195,6 +235,38 @@
         (buf.from-bytes-range (buf.str-as-bytes (& file.bytes)) m.offset m.size))]
     (match (mslib.classify (& raw) (ar.clone-archive-member-id (& m.id)))
       [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
+      [(GnuImport member)
+        (let
+          [key (gnu-dll libs m.file (& member.head))]
+          (when
+            (= (string.string-length (& key)) 0)
+            (return
+              (Err
+                (index.diagnostic
+                  path
+                  m.id.ordinal
+                  -1
+                  m.offset
+                  "GNU import member's head or DLL-name tail is missing from its archive"))))
+          (try (imp.add! g s (& key) (& member.plan))))]
+      [(GnuHead label _)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              m.offset
+              (mslib.long-import-reason "GNU import head member" (& label)))))]
+      [(GnuTail label _ _)
+        (return
+          (Err
+            (index.diagnostic
+              path
+              m.id.ordinal
+              -1
+              m.offset
+              (mslib.long-import-reason "GNU import tail member" (& label)))))]
       [(Rejected reason at)
         (return
           (Err (index.diagnostic path m.id.ordinal -1 (+ m.offset at) reason)))]

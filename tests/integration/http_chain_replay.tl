@@ -62,6 +62,9 @@
   0)
 (define source-at : i64
   0)
+
+; Not `clock`: that name would capture `stdlib/x509_path.tl`'s `clock`
+; import alias (#11194).
 (define fake-clock : i64
   0)
 

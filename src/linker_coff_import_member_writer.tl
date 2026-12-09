@@ -203,6 +203,36 @@
   (coff-import-push16! b 3))
 
 ; IMAGE_REL_AMD64_ADDR32NB
+;; Payload byte sizes from string lengths alone, so a caller can size an
+;; import library before building any member.
+(define (coff-import-descriptor-bytes [dll-size : i64] [stem-size : i64]) : i64
+  (+
+    308
+    dll-size
+    (coff-import-descriptor-size stem-size)
+    (coff-import-null-thunk-size stem-size)))
+
+(define coff-import-null-descriptor-bytes : i64
+  127)
+
+(define (coff-import-null-thunk-bytes [stem-size : i64]) : i64
+  (+ 139 (coff-import-null-thunk-size stem-size)))
+
+(define (coff-import-support-bytes [dll-size : i64] [stem-size : i64]) : i64
+  (+
+    (coff-import-descriptor-bytes dll-size stem-size)
+    coff-import-null-descriptor-bytes
+    (coff-import-null-thunk-bytes stem-size)))
+
+(define (coff-import-short-bytes [name-size : i64] [dll-size : i64]) : i64
+  (+ 22 name-size dll-size))
+
+(define (coff-import-descriptor-size [stem-size : i64]) : i64
+  (+ 20 stem-size))
+
+(define (coff-import-null-thunk-size [stem-size : i64]) : i64
+  (+ 17 stem-size))
+
 (define (coff-import-descriptor
   [dll : String]
   [descriptor : String]
@@ -317,6 +347,15 @@
             start))
         (string.substring public-name start (- n start))))))
 
+;; The first named-import transform (exact, no-prefix, undecorate) that
+;; reproduces `name` from `public`, or -1.
+(define (coff-import-name-mode [public : (& str)] [name : (& str)]) : i64
+  (for [mode (iterator.range 1 4)]
+    (when
+      (string.eq (coff-import-effective-name (string.copy public) mode) name)
+      (return mode)))
+  -1)
+
 (define (coff-import-plan-error [plan : (& CoffImportPlan)]) : String
   (cond
     [(not (coff-import-valid-name? (& plan.public-name) true))
@@ -400,11 +439,7 @@
     [seen (index_names.with-capacity (+ (* 2 count) 3))]
     (set!
       total
-      (+
-        574
-        (coff-import-len dll)
-        (coff-import-len descriptor)
-        (* 2 (coff-import-len null-thunk))))
+      (coff-import-support-bytes (coff-import-len dll) (coff-import-len stem)))
     (if (> total limits.max-payload)
       (set! error "import member work/byte limit")
       unit)
@@ -416,9 +451,11 @@
         [p : CoffImportPlan (clone-coff-import-plan (& (array-ref plans i)))]
         [iat : String (coff-import-symbol (clone-coff-import-plan (& p)) 1)]
         (set! error (coff-import-plan-error (& p)))
-        (set!
+        (+=
           total
-          (+ total 22 (coff-import-len p.public-name) (coff-import-len dll)))
+          (coff-import-short-bytes
+            (coff-import-len p.public-name)
+            (coff-import-len dll)))
         (+= work 3)
         (if (or (> total limits.max-payload) (> work limits.max-work))
           (set! error "import member work/byte limit")
@@ -518,8 +555,12 @@
     [(or
         (> (coff-import-len dll) limits.max-string)
         (> (coff-import-len stem) limits.max-string)
-        (> (+ 20 (coff-import-len stem)) limits.max-string)
-        (> (+ 17 (coff-import-len stem)) limits.max-string)
+        (>
+          (coff-import-descriptor-size (coff-import-len stem))
+          limits.max-string)
+        (>
+          (coff-import-null-thunk-size (coff-import-len stem))
+          limits.max-string)
         (> 24 limits.max-string))
       (Err "support symbol length limit")]
     [(not (coff-import-plan-strings-fit? plans limits.max-string))

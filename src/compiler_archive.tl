@@ -146,6 +146,99 @@
         (+ 8 (* 4 ordinary) (* 4 count) names)
         0))))
 
+;; Archive-wide totals charged against the profile limits. `layout` admits
+;; its own totals through `admits?`; a writer that knows every member's name,
+;; payload and export sizes up front (the import library, #7127) admits a
+;; table through the same check before building any member.
+(defstruct LayoutTotals
+  (members i64)
+  (long-size i64)
+  (long-retained i64)
+  (name-work i64)
+  (symbols i64)
+  (symbol-bytes i64)
+  (body-size i64))
+
+(define (base-special-count [members : i64] [windows? : bool]) : i64
+  (if windows?
+    2
+    (if (> members 0)
+      1
+      0)))
+
+(define (first-index-size [t : (& LayoutTotals)] [windows? : bool]) : i64
+  (if (> (base-special-count t.members windows?) 0)
+    (+ 4 (+ (* t.symbols 5) t.symbol-bytes))
+    0))
+
+(define (second-index-size [t : (& LayoutTotals)] [windows? : bool]) : i64
+  (if windows?
+    (+ 8 (+ (* t.members 4) (+ (* t.symbols 3) t.symbol-bytes)))
+    0))
+
+(define (archive-size [t : (& LayoutTotals)] [windows? : bool]) : i64
+  (let
+    [first (first-index-size t windows?)]
+    [second (second-index-size t windows?)]
+    (+
+      8
+      (if (> first 0)
+        (member-size first)
+        0)
+      (if (> second 0)
+        (member-size second)
+        0)
+      (if (> t.long-size 0)
+        (member-size t.long-size)
+        0)
+      t.body-size)))
+
+;; Every per-member check in `layout` is implied by these totals, so a table
+;; whose totals are admitted lays out.
+(define (admits?
+  [t : (& LayoutTotals)]
+  [windows? : bool]
+  [limits : (& core.ArchiveLimits)]) : bool
+  (let
+    [base (base-special-count t.members windows?)]
+    [specials
+      (+
+        base
+        (if (> t.long-size 0)
+          1
+          0))]
+    [rows (+ t.members specials)]
+    [cap : i64
+      (if (< limits.max-input-bytes max-format-bytes)
+        limits.max-input-bytes
+        max-format-bytes)]
+    [total (archive-size t windows?)]
+    (and
+      (core.valid-limits? limits)
+      (<= t.members max-archive-members)
+      (<= specials limits.max-special-members)
+      (<= rows limits.max-members)
+      (<= t.symbols limits.max-index-entries)
+      (<= t.symbols object.max-symbols)
+      (<= t.symbol-bytes object.max-name-bytes)
+      (<= total cap)
+      (<=
+        (+
+          (* rows core.retained-member-bytes)
+          (* t.members decoded-member-bytes)
+          t.long-retained
+          (* t.symbols (index-retained windows?))
+          t.symbol-bytes)
+        limits.max-retained-bytes)
+      (<=
+        (+
+          (base-work total rows)
+          t.name-work
+          (if (> base 0)
+            (index-work t.members t.symbols t.symbol-bytes windows?)
+            0))
+        limits.max-work))))
+
 ;; Microsoft bigobj objects share the short-import signature (Sig1 0, Sig2
 ;; 0xFFFF), so those payloads take the COFF reader's full classification
 ;; (version, class ID and header); only a checked object is a member.
@@ -180,12 +273,7 @@
   [limits : (& core.ArchiveLimits)]) : ResultLayout
   (let
     [count (array-length members)]
-    [base-specials : i64
-      (if windows?
-        2
-        (if (> count 0)
-          1
-          0))]
+    [base-specials (base-special-count count windows?)]
     [cap : i64
       (if (< limits.max-input-bytes max-format-bytes)
         limits.max-input-bytes
@@ -209,6 +297,8 @@
       [names (__tl_make-array i64 count)]
       [known (name_offsets.new)]
       [long-size : i64 0]
+      [long-retained : i64 0]
+      [names-work : i64 0]
       [symbol-count : i64 0]
       [symbol-bytes : i64 0]
       [body-size : i64 0]
@@ -256,6 +346,7 @@
             (return
               (Err (member-error i "archive member name exceeds work limit"))))
           (-= work-left (name-work name-size))
+          (+= names-work (name-work name-size))
           (when
             (> name-size 15)
             (let
@@ -274,6 +365,7 @@
                           i
                           "archive long name exceeds retained limit"))))
                   (-= retained-left (long-name-retained name-size))
+                  (+= long-retained (long-name-retained name-size))
                   (set! (array-ref names i) long-size)
                   (name_offsets.insert-ref!
                     (&mut known)
@@ -367,51 +459,19 @@
               (return
                 (Err (member-error i "inconsistent export name byte count")))))))
       (let
-        [first-size
-          (if (> base-specials 0)
-            (+ 4 (+ (* symbol-count 5) symbol-bytes))
-            0)]
-        [second-size
-          (if windows?
-            (+ 8 (+ (* count 4) (+ (* symbol-count 3) symbol-bytes)))
-            0)]
-        [specials
-          (+
-            base-specials
-            (if (> long-size 0)
-              1
-              0))]
-        [start
-          (+
-            8
-            (+
-              (if (> first-size 0)
-                (member-size first-size)
-                0)
-              (+
-                (if windows?
-                  (member-size second-size)
-                  0)
-                (if (> long-size 0)
-                  (member-size long-size)
-                  0))))]
-        [total (+ start body-size)]
-        [extra-rows (- specials base-specials)]
-        (when
-          (or
-            (> total cap)
-            (> specials limits.max-special-members)
-            (> (+ count specials) limits.max-members)
-            (> (* extra-rows core.retained-member-bytes) retained-left)
-            (>
-              (+
-                (-
-                  (base-work total (+ count specials))
-                  (base-work 0 (+ count base-specials)))
-                (if (> base-specials 0)
-                  (index-work count symbol-count symbol-bytes windows?)
-                  0))
-              work-left))
+        [totals
+          (LayoutTotals
+            count
+            long-size
+            long-retained
+            names-work
+            symbol-count
+            symbol-bytes
+            body-size)]
+        [total (archive-size (& totals) windows?)]
+        [start (- total body-size)]
+        (unless
+          (admits? (& totals) windows? limits)
           (return (Err "archive layout exceeds size, member or work limit")))
         (for [i (iterator.range 0 count)]
           (+= (array-ref headers i) start))
@@ -420,8 +480,8 @@
             headers
             names
             long-size
-            first-size
-            second-size
+            (first-index-size (& totals) windows?)
+            (second-index-size (& totals) windows?)
             symbol-count
             total))))))
 

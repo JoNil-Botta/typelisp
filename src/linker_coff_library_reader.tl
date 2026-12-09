@@ -485,16 +485,6 @@
       (coff.copy-text raw (+ s.offset 2) (- end (+ s.offset 2)) false)
       "")))
 
-;; The named-import transform that reproduces `name` from `public`, or -1.
-(define (gnu-name-mode [public : (& str)] [name : (& str)]) : i64
-  (for [mode (iterator.range 1 4)]
-    (when
-      (string.eq
-        (imports.coff-import-effective-name (string.copy public) mode)
-        name)
-      (return mode)))
-  -1)
-
 (define (gnu-import
   [raw : (& r (__tl_dyn-array u8))]
   [o : (& co cor.CoffObject)]
@@ -576,7 +566,7 @@
         (if named
           (let
             [name (gnu-hint-name raw o)]
-            [mode (gnu-name-mode (& public) (& name))]
+            [mode (imports.coff-import-name-mode (& public) (& name))]
             (if (and
               (zero-bytes? raw iat (+ iat 8))
               (zero-bytes? raw lookup (+ lookup 8))

@@ -4,9 +4,10 @@
 ;; writer's import-library profile lays out both `/` linker members and `//`.
 ;; The finished archive is read back through linker_coff_library_reader before
 ;; its bytes are returned.
-;; Tables are bounded by the member space (65532 exports); the owned archive
-;; profile's default retained/work budgets, which the link reader shares, are
-;; reported by its layout diagnostic first for very large tables.
+;; `validate` sizes the archive from the table alone and admits it against the
+;; archive limits the writer is given and the reader's default limits, before
+;; any member is built. Under the default limits the retained budget is what
+;; bounds a table (about 20k code exports), well below the u16 member space.
 (import compiler_archive as archives)
 (import compiler_object_archive as object)
 (import linker_archive_core as ar)
@@ -55,17 +56,104 @@
       (cat.str-cat "export " (string.int->string i))
       (cat.str-cat ": " (string.copy message)))))
 
+;; The archive the table becomes, from string lengths alone: the three
+;; support objects and one short import per non-PRIVATE export, every member
+;; named by the DLL basename. Code and const imports index the public name and
+;; its `__imp_` symbol; data imports only the `__imp_` symbol.
+(define (archive-totals
+  [dll : (& str)]
+  [exports : (& e (__tl_dyn-array CoffExport))]) : archives.LayoutTotals
+  (let
+    [dll-size (string.string-length dll)]
+    [stem-size (string.string-length (& (dll-stem dll)))]
+    [long? (> dll-size 15)]
+    [members : i64 3]
+    [symbols : i64 3]
+    [symbol-bytes : i64
+      (+
+        (imports.coff-import-descriptor-size stem-size)
+        (string.string-length "__NULL_IMPORT_DESCRIPTOR")
+        (imports.coff-import-null-thunk-size stem-size))]
+    [body : i64
+      (+
+        (archives.member-size
+          (imports.coff-import-descriptor-bytes dll-size stem-size))
+        (archives.member-size imports.coff-import-null-descriptor-bytes)
+        (archives.member-size (imports.coff-import-null-thunk-bytes stem-size)))]
+    (for [i (iterator.range 0 (array-length exports))]
+      (let
+        [e : (& e CoffExport) (& (array-ref exports i))]
+        [name-size (string.string-length (& e.public-name))]
+        (unless
+          e.private
+          (+= members 1)
+          (+=
+            body
+            (archives.member-size
+              (imports.coff-import-short-bytes name-size dll-size)))
+          (if (= e.kind 1)
+            (begin
+              (+= symbols 1)
+              (+= symbol-bytes (+ 6 name-size)))
+            (begin
+              (+= symbols 2)
+              (+= symbol-bytes (+ 6 (* 2 name-size))))))))
+    (archives.LayoutTotals
+      members
+      (if long?
+        (+ dll-size 1)
+        0)
+      (if long?
+        (archives.long-name-retained dll-size)
+        0)
+      (* members (archives.name-work dll-size))
+      symbols
+      symbol-bytes
+      body)))
+
+;; The table's archive fits `limits` (the writer's) and the reader's default
+;; limits, and its member payloads fit the member writer's byte budget.
+(define (fits?
+  [dll : (& str)]
+  [exports : (& e (__tl_dyn-array CoffExport))]
+  [limits : (& ar.ArchiveLimits)]) : bool
+  (let
+    [totals (archive-totals dll exports)]
+    [dll-size (string.string-length dll)]
+    [payload : i64
+      (imports.coff-import-support-bytes
+        dll-size
+        (string.string-length (& (dll-stem dll))))]
+    (for [i (iterator.range 0 (array-length exports))]
+      (let
+        [e : (& e CoffExport) (& (array-ref exports i))]
+        (unless
+          e.private
+          (+=
+            payload
+            (imports.coff-import-short-bytes
+              (string.string-length (& e.public-name))
+              dll-size)))))
+    (and
+      (archives.admits? (& totals) true limits)
+      (archives.admits? (& totals) true (& (archives.default-limits)))
+      (<= payload imports.coff-import-max-payload))))
+
 ;; Ordinals are unique in 1..65535; public and emitted names are unique.
-;; Linear in the table: a kernel32-sized DLL is a normal input.
-(define (validate [exports : (& e (__tl_dyn-array CoffExport))]) : ResultImportLibrary
+;; Linear in the table, and the archive size is admitted before any table-sized
+;; allocation.
+(define (validate
+  [dll : (& str)]
+  [exports : (& e (__tl_dyn-array CoffExport))]
+  [limits : (& ar.ArchiveLimits)]) : ResultImportLibrary
+  (unless
+    (fits? dll exports limits)
+    (return (Err "export table exceeds import library limits")))
   (let
     [count (array-length exports)]
     [ordinals (__tl_make-array bool 65536)]
     [publics (name_ranks.with-capacity count)]
     [emitted (name_ranks.with-capacity count)]
-    (when
-      (> count imports.coff-import-max-exports)
-      (return (Err "export count limit")))
     (for [i (iterator.range 0 count)]
       (let
         [e : (& e CoffExport) (& (array-ref exports i))]
@@ -140,17 +228,12 @@
       e.kind
       0)
     (let
-      [mode : i64 4]
-      (for [m (iterator.range 1 4)]
-        (when
-          (and
-            (= mode 4)
-            (string.eq
-              (imports.coff-import-effective-name
-                (string.copy (& e.public-name))
-                m)
-              (& e.emitted-name)))
-          (set! mode m)))
+      [found
+        (imports.coff-import-name-mode (& e.public-name) (& e.emitted-name))]
+      [mode : i64
+        (if (< found 0)
+          4
+          found)]
       (imports.CoffImportPlan
         (string.copy (& e.public-name))
         (string.copy (& e.emitted-name))
@@ -254,7 +337,15 @@
           (Err "import library member count does not read back")))]))
 
 (define (write [dll : (& str)] [exports : (& e (__tl_dyn-array CoffExport))]) : ResultImportLibrary
-  (match (validate exports)
+  (write-with-limits dll exports (archives.default-limits)))
+
+;; `limits` bounds the archive layout; the read-back keeps the reader's
+;; defaults, which `validate` also admits the table against.
+(define (write-with-limits
+  [dll : (& str)]
+  [exports : (& e (__tl_dyn-array CoffExport))]
+  [limits : ar.ArchiveLimits]) : ResultImportLibrary
+  (match (validate dll exports (& limits))
     [(Err why) (return (Err why))]
     [(Ok _) unit])
   (let
@@ -287,9 +378,7 @@
               (set!
                 (array-ref rows i)
                 (archive-member (& (array-ref members i)))))
-            (match (archives.encode-import-library
-              rows
-              (archives.default-limits))
+            (match (archives.encode-import-library rows limits)
               [(Err why) (Err why)]
               [(Ok bytes)
                 (let

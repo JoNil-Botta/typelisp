@@ -2,6 +2,7 @@
 ;; file (tests/fixtures/coff_import_library_amd64/README.md). LLVM writes the
 ;; DEF ordinal into a named import's hint; this writer uses the name-table
 ;; position, so those two bytes per named short member are the only difference.
+(import compiler_archive as archives)
 (import linker_archive_core as ar)
 (import linker_coff_import_library as implib)
 (import linker_coff_library_reader as mslib)
@@ -236,8 +237,36 @@
             (= (% i 13) 0)))))
     rows))
 
-;; A kernel32-sized table writes and reads back (every hint included); one
-;; export past the member space is rejected before any allocation.
+;; Code-only exports `Export_1` .. `Export_<count>`; each table is a prefix of
+;; the next, so admission is monotone in the count.
+(define (code-only [count : i64]) : (__tl_dyn-array implib.CoffExport)
+  (let
+    [rows (__tl_make-array implib.CoffExport count)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [name (cat.str-cat "Export_" (string.int->string (+ i 1)))]
+        (set!
+          (array-ref rows i)
+          (implib.CoffExport (string.copy (& name)) name (+ i 1) 0 false))))
+    rows))
+
+;; The largest code-only table admitted under `limits`. 65533 exports exceed
+;; the u16 member space under any limits.
+(define (largest-admitted [limits : (& ar.ArchiveLimits)]) : i64
+  (let
+    [lo : i64 0]
+    [hi : i64 65533]
+    (while (> (- hi lo) 1)
+      (let
+        [mid (/ (+ lo hi) 2)]
+        (if (implib.fits? "wide.dll" (& (code-only mid)) limits)
+          (set! lo mid)
+          (set! hi mid))))
+    lo))
+
+;; A kernel32-sized table writes and reads back (every hint included). The
+;; largest table the archive limits admit encodes and reads back; one more
+;; export is rejected by `validate` before any member is built.
 (define (size-tests) : unit
   (match (implib.write "wide.dll" (& (wide 2000)))
     [(Ok bytes)
@@ -245,15 +274,22 @@
         (> (string.string-length (& bytes)) 100000)
         "2000-export library")]
     [(Err why) (test.assert-true false why)])
-  (match (implib.write "wide.dll" (& (wide 65533)))
-    [(Ok _) (test.assert-true false "65533 exports exceed the member space")]
-    [(Err why)
-      (test.assert-string-eq (& why) "export count limit" "export count limit")]))
-
-(define (self-test) : unit
-  (llvm-oracle-tests)
-  (rejection-tests)
-  (size-tests))
+  (let
+    [limits (archives.default-limits)]
+    [largest (largest-admitted (& limits))]
+    (test.assert-true
+      (> largest 2000)
+      "default limits admit a kernel32-sized table")
+    (match (implib.write "wide.dll" (& (code-only largest)))
+      [(Ok _) unit]
+      [(Err why) (test.assert-true false why)])
+    (match (implib.write "wide.dll" (& (code-only (+ largest 1))))
+      [(Ok _) (test.assert-true false "one export past the archive limits")]
+      [(Err why)
+        (test.assert-string-eq
+          (& why)
+          "export table exceeds import library limits"
+          "archive limit diagnostic")])))
 
 (test coff-import-library-llvm-oracle (llvm-oracle-tests))
 

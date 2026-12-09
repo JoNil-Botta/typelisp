@@ -13021,17 +13021,25 @@
   [all-functions : lower_i64_i64_map.Map]
   [reachable : lower_i64_i64_map.Map]
   [dispatch-variants : lower_i64_i64_map.Map]
-  [used-types : lower_i64_i64_map.Map]) : LowerFilteredReachableWithPlan
-  ;; The first reachability walk must materialize a program for clone-root
-  ;; discovery. Record its decision for every source declaration at the same
-  ;; time. Clone augmentation preserves source order and appends helpers, so
-  ;; this dense plan can be applied after whole-program typecheck without
-  ;; rebuilding the function/body/dispatch/type reachability indexes.
+  [used-types : lower_i64_i64_map.Map]
+  [materialize-program? : bool]) : LowerFilteredReachableWithPlan
+  ;; Record the reachability decision for every source declaration in a dense
+  ;; keep plan so it can be applied after whole-program typecheck without
+  ;; rebuilding the function/body/dispatch/type reachability indexes. Callers
+  ;; that only need the keep plan pass `materialize-program? = false` to skip
+  ;; allocating and populating the pruned declaration and path lists.
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
-    [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
+    [out : ast.AstDeclList
+      (ast.ast-decl-list-with-capacity
+        (if materialize-program?
+          count
+          0))]
     [out-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-list-with-capacity count)]
+      (ast.ast-decl-path-list-with-capacity
+        (if materialize-program?
+          count
+          0))]
     [keep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [source-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 count)]
@@ -13098,18 +13106,20 @@
                     0
                     1)]
                 [(No) 1])))
-          (ast.ast-decl-list-push-from
-            (&mut out)
-            (& decls.slots)
-            (+ decls.offset index))
-          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-            (&mut out-paths)
-            decl-path
-            (ast.ast-decl-path-list-owner-id (& paths) index source-module-id)
-            (ast.ast-decl-path-list-provenance-id
-              (& paths)
-              index
-              cbi.compiler-builtin-id-fix-empty)))
+          (when
+            materialize-program?
+            (ast.ast-decl-list-push-from
+              (&mut out)
+              (& decls.slots)
+              (+ decls.offset index))
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut out-paths)
+              decl-path
+              (ast.ast-decl-path-list-owner-id (& paths) index source-module-id)
+              (ast.ast-decl-path-list-provenance-id
+                (& paths)
+                index
+                cbi.compiler-builtin-id-fix-empty))))
         (match decl
           [(Module next-module) (set! source-module-id next-module)]
           [_ unit])))
@@ -13255,13 +13265,14 @@
       (+= cursor.index 1))
     current))
 
-(define (lower-prune-unreachable-functions-with-plan
+(define (lower-prune-unreachable-functions-with-plan-mode
   [lower-state : CompilerLowerState]
   [pools : ast.AstNodePoolContext]
   [entry-path : String]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
-  [names : LowerNameEnv]) : LowerPrunedProgramWithPlan
+  [names : LowerNameEnv]
+  [materialize-program? : bool]) : LowerPrunedProgramWithPlan
   (match (& program)
     [(Program decls)
       (let
@@ -13408,7 +13419,7 @@
                                       lower-state)
                                     lower-state
                                     pools
-                                    (& decls)
+                                    decls
                                     (& paths)
                                     (& entry-path)
                                     ""
@@ -13431,7 +13442,8 @@
                               all-functions
                               reachable
                               dispatch-variants
-                              used-types)]
+                              used-types
+                              materialize-program?)]
                           [pruned : LowerPrunedProgramWithPlan
                             (match filtered
                               [(Filtered
@@ -13458,6 +13470,39 @@
                   (Program program paths plan))))]
           (lower-reach-scratch-state-reset! lower-state)
           result))]))
+
+(define (lower-prune-unreachable-functions-with-plan
+  [lower-state : CompilerLowerState]
+  [pools : ast.AstNodePoolContext]
+  [entry-path : String]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]
+  [names : LowerNameEnv]) : LowerPrunedProgramWithPlan
+  (lower-prune-unreachable-functions-with-plan-mode
+    lower-state
+    pools
+    entry-path
+    program
+    paths
+    names
+    true))
+
+(define (lower-prune-unreachable-functions-keep-plan
+  [lower-state : CompilerLowerState]
+  [pools : ast.AstNodePoolContext]
+  [entry-path : String]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]
+  [names : LowerNameEnv]) : LowerDeclKeepPlan
+  (match (lower-prune-unreachable-functions-with-plan-mode
+    lower-state
+    pools
+    entry-path
+    program
+    paths
+    names
+    false)
+    [(Program _ _ keep-plan) keep-plan]))
 
 (define (lower-state-next-var [state : LowerState]) : i64
   (let
@@ -79110,120 +79155,135 @@
               ;; optimize, and codegen are gated on reachability. This up-front
               ;; walk records the dense declaration selection consumed by the
               ;; final linear prune.
-              (match (if (lower-source-keep-all-decls? (& load-state))
-                (Program
-                  (lower-global-shared-view specialized)
-                  (lower-global-shared-view specialized-paths)
+              ;; It runs in a temporary outer scratch arena without
+              ;; materializing the unused pruned program or paths: only the
+              ;; keep plan is copied into the pool base arena, and the walk's
+              ;; global name cache and working state are released instead of
+              ;; riding the pool base arena to the end of lowering.
+              [reach-keep-plan : LowerDeclKeepPlan
+                (if (lower-source-keep-all-decls? (& load-state))
                   (lower-decl-keep-plan-all
                     (match (& specialized)
-                      [(Program decls) (ast.ast-decl-list-len decls)])))
-                (lower-prune-unreachable-functions-with-plan
-                  driver.lower-state
-                  driver.pools
-                  (lower-global-shared-view entry-path)
-                  (lower-global-shared-view specialized)
-                  (lower-global-shared-view specialized-paths)
-                  prune-names))
-                [(Program _reach-program _reach-paths reach-keep-plan)
-                  (begin
-                    (if (= prune-names-arena 0)
-                      unit
+                      [(Program decls) (ast.ast-decl-list-len decls)]))
+                  (let
+                    [prune-scratch-arena : i64 (arena.tl_arena_make)]
+                    [reach-keep-plan-scratch : LowerDeclKeepPlan
+                      (in-arena
+                        (unsafe
+                          (arena.from-raw-handle prune-scratch-arena))
+                        (lower-prune-unreachable-functions-keep-plan
+                          driver.lower-state
+                          driver.pools
+                          (lower-global-shared-view entry-path)
+                          (lower-global-shared-view specialized)
+                          (lower-global-shared-view specialized-paths)
+                          prune-names))]
+                    [copied-keep-plan : LowerDeclKeepPlan
+                      (lower-decl-keep-plan-copy-into-pools
+                        reach-keep-plan-scratch
+                        (& driver.pools))]
+                    ;; The walk's final reset allocated empty descriptors in
+                    ;; its caller arena. Retire those handles in this owner
+                    ;; before releasing that outer scratch extent.
+                    [_retire-prune-state : unit
+                      (lower-reach-scratch-state-reset! driver.lower-state)]
+                    [_release-prune-scratch : unit
                       (unsafe
-                        (arena.tl_arena_destroy prune-names-arena)))
-                    ;; The lowering metric slots are a fixed range shared with
-                    ;; the interner's, so this one fact is reported directly.
-                    (cfg
-                      compile-profile
-                      (compiler-lower-profile-counter
-                        "name_env.prune_arena_releases"
-                        (if (= prune-names-arena 0)
-                          0
-                          1)))
-                    (cfg
-                      compile-profile
-                      (compiler-lower-profile-finish driver.lower-state "prune"))
-                    (cfg
-                      compile-profile
-                      (compiler-lower-profile-start driver.lower-state))
-                    (let
-                      [detach-source? : bool
-                        (compiler-lower-checked-dest-pools-active?
-                          driver.lower-state)]
-                      [source-compaction : ast.AstProgramCompaction
-                        (if detach-source?
-                          (ast.ast-program-compact-with-pools
-                            driver.pools
-                            (compiler-lower-checked-dest-pools-current
-                              driver.lower-state)
-                            (& specialized)
-                            false)
-                          (AstProgramCompaction specialized driver.pools))]
-                      [source-pools : ast.AstNodePoolContext
-                        (match (& source-compaction)
-                          [(AstProgramCompaction _ out-pools)
-                            (lower-clone-ast-node-pool-context out-pools)])]
-                      [source-program : ast.AstProgram
-                        (match source-compaction
-                          [(AstProgramCompaction out _) out])]
-                      [source-entry-path : String
-                        (if detach-source?
-                          (lower-copy-string-into-pools entry-path source-pools)
-                          entry-path)]
-                      [source-cache-scope : String
-                        (if detach-source?
-                          (lower-copy-string-into-pools
-                            cache-scope
-                            source-pools)
-                          cache-scope)]
-                      [source-paths : ast.AstDeclPathList
-                        (if detach-source?
-                          (lower-copy-paths-into-pools
-                            specialized-paths
-                            source-pools)
-                          specialized-paths)]
-                      [source-keep-plan : LowerDeclKeepPlan
-                        (if detach-source?
-                          (lower-decl-keep-plan-copy-into-pools
-                            reach-keep-plan
-                            source-pools)
-                          reach-keep-plan)]
-                      [escaped-names : LowerNameEnv
-                        (if detach-source?
-                          (lower-name-env-copy-into-pools
-                            driver.lower-state
-                            names
-                            source-pools)
-                          names)]
-                      [_clear-source-derived-caches : unit
-                        (if detach-source?
-                          (lower-clear-macro-expanded-source-caches-into-pools!
-                            driver.job-state
-                            source-pools)
-                          unit)]
-                      [_commit-dest : unit
-                        (lower-checked-dest-pools-commit!
-                          driver.lower-state
-                          source-pools)]
-                      [_capture-before-typecheck : unit
-                        (ci.intern-compat-state-capture-from-globals!
-                          (&mut intern-state))]
-                      (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
-                        (LowerDriverContext
-                          driver.lower-state
-                          driver.job-state
-                          driver.mode
-                          source-pools
-                          driver.source-names)
-                        load-state
-                        prefix-cache
-                        source-entry-path
-                        source-program
-                        source-paths
-                        source-keep-plan
-                        escaped-names
-                        stdlib-roots
-                        source-cache-scope
-                        intern-state)))])))]
+                        (arena.tl_arena_destroy prune-scratch-arena))]
+                    copied-keep-plan))]
+              (if (= prune-names-arena 0)
+                unit
+                (unsafe
+                  (arena.tl_arena_destroy prune-names-arena)))
+              ;; The lowering metric slots are a fixed range shared with
+              ;; the interner's, so this one fact is reported directly.
+              (cfg
+                compile-profile
+                (compiler-lower-profile-counter
+                  "name_env.prune_arena_releases"
+                  (if (= prune-names-arena 0)
+                    0
+                    1)))
+              (cfg
+                compile-profile
+                (compiler-lower-profile-finish driver.lower-state "prune"))
+              (cfg
+                compile-profile
+                (compiler-lower-profile-start driver.lower-state))
+              (let
+                [detach-source? : bool
+                  (compiler-lower-checked-dest-pools-active? driver.lower-state)]
+                [source-compaction : ast.AstProgramCompaction
+                  (if detach-source?
+                    (ast.ast-program-compact-with-pools
+                      driver.pools
+                      (compiler-lower-checked-dest-pools-current
+                        driver.lower-state)
+                      (& specialized)
+                      false)
+                    (AstProgramCompaction specialized driver.pools))]
+                [source-pools : ast.AstNodePoolContext
+                  (match (& source-compaction)
+                    [(AstProgramCompaction _ out-pools)
+                      (lower-clone-ast-node-pool-context out-pools)])]
+                [source-program : ast.AstProgram
+                  (match source-compaction
+                    [(AstProgramCompaction out _) out])]
+                [source-entry-path : String
+                  (if detach-source?
+                    (lower-copy-string-into-pools entry-path source-pools)
+                    entry-path)]
+                [source-cache-scope : String
+                  (if detach-source?
+                    (lower-copy-string-into-pools cache-scope source-pools)
+                    cache-scope)]
+                [source-paths : ast.AstDeclPathList
+                  (if detach-source?
+                    (lower-copy-paths-into-pools specialized-paths source-pools)
+                    specialized-paths)]
+                [source-keep-plan : LowerDeclKeepPlan
+                  (if detach-source?
+                    (lower-decl-keep-plan-copy-into-pools
+                      reach-keep-plan
+                      source-pools)
+                    reach-keep-plan)]
+                [escaped-names : LowerNameEnv
+                  (if detach-source?
+                    (lower-name-env-copy-into-pools
+                      driver.lower-state
+                      names
+                      source-pools)
+                    names)]
+                [_clear-source-derived-caches : unit
+                  (if detach-source?
+                    (lower-clear-macro-expanded-source-caches-into-pools!
+                      driver.job-state
+                      source-pools)
+                    unit)]
+                [_commit-dest : unit
+                  (lower-checked-dest-pools-commit!
+                    driver.lower-state
+                    source-pools)]
+                [_capture-before-typecheck : unit
+                  (ci.intern-compat-state-capture-from-globals!
+                    (&mut intern-state))]
+                (lower-typecheck-clone-and-lower-with-source-names-and-intern-state
+                  (LowerDriverContext
+                    driver.lower-state
+                    driver.job-state
+                    driver.mode
+                    source-pools
+                    driver.source-names)
+                  load-state
+                  prefix-cache
+                  source-entry-path
+                  source-program
+                  source-paths
+                  source-keep-plan
+                  escaped-names
+                  stdlib-roots
+                  source-cache-scope
+                  intern-state))))]
         [(Err diag)
           (begin
             (cfg

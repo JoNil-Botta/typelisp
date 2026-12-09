@@ -975,10 +975,6 @@
                                   (if (string.eq owner "")
                                     "the main module"
                                     (comptime.string-append "module " owner))]
-                                [hook-prefix : String
-                                  (if (string.eq owner "")
-                                    ""
-                                    (comptime.string-append owner "."))]
                                 [plain-name : String "to-string"]
                                 [qualified-name : String
                                   (comptime.string-append
@@ -1041,22 +1037,18 @@
                                     false)]
                                 [plain-contract : String
                                   (comptime.string-append
-                                    hook-prefix
+                                    "to-string : (-> (& "
                                     (comptime.string-append
-                                      "to-string : (-> (& "
+                                      nominal-name
+                                      ") String)"))]
+                                [qualified-contract : String
+                                  (comptime.string-append
+                                    qualified-name
+                                    (comptime.string-append
+                                      " : (-> (& "
                                       (comptime.string-append
                                         nominal-name
                                         ") String)")))]
-                                [qualified-contract : String
-                                  (comptime.string-append
-                                    hook-prefix
-                                    (comptime.string-append
-                                      qualified-name
-                                      (comptime.string-append
-                                        " : (-> (& "
-                                        (comptime.string-append
-                                          nominal-name
-                                          ") String)"))))]
                                 [expected-contract : String
                                   (comptime.string-append
                                     plain-contract
@@ -1142,10 +1134,10 @@
                                         (comptime.string-append
                                           "format: ambiguous direct Formatter hooks for "
                                           (comptime.string-append
-                                            value-key
+                                            nominal-name
                                             (comptime.string-append
-                                              " in canonical module "
-                                              owner))))]
+                                              " in "
+                                              owner-display))))]
                                     [_ (comptime.expr-string "")])]
                                 [display-rendered : comptime.Expr
                                   (if nominal?
@@ -3693,6 +3685,10 @@
         source-type)]
     [owner : String (type-nominal-module value-type)]
     [nominal-name : String (type-nominal-name value-type)]
+    [owner-display : String
+      (if (string.eq owner "")
+        "the main module"
+        (comptime.string-append "module " owner))]
     [plain-name : String "format-write"]
     [qualified-name : String
       (comptime.string-append "format-write-" nominal-name)]
@@ -3743,8 +3739,8 @@
           (comptime.string-append
             "format: ambiguous direct Formatter hooks for "
             (comptime.string-append
-              (type-key value-type)
-              (comptime.string-append " in canonical module " owner))))]
+              nominal-name
+              (comptime.string-append " in " owner-display))))]
       [1
         `(stdlib.format.format-direct-hook-call-at!
           ,(comptime.type-expr source-type)

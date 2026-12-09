@@ -283,9 +283,17 @@
         (not (string.eq (field cells 3) "private-fallback"))
         (>
           (exposure (& source))
-          (if (string.eq previous-class "compiler-private")
-            (exposure (& (field previous 6)))
-            0)))
+          (cond
+            [(string.eq previous-class "compiler-private")
+              (exposure (& (field previous 6)))]
+            ;; A newly inventoried row records existing exposure only with
+            ;; an issue that owns closing it.
+            [(and
+                (= (strings.len previous) 0)
+                (issue-number? (& issue))
+                (not (inventory-issue? (& issue))))
+              (exposure (& source))]
+            [else 0])))
       (fail
         (& id)
         (cat.str-cat

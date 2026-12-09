@@ -238,6 +238,21 @@ sample_source=reachable
 fixture
 expect_rejection 'compiler-private identity reclassified'
 sample_class=compiler-private
+# A newly inventoried exposure needs an owner issue other than #7069.
+head -n 1 "$work/policy-lf.tsv" > "$work/previous.tsv"
+sample_source=conditional
+for owner in - '#7069'; do
+    sample_issue=$owner
+    fixture
+    expect_rejection 'ordinary source exposure grows for a compiler-private identity at builtin/fixed'
+done
+sample_issue='#11186'
+fixture
+"$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
+sample_issue=-
+sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
 sample_source=unavailable
 sample_safety=unassessed
 fixture

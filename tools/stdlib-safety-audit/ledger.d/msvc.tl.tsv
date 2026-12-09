@@ -263,19 +263,18 @@ call	function:stdlib.msvc/test-write	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.msvc/test-write	function:stdlib.io/try-write-file
 call	function:stdlib.msvc/test-write	function:stdlib.msvc/test-assert-ok-unit
 call	function:stdlib.msvc/tool-executable	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-include	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-lib	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-path	function:stdlib.string/copy
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-include
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-lib
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-path
 call	function:stdlib.msvc/tool-process-env	function:stdlib.process/env-cons
 call	function:stdlib.msvc/tool-process-env	function:stdlib.process/env-empty
+call	function:stdlib.msvc/tool-process-env	function:stdlib.string/copy
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-include
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-lib
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-path
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.process/env-vec-append!
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.process/env-vec-new
+call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.string/copy
 call	function:stdlib.msvc/toolset-bin-dir	function:stdlib.msvc/path-join4
 call	function:stdlib.msvc/toolset-candidate-newer?	function:stdlib.msvc/version-greater-owned?
 call	function:stdlib.msvc/toolset-parent-candidates	function:stdlib.msvc/program-files
@@ -307,89 +306,89 @@ decl	enum:stdlib.msvc/MsvcMaybeSdk	enum	stdlib/msvc.tl	73	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeString	enum	stdlib/msvc.tl	48	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeToolset	enum	stdlib/msvc.tl	63	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/ResultMsvcTool	enum	stdlib/msvc.tl	43	1	ordinary	-	-	-
-decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	687	1	ordinary	-	-	-
-decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	348	1	ordinary	-	-	-
-decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	137	1	ordinary	-	-	-
-decl	function:stdlib.msvc/digit?	function	stdlib/msvc.tl	131	1	ordinary	-	-	-
-decl	function:stdlib.msvc/dir-exists-owned?	function	stdlib/msvc.tl	214	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-default-owned	function	stdlib/msvc.tl	301	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-empty	function	stdlib/msvc.tl	291	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-empty-owned	function	stdlib/msvc.tl	297	1	ordinary	-	-	-
-decl	function:stdlib.msvc/error-message	function	stdlib/msvc.tl	113	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-on-path	function	stdlib/msvc.tl	283	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk	function	stdlib/msvc.tl	681	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk-in-root	function	stdlib/msvc.tl	632	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk-roots	function	stdlib/msvc.tl	650	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool	function	stdlib/msvc.tl	747	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool-auto	function	stdlib/msvc.tl	724	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool-configured	function	stdlib/msvc.tl	369	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset	function	stdlib/msvc.tl	549	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset-in-parent	function	stdlib/msvc.tl	484	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset-parents	function	stdlib/msvc.tl	504	1	ordinary	-	-	-
-decl	function:stdlib.msvc/host-windows?	function	stdlib/msvc.tl	121	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-exists-owned?	function	stdlib/msvc.tl	210	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-exists?	function	stdlib/msvc.tl	204	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join	function	stdlib/msvc.tl	218	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join3	function	stdlib/msvc.tl	222	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join4	function	stdlib/msvc.tl	226	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join5	function	stdlib/msvc.tl	230	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join6	function	stdlib/msvc.tl	239	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join2-owned	function	stdlib/msvc.tl	315	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join3-owned	function	stdlib/msvc.tl	319	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join3-with-tail-owned	function	stdlib/msvc.tl	331	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join4-owned	function	stdlib/msvc.tl	323	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join4-with-tail-owned	function	stdlib/msvc.tl	339	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-prepend-owned	function	stdlib/msvc.tl	309	1	ordinary	-	-	-
-decl	function:stdlib.msvc/program-files	function	stdlib/msvc.tl	383	1	ordinary	-	-	-
-decl	function:stdlib.msvc/program-files-x86	function	stdlib/msvc.tl	387	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-candidate-newer?	function	stdlib/msvc.tl	641	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-include-dir	function	stdlib/msvc.tl	581	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-root-candidates	function	stdlib/msvc.tl	555	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-scan-entries	function	stdlib/msvc.tl	607	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-ucrt-lib-dir	function	stdlib/msvc.tl	577	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-um-lib-dir	function	stdlib/msvc.tl	573	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-version-root	function	stdlib/msvc.tl	569	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-version-usable?	function	stdlib/msvc.tl	585	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs	function	stdlib/msvc.tl	277	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-owned	function	stdlib/msvc.tl	267	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec	function	stdlib/msvc.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec-owned	function	stdlib/msvc.tl	263	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec-owned-from	function	stdlib/msvc.tl	249	1	ordinary	-	-	-
-decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	125	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	768	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	774	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	788	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	870	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	778	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	881	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	782	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	763	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	851	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	814	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	794	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	829	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	803	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	968	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	899	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	887	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	920	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	937	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	798	1	ordinary	-	-	-
+decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	694	1	ordinary	-	-	-
+decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	355	1	ordinary	-	-	-
+decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	144	1	ordinary	-	-	-
+decl	function:stdlib.msvc/digit?	function	stdlib/msvc.tl	138	1	ordinary	-	-	-
+decl	function:stdlib.msvc/dir-exists-owned?	function	stdlib/msvc.tl	221	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-default-owned	function	stdlib/msvc.tl	308	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-empty	function	stdlib/msvc.tl	298	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-empty-owned	function	stdlib/msvc.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.msvc/error-message	function	stdlib/msvc.tl	120	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-on-path	function	stdlib/msvc.tl	290	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk	function	stdlib/msvc.tl	688	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk-in-root	function	stdlib/msvc.tl	639	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk-roots	function	stdlib/msvc.tl	657	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool	function	stdlib/msvc.tl	754	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool-auto	function	stdlib/msvc.tl	731	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool-configured	function	stdlib/msvc.tl	376	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset	function	stdlib/msvc.tl	556	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset-in-parent	function	stdlib/msvc.tl	491	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset-parents	function	stdlib/msvc.tl	511	1	ordinary	-	-	-
+decl	function:stdlib.msvc/host-windows?	function	stdlib/msvc.tl	128	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-exists-owned?	function	stdlib/msvc.tl	217	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-exists?	function	stdlib/msvc.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join	function	stdlib/msvc.tl	225	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join3	function	stdlib/msvc.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join4	function	stdlib/msvc.tl	233	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join5	function	stdlib/msvc.tl	237	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join6	function	stdlib/msvc.tl	246	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join2-owned	function	stdlib/msvc.tl	322	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join3-owned	function	stdlib/msvc.tl	326	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join3-with-tail-owned	function	stdlib/msvc.tl	338	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join4-owned	function	stdlib/msvc.tl	330	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join4-with-tail-owned	function	stdlib/msvc.tl	346	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-prepend-owned	function	stdlib/msvc.tl	316	1	ordinary	-	-	-
+decl	function:stdlib.msvc/program-files	function	stdlib/msvc.tl	390	1	ordinary	-	-	-
+decl	function:stdlib.msvc/program-files-x86	function	stdlib/msvc.tl	394	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-candidate-newer?	function	stdlib/msvc.tl	648	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-include-dir	function	stdlib/msvc.tl	588	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-root-candidates	function	stdlib/msvc.tl	562	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-scan-entries	function	stdlib/msvc.tl	614	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-ucrt-lib-dir	function	stdlib/msvc.tl	584	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-um-lib-dir	function	stdlib/msvc.tl	580	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-version-root	function	stdlib/msvc.tl	576	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-version-usable?	function	stdlib/msvc.tl	592	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs	function	stdlib/msvc.tl	284	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-owned	function	stdlib/msvc.tl	274	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec	function	stdlib/msvc.tl	278	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec-owned	function	stdlib/msvc.tl	270	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec-owned-from	function	stdlib/msvc.tl	256	1	ordinary	-	-	-
+decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	132	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	775	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	781	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	795	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	877	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	785	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	888	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	789	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	858	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	821	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	801	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	836	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	810	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	975	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	906	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	894	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	927	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	944	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	805	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-executable	function	stdlib/msvc.tl	78	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-include	function	stdlib/msvc.tl	90	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-lib	function	stdlib/msvc.tl	86	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-path	function	stdlib/msvc.tl	82	1	ordinary	-	-	-
-decl	function:stdlib.msvc/tool-process-env	function	stdlib/msvc.tl	94	1	ordinary	-	-	-
-decl	function:stdlib.msvc/tool-process-env-vec	function	stdlib/msvc.tl	104	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-bin-dir	function	stdlib/msvc.tl	432	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-candidate-newer?	function	stdlib/msvc.tl	495	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-parent-candidates	function	stdlib/msvc.tl	404	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-scan-entries	function	stdlib/msvc.tl	440	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-tool-path	function	stdlib/msvc.tl	436	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-greater-owned?	function	stdlib/msvc.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-next-index	function	stdlib/msvc.tl	162	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-read-segment	function	stdlib/msvc.tl	143	1	ordinary	-	-	-
-decl	function:stdlib.msvc/vs-toolset-parent	function	stdlib/msvc.tl	391	1	ordinary	-	-	-
+decl	function:stdlib.msvc/tool-process-env	function	stdlib/msvc.tl	95	1	ordinary	-	-	-
+decl	function:stdlib.msvc/tool-process-env-vec	function	stdlib/msvc.tl	108	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-bin-dir	function	stdlib/msvc.tl	439	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-candidate-newer?	function	stdlib/msvc.tl	502	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-parent-candidates	function	stdlib/msvc.tl	411	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-scan-entries	function	stdlib/msvc.tl	447	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-tool-path	function	stdlib/msvc.tl	443	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-greater-owned?	function	stdlib/msvc.tl	177	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-next-index	function	stdlib/msvc.tl	169	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-read-segment	function	stdlib/msvc.tl	150	1	ordinary	-	-	-
+decl	function:stdlib.msvc/vs-toolset-parent	function	stdlib/msvc.tl	398	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcSdk	struct	stdlib/msvc.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcTool	struct	stdlib/msvc.tl	29	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcToolset	struct	stdlib/msvc.tl	58	1	ordinary	-	-	-
@@ -2261,39 +2260,6 @@ reaches-operation	function:stdlib.msvc/tool-executable	surface:ptr-offset
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-data
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-from-bytes
 reaches-operation	function:stdlib.msvc/tool-executable	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-include	surface:-
-reaches-operation	function:stdlib.msvc/tool-include	surface:<
-reaches-operation	function:stdlib.msvc/tool-include	surface:>
-reaches-operation	function:stdlib.msvc/tool-include	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-include	surface:begin
-reaches-operation	function:stdlib.msvc/tool-include	surface:if
-reaches-operation	function:stdlib.msvc/tool-include	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-include	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-include	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-include	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-include	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-lib	surface:-
-reaches-operation	function:stdlib.msvc/tool-lib	surface:<
-reaches-operation	function:stdlib.msvc/tool-lib	surface:>
-reaches-operation	function:stdlib.msvc/tool-lib	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-lib	surface:begin
-reaches-operation	function:stdlib.msvc/tool-lib	surface:if
-reaches-operation	function:stdlib.msvc/tool-lib	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-lib	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-lib	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-lib	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-lib	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-path	surface:-
-reaches-operation	function:stdlib.msvc/tool-path	surface:<
-reaches-operation	function:stdlib.msvc/tool-path	surface:>
-reaches-operation	function:stdlib.msvc/tool-path	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-path	surface:begin
-reaches-operation	function:stdlib.msvc/tool-path	surface:if
-reaches-operation	function:stdlib.msvc/tool-path	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-path	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-path	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-path	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-path	surface:unsafe
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:+
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:-
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:<
@@ -2700,9 +2666,6 @@ unsafe-declaration-path	function:stdlib.msvc/test-toolset-read-dir-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-scan-entries-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-write	present
 unsafe-declaration-path	function:stdlib.msvc/tool-executable	present
-unsafe-declaration-path	function:stdlib.msvc/tool-include	present
-unsafe-declaration-path	function:stdlib.msvc/tool-lib	present
-unsafe-declaration-path	function:stdlib.msvc/tool-path	present
 unsafe-declaration-path	function:stdlib.msvc/tool-process-env	present
 unsafe-declaration-path	function:stdlib.msvc/tool-process-env-vec	present
 unsafe-declaration-path	function:stdlib.msvc/toolset-bin-dir	present
@@ -2977,19 +2940,18 @@ call	function:stdlib.msvc/test-write	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.msvc/test-write	function:stdlib.io/try-write-file
 call	function:stdlib.msvc/test-write	function:stdlib.msvc/test-assert-ok-unit
 call	function:stdlib.msvc/tool-executable	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-include	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-lib	function:stdlib.string/copy
-call	function:stdlib.msvc/tool-path	function:stdlib.string/copy
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-include
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-lib
 call	function:stdlib.msvc/tool-process-env	function:stdlib.msvc/tool-path
 call	function:stdlib.msvc/tool-process-env	function:stdlib.process/env-cons
 call	function:stdlib.msvc/tool-process-env	function:stdlib.process/env-empty
+call	function:stdlib.msvc/tool-process-env	function:stdlib.string/copy
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-include
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-lib
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.msvc/tool-path
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.process/env-vec-append!
 call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.process/env-vec-new
+call	function:stdlib.msvc/tool-process-env-vec	function:stdlib.string/copy
 call	function:stdlib.msvc/toolset-bin-dir	function:stdlib.msvc/path-join4
 call	function:stdlib.msvc/toolset-candidate-newer?	function:stdlib.msvc/version-greater-owned?
 call	function:stdlib.msvc/toolset-parent-candidates	function:stdlib.msvc/program-files
@@ -3021,89 +2983,89 @@ decl	enum:stdlib.msvc/MsvcMaybeSdk	enum	stdlib/msvc.tl	73	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeString	enum	stdlib/msvc.tl	48	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/MsvcMaybeToolset	enum	stdlib/msvc.tl	63	1	ordinary	-	-	-
 decl	enum:stdlib.msvc/ResultMsvcTool	enum	stdlib/msvc.tl	43	1	ordinary	-	-	-
-decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	687	1	ordinary	-	-	-
-decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	348	1	ordinary	-	-	-
-decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	137	1	ordinary	-	-	-
-decl	function:stdlib.msvc/digit?	function	stdlib/msvc.tl	131	1	ordinary	-	-	-
-decl	function:stdlib.msvc/dir-exists-owned?	function	stdlib/msvc.tl	214	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-default-owned	function	stdlib/msvc.tl	301	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-empty	function	stdlib/msvc.tl	291	1	ordinary	-	-	-
-decl	function:stdlib.msvc/env-or-empty-owned	function	stdlib/msvc.tl	297	1	ordinary	-	-	-
-decl	function:stdlib.msvc/error-message	function	stdlib/msvc.tl	113	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-on-path	function	stdlib/msvc.tl	283	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk	function	stdlib/msvc.tl	681	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk-in-root	function	stdlib/msvc.tl	632	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-sdk-roots	function	stdlib/msvc.tl	650	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool	function	stdlib/msvc.tl	747	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool-auto	function	stdlib/msvc.tl	724	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-tool-configured	function	stdlib/msvc.tl	369	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset	function	stdlib/msvc.tl	549	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset-in-parent	function	stdlib/msvc.tl	484	1	ordinary	-	-	-
-decl	function:stdlib.msvc/find-toolset-parents	function	stdlib/msvc.tl	504	1	ordinary	-	-	-
-decl	function:stdlib.msvc/host-windows?	function	stdlib/msvc.tl	121	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-exists-owned?	function	stdlib/msvc.tl	210	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-exists?	function	stdlib/msvc.tl	204	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join	function	stdlib/msvc.tl	218	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join3	function	stdlib/msvc.tl	222	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join4	function	stdlib/msvc.tl	226	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join5	function	stdlib/msvc.tl	230	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-join6	function	stdlib/msvc.tl	239	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join2-owned	function	stdlib/msvc.tl	315	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join3-owned	function	stdlib/msvc.tl	319	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join3-with-tail-owned	function	stdlib/msvc.tl	331	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join4-owned	function	stdlib/msvc.tl	323	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-join4-with-tail-owned	function	stdlib/msvc.tl	339	1	ordinary	-	-	-
-decl	function:stdlib.msvc/path-list-prepend-owned	function	stdlib/msvc.tl	309	1	ordinary	-	-	-
-decl	function:stdlib.msvc/program-files	function	stdlib/msvc.tl	383	1	ordinary	-	-	-
-decl	function:stdlib.msvc/program-files-x86	function	stdlib/msvc.tl	387	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-candidate-newer?	function	stdlib/msvc.tl	641	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-include-dir	function	stdlib/msvc.tl	581	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-root-candidates	function	stdlib/msvc.tl	555	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-scan-entries	function	stdlib/msvc.tl	607	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-ucrt-lib-dir	function	stdlib/msvc.tl	577	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-um-lib-dir	function	stdlib/msvc.tl	573	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-version-root	function	stdlib/msvc.tl	569	1	ordinary	-	-	-
-decl	function:stdlib.msvc/sdk-version-usable?	function	stdlib/msvc.tl	585	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs	function	stdlib/msvc.tl	277	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-owned	function	stdlib/msvc.tl	267	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec	function	stdlib/msvc.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec-owned	function	stdlib/msvc.tl	263	1	ordinary	-	-	-
-decl	function:stdlib.msvc/search-dirs-vec-owned-from	function	stdlib/msvc.tl	249	1	ordinary	-	-	-
-decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	125	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	768	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	774	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	788	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	870	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	778	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	881	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	782	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	763	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	851	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	814	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	794	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	829	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	803	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	968	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	899	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	887	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	920	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	937	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	798	1	ordinary	-	-	-
+decl	function:stdlib.msvc/auto-result	function	stdlib/msvc.tl	694	1	ordinary	-	-	-
+decl	function:stdlib.msvc/configured-result	function	stdlib/msvc.tl	355	1	ordinary	-	-	-
+decl	function:stdlib.msvc/digit-value	function	stdlib/msvc.tl	144	1	ordinary	-	-	-
+decl	function:stdlib.msvc/digit?	function	stdlib/msvc.tl	138	1	ordinary	-	-	-
+decl	function:stdlib.msvc/dir-exists-owned?	function	stdlib/msvc.tl	221	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-default-owned	function	stdlib/msvc.tl	308	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-empty	function	stdlib/msvc.tl	298	1	ordinary	-	-	-
+decl	function:stdlib.msvc/env-or-empty-owned	function	stdlib/msvc.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.msvc/error-message	function	stdlib/msvc.tl	120	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-on-path	function	stdlib/msvc.tl	290	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk	function	stdlib/msvc.tl	688	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk-in-root	function	stdlib/msvc.tl	639	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-sdk-roots	function	stdlib/msvc.tl	657	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool	function	stdlib/msvc.tl	754	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool-auto	function	stdlib/msvc.tl	731	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-tool-configured	function	stdlib/msvc.tl	376	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset	function	stdlib/msvc.tl	556	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset-in-parent	function	stdlib/msvc.tl	491	1	ordinary	-	-	-
+decl	function:stdlib.msvc/find-toolset-parents	function	stdlib/msvc.tl	511	1	ordinary	-	-	-
+decl	function:stdlib.msvc/host-windows?	function	stdlib/msvc.tl	128	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-exists-owned?	function	stdlib/msvc.tl	217	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-exists?	function	stdlib/msvc.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join	function	stdlib/msvc.tl	225	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join3	function	stdlib/msvc.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join4	function	stdlib/msvc.tl	233	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join5	function	stdlib/msvc.tl	237	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-join6	function	stdlib/msvc.tl	246	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join2-owned	function	stdlib/msvc.tl	322	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join3-owned	function	stdlib/msvc.tl	326	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join3-with-tail-owned	function	stdlib/msvc.tl	338	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join4-owned	function	stdlib/msvc.tl	330	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-join4-with-tail-owned	function	stdlib/msvc.tl	346	1	ordinary	-	-	-
+decl	function:stdlib.msvc/path-list-prepend-owned	function	stdlib/msvc.tl	316	1	ordinary	-	-	-
+decl	function:stdlib.msvc/program-files	function	stdlib/msvc.tl	390	1	ordinary	-	-	-
+decl	function:stdlib.msvc/program-files-x86	function	stdlib/msvc.tl	394	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-candidate-newer?	function	stdlib/msvc.tl	648	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-include-dir	function	stdlib/msvc.tl	588	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-root-candidates	function	stdlib/msvc.tl	562	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-scan-entries	function	stdlib/msvc.tl	614	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-ucrt-lib-dir	function	stdlib/msvc.tl	584	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-um-lib-dir	function	stdlib/msvc.tl	580	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-version-root	function	stdlib/msvc.tl	576	1	ordinary	-	-	-
+decl	function:stdlib.msvc/sdk-version-usable?	function	stdlib/msvc.tl	592	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs	function	stdlib/msvc.tl	284	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-owned	function	stdlib/msvc.tl	274	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec	function	stdlib/msvc.tl	278	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec-owned	function	stdlib/msvc.tl	270	1	ordinary	-	-	-
+decl	function:stdlib.msvc/search-dirs-vec-owned-from	function	stdlib/msvc.tl	256	1	ordinary	-	-	-
+decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	132	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	775	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	781	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	795	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	877	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	785	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	888	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	789	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	858	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	821	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	801	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	836	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	810	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	975	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	906	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	894	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	927	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	944	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	805	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-executable	function	stdlib/msvc.tl	78	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-include	function	stdlib/msvc.tl	90	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-lib	function	stdlib/msvc.tl	86	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-path	function	stdlib/msvc.tl	82	1	ordinary	-	-	-
-decl	function:stdlib.msvc/tool-process-env	function	stdlib/msvc.tl	94	1	ordinary	-	-	-
-decl	function:stdlib.msvc/tool-process-env-vec	function	stdlib/msvc.tl	104	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-bin-dir	function	stdlib/msvc.tl	432	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-candidate-newer?	function	stdlib/msvc.tl	495	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-parent-candidates	function	stdlib/msvc.tl	404	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-scan-entries	function	stdlib/msvc.tl	440	1	ordinary	-	-	-
-decl	function:stdlib.msvc/toolset-tool-path	function	stdlib/msvc.tl	436	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-greater-owned?	function	stdlib/msvc.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-next-index	function	stdlib/msvc.tl	162	1	ordinary	-	-	-
-decl	function:stdlib.msvc/version-read-segment	function	stdlib/msvc.tl	143	1	ordinary	-	-	-
-decl	function:stdlib.msvc/vs-toolset-parent	function	stdlib/msvc.tl	391	1	ordinary	-	-	-
+decl	function:stdlib.msvc/tool-process-env	function	stdlib/msvc.tl	95	1	ordinary	-	-	-
+decl	function:stdlib.msvc/tool-process-env-vec	function	stdlib/msvc.tl	108	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-bin-dir	function	stdlib/msvc.tl	439	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-candidate-newer?	function	stdlib/msvc.tl	502	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-parent-candidates	function	stdlib/msvc.tl	411	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-scan-entries	function	stdlib/msvc.tl	447	1	ordinary	-	-	-
+decl	function:stdlib.msvc/toolset-tool-path	function	stdlib/msvc.tl	443	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-greater-owned?	function	stdlib/msvc.tl	177	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-next-index	function	stdlib/msvc.tl	169	1	ordinary	-	-	-
+decl	function:stdlib.msvc/version-read-segment	function	stdlib/msvc.tl	150	1	ordinary	-	-	-
+decl	function:stdlib.msvc/vs-toolset-parent	function	stdlib/msvc.tl	398	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcSdk	struct	stdlib/msvc.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcTool	struct	stdlib/msvc.tl	29	1	ordinary	-	-	-
 decl	struct:stdlib.msvc/MsvcToolset	struct	stdlib/msvc.tl	58	1	ordinary	-	-	-
@@ -5106,39 +5068,6 @@ reaches-operation	function:stdlib.msvc/tool-executable	surface:ptr-offset
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-data
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-from-bytes
 reaches-operation	function:stdlib.msvc/tool-executable	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-include	surface:-
-reaches-operation	function:stdlib.msvc/tool-include	surface:<
-reaches-operation	function:stdlib.msvc/tool-include	surface:>
-reaches-operation	function:stdlib.msvc/tool-include	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-include	surface:begin
-reaches-operation	function:stdlib.msvc/tool-include	surface:if
-reaches-operation	function:stdlib.msvc/tool-include	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-include	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-include	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-include	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-include	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-lib	surface:-
-reaches-operation	function:stdlib.msvc/tool-lib	surface:<
-reaches-operation	function:stdlib.msvc/tool-lib	surface:>
-reaches-operation	function:stdlib.msvc/tool-lib	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-lib	surface:begin
-reaches-operation	function:stdlib.msvc/tool-lib	surface:if
-reaches-operation	function:stdlib.msvc/tool-lib	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-lib	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-lib	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-lib	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-lib	surface:unsafe
-reaches-operation	function:stdlib.msvc/tool-path	surface:-
-reaches-operation	function:stdlib.msvc/tool-path	surface:<
-reaches-operation	function:stdlib.msvc/tool-path	surface:>
-reaches-operation	function:stdlib.msvc/tool-path	surface:__tl_string_length
-reaches-operation	function:stdlib.msvc/tool-path	surface:begin
-reaches-operation	function:stdlib.msvc/tool-path	surface:if
-reaches-operation	function:stdlib.msvc/tool-path	surface:ptr-cast
-reaches-operation	function:stdlib.msvc/tool-path	surface:ptr-offset
-reaches-operation	function:stdlib.msvc/tool-path	surface:string-data
-reaches-operation	function:stdlib.msvc/tool-path	surface:string-from-bytes
-reaches-operation	function:stdlib.msvc/tool-path	surface:unsafe
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:!=
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:+
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:-
@@ -5557,9 +5486,6 @@ unsafe-declaration-path	function:stdlib.msvc/test-toolset-read-dir-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-scan-entries-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-write	present
 unsafe-declaration-path	function:stdlib.msvc/tool-executable	present
-unsafe-declaration-path	function:stdlib.msvc/tool-include	present
-unsafe-declaration-path	function:stdlib.msvc/tool-lib	present
-unsafe-declaration-path	function:stdlib.msvc/tool-path	present
 unsafe-declaration-path	function:stdlib.msvc/tool-process-env	present
 unsafe-declaration-path	function:stdlib.msvc/tool-process-env-vec	present
 unsafe-declaration-path	function:stdlib.msvc/toolset-bin-dir	present

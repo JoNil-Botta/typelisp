@@ -2199,7 +2199,7 @@
   [abi : compiler_ir_types.CompilerIrSpmdPrivateAbi]
   [fragment : String]) : bool
   (pabi-contains?
-    (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error abi)
+    (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error (& abi))
     fragment))
 
 ;; The helper's actual parameters for the base fixture; `variant` 1 drops the
@@ -2418,7 +2418,7 @@
       [(not
           (string.eq
             (compiler_ir_types.compiler-ir-spmd-private-abi-shape-error
-              (pabi-base))
+              (& (pabi-base)))
             ""))
         1]
       [(not

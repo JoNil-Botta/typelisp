@@ -289,6 +289,15 @@
     [(Internal) true]
     [(Platform) false]))
 
+;; The integer registers an Internal-convention function can home values in,
+;; on every target ABI: the whole GP file (%rax..%r15) except %rsp, the stack,
+;; and %rbp, the frame pointer whenever a frame is kept. Both ABIs' Internal
+;; caller- and callee-saved GP pools partition exactly these 14 (9 + 5), so
+;; this is a target-independent cost fact: the optimizer prices register
+;; pressure against it and its output stays target-identical.
+(define (compiler-abi-internal-gp-register-pool-count) : i64
+  (- (+ (- compiler-reg-id-r15 compiler-reg-id-rax) 1) 2))
+
 ;; C export identifiers exclude '$'; the private body cannot collide with its
 ;; public C entry. Package consumers resolve the same Internal identity.
 (define (compiler-abi-c-export-body-symbol [symbol : String]) : String

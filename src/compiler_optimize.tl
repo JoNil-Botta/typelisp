@@ -31100,14 +31100,11 @@
 (define (opt-licm-global-header-words) : i64
   1)
 
-;; The integer registers the allocator homes values in on the fixed Linux ABI
-;; it plans against: the caller-saved and the callee-saved GP files (9 + 5).
-;; %rsp is the stack and %rbp is left out, as it is the frame pointer whenever
-;; a frame is kept.
+;; The integer registers the allocator homes values in: the ABI-neutral
+;; Internal GP pool (every GP register but %rsp and %rbp), so LICM prices
+;; pressure identically on every target.
 (define (opt-licm-int-register-pool) : i64
-  (+
-    (cabi.compiler-abi-caller-saved-gp-register-count (Linux) (Internal))
-    (cabi.compiler-abi-callee-saved-gp-register-count (Linux) (Internal))))
+  (cabi.compiler-abi-internal-gp-register-pool-count))
 
 ;; Does `var` compete for an integer register? The allocator's own
 ;; register-eligibility rule with floats excluded; a var with no recorded type

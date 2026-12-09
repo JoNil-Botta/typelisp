@@ -18,18 +18,15 @@ RUN=$(mktemp -d "$WORK/run.XXXXXX")
 trap 'rm -rf "$RUN"' EXIT
 trap 'exit 1' HUP INT TERM
 
-# Ubuntu's versioned LLVM packages install the tools together under /usr/lib.
-if ! command -v llvm-readobj >/dev/null 2>&1 || ! command -v llvm-dlltool >/dev/null 2>&1; then
-    for suite in $(printf '%s\n' /usr/lib/llvm-*/bin | LC_ALL=C sort -Vr); do
-        if [ -x "$suite/llvm-readobj" ] && [ -x "$suite/llvm-dlltool" ]; then
-            PATH="$suite:$PATH"
-            break
-        fi
-    done
+# CI pins LLVM 18 (#11142): prefer its suite so a newer runner LLVM cannot
+# silently change the compared views; otherwise use the tools on PATH.
+if [ -x /usr/lib/llvm-18/bin/llvm-readobj ] && [ -x /usr/lib/llvm-18/bin/llvm-dlltool ]; then
+    PATH="/usr/lib/llvm-18/bin:$PATH"
 fi
 for tool in llvm-readobj llvm-dlltool llvm-nm llvm-ar; do
     command -v "$tool" >/dev/null 2>&1 || { echo "COFF import library oracle requires $tool" >&2; exit 1; }
 done
+echo "COFF import library oracle: $(command -v llvm-readobj): $(llvm-readobj --version | grep -i 'version' | head -n 1)"
 
 "$COMPILER" build tools/coff-import-lib/main.tl --no-prebuilt-stdlib \
     --stdlib-root stdlib --stdlib-root src -o "$RUN/coff-import-lib"

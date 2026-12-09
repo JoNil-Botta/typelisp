@@ -41,6 +41,7 @@
 (import compiler_intern as ci)
 (import compiler_owned_view as owned_view)
 (import compiler_profile_state as profile_state)
+(import compiler_tli_types as tli_types)
 (import stdlib.byte_buf_core)
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
@@ -254,10 +255,8 @@
   [spans : (& spans ir.CompilerSourceSpans)]
   [emit-entry : bool]) : be_state.ResultCompilerBackend
   (let
-    [program : ir.CompilerIrProgram
-      (owned_view.compiler-owned-reference-shared-view program)]
-    [spans : ir.CompilerSourceSpans
-      (owned_view.compiler-owned-reference-shared-view spans)]
+    [program : ir.CompilerIrProgram (ir.clone-compiler-ir-program program)]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-escape spans)]
     [buf
       (try
         (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
@@ -390,29 +389,21 @@
   (match blocks
     [(slice) point]
     [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
+      (match block
         [(Block label instrs)
           (let
-            [live-afters : compiler_liveness.CompilerLiveInstrSetVec
-              (regalloc.compiler-reg-live-intervals-find-afters
-                (& liveness)
-                label)]
-            [after-items : (__tl_dyn-array compiler_liveness.CompilerLiveI64Set)
-              live-afters.items]
             [count : i64 instrs.len]
-            (if (> count 0)
-              (regalloc.compiler-reg-extend-set-words
-                starts
-                ends
-                (&
-                  (if (> (array-length after-items) 0)
-                    (owned_view.compiler-owned-array-element-shared-view
-                      after-items
-                      0)
-                    (compiler_liveness.compiler-live-set-empty)))
-                0
-                point)
-              unit)
+            (when
+              (> count 0)
+              (let
+                [after0 : compiler_liveness.CompilerLiveI64Set
+                  (compiler_liveness.compiler-live-after (& liveness) label 0)]
+                (regalloc.compiler-reg-extend-set-words
+                  starts
+                  ends
+                  (& after0)
+                  0
+                  point)))
             (compiler-backend-test-scavenge-seed-block-liveins
               rest
               liveness
@@ -494,44 +485,42 @@
           params
           ret-ty
           slot-vars
-          (owned_view.compiler-owned-shared-view emit-blocks)
+          (ir.clone-compiler-ir-block-list (& emit-blocks))
           Ordinary
           false)]
       [liveness : compiler_liveness.CompilerFunctionLiveness
         (compiler_liveness.compiler-live-analyze-function (& func))]
-      [starts : (__tl_dyn-array i64) (__tl_make-array i64 slot-vars)]
-      [ends : (__tl_dyn-array i64) (__tl_make-array i64 slot-vars)]
       (match (backend.compiler-backend-scavenge-assignments-build
         assignments
         slot-vars)
         [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-          (regalloc.compiler-reg-fill-i64-array (&mut starts) -1)
-          (regalloc.compiler-reg-fill-i64-array (&mut ends) -1)
-          (regalloc.compiler-reg-live-intervals-blocks-with-live
-            (& emit-blocks)
+          (match (regalloc.compiler-reg-live-interval-selection-with-live-in
+            (& func)
             (& liveness)
-            0
-            (&mut starts)
-            (&mut ends))
-          (compiler-backend-test-scavenge-seed-block-liveins
-            (ir.compiler-ir-block-list-view emit-blocks)
-            liveness
-            0
-            (&mut starts)
-            (&mut ends))
-          (backend.compiler-backend-set-scavenge-ctx-ready!
-            (be_state.compiler-backend-state-function-state backend-state)
-            starts
-            ends
-            assignment-index
-            plan-mask
-            (backend.compiler-backend-scavenge-occupancy-build
-              starts
-              ends
-              assignment-index
-              (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-              slot-vars)
-            slot-vars)]))))
+            false)
+            [(Selection _ idx)
+              (let
+                [starts : (__tl_dyn-array i64) idx.starts]
+                [ends : (__tl_dyn-array i64) idx.ends]
+                (compiler-backend-test-scavenge-seed-block-liveins
+                  (ir.compiler-ir-block-list-view emit-blocks)
+                  liveness
+                  0
+                  (&mut starts)
+                  (&mut ends))
+                (backend.compiler-backend-set-scavenge-ctx-ready!
+                  (be_state.compiler-backend-state-function-state backend-state)
+                  starts
+                  ends
+                  assignment-index
+                  plan-mask
+                  (backend.compiler-backend-scavenge-occupancy-build
+                    starts
+                    ends
+                    assignment-index
+                    (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
+                    slot-vars)
+                  slot-vars))])]))))
 
 (define (compiler-backend-scavenge-occupied-mask-for-instr
   [starts : (& starts (__tl_dyn-array i64))]
@@ -558,7 +547,7 @@
           (bit-or
             mask
             (backend.compiler-backend-scavenge-location-mask
-              (& (ir.compiler-ir-array-shared-view items v)))))
+              (& (array-ref items v)))))
         unit))
     mask))
 
@@ -594,7 +583,7 @@
     fallback))
 
 (define (compiler-backend-test-float-type-eq?
-  [a : ast.AstType]
+  [a : (& a ast.AstType)]
   [b : (& b ast.AstType)]) : bool
   (match a
     [(F32)
@@ -607,19 +596,18 @@
         [_ true])]))
 
 (define (compiler-backend-test-float-seq-contains?
-  [items : be_state.BackendFloatSeq]
+  [items : (& items be_state.BackendFloatSeq)]
   [ty : ast.AstType]
   [bits : u64]) : bool
   (let
-    [slots : (__tl_dyn-array be_state.BackendFloatEntry) items.slots]
     [count : i64 items.len]
     (for [index (iterator.range 0 count)]
       (let
-        [entry : be_state.BackendFloatEntry
-          (ir.compiler-ir-array-shared-view slots index)]
+        [entry : (& items be_state.BackendFloatEntry)
+          (& (array-ref items.slots index))]
         (when
           (and
-            (compiler-backend-test-float-type-eq? entry.ty ty)
+            (compiler-backend-test-float-type-eq? (& entry.ty) (& ty))
             (= entry.bits bits))
           (return true))))
     false))
@@ -2400,14 +2388,14 @@
           (and
             (compiler-backend-missing-main-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
-                (owned_view.compiler-owned-shared-view program)
-                (owned_view.compiler-owned-shared-view spans)
+                (ir.clone-compiler-ir-program (& program))
+                (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Linux)
                 true))
             (compiler-backend-missing-main-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
-                (owned_view.compiler-owned-shared-view program)
-                (owned_view.compiler-owned-shared-view spans)
+                (ir.clone-compiler-ir-program (& program))
+                (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Windows)
                 true))
             (match (compiler-backend-emit-program-with-spans-for-target-and-entry
@@ -3090,7 +3078,7 @@
           name
           name
           "c-memory-outgoing-fixture"
-          (owned_view.compiler-owned-shared-view signature)
+          (ast.clone-ast-type (& signature))
           (ast.AstExternAbi.C)
           name
           (ast.ast-extern-link-input-list-new)
@@ -3148,9 +3136,7 @@
             (be_calls.compiler-backend-instr-outgoing-stack-space
               bases
               target
-              (owned_view.compiler-owned-array-element-shared-view
-                calls
-                position)
+              (ir.clone-compiler-ir-instr (& (array-ref calls position)))
               types
               (& (be_state.CompilerBackendGlobalTypeTable.Empty))
               index)
@@ -3423,7 +3409,7 @@
       (compiler-backend-test-instr-seq-prepend
         (ir.ir-instr-call-indirect-c
           2
-          (owned_view.compiler-owned-shared-view func)
+          (ir.compiler-ir-clone-value (& func))
           (Nil)
           (I64))
         (ir.compiler-ir-instr-seq-empty))]
@@ -3545,7 +3531,7 @@
           (Var 0)
           (Var 1)
           (Nil)
-          (ir.compiler-ir-global-shared-view slots))
+          (ir.clone-compiler-ir-c-abi-return-slot-seq (& slots)))
         (ir.compiler-ir-instr-seq-empty))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -3617,7 +3603,7 @@
           (Var 0)
           (ci.intern "cabi_return_shape")
           (Nil)
-          (ir.compiler-ir-global-shared-view slots))
+          (ir.clone-compiler-ir-c-abi-return-slot-seq (& slots)))
         (ir.compiler-ir-instr-seq-empty))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -4551,20 +4537,20 @@
         spans
         true)]
     [a1 : String
-      (match (owned_view.compiler-owned-shared-view a1-result)
-        [(Ok asm) asm]
+      (match (& a1-result)
+        [(Ok asm) (string.copy asm)]
         [(Err _) ""])]
     [b1 : String
-      (match (owned_view.compiler-owned-shared-view b1-result)
-        [(Ok asm) asm]
+      (match (& b1-result)
+        [(Ok asm) (string.copy asm)]
         [(Err _) ""])]
     [a2 : String
-      (match (owned_view.compiler-owned-shared-view a2-result)
-        [(Ok asm) asm]
+      (match (& a2-result)
+        [(Ok asm) (string.copy asm)]
         [(Err _) ""])]
     [b2 : String
-      (match (owned_view.compiler-owned-shared-view b2-result)
-        [(Ok asm) asm]
+      (match (& b2-result)
+        [(Ok asm) (string.copy asm)]
         [(Err _) ""])]
     [a-shape-ok : bool
       (and
@@ -6139,17 +6125,17 @@ high:
     [_pool-on : unit (regalloc.compiler-reg-set-rbp-pool-enabled! true)]
     [planned : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
-        (owned_view.compiler-owned-shared-view body)
+        (string.copy (& body))
         64
         true
-        (owned_view.compiler-owned-shared-view push-regs)
+        (tli_types.tli-clone-strings (& push-regs))
         push-count
         3
         backend-state)]
     [_pool-off : unit (regalloc.compiler-reg-set-rbp-pool-enabled! false)]
     [framed : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
-        (owned_view.compiler-owned-shared-view body)
+        (string.copy (& body))
         64
         true
         push-regs
@@ -6411,16 +6397,16 @@ high:
     [body : String (compiler-backend-csr-unused-save-body)]
     [untrimmed : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
-        (owned_view.compiler-owned-shared-view body)
+        (string.copy (& body))
         64
         true
-        (owned_view.compiler-owned-shared-view push-regs)
+        (tli_types.tli-clone-strings (& push-regs))
         push-count
         3
         backend-state)]
     [trim-regs : (__tl_dyn-array String)
       (be_peephole.compiler-backend-csr-trimmed-push-regs
-        (owned_view.compiler-owned-shared-view push-regs)
+        (tli_types.tli-clone-strings (& push-regs))
         untrimmed.csr-ref-mask
         backend-state)]
     [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
@@ -6429,7 +6415,7 @@ high:
         body
         64
         true
-        (owned_view.compiler-owned-shared-view trim-regs)
+        (tli_types.tli-clone-strings (& trim-regs))
         trim-count
         push-regs
         push-count
@@ -6445,8 +6431,7 @@ high:
         trim-count)]
     [untrimmed-text : String untrimmed.text]
     [trimmed-text : String trimmed.text]
-    [trimmed-slot1 : String
-      (be_state.compiler-backend-global-array-element-shared-view trim-regs 1)]
+    [trimmed-slot1 : String (string.copy (& (array-ref trim-regs 1)))]
     (and
       ;; The control: before the trim the pop run restores all three.
       (= push-count 3)
@@ -6538,7 +6523,7 @@ high:
         (compiler-backend-dead-slot-region-push-body)
         0
         true
-        (owned_view.compiler-owned-shared-view push-regs)
+        (tli_types.tli-clone-strings (& push-regs))
         push-count
         0
         backend-state)]
@@ -7570,11 +7555,9 @@ high:
     [source-group-name : String "__tl_internal_abi_group_m2__source_collision"]
     [source-memory-name : String "__tl_internal_abi_mem_s24__source_collision"]
     [source-group : ast.AstType
-      (Struct
-        (ci.intern (owned_view.compiler-owned-shared-view source-group-name)))]
+      (Struct (ci.intern (string.copy (& source-group-name))))]
     [source-memory : ast.AstType
-      (Struct
-        (ci.intern (owned_view.compiler-owned-shared-view source-memory-name)))]
+      (Struct (ci.intern (string.copy (& source-memory-name))))]
     (and
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group1)) 1)
@@ -7603,12 +7586,12 @@ high:
       (=
         (be_facts.compiler-backend-abi-memory-size
           bases
-          (owned_view.compiler-owned-shared-view source-memory))
+          (ast.clone-ast-type (& source-memory)))
         0)
       (not
         (reg_tests.compiler-reg-private-memory-type?
           bases
-          (owned_view.compiler-owned-shared-view source-memory)))
+          (ast.clone-ast-type (& source-memory))))
       (string.eq
         (be_facts.compiler-backend-aggregate-type-name bases source-group)
         source-group-name)
@@ -7622,15 +7605,9 @@ high:
     [group0-name : String "__tl_internal_abi_group_m0__ir_owned_6219_group0"]
     [group2-name : String "__tl_internal_abi_group_m2__ir_owned_6219_group2"]
     [memory24-name : String "__tl_internal_abi_mem_s24__ir_owned_6219_memory24"]
-    [group0-id : i64
-      (ir.compiler-ir-symbol
-        (owned_view.compiler-owned-shared-view group0-name))]
-    [group2-id : i64
-      (ir.compiler-ir-symbol
-        (owned_view.compiler-owned-shared-view group2-name))]
-    [memory24-id : i64
-      (ir.compiler-ir-symbol
-        (owned_view.compiler-owned-shared-view memory24-name))]
+    [group0-id : i64 (ir.compiler-ir-symbol (string.copy (& group0-name)))]
+    [group2-id : i64 (ir.compiler-ir-symbol (string.copy (& group2-name)))]
+    [memory24-id : i64 (ir.compiler-ir-symbol (string.copy (& memory24-name)))]
     [group0 : ast.AstType (Struct group0-id)]
     [group2 : ast.AstType (Struct group2-id)]
     [memory24 : ast.AstType (Struct memory24-id)]
@@ -7657,9 +7634,9 @@ high:
             (& (ir.compiler-ir-value-seq-empty)))))]
     [instrs : ir.CompilerIrInstrSeq
       (compiler-backend-test-instr-seq-prepend
-        (Pack 0 words0 (owned_view.compiler-owned-shared-view group0))
+        (Pack 0 words0 (ast.clone-ast-type (& group0)))
         (compiler-backend-test-instr-seq-prepend
-          (Pack 1 words2 (owned_view.compiler-owned-shared-view group2))
+          (Pack 1 words2 (ast.clone-ast-type (& group2)))
           (ir.compiler-ir-instr-seq-empty)))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -7700,7 +7677,7 @@ high:
       (=
         (be_facts.compiler-backend-abi-memory-size
           bases
-          (owned_view.compiler-owned-shared-view memory24))
+          (ast.clone-ast-type (& memory24)))
         24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
@@ -7708,25 +7685,25 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view group0))
+          (ast.clone-ast-type (& group0)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view group2))
+          (ast.clone-ast-type (& group2)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view group0))
+          (ast.clone-ast-type (& group0)))
         0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view group2))
+          (ast.clone-ast-type (& group2)))
         2)
       (reg_tests.compiler-reg-private-memory-type? bases memory24)
       (match (ast.ast-aggregate-type-key bases (& group0))
@@ -7758,13 +7735,13 @@ high:
       (Struct (ir.compiler-ir-symbol "__tl_internal_abi_group_m3__sig3"))]
     [params : ir.CompilerIrParamSeq
       (ir.compiler-ir-param-seq-prepend
-        (Param "p0" (owned_view.compiler-owned-shared-view type0) 0)
+        (Param "p0" (ast.clone-ast-type (& type0)) 0)
         (ir.compiler-ir-param-seq-prepend
-          (Param "p1" (owned_view.compiler-owned-shared-view type1) 1)
+          (Param "p1" (ast.clone-ast-type (& type1)) 1)
           (ir.compiler-ir-param-seq-prepend
-            (Param "p2" (owned_view.compiler-owned-shared-view type2) 2)
+            (Param "p2" (ast.clone-ast-type (& type2)) 2)
             (ir.compiler-ir-param-seq-prepend
-              (Param "p3" (owned_view.compiler-owned-shared-view type3) 3)
+              (Param "p3" (ast.clone-ast-type (& type3)) 3)
               (ir.compiler-ir-param-seq-empty)))))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
@@ -7772,7 +7749,7 @@ high:
           (Function
             (ci.intern "private_group_signature")
             params
-            (owned_view.compiler-owned-shared-view type3)
+            (ast.clone-ast-type (& type3))
             4
             (ir.compiler-ir-block-list-empty)
             Ordinary
@@ -7788,20 +7765,20 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view type0))
+          (ast.clone-ast-type (& type0)))
         2)
       (= (be_facts.compiler-backend-group-word-class-mask bases index type0) 0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view type1))
+          (ast.clone-ast-type (& type1)))
         1)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view type2))
+          (ast.clone-ast-type (& type2)))
         2)
       (= (be_facts.compiler-backend-group-word-class-mask bases index type3) 3)
       (be_facts.compiler-backend-group-word-sse? bases index type1 0)
@@ -7851,7 +7828,7 @@ high:
       (ir.ir-instr-call-indirect
         3
         (Var 2)
-        (owned_view.compiler-owned-shared-view dynamic-args)
+        (ir.clone-compiler-ir-call-args (& dynamic-args))
         (I64))]
     [no-functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-empty)]
@@ -8019,7 +7996,7 @@ high:
       (=
         (be_facts.compiler-backend-abi-memory-size
           bases
-          (owned_view.compiler-owned-shared-view effective-dynamic-type))
+          (ast.clone-ast-type (& effective-dynamic-type)))
         40)
       (string.eq
         (be_facts.compiler-backend-aggregate-type-name
@@ -8607,25 +8584,25 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view ref))
+          (ast.clone-ast-type (& ref)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view mut-ref))
+          (ast.clone-ast-type (& mut-ref)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view ordinary-ref))
+          (ast.clone-ast-type (& ordinary-ref)))
         1)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view bare-slice))
+          (ast.clone-ast-type (& bare-slice)))
         1)
       (be_facts.compiler-backend-group-type? bases index ref)
       (be_facts.compiler-backend-group-type? bases index mut-ref)
@@ -8634,13 +8611,13 @@ high:
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view ref))
+          (ast.clone-ast-type (& ref)))
         0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view mut-ref))
+          (ast.clone-ast-type (& mut-ref)))
         0)
       (regalloc.compiler-reg-type-register-group?
         bases
@@ -8669,7 +8646,7 @@ high:
         (reg_tests.compiler-reg-type-register-group-word-sse?
           bases
           (be_state.compiler-backend-program-index-representations index)
-          (owned_view.compiler-owned-shared-view ref)
+          (ast.clone-ast-type (& ref))
           0))
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -9225,7 +9202,7 @@ high:
   (let
     [program : ir.CompilerIrProgram (compiler-backend-descriptor-pair-program)]
     [program-index : be_state.CompilerBackendProgramIndex
-      (match (owned_view.compiler-owned-shared-view program)
+      (match (ir.clone-compiler-ir-program (& program))
         [(Program _ functions externs _authority)
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -9248,7 +9225,7 @@ high:
           ty))
       (asm-ok?
         (backend.compiler-backend-emit-program-for-target
-          (owned_view.compiler-owned-shared-view program)
+          (ir.clone-compiler-ir-program (& program))
           target)
         (has "    call _tl_f1\n"))
       (compiler-backend-final-program-assembles?
@@ -9577,29 +9554,25 @@ high:
     [packed : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         (compiler-backend-program-collections-new)
-        (Pack 0 values (owned_view.compiler-owned-shared-view ty)))]
+        (Pack 0 values (ast.clone-ast-type (& ty))))]
     [worded : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         packed
         (Word 1 (String (box "word-string")) 0 ty))]
     (and
       (let
-        [items
-          (be_data.compiler-backend-program-collections-functions
-            (owned_view.compiler-owned-shared-view worded))]
+        [items (& worded.functions.items)]
         (be_state.compiler-backend-symbol-list-contains-id?
           items
           (ci.intern "walked_fn")))
       (compiler-backend-string-list-contains?
-        (be_data.compiler-backend-program-collections-strings
-          (owned_view.compiler-owned-shared-view worded))
+        (& worded.strings.items)
         "walked-string")
       (compiler-backend-string-list-contains?
-        (be_data.compiler-backend-program-collections-strings
-          (owned_view.compiler-owned-shared-view worded))
+        (& worded.strings.items)
         "word-string")
       (compiler-backend-test-float-seq-contains?
-        (be_data.compiler-backend-program-collections-floats worded)
+        (& (be_data.compiler-backend-program-collections-floats worded))
         (F64)
         (compiler-backend-test-f64-bits "2.5")))))
 
@@ -9667,42 +9640,33 @@ high:
             (ir.CompilerIrReturnStorageAuthority.None)))]
       (and
         (let
-          [items
-            (be_data.compiler-backend-program-collections-functions
-              (owned_view.compiler-owned-shared-view collections))]
+          [items (& collections.functions.items)]
           (be_state.compiler-backend-symbol-list-contains-id?
             items
             (ci.intern "call_fn")))
         (let
-          [items
-            (be_data.compiler-backend-program-collections-functions
-              (owned_view.compiler-owned-shared-view collections))]
+          [items (& collections.functions.items)]
           (be_state.compiler-backend-symbol-list-contains-id?
             items
             (ci.intern "indirect_fn")))
         (compiler-backend-string-list-contains?
-          (be_data.compiler-backend-program-collections-strings
-            (owned_view.compiler-owned-shared-view collections))
+          (& collections.strings.items)
           "global-string")
         (compiler-backend-string-list-contains?
-          (be_data.compiler-backend-program-collections-strings
-            (owned_view.compiler-owned-shared-view collections))
+          (& collections.strings.items)
           "call-string")
         (compiler-backend-string-list-contains?
-          (be_data.compiler-backend-program-collections-strings
-            (owned_view.compiler-owned-shared-view collections))
+          (& collections.strings.items)
           "phi-string")
         (compiler-backend-test-float-seq-contains?
-          (be_data.compiler-backend-program-collections-floats
-            (owned_view.compiler-owned-shared-view collections))
+          (& collections.floats.items)
           (F64)
           (compiler-backend-test-f64-bits "8.5"))
         (compiler-backend-string-list-contains?
-          (be_data.compiler-backend-program-collections-bytes
-            (owned_view.compiler-owned-shared-view collections))
+          (& collections.bytes.items)
           "arg-bytes")
         (compiler-backend-string-list-contains?
-          (be_data.compiler-backend-program-collections-bytes collections)
+          (& (be_data.compiler-backend-program-collections-bytes collections))
           "return-bytes")))))
 
 (define (compiler-backend-ir-walker-group-metadata-array-ok?) : bool
@@ -9720,7 +9684,7 @@ high:
     [struct-args-root : ast.AstType
       (StructArgs
         root-qualified-id
-        (box (owned_view.compiler-owned-shared-view lifetimes)))]
+        (box (ast.clone-ast-lifetime-list (& lifetimes))))]
     [enum-qualified : ast.AstType (Enum qualified-id)]
     [enum-args-qualified : ast.AstType (EnumArgs qualified-id (box lifetimes))]
     [opaque-struct : ast.AstType (Struct opaque-id)]
@@ -9744,28 +9708,22 @@ high:
       (compiler-backend-test-instr-seq-prepend
         (Pack
           0
-          (owned_view.compiler-owned-shared-view words-mask2)
-          (owned_view.compiler-owned-shared-view struct-plain))
+          (ir.clone-compiler-ir-value-seq (& words-mask2))
+          (ast.clone-ast-type (& struct-plain)))
         (compiler-backend-test-instr-seq-prepend
           (Pack
             1
-            (owned_view.compiler-owned-shared-view words-mask2)
-            (owned_view.compiler-owned-shared-view struct-args-root))
+            (ir.clone-compiler-ir-value-seq (& words-mask2))
+            (ast.clone-ast-type (& struct-args-root)))
           (compiler-backend-test-instr-seq-prepend
             (Pack
               2
-              (owned_view.compiler-owned-shared-view words-mask2)
-              (owned_view.compiler-owned-shared-view enum-qualified))
+              (ir.clone-compiler-ir-value-seq (& words-mask2))
+              (ast.clone-ast-type (& enum-qualified)))
             (compiler-backend-test-instr-seq-prepend
-              (Pack
-                3
-                words-mask2
-                (owned_view.compiler-owned-shared-view enum-args-qualified))
+              (Pack 3 words-mask2 (ast.clone-ast-type (& enum-args-qualified)))
               (compiler-backend-test-instr-seq-prepend
-                (Pack
-                  4
-                  words-opaque
-                  (owned_view.compiler-owned-shared-view opaque-struct))
+                (Pack 4 words-opaque (ast.clone-ast-type (& opaque-struct)))
                 (ir.compiler-ir-instr-seq-empty))))))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -9832,74 +9790,74 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view struct-plain))
+          (ast.clone-ast-type (& struct-plain)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view struct-args-root))
+          (ast.clone-ast-type (& struct-args-root)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view enum-qualified))
+          (ast.clone-ast-type (& enum-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view enum-args-qualified))
+          (ast.clone-ast-type (& enum-args-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view region-qualified))
+          (ast.clone-ast-type (& region-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (owned_view.compiler-owned-shared-view opaque-struct))
+          (ast.clone-ast-type (& opaque-struct)))
         1)
       (= (be_facts.compiler-backend-group-word-count bases index (I64)) 1)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view struct-plain))
+          (ast.clone-ast-type (& struct-plain)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view struct-args-root))
+          (ast.clone-ast-type (& struct-args-root)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view enum-qualified))
+          (ast.clone-ast-type (& enum-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view enum-args-qualified))
+          (ast.clone-ast-type (& enum-args-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view region-qualified))
+          (ast.clone-ast-type (& region-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (owned_view.compiler-owned-shared-view opaque-struct))
+          (ast.clone-ast-type (& opaque-struct)))
         0)
       (regalloc.compiler-reg-type-register-group?
         bases
@@ -9939,7 +9897,7 @@ high:
       (reg_tests.compiler-reg-type-register-group-word-sse?
         bases
         (be_state.compiler-backend-program-index-representations index)
-        (owned_view.compiler-owned-shared-view enum-qualified)
+        (ast.clone-ast-type (& enum-qualified))
         1)
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -9951,7 +9909,7 @@ high:
         (reg_tests.compiler-reg-type-register-group-word-sse?
           bases
           (be_state.compiler-backend-program-index-representations index)
-          (owned_view.compiler-owned-shared-view opaque-struct)
+          (ast.clone-ast-type (& opaque-struct))
           0))
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -10395,11 +10353,9 @@ high:
     [reg-clobbered-got : String
       (compiler-backend-peephole-asm reg-clobbered-input)]
     [slot-clobbered-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view slot-clobbered-input))]
+      (compiler-backend-peephole-asm (string.copy (& slot-clobbered-input)))]
     [unsafe-label-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view unsafe-label-input))]
+      (compiler-backend-peephole-asm (string.copy (& unsafe-label-input)))]
     [session : CompilerBackendPeepholeTestSession
       (compiler-backend-peephole-test-session-new)]
     [_session-reset : unit
@@ -10450,14 +10406,11 @@ high:
 "]
     [got : String (compiler-backend-peephole-asm input)]
     [read-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view read-input))]
+      (compiler-backend-peephole-asm (string.copy (& read-input)))]
     [index-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view index-input))]
+      (compiler-backend-peephole-asm (string.copy (& index-input)))]
     [untracked-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view untracked-input))]
+      (compiler-backend-peephole-asm (string.copy (& untracked-input)))]
     (and
       (string.eq got want)
       (string.eq read-got read-input)
@@ -10536,13 +10489,13 @@ high:
       (backend.compiler-backend-peephole-asm-drop-fallthrough chain-input)]
     [kept-got : String
       (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (owned_view.compiler-owned-shared-view kept-input))]
+        (string.copy (& kept-input)))]
     [end-got : String
       (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (owned_view.compiler-owned-shared-view end-input))]
+        (string.copy (& end-input)))]
     [backward-got : String
       (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (owned_view.compiler-owned-shared-view backward-input))]
+        (string.copy (& backward-input)))]
     (and
       (string.eq chain-got chain-want)
       (string.eq kept-got kept-input)
@@ -10638,7 +10591,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view input))]
+        (string.copy (& input)))]
     (string.eq got input)))
 
 (define (compiler-backend-deadstore-sweep-win64-address-stays-ok?) : bool
@@ -10661,7 +10614,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view input))]
+        (string.copy (& input)))]
     (string.eq got input)))
 
 (define (compiler-backend-deadstore-sweep-win64-pop-tail-ok?) : bool
@@ -10711,7 +10664,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view input))]
+        (string.copy (& input)))]
     (string.eq got input)))
 
 ;; #7645: movq also transfers eight bytes between XMM and memory. Such stores
@@ -10736,7 +10689,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view input))]
+        (string.copy (& input)))]
     (string.eq got input)))
 
 (define (compiler-backend-deadstore-sweep-metadata-consumed-ok?) : bool
@@ -10777,7 +10730,7 @@ high:
     [second-got : String
       (compiler-backend-peephole-test-session-asm
         session
-        (owned_view.compiler-owned-shared-view second))]
+        (string.copy (& second)))]
     (and (string.eq first-got first-want) (string.eq second-got second))))
 
 ;; Pass 2's coverage bitmap serves the many-read tail: 50 live store+read
@@ -10887,7 +10840,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view wide-overlap-input))]
+        (string.copy (& wide-overlap-input)))]
     [narrow-overlap-got : String
       (compiler-backend-peephole-test-win64-asm
         "main"
@@ -10896,7 +10849,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view narrow-overlap-input))]
+        (string.copy (& narrow-overlap-input)))]
     (and
       (string.eq
         no-overlap-got
@@ -10938,7 +10891,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view covered-input))]
+        (string.copy (& covered-input)))]
     (and
       (string.eq
         adjacent-got
@@ -11149,7 +11102,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view before-input))]
+        (string.copy (& before-input)))]
     [after-got : String
       (compiler-backend-peephole-test-win64-asm
         "main"
@@ -11158,7 +11111,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view after-input))]
+        (string.copy (& after-input)))]
     (and (string.eq before-got before-input) (string.eq after-got after-input))))
 
 ;; The coverage window spans both eligibility windows: emergency-slot
@@ -11214,7 +11167,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view input))]
+        (string.copy (& input)))]
     (string.eq got input)))
 
 ;; Pass-1 fast paths: a candidate as the region's last record is swept by the
@@ -11254,7 +11207,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view tail-input))]
+        (string.copy (& tail-input)))]
     (and (string.eq last-got last-want) (string.eq tail-got tail-input))))
 
 ;; The candidate verifier's comma hint: a one-space `movq src, N(%rsp)` store
@@ -11303,7 +11256,7 @@ high:
         0
         0
         0
-        (owned_view.compiler-owned-shared-view two-space-input))]
+        (string.copy (& two-space-input)))]
     (and
       (string.eq hint-got hint-want)
       (string.eq two-space-got two-space-input))))
@@ -11437,8 +11390,7 @@ high:
             "10\n    movq 8(%r10), %r8\n")
           ".globl second\nsecond:\n    movq %rax, -8(%rbp)\n")
         "    movq -8(%rbp), %r9\n")]
-    [input : String
-      (text_buf.render (owned_view.compiler-owned-shared-view chunks))]
+    [input : String (text_buf.render (text_buf.clone-text-buf (& chunks)))]
     [legacy : String (compiler-backend-peephole-asm-once input)]
     [chunked : String
       (text_buf.render (compiler-backend-peephole-text-buf-once chunks))]
@@ -12250,8 +12202,7 @@ high:
 ;; the recorded FPO sweep metadata before the streaming run.
 (define (compiler-backend-streamed-final-output-equivalent-source?
   [src : String]) : bool
-  (match (lower.lower-compiler-source
-    (owned_view.compiler-owned-shared-view src))
+  (match (lower.lower-compiler-source (string.copy (& src)))
     [(Ok first-program first-spans lower-owner)
       (let
         [result : bool
@@ -12420,7 +12371,7 @@ high:
                         (ir.compiler-ir-value-seq-prepend
                           (& (I64 2))
                           (& (ir.compiler-ir-value-seq-empty)))))
-                    (owned_view.compiler-owned-shared-view ty))
+                    (ast.clone-ast-type (& ty)))
                   (ir.compiler-ir-instr-seq-empty))))
             Ordinary
             false))
@@ -12458,7 +12409,7 @@ high:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [use-counts : (__tl_dyn-array i64)
       (backend.compiler-backend-function-use-counts vars blocks)]
     [instr-count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -13060,10 +13011,7 @@ high:
   (string.eq (compiler-backend-layout-asm-with-mode input mode) want))
 
 (define (compiler-backend-layout-unchanged? [mode : i64] [input : String]) : bool
-  (compiler-backend-layout-case?
-    mode
-    (owned_view.compiler-owned-shared-view input)
-    input))
+  (compiler-backend-layout-case? mode (string.copy (& input)) input))
 
 ;; TAIL DUPLICATION. The straight-line run at the target -- across the label
 ;; that splits it in two, up to the unconditional jump that ends it -- replaces
@@ -13917,23 +13865,17 @@ g:
     ret
 "]
     [other-address-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view other-address))]
+      (compiler-backend-peephole-asm (string.copy (& other-address)))]
     [label-between-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view label-between))]
+      (compiler-backend-peephole-asm (string.copy (& label-between)))]
     [branch-between-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view branch-between))]
+      (compiler-backend-peephole-asm (string.copy (& branch-between)))]
     [other-op-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view other-op))]
+      (compiler-backend-peephole-asm (string.copy (& other-op)))]
     [same-reg-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view same-reg))]
+      (compiler-backend-peephole-asm (string.copy (& same-reg)))]
     [indexed-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view indexed))]
+      (compiler-backend-peephole-asm (string.copy (& indexed)))]
     (and
       (string.eq other-address-got other-address)
       (string.eq label-between-got label-between)
@@ -14151,14 +14093,11 @@ g:
     ret
 "]
     [other-reg-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view other-reg-input))]
+      (compiler-backend-peephole-asm (string.copy (& other-reg-input)))]
     [split-window-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view split-window-input))]
+      (compiler-backend-peephole-asm (string.copy (& split-window-input)))]
     [alu-only-got : String
-      (compiler-backend-peephole-asm
-        (owned_view.compiler-owned-shared-view alu-only-input))]
+      (compiler-backend-peephole-asm (string.copy (& alu-only-input)))]
     (and
       (string.eq other-reg-got other-reg-input)
       (string.eq split-window-got split-window-input)
@@ -14683,11 +14622,7 @@ f:
 (define (compiler-backend-gep-rbp-base-load-asm [elem-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep
-        3
-        (Var 1)
-        (Var 2)
-        (be_state.compiler-backend-global-shared-view elem-ty))
+      (Gep 3 (Var 1) (Var 2) (ast.clone-ast-type (& elem-ty)))
       (compiler-backend-test-instr-seq-prepend
         (Load 4 (Var 3) elem-ty)
         (ir.compiler-ir-instr-seq-empty)))
@@ -14830,12 +14765,7 @@ f:
   [ty : ast.AstType]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (BinOp
-      3
-      (Lt)
-      (Var 0)
-      (Var 1)
-      (be_state.compiler-backend-global-shared-view ty))
+    (BinOp 3 (Lt) (Var 0) (Var 1) (ast.clone-ast-type (& ty)))
     (compiler-backend-test-instr-seq-prepend
       (ir.ir-instr-select 4 (Var 3) (Var 0) (Var 1) 0 ty)
       tail)))
@@ -15396,7 +15326,7 @@ f:
               (Var 1)
               (ir.compiler-ir-label "back")
               (& (ir.compiler-ir-phi-input-seq-empty)))
-            (owned_view.compiler-owned-shared-view ty))
+            (ast.clone-ast-type (& ty)))
           (irt.instrs "%1 = phi [%0, back] : BackendGroupTest"))))))
 
 (define (compiler-backend-phi-f64-cycle-assignments) : regalloc.CompilerRegAssignmentTable
@@ -15437,7 +15367,7 @@ f:
               (Var 1)
               (ir.compiler-ir-label "back")
               (& (ir.compiler-ir-phi-input-seq-empty)))
-            (owned_view.compiler-owned-shared-view ty))
+            (ast.clone-ast-type (& ty)))
           (irt.instrs "%1 = phi [%0, back] : BackendGroupF64Test"))))))
 
 (define (compiler-backend-branch-phi-blocks) : ir.CompilerIrBlockList
@@ -16546,8 +16476,7 @@ f:
           (be_state.CompilerBackendTarget.Windows)
           true)]
       (asm-has? text ".globl main"))
-    (compiler-backend-target-linux-no-entry-ok?
-      (owned_view.compiler-owned-shared-view src))
+    (compiler-backend-target-linux-no-entry-ok? (string.copy (& src)))
     (compiler-backend-target-linux-crt-entry-ok?)
     (compiler-backend-target-linux-matches-default? src)
     (compiler-backend-target-windows-abi-ok?)
@@ -16557,7 +16486,7 @@ f:
 
 (define (compiler-backend-target-linux-matches-default? [src : String]) : bool
   (match (backend.compiler-backend-emit-source-for-target
-    (owned_view.compiler-owned-shared-view src)
+    (string.copy (& src))
     (be_state.CompilerBackendTarget.Linux))
     [(Ok linux-asm)
       (match (backend.compiler-backend-emit-source src)
@@ -17361,7 +17290,7 @@ f:
             (asm-lacks? asm "tl_random_system_seed:\n")
             (asm-lacks? asm ".extern tl_random_system_seed\n")
             (compiler-backend-no-stdlib-forwarding-labels?
-              (owned_view.compiler-owned-shared-view asm)))]
+              (string.copy (& asm))))]
         [entry-shape : bool
           (be_state.backend-and4
             (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
@@ -17486,8 +17415,7 @@ f:
     (compiler-backend-syscall-source-windows-guard-ok?)))
 
 (define (compiler-backend-deterministic-ok? [src : String]) : bool
-  (match (backend.compiler-backend-emit-source
-    (owned_view.compiler-owned-shared-view src))
+  (match (backend.compiler-backend-emit-source (string.copy (& src)))
     [(Ok first)
       (match (backend.compiler-backend-emit-source src)
         [(Ok second) (string.eq first second)]
@@ -17594,9 +17522,6 @@ f:
 (define (compiler-backend-debug-disabled-sparse-paths-ok?) : bool
   (let
     [intern-state : ci.InternCompatState (ci.intern-compat-state-new)]
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
     [function-a : i64
       (ci.intern-compat-state-intern (&mut intern-state) "debug_sparse_a")]
     [function-b : i64
@@ -17607,6 +17532,8 @@ f:
       (ci.intern-compat-state-generated-name
         (&mut intern-state)
         "src/debug_high.tl")]
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new intern-state)]
     [symbol-a : ir.CompilerIrSymbolId
       (ir.compiler-ir-symbol-typed-id function-a)]
     [symbol-b : ir.CompilerIrSymbolId
@@ -18026,12 +17953,9 @@ f:
 
 (define (compiler-backend-explicit-state-buffer-result-text
   [result : (& result be_state.ResultCompilerBackendBuffer)]) : String
-  (let
-    [result : be_state.ResultCompilerBackendBuffer
-      (owned_view.compiler-owned-reference-shared-view result)]
-    (match result
-      [(Ok buf) (text_buf.render buf)]
-      [(Err _) ""])))
+  (match result
+    [(Ok buf) (text_buf.render (text_buf.clone-text-buf buf))]
+    [(Err _) ""]))
 
 (define (compiler-backend-explicit-state-object-result-text
   [result : (& source_tests.ResultAssembly)]) : String
@@ -18052,9 +17976,12 @@ f:
     [(Err _) false]))
 
 (define (compiler-backend-explicit-state-pic-result-text
-  [result : be_state.ResultCompilerBackendPic]) : String
+  [result : (& result be_state.ResultCompilerBackendPic)]) : String
   (match result
-    [(Ok output) (str_cat.str-cat output.asm output.fixups)]
+    [(Ok output)
+      (str_cat.str-cat
+        (string.copy (& output.asm))
+        (string.copy (& output.fixups)))]
     [(Err _) ""]))
 
 (define (compiler-backend-explicit-state-own-symbols-ok?
@@ -18064,9 +17991,10 @@ f:
   (and (asm-has? text own) (asm-lacks? text other)))
 
 (define (compiler-backend-explicit-state-install!
-  [intern-state : (& intern-state ci.InternCompatState)]
+  [backend-state : (& backend-state be_state.CompilerBackendState)]
   [builtin-state : (& builtin-state cbi.CompilerBuiltinIdsState)]) : unit
-  (ci.intern-compat-state-install! intern-state)
+  (ci.intern-compat-state-install!
+    (be_state.compiler-backend-state-intern-ref backend-state))
   (cbi.state-install! builtin-state))
 
 ;; Every explicit route must use the intern capability carried by its backend
@@ -18095,11 +18023,9 @@ f:
     [name-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "route_b")]
     [builtin-b : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
     [state-a : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (be_state.compiler-backend-state-new intern-a)]
     [state-b : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-b))]
+      (be_state.compiler-backend-state-new intern-b)]
     [program-a : ir.CompilerIrProgram
       (compiler-backend-explicit-state-minimal-program name-a)]
     [program-b : ir.CompilerIrProgram
@@ -18109,14 +18035,14 @@ f:
     [symbol-b : String "_tl_route_b"]
     [normal-a1 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
-          (owned_view.compiler-owned-shared-view program-a)
+          (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           false
@@ -18124,14 +18050,14 @@ f:
           (profile_state.compiler-profile-state-new)))]
     [normal-b1 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
-          (owned_view.compiler-owned-shared-view program-b)
+          (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           false
@@ -18139,14 +18065,14 @@ f:
           (profile_state.compiler-profile-state-new)))]
     [normal-a2 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
-          (owned_view.compiler-owned-shared-view program-a)
+          (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           false
@@ -18154,14 +18080,14 @@ f:
           (profile_state.compiler-profile-state-new)))]
     [normal-b2 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
-          (owned_view.compiler-owned-shared-view program-b)
+          (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           false
@@ -18169,53 +18095,53 @@ f:
           (profile_state.compiler-profile-state-new)))]
     [final-a1 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
-          (owned_view.compiler-owned-shared-view program-a)
+          (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [final-b1 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
-          (owned_view.compiler-owned-shared-view program-b)
+          (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [final-a2 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
-          (owned_view.compiler-owned-shared-view program-a)
+          (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [final-b2 : be_state.ResultCompilerBackendBuffer
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
-          (owned_view.compiler-owned-shared-view program-b)
+          (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
@@ -18225,46 +18151,46 @@ f:
     [object-b2 (compiler-backend-final-buffer-object (& final-b2) (Linux))]
     [pic-a1 : be_state.ResultCompilerBackendPic
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
-          (owned_view.compiler-owned-shared-view program-a)
+          (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [pic-b1 : be_state.ResultCompilerBackendPic
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
-          (owned_view.compiler-owned-shared-view program-b)
+          (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [pic-a2 : be_state.ResultCompilerBackendPic
       (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
+        (compiler-backend-explicit-state-install! state-b builtin-b)
         (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-a
           0
           program-a
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
+          (ir.compiler-source-spans-escape (& spans))
           false
           false
           (profile_state.compiler-profile-state-new)))]
     [pic-b2 : be_state.ResultCompilerBackendPic
       (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
+        (compiler-backend-explicit-state-install! state-a builtin-a)
         (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
           state-b
           0
@@ -18337,13 +18263,11 @@ f:
         (compiler-backend-explicit-state-pic-result-ok? pic-a2)
         (compiler-backend-explicit-state-pic-result-ok? pic-b2)
         (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-pic-result-text
-            (owned_view.compiler-owned-shared-view pic-a1))
+          (compiler-backend-explicit-state-pic-result-text pic-a1)
           symbol-a
           symbol-b)
         (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-pic-result-text
-            (owned_view.compiler-owned-shared-view pic-b1))
+          (compiler-backend-explicit-state-pic-result-text pic-b1)
           symbol-b
           symbol-a)
         (string.eq
@@ -18370,10 +18294,10 @@ f:
       (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
         linux-state
         0
-        (owned_view.compiler-owned-shared-view program)
+        (ir.clone-compiler-ir-program (& program))
         (be_state.CompilerBackendTarget.Linux)
         (Scalar)
-        (owned_view.compiler-owned-shared-view spans)
+        (ir.compiler-source-spans-escape (& spans))
         false
         false
         false
@@ -18383,10 +18307,10 @@ f:
       (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
         windows-state
         0
-        (owned_view.compiler-owned-shared-view program)
+        (ir.clone-compiler-ir-program (& program))
         (be_state.CompilerBackendTarget.Windows)
         (Avx2)
-        (owned_view.compiler-owned-shared-view spans)
+        (ir.compiler-source-spans-escape (& spans))
         false
         false
         false
@@ -18485,7 +18409,7 @@ f:
         (compiler-backend-explicit-state-duplicate-function-program name-id)
         (be_state.CompilerBackendTarget.Linux)
         (Scalar)
-        (owned_view.compiler-owned-shared-view spans)
+        (ir.compiler-source-spans-escape (& spans))
         false
         false
         (profile_state.compiler-profile-state-new))]
@@ -20181,7 +20105,7 @@ f:
         (Var 4)
         4
         (I64)
-        (owned_view.compiler-owned-shared-view diag)
+        (cdiag.clone-compiler-diagnostic (& diag))
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm)
@@ -20200,7 +20124,7 @@ f:
         (Var 4)
         4
         (I64)
-        (owned_view.compiler-owned-shared-view diag)
+        (cdiag.clone-compiler-diagnostic (& diag))
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm) (string.eq asm "    vpmaskmovq %ymm6, %ymm7, (%rdi)\n")]
@@ -20234,7 +20158,7 @@ f:
           (Var 4)
           16
           (I16)
-          (owned_view.compiler-owned-shared-view diag)
+          (cdiag.clone-compiler-diagnostic (& diag))
           (compiler-backend-simd-staging-state 32))
         (has
           "    vpmovmskb %ymm7, %r11d\n"
@@ -20458,7 +20382,7 @@ f:
           (Var 1)
           64
           (Bool)
-          (owned_view.compiler-owned-shared-view diag)
+          (cdiag.clone-compiler-diagnostic (& diag))
           (compiler-backend-prefix-test-state (Avx512)))
         (has
           "    kmovq %k2, %r11\n"
@@ -22830,19 +22754,19 @@ entry:
       (compiler-backend-vector-copy-emits?
         1
         0
-        (owned_view.compiler-owned-shared-view width)
+        (string.copy (& width))
         (compiler-backend-vector-copy-line move r6 r7))
       (compiler-backend-vector-copy-emits?
         2
         0
-        (owned_view.compiler-owned-shared-view width)
+        (string.copy (& width))
         (str_cat.str-cat
           (compiler-backend-vector-copy-line move r6 r15)
           (compiler-backend-vector-copy-line move r15 "-64(%rbp)")))
       (compiler-backend-vector-copy-emits?
         3
         2
-        (owned_view.compiler-owned-shared-view width)
+        (string.copy (& width))
         (str_cat.str-cat
           (compiler-backend-vector-copy-line move "-64(%rbp)" r14)
           (compiler-backend-vector-copy-line move r14 r8)))
@@ -22907,7 +22831,7 @@ entry:
   (and
     (compiler-backend-simd-copy-shape-is?
       (be_simd.compiler-backend-simd-copy-shape
-        (irt.blocks (owned_view.compiler-owned-shared-view text))
+        (irt.blocks (string.copy (& text)))
         dst
         vars)
       kind
@@ -23607,7 +23531,7 @@ entry:
       (Var 0)
       (Var 1)
       lanes
-      (owned_view.compiler-owned-shared-view elem-ty)
+      (ast.clone-ast-type (& elem-ty))
       (cdiag.compiler-diagnostic-at-start "" "")
       (compiler-backend-simd-staging-state stack-bytes))
     (be_simd.compiler-backend-emit-vector-binop
@@ -23619,7 +23543,7 @@ entry:
       (Var 0)
       (Var 1)
       lanes
-      (owned_view.compiler-owned-shared-view elem-ty)
+      (ast.clone-ast-type (& elem-ty))
       (cdiag.compiler-diagnostic-at-start "" "")
       (compiler-backend-simd-staging-state stack-bytes)))
     [(Ok asm)
@@ -24581,7 +24505,7 @@ entry:
                 (ir.CompilerIrBlock.Block
                   (ir.compiler-ir-label "join")
                   (compiler-backend-test-instr-seq-prepend
-                    (ir.compiler-ir-global-shared-view phi)
+                    (ir.clone-compiler-ir-instr (& phi))
                     (irt.instrs "return %0"))))
               Ordinary
               false))
@@ -24824,7 +24748,7 @@ entry:
         prev-ends
         prev-assignment-index
         prev-plan-mask
-        (owned_view.compiler-owned-shared-view prev-occupied-masks)
+        (regalloc.clone-compiler-reg-i64-array (& prev-occupied-masks))
         prev-vars)]
     [prev-post-base : i64 (state-emit-instr-post-base backend-state)]
     [prev-current-count : i64 (state-emit-current-count backend-state)]
@@ -24873,7 +24797,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [instr-count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [runtime-plan : be_state.CompilerBackendRuntimePlan
       (compiler-backend-runtime-helper-full-plan)]
@@ -24886,7 +24810,7 @@ entry:
           prev-assignment-index
           (scratch-scavenge-ctx-plan-reg-mask
             (be_state.compiler-backend-state-function-state backend-state))
-          (owned_view.compiler-owned-shared-view prev-occupied-masks)
+          (regalloc.clone-compiler-reg-i64-array (& prev-occupied-masks))
           prev-vars)
         (set-state-emit-instr-post-base! backend-state instr-count)
         (set-state-emit-current-count! backend-state instr-count)
@@ -25096,8 +25020,7 @@ entry:
   [plan : be_state.CompilerBackendRuntimePlan]
   [name : String]) : bool
   (and
-    (compiler-backend-test-runtime-helper-known?
-      (owned_view.compiler-owned-shared-view name))
+    (compiler-backend-test-runtime-helper-known? (string.copy (& name)))
     (compiler-backend-test-plan-provides? plan name)))
 
 (define (compiler-backend-runtime-helper-owner-core-ok? [name : String]) : bool
@@ -25111,7 +25034,7 @@ entry:
   (and
     (compiler-backend-runtime-helper-inventory-symbol-ok?
       plan
-      (owned_view.compiler-owned-shared-view name))
+      (string.copy (& name)))
     (compiler-backend-runtime-helper-owner-core-ok? name)))
 
 (define (compiler-backend-runtime-helper-inventory-stdlib-ffi-symbol-ok?
@@ -25120,7 +25043,7 @@ entry:
   (and
     (compiler-backend-runtime-helper-inventory-symbol-ok?
       plan
-      (owned_view.compiler-owned-shared-view name))
+      (string.copy (& name)))
     (match (compiler-backend-test-runtime-helper-owner name)
       [(StdlibFfi) true]
       [_ false])))
@@ -25131,7 +25054,7 @@ entry:
   (and
     (compiler-backend-runtime-helper-inventory-symbol-ok?
       plan
-      (owned_view.compiler-owned-shared-view name))
+      (string.copy (& name)))
     (match (compiler-backend-test-runtime-helper-owner name)
       [(StdlibTypeLisp) true]
       [_ false])))
@@ -25286,9 +25209,7 @@ entry:
   [plan : be_state.CompilerBackendRuntimePlan]
   [name : String]) : bool
   (and
-    (not
-      (compiler-backend-test-runtime-helper-known?
-        (owned_view.compiler-owned-shared-view name)))
+    (not (compiler-backend-test-runtime-helper-known? (string.copy (& name))))
     (not (compiler-backend-test-plan-provides? plan name))))
 
 (define (compiler-backend-runtime-helper-inventory-retired-file-ok?
@@ -27071,7 +26992,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (compiler-backend-test-scavenge-install-ctx!
@@ -27165,7 +27086,7 @@ entry:
         tail
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (compiler-backend-test-scavenge-install-ctx!
@@ -27390,7 +27311,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (compiler-backend-test-scavenge-install-ctx!
@@ -27449,7 +27370,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (compiler-backend-test-scavenge-install-ctx!
@@ -27579,11 +27500,11 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         direct-assignments
         2
-        (owned_view.compiler-owned-shared-view words)
+        (ir.clone-compiler-ir-value-seq (& words))
         ty
         4
         index
-        (owned_view.compiler-owned-shared-view diag)
+        (cdiag.clone-compiler-diagnostic (& diag))
         index.backend-state)
         [(Ok asm) (string.eq asm "    movq %r12, %r14\n    movq %rbx, %r15\n")]
         [(Err _) false])
@@ -28164,8 +28085,8 @@ entry:
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrInstrSeq
   (match (ir.compiler-ir-block-list-view blocks)
     [(slice block & _)
-      (match (owned_view.compiler-owned-reference-shared-view block)
-        [(Block _ instrs) instrs])]
+      (match block
+        [(Block _ instrs) (ir.clone-compiler-ir-instr-seq instrs)])]
     [_ (ir.compiler-ir-instr-seq-empty)]))
 
 (define (compiler-backend-gep-fold-test-assignments) : regalloc.CompilerRegAssignmentTable
@@ -28627,7 +28548,7 @@ entry:
     (compiler-backend-test-instr-seq-prepend
       (Gep 2 (Var 0) (Var 1) elem-ty)
       (compiler-backend-test-instr-seq-prepend
-        (Load 3 (Var 2) (owned_view.compiler-owned-shared-view load-ty))
+        (Load 3 (Var 2) (ast.clone-ast-type (& load-ty)))
         (compiler-backend-test-instr-seq-prepend
           (Cast 6 (Var 3) load-ty (I64))
           (compiler-backend-test-instr-seq-prepend
@@ -28694,9 +28615,9 @@ entry:
   [rhs : ir.CompilerIrValue]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 2 (Var 0) (Var 1) (owned_view.compiler-owned-shared-view ty))
+      (Gep 2 (Var 0) (Var 1) (ast.clone-ast-type (& ty)))
       (compiler-backend-test-instr-seq-prepend
-        (Load 3 (Var 2) (owned_view.compiler-owned-shared-view ty))
+        (Load 3 (Var 2) (ast.clone-ast-type (& ty)))
         (compiler-backend-test-instr-seq-prepend
           (BinOp 5 op lhs rhs ty)
           (irt.instrs "branch %5, hit, miss"))))
@@ -29367,32 +29288,32 @@ entry:
     (and
       (be_state.backend-and8
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $231, %eax\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $1, %edi\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $2, %esi\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $3, %edx\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $4, %r10d\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $5, %r8d\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl $6, %r9d\n")
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    syscall\n"))
       (not
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    pushq %rax\n"))
       (not (compiler-backend-instr-contains? instr "    popq ")))))
 
@@ -29473,29 +29394,29 @@ entry:
     [instr : ir.CompilerIrInstr (irt.instr "%0 = cpuid 7, 0 word 0")]
     (be_state.backend-and8
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    xorl %ecx, %ecx\n")
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    movl $7, %eax\n")
       ;; cpuid clobbers %rbx; the campaign preserves the caller's %rbx in a
       ;; modeled free reg instead of pushq/popq %rbx (the no-stack-staging goal).
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    movq %rbx, %r8\n")
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    cpuid\n")
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    movq %r8, %rbx\n")
       (not
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl %eax, %eax\n"))
       (not
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl %r11d, %ecx\n"))
       (not (compiler-backend-instr-contains? instr "%r11")))))
 
@@ -29504,14 +29425,14 @@ entry:
     [instr : ir.CompilerIrInstr (irt.instr "%0 = cpuid 7, 3 word 0")]
     (be_state.backend-and4
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    movl $3, %ecx\n")
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    movl $7, %eax\n")
       (not
         (compiler-backend-instr-contains?
-          (owned_view.compiler-owned-shared-view instr)
+          (ir.clone-compiler-ir-instr (& instr))
           "    movl %r11d, %ecx\n"))
       (not (compiler-backend-instr-contains? instr "%r11")))))
 
@@ -29520,10 +29441,10 @@ entry:
     [instr : ir.CompilerIrInstr (Xgetbv 0 (I64 0))]
     (be_state.backend-and4
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    xorl %ecx, %ecx\n")
       (compiler-backend-instr-contains?
-        (owned_view.compiler-owned-shared-view instr)
+        (ir.clone-compiler-ir-instr (& instr))
         "    xgetbv\n")
       (compiler-backend-instr-contains? instr "    orq %rdx, %rax\n")
       true)))
@@ -30274,7 +30195,7 @@ entry:
     (reg-homes "%0=%xmm3 %1=spill:-16")
     1
     (Var 0)
-    (owned_view.compiler-owned-shared-view ty)
+    (ast.clone-ast-type (& ty))
     ty
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -31442,11 +31363,11 @@ entry:
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
           2
-          (owned_view.compiler-owned-shared-view ty))
+          (ast.clone-ast-type (& ty)))
         1
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
-      (owned_view.compiler-owned-shared-view ty))
+      (ast.clone-ast-type (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%xmm4")
     2
@@ -31492,11 +31413,11 @@ entry:
           (regalloc.compiler-reg-var-types-insert
             (regalloc.compiler-reg-var-types-empty)
             2
-            (owned_view.compiler-owned-shared-view ty))
+            (ast.clone-ast-type (& ty)))
           1
-          (owned_view.compiler-owned-shared-view ty))
+          (ast.clone-ast-type (& ty)))
         0
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
       2
@@ -31554,7 +31475,7 @@ entry:
   (and
     (string.eq
       (be_scalar.compiler-backend-float-compare-reg-asm
-        (owned_view.compiler-owned-shared-view op)
+        (ir.clone-compiler-ir-bin-op (& op))
         (F64)
         "%xmm2"
         "%xmm3"
@@ -31600,7 +31521,7 @@ entry:
           2
           (Bool))
         1
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -31647,7 +31568,7 @@ entry:
           2
           (Bool))
         1
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -31693,9 +31614,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         2
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
-      (owned_view.compiler-owned-shared-view ty))
+      (ast.clone-ast-type (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %2=%xmm4")
     2
@@ -31716,7 +31637,7 @@ entry:
           2
           (Bool))
         1
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -32605,9 +32526,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         1
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       0
-      (owned_view.compiler-owned-shared-view ty))
+      (ast.clone-ast-type (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
@@ -32693,7 +32614,7 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         1
-        (owned_view.compiler-owned-shared-view result-ty))
+        (ast.clone-ast-type (& result-ty)))
       0
       (I64))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -32891,7 +32812,7 @@ entry:
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
           2
-          (owned_view.compiler-owned-shared-view result-ty))
+          (ast.clone-ast-type (& result-ty)))
         1
         (I64))
       0
@@ -33194,7 +33115,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (backend.compiler-backend-gep-fold-disable!
@@ -33345,7 +33266,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (backend.compiler-backend-gep-fold-disable!
@@ -33408,9 +33329,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         2
-        (owned_view.compiler-owned-shared-view ty))
+        (ast.clone-ast-type (& ty)))
       1
-      (owned_view.compiler-owned-shared-view ty))
+      (ast.clone-ast-type (& ty)))
     0
     ty))
 
@@ -33420,8 +33341,7 @@ entry:
   [ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
-    (compiler-backend-divrem-binop-types
-      (owned_view.compiler-owned-shared-view ty))
+    (compiler-backend-divrem-binop-types (ast.clone-ast-type (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
@@ -34697,7 +34617,7 @@ entry:
     [diag : cdiag.CompilerDiagnostic (cdiag.compiler-diagnostic-at-start "" "")]
     [pressure-types : ast.AstTypeList
       (compiler-backend-linux-atomic-pressure-types
-        (owned_view.compiler-owned-shared-view int-group)
+        (ast.clone-ast-type (& int-group))
         true)]
     [pressure-args : ir.CompilerIrCallArgs
       (compiler-backend-linux-atomic-pressure-args true)]
@@ -34734,7 +34654,7 @@ entry:
         pressure-param-assignments
         (&
           (compiler-backend-linux-atomic-pressure-params
-            (owned_view.compiler-owned-shared-view int-group)))
+            (ast.clone-ast-type (& int-group))))
         0
         0
         0
@@ -34764,7 +34684,7 @@ entry:
         memory-param-assignments
         (&
           (compiler-backend-linux-atomic-pressure-params
-            (owned_view.compiler-owned-shared-view int-group)))
+            (ast.clone-ast-type (& int-group))))
         0
         0
         0
@@ -34813,10 +34733,7 @@ entry:
         mixed-assignments
         (&
           (ir.compiler-ir-param-seq-prepend
-            (Param
-              "mixed"
-              (owned_view.compiler-owned-shared-view mixed-group)
-              0)
+            (Param "mixed" (ast.clone-ast-type (& mixed-group)) 0)
             (ir.compiler-ir-param-seq-empty)))
         0
         0
@@ -34874,10 +34791,7 @@ entry:
         exhausted-assignments
         (&
           (ir.compiler-ir-param-seq-prepend
-            (Param
-              "mixed"
-              (owned_view.compiler-owned-shared-view mixed-group)
-              0)
+            (Param "mixed" (ast.clone-ast-type (& mixed-group)) 0)
             (irt.params "tail=%1:f64")))
         6
         0
@@ -35086,7 +35000,7 @@ entry:
               (compiler_liveness.compiler-live-set-insert addressable index))))
         (be_facts.compiler-backend-group-vars-enable!
           state
-          (owned_view.compiler-owned-shared-view groups)
+          (compiler_liveness.clone-compiler-live-i64-set (& groups))
           addressable
           (regalloc.compiler-reg-assignment-table-empty))
         (for [index (iterator.range 0 16)]
@@ -35423,7 +35337,7 @@ entry:
       (ast.ast-type-cons (& pointer-type) (& (ast.ast-type-list-new)))]
     [callee-type : ast.AstType
       (ast.ast-ty-func
-        (owned_view.compiler-owned-shared-view reader-types)
+        (ast.clone-ast-type-list (& reader-types))
         (& (ast.AstType.I64)))]
     [tail : ir.CompilerIrInstr
       (if (= route 2)
@@ -35685,7 +35599,7 @@ entry:
           (ir.compiler-ir-param-seq-empty)
           (I64)
           1
-          (owned_view.compiler-owned-shared-view blocks)
+          (ir.clone-compiler-ir-block-list (& blocks))
           assignments
           backend-state)
         (set-state-emit-instr-post-base! backend-state 1)
@@ -35763,7 +35677,7 @@ entry:
   [abi : ast.AstExternAbi]
   [args : ir.CompilerIrCallArgs]) : be_state.ResultCompilerBackend
   (let
-    [name-id : i64 (ci.intern (owned_view.compiler-owned-shared-view name))]
+    [name-id : i64 (ci.intern (string.copy (& name)))]
     [caller-id : i64 (ci.intern "caller")]
     [externs : ir.CompilerIrExternSeq
       (ir.compiler-ir-extern-seq1
@@ -35772,16 +35686,16 @@ entry:
           name
           (ci.intern symbol)
           params
-          (owned_view.compiler-owned-shared-view ret)
+          (ast.clone-ast-type (& ret))
           abi))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-empty)
-        (be_state.compiler-backend-global-shared-view externs))]
+        (ir.clone-compiler-ir-extern-seq (& externs)))]
     (match (compiler-backend-runtime-plan-for
       (ir.compiler-ir-function-seq-empty)
-      (be_state.compiler-backend-global-shared-view externs))
+      (ir.clone-compiler-ir-extern-seq (& externs)))
       [(Ok plan)
         (be_calls.compiler-backend-emit-tail-call
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -36726,7 +36640,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_position : unit
       (begin
         (be_state.compiler-backend-state-set-optimize-for-size!
@@ -36984,7 +36898,7 @@ entry:
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (owned_view.compiler-owned-shared-view instrs)))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [_ctx : unit
       (begin
         (compiler-backend-test-mark-entry-loop!
@@ -37562,9 +37476,9 @@ entry:
     [name-id : i64
       (ci.intern-compat-state-intern (&mut intern-state) "one_word_state")]
     [pool-len : i64 (ci.intern-compat-state-pool-len intern-state)]
+    [intern-table-id : i64 (ci.intern-compat-state-table-id intern-state)]
     [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-state))]
+      (be_state.compiler-backend-state-new intern-state)]
     [before-capacity : i64
       (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
     [before-bytes : i64
@@ -37599,7 +37513,7 @@ entry:
       (> (be_state.compiler-backend-state-owner-arena backend-state) 0)
       (=
         (be_state.compiler-backend-state-intern-table-id backend-state)
-        (ci.intern-compat-state-table-id intern-state)))))
+        intern-table-id))))
 
 ;; Twelve inserts fill the initial 16-slot cache below its 75% threshold;
 ;; the thirteenth forces a 16 -> 32 rehash.  Keep the same state for all
@@ -37707,26 +37621,28 @@ entry:
     [id-a : i64 (ci.intern-compat-state-intern (&mut intern-a) "persistent/a")]
     [id-b : i64 (ci.intern-compat-state-intern (&mut intern-b) "persistent/b")]
     [state-a : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-a))]
+      (be_state.compiler-backend-state-new intern-a)]
     [state-b : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (owned_view.compiler-owned-shared-view intern-b))]
+      (be_state.compiler-backend-state-new intern-b)]
     [symbol-a1 : String
       (begin
-        (ci.intern-compat-state-install! intern-b)
+        (ci.intern-compat-state-install!
+          (be_state.compiler-backend-state-intern-ref (& state-b)))
         (be_state.compiler-backend-state-user-symbol-id state-a id-a))]
     [symbol-b1 : String
       (begin
-        (ci.intern-compat-state-install! intern-a)
+        (ci.intern-compat-state-install!
+          (be_state.compiler-backend-state-intern-ref (& state-a)))
         (be_state.compiler-backend-state-user-symbol-id state-b id-b))]
     [symbol-a2 : String
       (begin
-        (ci.intern-compat-state-install! intern-b)
+        (ci.intern-compat-state-install!
+          (be_state.compiler-backend-state-intern-ref (& state-b)))
         (be_state.compiler-backend-state-user-symbol-id state-a id-a))]
     [symbol-b2 : String
       (begin
-        (ci.intern-compat-state-install! intern-a)
+        (ci.intern-compat-state-install!
+          (be_state.compiler-backend-state-intern-ref (& state-a)))
         (be_state.compiler-backend-state-user-symbol-id state-b id-b))]
     [count-a : i64
       (be_state.compiler-backend-state-user-symbol-cache-count state-a)]
@@ -37794,8 +37710,7 @@ entry:
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new intern-state)]
     [spelling : String "backend_cache_ir_owned_6274_unique_symbol"]
-    [derived-id : i64
-      (ir.compiler-ir-symbol (owned_view.compiler-owned-shared-view spelling))]
+    [derived-id : i64 (ir.compiler-ir-symbol (string.copy (& spelling)))]
     [before-capacity : i64
       (be_state.compiler-backend-state-user-symbol-cache-capacity backend-state)]
     [text : String
@@ -37882,35 +37797,35 @@ entry:
         (ci.intern-compat-state-install! state-a)
         (ci.intern-reset!)
         (ci.intern "first-state-name"))]
-    [symbol-a : String
+    [backend-a : be_state.CompilerBackendState
       (begin
         (ci.intern-compat-state-capture-from-globals! (&mut state-a))
-        (be_state.compiler-backend-state-user-symbol-id
-          (be_state.compiler-backend-state-new
-            (ci.intern-global-shared-view state-a))
-          id-a))]
+        (be_state.compiler-backend-state-new state-a))]
+    [symbol-a : String
+      (be_state.compiler-backend-state-user-symbol-id backend-a id-a)]
     [id-b : i64
       (begin
         (ci.intern-compat-state-install! state-b)
         (ci.intern-reset!)
         (ci.intern "second-state-name"))]
-    [symbol-b : String
+    [backend-b : be_state.CompilerBackendState
       (begin
         (ci.intern-compat-state-capture-from-globals! (&mut state-b))
-        (be_state.compiler-backend-state-user-symbol-id
-          (be_state.compiler-backend-state-new
-            (ci.intern-global-shared-view state-b))
-          id-b))]
+        (be_state.compiler-backend-state-new state-b))]
+    [symbol-b : String
+      (be_state.compiler-backend-state-user-symbol-id backend-b id-b)]
     (and
       (= id-a id-b)
-      (not
-        (=
-          (ci.intern-compat-state-generation state-a)
-          (ci.intern-compat-state-generation state-b)))
-      (not
-        (=
-          (ci.intern-compat-state-table-id state-a)
-          (ci.intern-compat-state-table-id state-b)))
+      (!=
+        (ci.intern-compat-state-generation
+          (be_state.compiler-backend-state-intern-ref (& backend-a)))
+        (ci.intern-compat-state-generation
+          (be_state.compiler-backend-state-intern-ref (& backend-b))))
+      (!=
+        (ci.intern-compat-state-table-id
+          (be_state.compiler-backend-state-intern-ref (& backend-a)))
+        (ci.intern-compat-state-table-id
+          (be_state.compiler-backend-state-intern-ref (& backend-b))))
       (string.eq symbol-a "_tl_first_state_name")
       (string.eq symbol-b "_tl_second_state_name"))))
 
@@ -37929,7 +37844,7 @@ entry:
 (define (compiler-backend-runtime-leaf-user-symbol-ok?) : bool
   (let
     [fn-name : String "pkg/substring"]
-    [fn-id : i64 (ci.intern (owned_view.compiler-owned-shared-view fn-name))]
+    [fn-id : i64 (ci.intern (string.copy (& fn-name)))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -37965,8 +37880,7 @@ entry:
     [referenced-name : String "referenced_decl"]
     [referenced-id : i64 (ci.intern referenced-name)]
     [referenced-link : String "referenced_link"]
-    [referenced-link-id : i64
-      (ci.intern (owned_view.compiler-owned-shared-view referenced-link))]
+    [referenced-link-id : i64 (ci.intern (string.copy (& referenced-link)))]
     [missing-id : i64 (ci.intern "missing_backend_index_name")]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build
@@ -38067,7 +37981,7 @@ entry:
           (Extern
             extern-id
             extern-id
-            (owned_view.compiler-owned-shared-view extern-name)
+            (string.copy (& extern-name))
             (ast.ast-ty-func (ast.ast-type-list-new) (& (I64)))
             (C)
             extern-link-id
@@ -38080,7 +37994,7 @@ entry:
           (Extern
             same-name-id
             same-name-id
-            (owned_view.compiler-owned-shared-view extern-name)
+            (string.copy (& extern-name))
             (ast.ast-ty-func
               (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
               (& (I64)))
@@ -41460,22 +41374,22 @@ entry:
     [tail : String "    movq %r9, 72(%rsp)\n    ret\n"]
     [_a1 : unit
       (backend.compiler-backend-assembly-stream-process-string!
-        (owned_view.compiler-owned-shared-view head-a)
+        (string.copy (& head-a))
         backend-a
         stream-a)]
     [_b1 : unit
       (backend.compiler-backend-assembly-stream-process-string!
-        (owned_view.compiler-owned-shared-view head-b)
+        (string.copy (& head-b))
         backend-b
         stream-b)]
     [_a2 : unit
       (backend.compiler-backend-assembly-stream-process-string!
-        (owned_view.compiler-owned-shared-view tail)
+        (string.copy (& tail))
         backend-a
         stream-a)]
     [_b2 : unit
       (backend.compiler-backend-assembly-stream-process-string!
-        (owned_view.compiler-owned-shared-view tail)
+        (string.copy (& tail))
         backend-b
         stream-b)]
     [out-a : text_buf.TextBuf
@@ -41709,7 +41623,7 @@ b_keep:
     (for [i (iterator.range 0 (array-length chunks))]
       (compiler-backend-assembly-stream-test-session-process!
         session
-        (ir.compiler-ir-array-shared-view chunks i)))
+        (string.copy (& (array-ref chunks i)))))
     (let
       [out : String
         (compiler-backend-assembly-stream-test-session-finish-copy session)]
@@ -41729,11 +41643,11 @@ b_keep:
       (compiler-backend-assembly-stream-test-chunks false)]
     [serial-a : String
       (compiler-backend-assembly-stream-test-run-serial
-        (owned_view.compiler-owned-shared-view chunks-a)
+        (tli_types.tli-clone-strings (& chunks-a))
         true)]
     [serial-b : String
       (compiler-backend-assembly-stream-test-run-serial
-        (owned_view.compiler-owned-shared-view chunks-b)
+        (tli_types.tli-clone-strings (& chunks-b))
         false)]
     [session-a : CompilerBackendAssemblyStreamTestSession
       (compiler-backend-assembly-stream-test-session-new)]
@@ -41746,10 +41660,10 @@ b_keep:
     (while (< i 7)
       (compiler-backend-assembly-stream-test-session-process!
         session-a
-        (ir.compiler-ir-array-shared-view chunks-a i))
+        (string.copy (& (array-ref chunks-a i))))
       (compiler-backend-assembly-stream-test-session-process!
         failed-b
-        (ir.compiler-ir-array-shared-view chunks-b i))
+        (string.copy (& (array-ref chunks-b i))))
       (+= i 1))
     (compiler-backend-assembly-stream-test-session-destroy! failed-b)
     (let
@@ -41759,14 +41673,14 @@ b_keep:
       (for [replay (iterator.range 0 7)]
         (compiler-backend-assembly-stream-test-session-process!
           session-b
-          (ir.compiler-ir-array-shared-view chunks-b replay)))
+          (string.copy (& (array-ref chunks-b replay)))))
       (while (< i 65)
         (compiler-backend-assembly-stream-test-session-process!
           session-a
-          (ir.compiler-ir-array-shared-view chunks-a i))
+          (string.copy (& (array-ref chunks-a i))))
         (compiler-backend-assembly-stream-test-session-process!
           session-b
-          (ir.compiler-ir-array-shared-view chunks-b i))
+          (string.copy (& (array-ref chunks-b i))))
         (+= i 1))
       (let
         [out-a : String
@@ -41940,7 +41854,7 @@ b_keep:
       [actual : String
         (compiler-backend-peephole-test-session-asm
           session
-          (owned_view.compiler-owned-shared-view expected))]
+          (string.copy (& expected)))]
       [retired? : bool
         (= (compiler-backend-stream-state-record-capacity session.stream) 0)]
       (and retired? (string.eq actual expected)))))
@@ -42351,7 +42265,7 @@ b_keep:
         "    leave\n    ret\n"
         0
         true
-        (owned_view.compiler-owned-shared-view rsp-push-regs)
+        (tli_types.tli-clone-strings (& rsp-push-regs))
         0
         0
         state-b)]
@@ -42425,7 +42339,7 @@ b_keep:
           9))]
     [b-before : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs-target-with-backend-state
-        (owned_view.compiler-owned-shared-view b-instrs)
+        (ir.clone-compiler-ir-instr-seq (& b-instrs))
         (regalloc.compiler-reg-assignment-table-empty)
         5
         (be_state.CompilerBackendTarget.Linux)
@@ -42730,7 +42644,7 @@ b_keep:
         bound-var)]
     [order : (__tl_dyn-array i64)
       (compiler-backend-placement-order-for-blocks
-        (be_state.compiler-backend-global-shared-view blocks))]
+        (ir.clone-compiler-ir-block-list (& blocks)))]
     (and
       (ir.compiler-ir-symbol-owned? entry-var)
       (ir.compiler-ir-symbol-owned? phi-var)
@@ -44349,7 +44263,7 @@ b_keep:
         hash))))
 
 (define (compiler-backend-string-list-contains?
-  [items : be_state.BackendStringSeq]
+  [items : (& items be_state.BackendStringSeq)]
   [needle : String]) : bool
   (let
     [n : i64 items.len]
@@ -44893,8 +44807,7 @@ b_keep:
       [state : CompilerBackendPeepholeChunkState initial]
       (for [i (iterator.range 0 chunk-count)]
         (let
-          [chunk : String
-            (be_state.compiler-backend-global-array-element-shared-view items i)]
+          [chunk : String (string.copy (& (array-ref items i)))]
           [at-boundary : CompilerBackendPeepholeChunkState
             (if (and
               (backend.compiler-backend-peephole-chunk-starts-global? chunk)
@@ -44902,8 +44815,8 @@ b_keep:
               (compiler-backend-peephole-chunk-state-flush
                 backend-state
                 stream
-                (be_state.compiler-backend-global-shared-view state))
-              (owned_view.compiler-owned-shared-view state))]
+                state)
+              state)]
           ;; unsafe: the group text lives in group-arena, which the caller keeps
           ;; for the whole flush; a bare arena parameter's allocation cannot
           ;; otherwise leave the call.
@@ -45032,7 +44945,7 @@ b_keep:
       (be_peephole.compiler-backend-peephole-asm-once-records
         backend-state
         stream
-        (be_state.compiler-backend-global-shared-view asm)
+        (string.copy (& asm))
         false)]
     [_folded : unit
       (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
@@ -45213,17 +45126,11 @@ b_keep:
   (let
     [body : String "guard\nsave:\n"]
     [guarded : String
-      (string.replace
-        (be_state.compiler-backend-global-shared-view body)
-        "guard\n"
-        "incoming-guard\n")]
+      (string.replace (string.copy (& body)) "guard\n" "incoming-guard\n")]
     [final-body : String
       (str_cat.str-cat
         "mode\n"
-        (string.replace
-          (be_state.compiler-backend-global-shared-view guarded)
-          "save:\n"
-          "save:\nprologue\n")
+        (string.replace (string.copy (& guarded)) "save:\n" "save:\nprologue\n")
         "")]
     ;; Stage 1 drift: the planned guard is not in the emitted body.
     ;; Stage 2 drift: the saving label never reached the guarded body.
@@ -47129,6 +47036,18 @@ b_keep:
   [source : i64]) : pmove.CompilerParallelMoveEdge
   (ParallelMoveEdge id dest 0 source 0))
 
+;; An independent copy of an edge sequence for a callee that takes it by value.
+(define (compiler-parallel-move-test-seq-copy
+  [seq : (& seq pmove.CompilerParallelMoveEdgeSeq)]) : pmove.CompilerParallelMoveEdgeSeq
+  (let
+    [slots : (__tl_dyn-array pmove.CompilerParallelMoveEdge)
+      (__tl_make-array pmove.CompilerParallelMoveEdge seq.len)]
+    (pmove.compiler-parallel-move-edge-seq-copy-range!
+      (&mut slots)
+      (& seq.slots)
+      seq.len)
+    (pmove.CompilerParallelMoveEdgeSeq slots seq.len)))
+
 (define (compiler-parallel-move-test-seq-two
   [first : pmove.CompilerParallelMoveEdge]
   [second : pmove.CompilerParallelMoveEdge]) : pmove.CompilerParallelMoveEdgeSeq
@@ -47177,13 +47096,13 @@ b_keep:
         [(CompilerParallelMoveUnblocked id) (= id 4)]
         [_ false])
       (pmove.compiler-parallel-move-seq-has-blocked?
-        (pmove.compiler-parallel-move-shared-view pair)
+        (compiler-parallel-move-test-seq-copy (& pair))
         pair)
       (match (pmove.compiler-parallel-move-decision pair-source pair-source)
         [(CompilerParallelMoveUnblocked id) (= id 5)]
         [_ false])
       (pmove.compiler-parallel-move-seq-has-blocked?
-        (pmove.compiler-parallel-move-shared-view pair-source)
+        (compiler-parallel-move-test-seq-copy (& pair-source))
         pair-source))))
 
 (define (compiler-backend-collect-program-collections

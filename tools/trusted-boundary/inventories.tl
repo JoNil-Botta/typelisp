@@ -689,7 +689,7 @@
             (ids.len (& closures))
             "Some owners have blocked call closures."
             "No owner has a blocked call closure.")
-          " The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key can name a location or a candidate declaration.\n\n"
+          " The ledger's `unresolved-call` and `blocked-call-closure` records list them. An unresolved site key is a per-owner ordinal (`unknown#N`) or names a candidate declaration.\n\n"
           (if (= (ids.len known) 0)
             "Operation IDs cannot be joined until the surface policy is available."
             (cat.str-cat

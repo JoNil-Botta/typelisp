@@ -3067,10 +3067,10 @@
     "the same body stays out at an in-loop site two deciding branches below the header: the import lands inside a region already priced, for a boundary the loop rarely retires"))
 
 (test
-  inline-sole-call-staged-args-refusal
+  inline-sole-call-sret-absorb
   (test.assert-true
-    (ot.compiler-optimize-inline-sole-call-staged-args-refusal-ok?)
-    "an sret callee stays out: the clone's staged path is fail-closed at this tier"))
+    (ot.compiler-optimize-inline-sole-call-sret-absorb-ok?)
+    "an sret sole-call callee absorbs while keeping writes aimed directly at the caller's result place"))
 
 (test
   inline-sole-call-two-reference-refusal

@@ -13,6 +13,7 @@
 (import external_link_plan_c as cplan)
 (import external_link_plan_exec as exec)
 (import external_link_plan_test_support as support)
+(import toolchain_profile_revalidate as rv)
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -694,7 +695,8 @@
           (support.no-tools)
           argv
           env
-          (__tl_make-array plan.ExternalFileCheck 0)
+          (__tl_make-array n.NativeRootBinding 0)
+          (__tl_make-array rv.ToolchainFileSeal 0)
           0
           (str_cat.str-cat (string.copy dir) "/unused"))]
       (match (support.run (& step))

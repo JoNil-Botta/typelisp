@@ -2,6 +2,7 @@
 ;; The C profiles stand in for #7510 imports: one profile per output mode,
 ;; startup/end files under explicit logical roots, no discovery.
 (import native_link_manifest_types as n)
+(import toolchain_profile_revalidate as rv)
 (import compiler_abort as abort)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_builder as builder)
@@ -559,11 +560,11 @@
                 (string.substring (& hex) (% b 16) 1)))))
         out)]))
 
-(define (shape-text [shape : (& shape plan.ExternalFileShape)]) : String
+(define (shape-text [shape : (& shape rv.FileShape)]) : String
   (match shape
-    [(plan.ElfFile) "elf"]
-    [(plan.ArchiveFile) "archive"]
-    [(plan.AnyFile) "file"]))
+    [(rv.ElfFile) "elf"]
+    [(rv.ArchiveFile) "archive"]
+    [(rv.AnyFile) "file"]))
 
 ;: Deterministic text for goldens; never executed.
 (define (step-text [step : (& t plan.ExternalStep)]) : String
@@ -605,7 +606,7 @@
       (set! out (str_cat.str-cat out "arg " (svec.get (& step.argv) i "") "\n")))
     (for [i (iterator.range 0 step.input-count)]
       (let
-        [check : (& t plan.ExternalFileCheck) (& (array-ref step.inputs i))]
+        [check : (& t rv.ToolchainFileSeal) (& (array-ref step.inputs i))]
         (set!
           out
           (str_cat.str-cat
@@ -613,7 +614,7 @@
             "check "
             (shape-text (& check.shape))
             " "
-            (string.copy (& check.root-host))
+            (tuple-ref (plan.root-host (& step.roots) (& check.root-id)) 1)
             " "
             (string.copy (& check.relative))
             " "

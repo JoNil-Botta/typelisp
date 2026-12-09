@@ -1,21 +1,25 @@
 ;# Check and command external tool plans on GNU/Linux. Immediately before the
 ;# spawn, every bound tool is rehashed against its sealed identity (unless it
-;# was sealed in the same call) and every input is reopened beneath its bound
-;# root (openat2, no symlinks or `..`) and checked for its ELF/archive head;
-;# an input is read and hashed in full only when the plan names its exact
-;# digest. Any mismatch is stale and nothing is spawned. The child gets
-;# exactly the plan's environment rows.
+;# was sealed in the same call) and every input is revalidated beneath its
+;# logical root binding by `toolchain_profile_revalidate`: no symlink or `..`
+;# escape, its ELF/archive head, and its full digest when the plan names one.
+;# Any mismatch is stale and nothing is spawned. The child gets exactly the
+;# plan's environment rows.
 ;#
-;# The tool then reopens these paths itself, so this is a check-then-use
-;# boundary, not through-use sealing; #7508 owns binding the admitted bytes
-;# through the spawn.
+;# Tools are configured by absolute path and hashed as execve resolves it,
+;# symlinks included; they join the root bindings once profiles carry tool
+;# rows. The tool then reopens every path itself, so this is a check
+;# immediately before use, not sealing through use.
 (import external_link_plan as plan)
 (import native_link_manifest_types as n)
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_core as core)
 (import native_link_manifest_profiles as profiles)
+(import toolchain_profile_revalidate as rv)
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.crypto_sha256 as sha)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
@@ -23,7 +27,6 @@
 (import stdlib.str_cat)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
-(cfg (not windows) (import stdlib.fs_rooted_linux as lx))
 
 (defenum ExternalVerify
   (ExternalVerified)
@@ -35,30 +38,10 @@
 
 (defstruct FileDigest
   (error String)
-  (sha256 (Array u8 32))
-  (head (Array u8 8))
-  (head-length i64))
+  (sha256 (Array u8 32)))
 
 (define (failed-digest [error : String]) : FileDigest
-  (FileDigest error (make-array u8 32) (make-array u8 8) 0))
-
-(define (finish-digest
-  [state : (&mut state sha.Sha256State)]
-  [digest : (&mut d FileDigest)]) : unit
-  (match (sha.finalize! state)
-    [(sha.Sha256FinalizeOk value)
-      (set! digest.sha256 (sha.digest-bytes (& value)))]
-    [_ (set! digest.error "digest failed")]))
-
-(define (remember-head! [digest : (&mut d FileDigest)] [data : (& data bytes)]) : unit
-  (let
-    [i : i64 0]
-    (while (and (< digest.head-length 8) (< i (byte_buf.bytes-length data)))
-      (set!
-        (array-ref digest.head digest.head-length)
-        (byte_buf.bytes-ref data i))
-      (set! digest.head-length (+ digest.head-length 1))
-      (set! i (+ i 1)))))
+  (FileDigest error (make-array u8 32)))
 
 ;: Tools are hashed through their absolute path, as execve resolves it.
 (define (digest-tool [path : (& path str)]) : FileDigest
@@ -70,110 +53,14 @@
       (let
         [digest : FileDigest (failed-digest "")]
         [state : sha.Sha256State (sha.new)]
-        (remember-head! (&mut digest) (byte_buf.as-bytes (& contents)))
         (match (sha.update! (&mut state) (byte_buf.as-bytes (& contents)))
-          [(sha.Sha256UpdateOk) (finish-digest (&mut state) (&mut digest))]
+          [(sha.Sha256UpdateOk)
+            (match (sha.finalize! (&mut state))
+              [(sha.Sha256FinalizeOk value)
+                (set! digest.sha256 (sha.digest-bytes (& value)))]
+              [_ (set! digest.error "digest failed")])]
           [_ (set! digest.error "digest failed")])
         digest)]))
-
-(cfg
-  (not windows)
-  (define (digest-read-file
-    [file : (&mut f lx.FsLinuxRootedReadFile)]
-    [hash? : bool]) : FileDigest
-    (let
-      [digest : FileDigest (failed-digest "")]
-      [state : sha.Sha256State (sha.new)]
-      (while true
-        (let
-          [chunk
-            (lx.linux-rooted-read-file-chunk!
-              file
-              (if hash?
-                65536
-                8)
-              lx.linux-rooted-never-cancelled)]
-          (unless
-            (lx.linux-rooted-result-ok? chunk.operation)
-            (return (failed-digest "input read failed")))
-          (remember-head! (&mut digest) (byte_buf.as-bytes (& chunk.bytes)))
-          (when
-            hash?
-            (match (sha.update!
-              (&mut state)
-              (byte_buf.as-bytes (& chunk.bytes)))
-              [(sha.Sha256UpdateOk) unit]
-              [_ (return (failed-digest "digest failed"))]))
-          (when
-            (or chunk.eof (and (not hash?) (>= digest.head-length 8)))
-            (break))))
-      (when hash? (finish-digest (&mut state) (&mut digest)))
-      digest)))
-
-;; Walk `relative` one component at a time beneath `dir`. Without `hash?`
-;; only the 8-byte head is read; the digest stays zero.
-(cfg
-  (not windows)
-  (define (digest-beneath
-    [dir : (& dir lx.FsLinuxRootedDirectory)]
-    [relative : (& rel str)]
-    [start : i64]
-    [hash? : bool]) : FileDigest
-    (let
-      [end : i64 (string.index-of-byte relative start (cast '/' : u8))]
-      (if (< end 0)
-        (with
-          ([file
-              (lx.linux-rooted-reopen-file
-                dir
-                (&
-                  (string.substring
-                    relative
-                    start
-                    (- (string.string-length relative) start)))
-                lx.linux-rooted-never-cancelled)
-              lx.cleanup-linux-rooted-read-file])
-          (if (lx.linux-rooted-result-ok?
-            (lx.linux-rooted-read-file-result (& file)))
-            (digest-read-file (&mut file) hash?)
-            (failed-digest
-              "input is missing, not a regular file, or escapes its root")))
-        (with
-          ([child
-              (lx.linux-rooted-reopen-directory
-                dir
-                (& (string.substring relative start (- end start)))
-                lx.linux-rooted-never-cancelled)
-              lx.cleanup-linux-rooted-directory])
-          (if (lx.linux-rooted-result-ok?
-            (lx.linux-rooted-directory-result (& child)))
-            (digest-beneath (& child) relative (+ end 1) hash?)
-            (failed-digest "input directory is missing or escapes its root")))))))
-
-(cfg
-  (not windows)
-  (define (digest-input [check : (& c plan.ExternalFileCheck)] [hash? : bool]) : FileDigest
-    (with
-      ([root
-          (lx.linux-rooted-open-root
-            (& check.root-host)
-            lx.linux-rooted-never-cancelled)
-          lx.cleanup-linux-rooted-directory])
-      (if (lx.linux-rooted-result-ok?
-        (lx.linux-rooted-directory-result (& root)))
-        (digest-beneath (& root) (& check.relative) 0 hash?)
-        (failed-digest "input root cannot be opened")))))
-
-(cfg
-  windows
-  (define (digest-input [_check : (& c plan.ExternalFileCheck)] [_hash? : bool]) : FileDigest
-    (failed-digest "external tool plans run only on GNU/Linux")))
-
-;: Only an exact identity needs the whole file read and hashed.
-(define (exact? [expected : (& e n.ExpectedContent)]) : bool
-  (match expected
-    [(n.ExactContent _) true]
-    [(n.UnspecifiedContent) false]))
 
 (define (same-content?
   [expected : (& e n.ExpectedContent)]
@@ -185,51 +72,6 @@
         (= identity.algorithm-version (cast 1 : u32))
         (all? [i (iterator.range 0 32)]
           (= (array-ref identity.sha256 i) (array-ref digest.sha256 i))))]))
-
-(define (head-is?
-  [digest : (& d FileDigest)]
-  [magic : (& m (Array u8 8))]
-  [count : i64]) : bool
-  (and
-    (>= digest.head-length count)
-    (all? [i (iterator.range 0 count)]
-      (= (array-ref digest.head i) (array-ref magic i)))))
-
-;: ELF objects and shared objects start with 7f 'E' 'L' 'F'; archives with
-;: "!<arch>\n".
-(define (shape-ok?
-  [shape : (& s plan.ExternalFileShape)]
-  [digest : (& d FileDigest)]) : bool
-  (match shape
-    [(plan.ElfFile)
-      (head-is?
-        digest
-        (&
-          (array
-            (cast 127 : u8)
-            (cast 69 : u8)
-            (cast 76 : u8)
-            (cast 70 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)))
-        4)]
-    [(plan.ArchiveFile)
-      (head-is?
-        digest
-        (&
-          (array
-            (cast 33 : u8)
-            (cast 60 : u8)
-            (cast 97 : u8)
-            (cast 114 : u8)
-            (cast 99 : u8)
-            (cast 104 : u8)
-            (cast 62 : u8)
-            (cast 10 : u8)))
-        8)]
-    [(plan.AnyFile) true]))
 
 (define (verify-tool [tool : (& t plan.ExternalToolBinding)]) : ExternalVerify
   (let
@@ -245,6 +87,44 @@
             ": tool bytes differ from the sealed identity"))]
       [else (ExternalVerified)])))
 
+;; The plan's roots as revalidation bindings; a root given relative to the
+;; working directory is anchored there.
+(define (input-bindings [step : (& s plan.ExternalStep)]) : rv.ToolchainRootBindings
+  (let
+    [count : i64 (array-length (& step.roots))]
+    [roots : (__tl_dyn-array n.NativeRootBinding)
+      (__tl_make-array n.NativeRootBinding count)]
+    [cwd : String (fs.current-dir)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [root : (& s n.NativeRootBinding) (& (array-ref step.roots i))]
+        (set!
+          (array-ref roots i)
+          (n.NativeRootBinding
+            (string.copy (& root.root-id))
+            (if (string.is-string-prefix-at (& root.host-path) "/" 0)
+              (string.copy (& root.host-path))
+              (plan.join-host (& cwd) (& root.host-path)))))))
+    (rv.ToolchainRootBindings rv.bindings-version roots)))
+
+(define (input-seals [step : (& s plan.ExternalStep)]) : (__tl_dyn-array
+    rv.ToolchainFileSeal)
+  (let
+    [seals : (__tl_dyn-array rv.ToolchainFileSeal)
+      (__tl_make-array rv.ToolchainFileSeal step.input-count)]
+    (for [i (iterator.range 0 step.input-count)]
+      (let
+        [seal : (& s rv.ToolchainFileSeal) (& (array-ref step.inputs i))]
+        (set!
+          (array-ref seals i)
+          (rv.ToolchainFileSeal
+            (string.copy (& seal.root-id))
+            (string.copy (& seal.relative))
+            (clone.deep seal.shape)
+            seal.size
+            (clone.deep seal.content)))))
+    seals))
+
 ;: Recheck the helpers and inputs of `step`, but not its tool: for a tool
 ;: `admit-tool` sealed in the same call, a rehash would check it against itself.
 (define (verify-inputs [step : (& s plan.ExternalStep)]) : ExternalVerify
@@ -252,30 +132,10 @@
     (match (verify-tool (& (array-ref step.helpers i)))
       [(ExternalStale why) (return (ExternalStale why))]
       [_ unit]))
-  (for [i (iterator.range 0 step.input-count)]
-    (let
-      [check : (& s plan.ExternalFileCheck) (& (array-ref step.inputs i))]
-      [digest : FileDigest (digest-input check (exact? (& check.content)))]
-      [name : String
-        (str_cat.str-cat
-          (string.copy (& check.root-host))
-          "/"
-          (string.copy (& check.relative)))]
-      (cond
-        [(not (string.eq (& digest.error) ""))
-          (return (ExternalStale (str_cat.str-cat name ": " digest.error)))]
-        [(not (shape-ok? (& check.shape) (& digest)))
-          (return
-            (ExternalStale
-              (str_cat.str-cat name ": input kind does not match its file")))]
-        [(not (same-content? (& check.content) (& digest)))
-          (return
-            (ExternalStale
-              (str_cat.str-cat
-                name
-                ": input bytes differ from the manifest identity")))]
-        [else unit])))
-  (ExternalVerified))
+  (match (rv.revalidate (& (input-bindings step)) (& (input-seals step)) false)
+    [(rv.InventoryRejected why)
+      (ExternalStale (str_cat.str-cat "input " (rv.rejection-text (& why))))]
+    [_ (ExternalVerified)]))
 
 ;: Recheck every tool and input of `step`. Nothing is spawned here.
 (define (verify [step : (& s plan.ExternalStep)]) : ExternalVerify

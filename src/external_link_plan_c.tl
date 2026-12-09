@@ -103,6 +103,7 @@
         (& request.tool)
         (& request.helpers)
         (& request.env)
+        (& request.roots)
         (array-length (& manifest.events))
         (& request.output))]
     ;; GNU ar and llvm-ar: replace, create, index, deterministic headers.
@@ -180,7 +181,7 @@
             "output path is unsafe"))))
     (let
       [step : plan.ExternalStep
-        (plan.new-step (plan.AssemblerTool) tool (& helpers) env 1 output)]
+        (plan.new-step (plan.AssemblerTool) tool (& helpers) env roots 1 output)]
       (match tool.flavor
         [(plan.GnuAs) (plan.arg! (&mut step) "--64")]
         [_

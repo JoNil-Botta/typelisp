@@ -11,6 +11,7 @@
 ;# preserve is a typed rejection before anything runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
+(import toolchain_profile_revalidate as rv)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -54,25 +55,16 @@
   (env (__tl_dyn-array ExternalEnvRow))
   (output String))
 
-(defenum ExternalFileShape
-  (ElfFile)
-  (ArchiveFile)
-  (AnyFile))
-
-;: One file the exec layer resolves beneath `root-host` before spawning.
-(defstruct ExternalFileCheck
-  (root-host String)
-  (relative String)
-  (shape ExternalFileShape)
-  (content n.ExpectedContent))
-
+;: `inputs` holds the files the exec layer revalidates beneath their bound
+;: `roots` immediately before spawning.
 (defstruct ExternalStep
   (role ExternalToolRole)
   (tool ExternalToolBinding)
   (helpers (__tl_dyn-array ExternalToolBinding))
   (argv svec.Vec)
   (env (__tl_dyn-array ExternalEnvRow))
-  (inputs (__tl_dyn-array ExternalFileCheck))
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  (inputs (__tl_dyn-array rv.ToolchainFileSeal))
   (input-count i64)
   (output String))
 
@@ -302,6 +294,7 @@
   [tool : (& tool ExternalToolBinding)]
   [helpers : (& helpers (__tl_dyn-array ExternalToolBinding))]
   [env : (& env (__tl_dyn-array ExternalEnvRow))]
+  [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
   [capacity : i64]
   [output : (& output str)]) : ExternalStep
   (ExternalStep
@@ -310,7 +303,8 @@
     (copy-tools helpers)
     (svec.new)
     (copy-env env)
-    (__tl_make-array ExternalFileCheck capacity)
+    (rv.copy-roots roots)
+    (__tl_make-array rv.ToolchainFileSeal capacity)
     0
     (string.copy output)))
 
@@ -359,11 +353,11 @@
     (str_cat.str-cat root relative)
     (str_cat.str-cat root "/" relative)))
 
-(define (shape-of [kind : (& kind n.NativeFileKind)]) : ExternalFileShape
+(define (shape-of [kind : (& kind n.NativeFileKind)]) : rv.FileShape
   (match kind
-    [(or (n.ObjectFile) (n.SharedObjectFile)) (ElfFile)]
-    [(n.StaticArchiveFile) (ArchiveFile)]
-    [_ (AnyFile)]))
+    [(or (n.ObjectFile) (n.SharedObjectFile)) (rv.ElfFile)]
+    [(n.StaticArchiveFile) (rv.ArchiveFile)]
+    [_ (rv.AnyFile)]))
 
 ;: Resolve `path` through its root binding, record the pre-spawn check and
 ;: append the host path as one argv element.
@@ -395,10 +389,11 @@
           (reject (UnsupportedEvent) ordinal "input check capacity exceeded")))
       (set!
         (array-ref step.inputs step.input-count)
-        (ExternalFileCheck
-          (tuple-ref bound 1)
+        (rv.ToolchainFileSeal
+          (string.copy (& path.root-id))
           (string.copy (& path.relative))
           (shape-of (& path.kind))
+          -1
           (clone.deep path.content)))
       (set! step.input-count (+ step.input-count 1))
       (arg! step (& host))
@@ -886,6 +881,7 @@
         (& request.tool)
         (& request.helpers)
         (& request.env)
+        (& request.roots)
         (array-length (& request.input.manifest.events))
         (& request.output))]
     (for [i (iterator.range 0 (svec.len prefix))]

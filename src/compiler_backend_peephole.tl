@@ -292,7 +292,7 @@
   (let
     [stamp : i64 (+ b 1)]
     [tidx : i64
-      (if (= lbl next-label)
+      (if (and (< (+ b 1) cs.block-count) (= lbl next-label))
         (begin
           (set! (array-ref cs.reaches-next b) 1)
           (+ b 1))
@@ -2112,7 +2112,7 @@
                                 (set! st.run (+ p 6))]))))))))
               (set!
                 p
-                (if (and st.ok (< (+ p 12) end))
+                (if (and st.ok (<= (+ p 11) end))
                   (compiler-backend-rsp-rebase-find-rbp data (+ p 6) end)
                   -1))))))
       (when (and st.valid push?) (+= st.delta 8))
@@ -2289,7 +2289,12 @@
                           (= (asm-u32 data (+ i 4)) 1819042147)
                           (let
                             [op0 : i64 (asm-byte data (+ i 9))]
-                            (and (!= op0 42) (!= op0 37) (!= op0 40))))
+                            (and
+                              (!= op0 42)
+                              (!= op0 37)
+                              (!= op0 40)
+                              (!= op0 32)
+                              (!= op0 9))))
                         (set! done? true))]
                     [(= b0 46) (set! done? true)]
                     [(= b0 35)
@@ -2330,7 +2335,16 @@
                           (asm-byte-is? data (- end 6) 40))
                         (set! cand-p (- end 6)))
                       (cond
-                        [(and sp8? (!= b0 105) (or (= op0 37) (= op0 36)))
+                        [(and
+                            sp8?
+                            (!= b0 105)
+                            (!= b0 118)
+                            (or (= op0 37) (= op0 36))
+                            (not
+                              (and
+                                (= op0 37)
+                                (< (+ i 12) end)
+                                (asm-byte-is? data (+ i 12) 58))))
                           (set! no-rbp? true)]
                         [(and
                             (>= (- end i) 18)
@@ -5871,6 +5885,8 @@
               (< (- end te) 12)
               (!= last-b 41)
               (!= last-b 112)
+              (!= last-b 32)
+              (!= last-b 9)
               (let
                 [op0 : i64 (asm-byte data (+ te 1))]
                 (or
@@ -6622,7 +6638,12 @@
                       (< (+ te 1) le)
                       (let
                         [op0 : i64 (asm-byte data (+ te 1))]
-                        (and (!= op0 42) (!= op0 37) (!= op0 40)))
+                        (and
+                          (!= op0 42)
+                          (!= op0 37)
+                          (!= op0 40)
+                          (!= op0 32)
+                          (!= op0 9)))
                       (not
                         (and
                           (has-bits? lflags 4096)
@@ -6662,6 +6683,8 @@
                         (asm-byte-is? data (+ ms 1) 117)))
                     (!= last-b 41)
                     (!= last-b 112)
+                    (!= last-b 32)
+                    (!= last-b 9)
                     (< (+ te 1) le)
                     (< (- le te) 12)
                     (let
@@ -27093,3 +27116,201 @@ k:
           (& ce-out)
           ".Lloop_hdr_branch_cold_true:\n    call _tl_outline_1\n    call cold_exit_b\n"))
       "O2 OutlineRanges outlines non-loop _branch_cold_* blocks while keeping warm loop blocks untouched")))
+
+(test
+  peephole-fastpath-guard-edge-cases
+  (let
+    [be : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new (ci.intern-compat-state-new))]
+    [empty-regs : (__tl_dyn-array String) (__tl_make-array String 0)]
+    [seg-off : String "    movq %fs:-8(%rbp), %rax\n"]
+    [seg-bare : String "    movq %fs:(%rbp), %rax\n"]
+    [vpor-3op : String "    vpor %ymm0, -32(%rbp), %ymm1\n"]
+    [call-sp : String "    call  *-8(%rbp)\n"]
+    [trunc-ref : String "    movq -8(%rbp),(%rbp"]
+    [r-seg-off : CompilerBackendRspRebaseAnchoredResult
+      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& seg-off)
+        32
+        true
+        (& empty-regs)
+        0
+        (& empty-regs)
+        0
+        4
+        0
+        -2
+        be)]
+    [r-seg-bare : CompilerBackendRspRebaseAnchoredResult
+      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& seg-bare)
+        32
+        true
+        (& empty-regs)
+        0
+        (& empty-regs)
+        0
+        4
+        0
+        -2
+        be)]
+    [r-vpor : CompilerBackendRspRebaseAnchoredResult
+      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& vpor-3op)
+        32
+        true
+        (& empty-regs)
+        0
+        (& empty-regs)
+        0
+        4
+        0
+        -2
+        be)]
+    [r-call-sp : CompilerBackendRspRebaseAnchoredResult
+      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& call-sp)
+        32
+        true
+        (& empty-regs)
+        0
+        (& empty-regs)
+        0
+        4
+        0
+        -2
+        be)]
+    [r-trunc : CompilerBackendRspRebaseAnchoredResult
+      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& trunc-ref)
+        32
+        true
+        (& empty-regs)
+        0
+        (& empty-regs)
+        0
+        4
+        0
+        -2
+        be)]
+    [call-rsp-src : String "    call  *(%rsp)"]
+    [call-rsp-line : be_state.CompilerBackendPeepholeLine
+      (compiler-backend-peephole-parse-line
+        (be_state.CompilerBackendPeepholeParseContext
+          0
+          0
+          (unsafe
+            (string-data (& call-rsp-src))))
+        (string.copy (& call-rsp-src))
+        0
+        (string.string-length (& call-rsp-src))
+        false
+        true)]
+    [add-rsp-src : String "    addq $1, %rsp "]
+    [add-rsp-line : be_state.CompilerBackendPeepholeLine
+      (compiler-backend-peephole-parse-line
+        (be_state.CompilerBackendPeepholeParseContext
+          0
+          0
+          (unsafe
+            (string-data (& add-rsp-src))))
+        (string.copy (& add-rsp-src))
+        0
+        (string.string-length (& add-rsp-src))
+        false
+        true)]
+    [add-rsp-rec : be_state.CompilerBackendPeepholeLineRecord
+      (compiler-backend-peephole-line-record (& add-rsp-line) false)]
+    [walk : CompilerBackendPeepholeWalkState
+      (CompilerBackendPeepholeWalkState
+        0
+        0
+        (be_state.CompilerBackendPeepholeCarrySafeView
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array u8 0))
+        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 4)
+        (__tl_make-array i64 4)
+        0
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        0
+        (- 0 1)
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        0
+        false
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        0
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        0
+        0
+        (- 0 1))]
+    [cs : CarrySafeScan
+      (CarrySafeScan
+        2
+        false
+        (__tl_make-array 10 20)
+        (backend_label_i64_map.with-capacity 0)
+        (__tl_make-array i64 2)
+        (__tl_make-array i64 2)
+        (__tl_make-array i64 2))]
+    (compiler-backend-peephole-records-push! (&mut walk) (& call-rsp-line))
+    (compiler-backend-peephole-records-push! (&mut walk) (& add-rsp-line))
+    (compiler-backend-peephole-carry-note-edge! -1 1 -1 (&mut cs))
+    (test.assert-true
+      (and
+        r-seg-off.ok
+        (string.contains (& r-seg-off.text) "%fs:")
+        (string.contains (& r-seg-off.text) "(%rsp)")
+        (not (string.contains (& r-seg-off.text) "(%rbp)")))
+      "segment-prefixed %rbp offset is rebased instead of skipped")
+    (test.assert-true
+      (not r-seg-bare.ok)
+      "segment-prefixed bare (%rbp) is rejected by rebase audit")
+    (test.assert-true
+      (and
+        r-vpor.ok
+        (string.contains (& r-vpor.text) "(%rsp)")
+        (not (string.contains (& r-vpor.text) "(%rbp)")))
+      "4-letter v* 3-operand %rbp memory source is rebased instead of skipped")
+    (test.assert-true
+      (and
+        r-call-sp.ok
+        (string.contains (& r-call-sp.text) "(%rsp)")
+        (not (string.contains (& r-call-sp.text) "(%rbp)")))
+      "double-spaced indirect call *disp(%rbp) is rebased instead of skipped")
+    (test.assert-true
+      (not r-trunc.ok)
+      "truncated second (%rbp ref at end = p + 12 is caught by rebase audit")
+    (test.assert-true
+      (not
+        (has-bits?
+          add-rsp-rec.meta
+          compiler-backend-peephole-record-sweep-inert-bit))
+      "trailing space on short %rsp instruction does not bypass SWAR scan")
+    (test.assert-true
+      (and
+        (not
+          (has-bits?
+            (array-ref walk.lines 0).meta
+            compiler-backend-peephole-record-sweep-inert-bit))
+        (not
+          (has-bits?
+            (array-ref walk.lines 1).meta
+            compiler-backend-peephole-record-sweep-inert-bit)))
+      "double-spaced indirect call and trailing-space %rsp bypass inert fast paths")
+    (test.assert-true
+      (and
+        (= (array-ref cs.preds 0) 0)
+        (= (array-ref cs.preds 1) 0)
+        (= (array-ref cs.reaches-next 1) 0))
+      "malformed none target on last block does not OOB carry-safe scan")))

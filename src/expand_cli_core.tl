@@ -520,14 +520,14 @@
   (:cold) : i64
   (let
     [end : i64 (+ start 1)]
-    (while (and
-      (< end frames.len)
-      (>
-        (array-ref
-          frames.slots
-          (+ (* end expand.compiler-expand-frame-words) 6))
-        1))
-      (set! end (+ end 1)))
+    [more : bool true]
+    (while (and more (< end frames.len))
+      (let
+        [frame : expand.CompilerExpandFrame
+          (expand.compiler-expand-frame-ref frames end)]
+        (if (> frame.depth 1)
+          (set! end (+ end 1))
+          (set! more false))))
     end))
 
 (define (selfhost-expand-declarations-note)
@@ -859,7 +859,7 @@
           (&
             (str_cat.str-cat
               "expand: no macro invocation at "
-              (string.copy (& config.input-path))
+              (selfhost-expand-portable config (& config.input-path))
               ":"
               (string.int->string config.line)
               ":"
@@ -870,19 +870,25 @@
         (selfhost-expand-report-diagnostics diagnostics)
         1])))
 
+(define (selfhost-expand-report-unreadable
+  [config : (& config SelfhostExpandConfig)]
+  [error : io.IoError])
+  (:cold) : unit
+  (events.report-error
+    (&
+      (str_cat.str-cat
+        "expand: cannot read '"
+        (selfhost-expand-portable config (& config.input-path))
+        "': "
+        (io.error-message error)
+        "\n"))))
+
 ;; The text of the inspected source, or "" after reporting why it is unreadable.
 (define (selfhost-expand-read [config : (& config SelfhostExpandConfig)])
   (:cold) : String
   (match (io.try-read-file (& config.input-path))
     [(ErrIoBytes error)
-      (events.report-error
-        (&
-          (str_cat.str-cat
-            "expand: cannot read '"
-            (string.copy (& config.input-path))
-            "': "
-            (io.error-message error)
-            "\n")))
+      (selfhost-expand-report-unreadable config error)
       ""]
     [(OkIoBytes contents) (byte_buf.to-string contents)]))
 
@@ -890,8 +896,8 @@
   (:cold) : i64
   (if (string.eq (& config.manifest-path) "")
     (match (io.try-read-file (& config.input-path))
-      [(ErrIoBytes _)
-        (selfhost-expand-read (& config))
+      [(ErrIoBytes error)
+        (selfhost-expand-report-unreadable (& config) error)
         1]
       [(OkIoBytes contents)
         (let
@@ -931,7 +937,12 @@
   (:cold) : i64
   (let
     [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
-    [manifest-dir : String source-set.manifest-dir]
+    ;; Both the manifest directory and the inspected source are absolute, so
+    ;; they name one file however the two are spelled.
+    [manifest-dir : String
+      (cli_option.compiler-invocation-path
+        (& source-set.manifest-dir)
+        (& config.paths.cwd))]
     [entry-path : String
       (compiler_load.compiler-load-normalize-path
         (&
@@ -987,7 +998,9 @@
         (SelfhostExpandConfig
           (if (string.eq (& config.input-path) "")
             (string.copy (& entry-path))
-            (compiler_load.compiler-load-normalize-path (& config.input-path)))
+            (cli_option.compiler-invocation-path
+              (& config.input-path)
+              (& config.paths.cwd)))
           config.line
           config.col
           config.max-bytes

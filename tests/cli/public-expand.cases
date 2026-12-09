@@ -807,7 +807,21 @@ stderr empty
 stdout contains     producer.src.lib/twice at src/main.tl:6:19-6:38
 exec "{{compiler}}" expand --manifest-path typelisp.pkg --at 6:20 --message-format json > "{{dir}}/relative.ndjson"
 exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg" "{{dir}}/app/src/main.tl" --at 6:20 --message-format json > "{{dir}}/absolute.ndjson"
-sh cd "{{dir}}" && for f in relative absolute; do jq -c 'select(.kind == "macro-expansion")' $f.ndjson > $f.cmp; done && test -s relative.cmp && cmp relative.cmp absolute.cmp
+exec "{{compiler}}" expand --manifest-path typelisp.pkg "{{dir}}/app/src/main.tl" --at 6:20 --message-format json > "{{dir}}/mixed.ndjson"
+exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg" src/main.tl --at 6:20 --message-format json > "{{dir}}/mixed-manifest.ndjson"
+exec "{{compiler}}" expand --manifest-path ../app/typelisp.pkg ./src/../src/main.tl --at 6:20 --message-format json > "{{dir}}/dotted.ndjson"
+sh cd "{{dir}}" && for f in relative absolute mixed mixed-manifest dotted; do jq -c 'select(.kind == "macro-expansion")' $f.ndjson > $f.cmp; done && test -s relative.cmp && for f in absolute mixed mixed-manifest dotted; do cmp relative.cmp $f.cmp || exit 1; done
+# A manifest and source spelled differently still name one file.
+run expand --manifest-path typelisp.pkg "{{dir}}/app/src/main.tl" --at 6:20
+stderr empty
+stdout contains invoked at: src/main.tl:6:19-6:38
+run expand --manifest-path ../app/typelisp.pkg src/main.tl --at 6:20
+stderr empty
+stdout contains invoked at: src/main.tl:6:19-6:38
+# A position outside every invocation names the source as it is portably spelled.
+run expand --manifest-path ../app/typelisp.pkg "{{dir}}/app/src/main.tl" --at 1:1
+exit 1
+stderr contains expand: no macro invocation at src/main.tl:1:1
 sh jq -e -s 'map(select(.kind == "macro-expansion"))[0] | .query.path == "src/main.tl" and .defined_in == "../producer/src/lib.tl" and .expansion == "(+ 21 21)" and .route == "native-tlci" and (.frames | map([.macro, .route])) == [["stdlib.core_macros/when","native-tlci"],["producer.src.lib/twice","native-tlci"]]' "{{dir}}/relative.ndjson" >/dev/null
 run expand --manifest-path missing.pkg
 exit 1

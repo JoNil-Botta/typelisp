@@ -42,7 +42,8 @@
 ;: source path that defines it, the path the invocation is written in and its
 ;: span there (1-based, exclusive end), its nesting depth (1 for an invocation
 ;: no other invocation encloses), and the route that ran its transformer:
-;: "native-tlci" or "source-ctfe". The route never changes the expansion.
+;: "native-tlci", "source-ctfe", or "unknown" when more native macros ran than
+;: the route journal holds. The route never changes the expansion.
 (defstruct CompilerExpandFrame
   (macro-name String)
   (module-path String)
@@ -164,9 +165,12 @@
       (if (< call-path-id 0)
         ""
         (ci.intern-str call-path-id))
-      (if (comptime_diagnostics.compiler-comptime-route-native? name-id)
-        "native-tlci"
-        "source-ctfe")
+      (cond
+        [(comptime_diagnostics.compiler-comptime-route-native? name-id)
+          "native-tlci"]
+        [comptime_diagnostics.compiler-comptime-native-routes-truncated?
+          "unknown"]
+        [else "source-ctfe"])
       (array-ref frames.slots (+ base 2))
       (array-ref frames.slots (+ base 3))
       (array-ref frames.slots (+ base 4))
@@ -338,6 +342,42 @@
           (ast.ast-expr-list-get (& children) index -1)
           inner-depth)))))
 
+;; Whether the invocation of macro `macro-id` at `span` with `provenance`
+;; belongs to the inspected source and covers the position (any position when
+;; `walk.line` is negative).
+(define (compiler-expand-decl-selected?
+  [walk : (& walk CompilerExpandWalk)]
+  [macro-id : i64]
+  [provenance : i64]
+  [span : ast.AstSourceSpan])
+  (:cold) : bool
+  (and
+    (>= macro-id 0)
+    (= (tc.macro-expansion-invocation-path-id provenance) walk.path-id)
+    (or (< walk.line 0) (compiler-expand-span-covers? span walk.line walk.col))))
+
+;; Whether generated declaration `decl` is one a declarations walk records.
+(define (compiler-expand-decl-listed?
+  [walk : (& walk CompilerExpandWalk)]
+  [decl : ast.AstDecl])
+  (:cold) : bool
+  (let
+    [body : i64
+      (match (& decl)
+        [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
+             (Test _ body _ _))
+          body]
+        [_ -1])]
+    (and
+      (>= body 0)
+      (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
+        [(Spanned inner span)
+          (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
+            [(MacroExpansion _ provenance macro-id)
+              (compiler-expand-decl-selected? walk macro-id provenance span)]
+            [_ false])]
+        [_ false]))))
+
 ;; Record a generated declaration whose `MacroExpansion` frame is `wrapper`,
 ;; when the frame belongs to the inspected source and covers the position
 ;; (any position when `walk.line` is negative), with the invocations nested
@@ -357,12 +397,7 @@
     (match (& expr)
       [(MacroExpansion produced provenance macro-id)
         (when
-          (and
-            (>= macro-id 0)
-            (= (tc.macro-expansion-invocation-path-id provenance) walk.path-id)
-            (or
-              (< walk.line 0)
-              (compiler-expand-span-covers? span walk.line walk.col)))
+          (compiler-expand-decl-selected? walk macro-id provenance span)
           (when
             (>= walk.decls.frames.len compiler-expand-list-limit)
             (set! walk.decls.truncated true)
@@ -492,7 +527,8 @@
           [else unit])]
       [_ unit])))
 
-;; `ctx` and `env` are the checked session, resolving types for `walk.types?`.
+;; `ctx` and `env` are the checked session, resolving types for `walk.types?`
+;; of the generated declarations the walk records, and no others.
 (define (compiler-expand-walk-decls!
   [walk : (&mut walk CompilerExpandWalk)]
   [names : doc_expand.DocExpandContext]
@@ -507,7 +543,11 @@
       ctx
       env
       (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
-      (if walk.types?
+      (if (and
+        walk.types?
+        (compiler-expand-decl-listed?
+          walk
+          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))))
         (compiler-expand-decl-type
           ctx
           env

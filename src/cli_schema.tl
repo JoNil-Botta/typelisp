@@ -333,7 +333,8 @@ Summary:
     dependencies built, and inspect one of its sources, the entry by default.
     The expansion is the production expansion the check used; inspecting it
     never builds the inspected source or runs code. Each invocation reports the route that ran its
-    transformer, native TLCI code or source CTFE; the route never changes the
+    transformer, native TLCI code, source CTFE, or unknown once more native
+    macros ran than the route journal holds; the route never changes the
     expansion. Generated declarations list the invocations nested inside them.
 "
     "    --message-format <human|json>\t  Write versioned macro records to stdout in json mode

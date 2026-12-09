@@ -16,6 +16,11 @@
 (define compiler-comptime-native-route-count : i64
   0)
 
+;; Set when a native identity arrived after the journal was full, so an
+;; identity it does not hold ran on an unknown route.
+(define compiler-comptime-native-routes-truncated? : bool
+  false)
+
 ;; The most distinct native macro identities a journal records.
 (define compiler-comptime-native-route-limit : i64
   4096)
@@ -26,6 +31,7 @@
     compiler-comptime-native-routes
     (__tl_make-array i64 compiler-comptime-native-route-limit))
   (set! compiler-comptime-native-route-count 0)
+  (set! compiler-comptime-native-routes-truncated? false)
   (set! compiler-comptime-route-journal? true))
 
 (define (compiler-comptime-route-journal-end!)
@@ -45,17 +51,18 @@
 
 (define (compiler-comptime-route-note-native! [identity-id : i64])
   (:cold) : unit
-  (when
-    (and
-      (<
-        compiler-comptime-native-route-count
-        compiler-comptime-native-route-limit)
-      (not (compiler-comptime-route-native? identity-id)))
-    (set!
-      (array-ref
-        compiler-comptime-native-routes
-        compiler-comptime-native-route-count)
-      identity-id)
-    (set!
+  (unless
+    (compiler-comptime-route-native? identity-id)
+    (if (<
       compiler-comptime-native-route-count
-      (+ compiler-comptime-native-route-count 1))))
+      compiler-comptime-native-route-limit)
+      (begin
+        (set!
+          (array-ref
+            compiler-comptime-native-routes
+            compiler-comptime-native-route-count)
+          identity-id)
+        (set!
+          compiler-comptime-native-route-count
+          (+ compiler-comptime-native-route-count 1)))
+      (set! compiler-comptime-native-routes-truncated? true))))

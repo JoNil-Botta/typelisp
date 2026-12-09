@@ -88,7 +88,9 @@ hand the suffix back to the container parser.
 The reader callback receives a borrowed `reader-input` view supplied by the
 caller and a mutable staging view. The extra view allows an injected source
 to provide a borrowed slice of its remaining bytes without capturing a
-reference in the callback. A file reader can use an empty extra view.
+reference in the callback. A callback cannot capture a borrowed
+`io.FileHandle`, so a file reader fetches each chunk itself and passes the
+unread part as the extra view. Advance that view by `transferred`.
 
 ## Bounded file transform
 
@@ -100,8 +102,9 @@ typelisp run docs/decode_file.tl -- member.zlib member.staging
 ```
 
 The example owns both file handles. It reads through a scratch arena that
-drops each temporary read, and copies each prefix to an 8 KiB staging
-buffer. A second 8 KiB buffer holds output for `io.file-write`. It closes
+drops each temporary read into an 8 KiB pending buffer, and its reader
+copies the unread pending bytes to an 8 KiB staging buffer. A third 8 KiB
+buffer holds output for `io.file-write`. It closes
 both handles, keeps the staging file on successful validation and close,
 and removes it on recoverable failure. Exit code 4 means cleanup failed and
 the caller needs to remove the staging file. Exit code 2 reports a usage or

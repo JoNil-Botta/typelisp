@@ -449,21 +449,32 @@
   0)
 (define short-read-close-count : i64
   0)
-(define short-read-token : i64
-  0)
+
+;: The fixture handle is drained to EOF when opened, so a probe read returns
+;: no bytes only on that handle; a fresh open of the path would return data.
+(define (assert-short-read-handle
+  [handle : (& handle io.FileHandle)]
+  [message : String]) : unit
+  (match (io.file-read-chunk handle 1)
+    [(OkIoRead chunk)
+      (test.assert-i64-eq (byte_buf.len (& chunk.bytes)) 0 message)]
+    [(ErrIoRead _) (io.panic "probe short-read handle")]))
 
 (define (open-short-read-source [path : (& path str)]) : io.FileHandle
   (match (io.file-open path (OpenRead))
     [(OkIoFile handle)
-      (set! short-read-token (io.format-writer-context-FileHandle handle))
+      (match (io.file-read-chunk (& handle) 64)
+        [(OkIoRead chunk)
+          (test.assert-i64-eq
+            (byte_buf.len (& chunk.bytes))
+            13
+            "drain short-read fixture")]
+        [(ErrIoRead _) (io.panic "drain short-read fixture")])
       handle]
     [(ErrIoFile _) (io.panic "open short-read fixture")]))
 
-(define (one-byte-read [handle : io.FileHandle] [requested : i64]) : io.ResultIoRead
-  (test.assert-i64-eq
-    (io.format-writer-context-FileHandle handle)
-    short-read-token
-    "injected read handle")
+(define (one-byte-read [handle : (& handle io.FileHandle)] [requested : i64]) : io.ResultIoRead
+  (assert-short-read-handle handle "injected read handle")
   (let
     [bytes : byte_buf.ByteBuf (byte_buf.with-capacity requested)]
     (if (= short-read-position 256)
@@ -474,25 +485,18 @@
         (OkIoRead (io.FileRead bytes false))))))
 
 (define (count-source-close [handle : io.FileHandle]) : io.ResultIoUnit
-  (test.assert-i64-eq
-    (io.format-writer-context-FileHandle handle)
-    short-read-token
-    "injected close handle")
+  (assert-short-read-handle (& handle) "injected close handle")
   (set! short-read-close-count (+ short-read-close-count 1))
   (io.file-close handle))
 
-(define (zero-progress-read [handle : io.FileHandle] [_requested : i64]) : io.ResultIoRead
-  (test.assert-i64-eq
-    (io.format-writer-context-FileHandle handle)
-    short-read-token
-    "zero-progress handle")
+(define (zero-progress-read
+  [handle : (& handle io.FileHandle)]
+  [_requested : i64]) : io.ResultIoRead
+  (assert-short-read-handle handle "zero-progress handle")
   (OkIoRead (io.FileRead (byte_buf.new) false)))
 
-(define (failed-read [handle : io.FileHandle] [_requested : i64]) : io.ResultIoRead
-  (test.assert-i64-eq
-    (io.format-writer-context-FileHandle handle)
-    short-read-token
-    "failed-read handle")
+(define (failed-read [handle : (& handle io.FileHandle)] [_requested : i64]) : io.ResultIoRead
+  (assert-short-read-handle handle "failed-read handle")
   (ErrIoRead (IoSystemCode 13 "injected")))
 
 (define (failed-close [handle : io.FileHandle]) : io.ResultIoUnit

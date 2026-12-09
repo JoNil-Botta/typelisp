@@ -6717,6 +6717,36 @@
     (compiler-typecheck-ok? "(define (main [x : i64]) : bool (= 3000000000 x))")
     (compiler-typecheck-ok?
       "(define (main) : i32 (let [x -2147483648] [y 2147483647] (+ x y)))")
+    ;; Wide integer literals in SPMD bodies and borrowed ArrayRef indices.
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (+ i 3000000000))))")
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8])
+    (let [x : i64 3000000000] [y : i64 (+ 3000000000 1)]
+      (set! (array-ref out i) (+ i (+ x y))))))")
+    (compiler-typecheck-ok?
+      "(define (main [out : (__tl_dyn-array i64)]) : unit
+  (foreach ([i : i64 0 8])
+    (if (< i 4) (set! (array-ref out i) 3000000000) unit)))")
+    (compiler-typecheck-ok?
+      "(define (main) : i64 (spmd-reduce sum ([i : i64 0 8]) 3000000000 i))")
+    (compiler-typecheck-ok?
+      "(define (main) : i64
+  (spmd-reduce sum ([i : i64 0 8]) 3000000000 (+ i 3000000000)))")
+    (compiler-typecheck-error-ok?
+      "(define (main) : unit (foreach ([i : i64 0 8]) (let [x 3000000000] unit)))"
+      "typecheck: integer literal 3000000000 does not fit expected type i32")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i32 (spmd-reduce sum ([i : i32 0 8]) 3000000000 i))"
+      "typecheck: integer literal 3000000000 does not fit expected type i32")
+    (compiler-typecheck-ok?
+      "(define (borrow-shared [arr : (& a (Array i64 1))]) : i64
+  (deref (& (array-ref arr 3000000000))))
+(define (borrow-mut [arr : (&mut a (Array i64 1))]) : unit
+  (let [r (&mut (array-ref arr 3000000000))]
+    (set! (deref r) 1)))")
     (compiler-typecheck-ok?
       "(define gx : f32 1.0)
 (define (id [x : f32]) : f32 x)

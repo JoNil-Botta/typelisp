@@ -12,3 +12,5 @@ integer_literal_default_i32_println_reject|check-fail|tests/safety/integer_liter
 cast_integer_literal_u64_overflow_reject|check-fail|tests/safety/cast_integer_literal_u64_overflow_reject.tl|tests/safety/cast_integer_literal_u64_overflow_reject.tl:3:9|integer literal 18446744073709551617 does not fit expected type u64
 cast_integer_literal_i64_underflow_reject|check-fail|tests/safety/cast_integer_literal_i64_underflow_reject.tl|tests/safety/cast_integer_literal_i64_underflow_reject.tl:3:9|integer literal -9223372036854775809 does not fit expected type i64
 cast_integer_literal_wide_valid_ok|run-exit|tests/safety/cast_integer_literal_wide_valid_ok.tl|42|-
+spmd_wide_integer_literals_ok|run-exit|tests/safety/spmd_wide_integer_literals_ok.tl|42|-
+borrow_array_ref_wide_index_ok|check-ok|tests/safety/borrow_array_ref_wide_index_ok.tl|-|-

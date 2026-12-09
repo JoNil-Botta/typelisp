@@ -3582,7 +3582,10 @@
   ;; The serial of the selected body lease whose typing is inside a `let`
   ;; lambda initializer that was typed beforehand, or 0
   ;; (`tc-infer-selected-let-init-at`).
-  (let-lambda-pretyped-lease u64))
+  (let-lambda-pretyped-lease u64)
+  ;; Active during post-typecheck SPMD classification passes that re-query
+  ;; already-validated subexpressions without outer expected types.
+  (spmd-classifying? bool))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -5606,13 +5609,16 @@
     [(ast.AstMaybeType.No)
       (match literal
         [(ast.AstLiteral.Int value text)
-          (if (tc-selected-lowering-ready? (tc-context-body-state ctx))
+          (if (or
+            (tc-post-typecheck-literal-query? (tc-context-body-state ctx))
+            (tc-integer-literal-fits-i32? value (& text)))
             (ResultTcType.Ok (ast.AstType.I32))
-            (tc-integer-literal-type-with-expected
-              ctx
-              value
-              text
-              (ast.AstType.I32)))]
+            (ResultTcType.Err
+              (tc-integer-literal-range-message
+                ctx
+                value
+                text
+                (ast.AstType.I32))))]
         [(ast.AstLiteral.Float text) (tc-float-literal-f64-type text)]
         [(ast.AstLiteral.Bool _) (ResultTcType.Ok (ast.AstType.Bool))]
         [(ast.AstLiteral.Char _) (ResultTcType.Ok (ast.AstType.Char))]
@@ -5887,18 +5893,8 @@
     intern
     bind)
   (match (tc-global-shared-view expr)
-    [(Spanned inner-id at)
-      (tc-infer-spanned-operand
-        ctx
-        env
-        inner-id
-        at
-        expected
-        allow-mut-by-value-borrow
-        ordinary?
-        syntax
-        source
-        sink)]
+    [(Spanned _ _)
+      (TcSelectedResult.Err (tc-selected-error typed.TypedError.Shape) sink)]
     [(ast.AstExpr.Literal literal)
       (match sink
         [(TcSelectedSink.Query)
@@ -23333,82 +23329,7 @@
     lease
     intern
     bind)
-  (match expr
-    [(ast.AstExpr.Var name)
-      (if (not (tc-source-dotted-name? ctx name))
-        (let
-          [binding : ResultTcBinding
-            (tc-var-binding-after-local-field-check-mode
-              ctx
-              env
-              name
-              (tc-hygiene-name-text-id-for-session
-                (tc-context-structural-session ctx)
-                name)
-              false)]
-          ;; A module value is a permanent static place of its own.
-          [global : i64
-            (match (& binding)
-              [(ResultTcBinding.Ok _ _ origin)
-                (match origin
-                  [(TcBindingOrigin.Unrepresented)
-                    (tc-selected-global-index ctx env name)]
-                  [_ -1])]
-              [_ -1])]
-          (if (< global 0)
-            (tc-selected-place-root env binding sink)
-            (tc-selected-global-place-of
-              ctx
-              (&
-                (match binding
-                  [(ResultTcBinding.Ok type _ _) type]
-                  [_ ast.AstType.Unit]))
-              global
-              name
-              (& source)
-              sink)))
-        (match (tc-selected-dotted-field
-          ctx
-          env
-          (typed.TypedSyntax.Source id)
-          name)
-          [(TcSelectedDotted.Field rewritten)
-            (tc-infer-selected-place-node ctx env id rewritten source sink)]
-          [(TcSelectedDotted.Err message)
-            (TcSelectedPlaceResult.Err message sink)]
-          ;; A module-qualified name of a module value is its static place.
-          [(TcSelectedDotted.No)
-            (let
-              [global : i64 (tc-selected-global-index ctx env name)]
-              (if (< global 0)
-                (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)
-                (match (tc-expr-id ctx env id)
-                  [(ResultTcType.Err message)
-                    (TcSelectedPlaceResult.Err message sink)]
-                  [(ResultTcType.Ok type)
-                    (tc-selected-global-place-of
-                      ctx
-                      (& type)
-                      global
-                      name
-                      (& source)
-                      sink)])))]))]
-    ;; An expansion or an annotation is transparent to the place it forms.
-    [(ast.AstExpr.MacroExpansion expanded _ macro-name-id)
-      (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
-        [(TcMacroUnsafeEnterResult inner-env unsafe-save)
-          (let
-            [result
-              (tc-infer-selected-place-id
-                ctx
-                inner-env
-                expanded
-                (& source)
-                sink)]
-            (tc-macro-unsafe-leave! ctx unsafe-save)
-            result)])]
-    [(ast.AstExpr.Ann inner _)
-      (tc-infer-selected-place-id ctx env inner (& source) sink)]
+  (match (& expr)
     [(ast.AstExpr.Spanned inner span)
       (match (tc-infer-selected-place-id
         ctx
@@ -23432,36 +23353,168 @@
               span
               message)
             next)])]
-    [(ast.AstExpr.TupleRef receiver index)
-      (tc-selected-place-tuple
-        ctx
-        index
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [(ast.AstExpr.StructGet receiver field)
-      (tc-selected-place-field
-        ctx
-        env
-        field
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [(ast.AstExpr.ArrayRef receiver index)
-      (tc-infer-selected-array-place ctx env receiver index (& source) sink)]
-    [(ast.AstExpr.BoxTake receiver)
-      (tc-selected-place-box
-        ctx
-        (TcMaybeTypeEnv.Some env)
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    ;; `(box-get b)` names the same contents place as `box-take`; only the
-    ;; access (a read, a borrow) differs, and the consumer decides it.
-    [(ast.AstExpr.BoxGet receiver)
-      (tc-selected-place-box
-        ctx
-        (TcMaybeTypeEnv.Some env)
-        (& source)
-        (tc-infer-selected-receiver-place ctx env receiver (& source) sink))]
-    [_ (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)]))
+    [_
+      (if (>= tc-expr-typecheck-depth (tc-expr-typecheck-depth-limit))
+        (TcSelectedPlaceResult.Err
+          (tc-kind-message
+            (cdiag.CompilerTypecheckKind.ComptimeConstraint)
+            "typecheck: expression nesting exceeds the limit of 4608 levels")
+          sink)
+        (let
+          [saved-depth : i64 tc-expr-typecheck-depth]
+          (set! tc-expr-typecheck-depth (+ saved-depth 1))
+          (let
+            [result
+              (match expr
+                [(ast.AstExpr.Var name)
+                  (if (not (tc-source-dotted-name? ctx name))
+                    (let
+                      [binding : ResultTcBinding
+                        (tc-var-binding-after-local-field-check-mode
+                          ctx
+                          env
+                          name
+                          (tc-hygiene-name-text-id-for-session
+                            (tc-context-structural-session ctx)
+                            name)
+                          false)]
+                      ;; A module value is a permanent static place of its own.
+                      [global : i64
+                        (match (& binding)
+                          [(ResultTcBinding.Ok _ _ origin)
+                            (match origin
+                              [(TcBindingOrigin.Unrepresented)
+                                (tc-selected-global-index ctx env name)]
+                              [_ -1])]
+                          [_ -1])]
+                      (if (< global 0)
+                        (tc-selected-place-root env binding sink)
+                        (tc-selected-global-place-of
+                          ctx
+                          (&
+                            (match binding
+                              [(ResultTcBinding.Ok type _ _) type]
+                              [_ ast.AstType.Unit]))
+                          global
+                          name
+                          (& source)
+                          sink)))
+                    (match (tc-selected-dotted-field
+                      ctx
+                      env
+                      (typed.TypedSyntax.Source id)
+                      name)
+                      [(TcSelectedDotted.Field rewritten)
+                        (tc-infer-selected-place-node
+                          ctx
+                          env
+                          id
+                          rewritten
+                          source
+                          sink)]
+                      [(TcSelectedDotted.Err message)
+                        (TcSelectedPlaceResult.Err message sink)]
+                      ;; A module-qualified name of a module value is its static place.
+                      [(TcSelectedDotted.No)
+                        (let
+                          [global : i64 (tc-selected-global-index ctx env name)]
+                          (if (< global 0)
+                            (tc-selected-place-unrepresented
+                              (tc-expr-id ctx env id)
+                              sink)
+                            (match (tc-expr-id ctx env id)
+                              [(ResultTcType.Err message)
+                                (TcSelectedPlaceResult.Err message sink)]
+                              [(ResultTcType.Ok type)
+                                (tc-selected-global-place-of
+                                  ctx
+                                  (& type)
+                                  global
+                                  name
+                                  (& source)
+                                  sink)])))]))]
+                ;; An expansion or an annotation is transparent to the place it forms.
+                [(ast.AstExpr.MacroExpansion expanded _ macro-name-id)
+                  (match (tc-macro-unsafe-enter-expansion!
+                    ctx
+                    env
+                    macro-name-id)
+                    [(TcMacroUnsafeEnterResult inner-env unsafe-save)
+                      (let
+                        [result
+                          (tc-infer-selected-place-id
+                            ctx
+                            inner-env
+                            expanded
+                            (& source)
+                            sink)]
+                        (tc-macro-unsafe-leave! ctx unsafe-save)
+                        result)])]
+                [(ast.AstExpr.Ann inner _)
+                  (tc-infer-selected-place-id ctx env inner (& source) sink)]
+                [(ast.AstExpr.Spanned _ _)
+                  (TcSelectedPlaceResult.Err
+                    (tc-selected-error typed.TypedError.Shape)
+                    sink)]
+                [(ast.AstExpr.TupleRef receiver index)
+                  (tc-selected-place-tuple
+                    ctx
+                    index
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [(ast.AstExpr.StructGet receiver field)
+                  (tc-selected-place-field
+                    ctx
+                    env
+                    field
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [(ast.AstExpr.ArrayRef receiver index)
+                  (tc-infer-selected-array-place
+                    ctx
+                    env
+                    receiver
+                    index
+                    (& source)
+                    sink)]
+                [(ast.AstExpr.BoxTake receiver)
+                  (tc-selected-place-box
+                    ctx
+                    (TcMaybeTypeEnv.Some env)
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                ;; `(box-get b)` names the same contents place as `box-take`; only the
+                ;; access (a read, a borrow) differs, and the consumer decides it.
+                [(ast.AstExpr.BoxGet receiver)
+                  (tc-selected-place-box
+                    ctx
+                    (TcMaybeTypeEnv.Some env)
+                    (& source)
+                    (tc-infer-selected-receiver-place
+                      ctx
+                      env
+                      receiver
+                      (& source)
+                      sink))]
+                [_
+                  (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)])]
+            (set! tc-expr-typecheck-depth saved-depth)
+            result)))]))
 
 ;; A form the place resolver projects through (as opposed to a value). The
 ;; bootstrap bridge `(box-get b)` (`__tl-box-place`) names the same contents
@@ -25807,7 +25860,8 @@
         (__tl_make-array i64 0)
         false
         (__tl_make-array i64 0)
-        (cast 0 : u64)))
+        (cast 0 : u64)
+        false))
     (TcBodyState
       (cast
         (unsafe
@@ -25890,8 +25944,38 @@
 
 (define (tc-selected-lowering-ready? [state : TcBodyState]) : bool
   (let
-    [data : TcBodyStateData (tc-body-state-data-value state)]
-    (and data.selected-lowering? data.selected-ready?)))
+    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+    (unsafe
+      (and (deref view).selected-lowering? (deref view).selected-ready?))))
+
+(define (tc-body-spmd-classifying? [state : TcBodyState]) : bool
+  (unsafe
+    (deref (tc-body-state-view state)).spmd-classifying?))
+
+(define (tc-body-spmd-classifying-set! [state : TcBodyState] [active? : bool]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).spmd-classifying? active?)))
+
+;; Lowering and post-typecheck SPMD classification re-query subexpressions
+;; without their outer expected types after typechecking already validated
+;; integer literal ranges.
+(define (tc-post-typecheck-literal-query? [state : TcBodyState]) : bool
+  (let
+    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+    (unsafe
+      (or
+        (deref view).spmd-classifying?
+        (and (deref view).selected-lowering? (deref view).selected-ready?)))))
+
+(defmacro (tc-with-spmd-classification [ctx : Expr] [body : Expr]) : Expr
+  `(let
+    [_spmd-state : TcBodyState (tc-context-body-state ,ctx)]
+    [_spmd-prev : bool (tc-body-spmd-classifying? _spmd-state)]
+    (tc-body-spmd-classifying-set! _spmd-state true)
+    (let
+      [_spmd-result ,body]
+      (tc-body-spmd-classifying-set! _spmd-state _spmd-prev)
+      _spmd-result)))
 
 (define (tc-selected-lowering-finish! [state : TcBodyState]) : unit
   (let
@@ -54350,6 +54434,21 @@
     " does not fit expected type "
     (tc-type-render (tc-type-without-regions (tc-resolve-type ctx expected)))))
 
+(define (tc-integer-literal-fits-i32? [value : i64] [text : (& text str)]) : bool
+  (if (> (string.string-length text) 0)
+    (if (ast.ast-int-literal-negative? text)
+      (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483648"
+        "80000000"
+        "10000000000000000000000000000000")
+      (ast.ast-int-literal-magnitude-fits-limit?
+        text
+        "2147483647"
+        "7fffffff"
+        "1111111111111111111111111111111"))
+    (and (>= value -2147483648) (<= value 2147483647))))
+
 (define (tc-integer-literal-type-with-expected
   [ctx : TcContext]
   [value : i64]
@@ -54359,97 +54458,98 @@
     [resolved-expected : ast.AstType (tc-resolve-type-ref ctx (& expected))]
     [resolved : ast.AstType (tc-type-without-regions-ref (& resolved-expected))]
     (if (tc-integer-type-ref? (& resolved))
-      (if (let
-        [text : String (string.copy (& text))]
-        [ty : ast.AstType (tc-global-shared-view resolved)]
-        (if (> (string.string-length text) 0)
-          (if (ast.ast-int-literal-negative? text)
-            (match (tc-type-strip-region ty)
-              [(I8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "128"
-                  "80"
-                  "10000000")]
-              [(I16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "32768"
-                  "8000"
-                  "1000000000000000")]
-              [(I32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "2147483648"
-                  "80000000"
-                  "10000000000000000000000000000000")]
-              [(I64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "9223372036854775808"
-                  "8000000000000000"
-                  "1000000000000000000000000000000000000000000000000000000000000000")]
-              [_ false])
-            (match (tc-type-strip-region ty)
-              [(I8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "127"
-                  "7f"
-                  "1111111")]
-              [(I16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "32767"
-                  "7fff"
-                  "111111111111111")]
-              [(I32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "2147483647"
-                  "7fffffff"
-                  "1111111111111111111111111111111")]
-              [(I64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "9223372036854775807"
-                  "7fffffffffffffff"
-                  "111111111111111111111111111111111111111111111111111111111111111")]
-              [(U8)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "255"
-                  "ff"
-                  "11111111")]
-              [(U16)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "65535"
-                  "ffff"
-                  "1111111111111111")]
-              [(U32)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "4294967295"
-                  "ffffffff"
-                  "11111111111111111111111111111111")]
-              [(U64)
-                (ast.ast-int-literal-magnitude-fits-limit?
-                  text
-                  "18446744073709551615"
-                  "ffffffffffffffff"
-                  "1111111111111111111111111111111111111111111111111111111111111111")]
-              [_ false]))
-          (match (tc-type-strip-region ty)
-            [(I8) (and (>= value -128) (<= value 127))]
-            [(I16) (and (>= value -32768) (<= value 32767))]
-            [(I32) (and (>= value -2147483648) (<= value 2147483647))]
-            [(I64) true]
-            [(U8) (and (>= value 0) (<= value 255))]
-            [(U16) (and (>= value 0) (<= value 65535))]
-            [(U32) (and (>= value 0) (<= value 4294967295))]
-            [(U64) (>= value 0)]
-            [_ false])))
+      (if (or
+        (tc-post-typecheck-literal-query? (tc-context-body-state ctx))
+        (let
+          [ty : ast.AstType (tc-type-strip-region-ref (& resolved))]
+          (if (> (string.string-length (& text)) 0)
+            (if (ast.ast-int-literal-negative? (& text))
+              (match ty
+                [(I8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "128"
+                    "80"
+                    "10000000")]
+                [(I16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "32768"
+                    "8000"
+                    "1000000000000000")]
+                [(I32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "2147483648"
+                    "80000000"
+                    "10000000000000000000000000000000")]
+                [(I64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "9223372036854775808"
+                    "8000000000000000"
+                    "1000000000000000000000000000000000000000000000000000000000000000")]
+                [_ false])
+              (match ty
+                [(I8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "127"
+                    "7f"
+                    "1111111")]
+                [(I16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "32767"
+                    "7fff"
+                    "111111111111111")]
+                [(I32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "2147483647"
+                    "7fffffff"
+                    "1111111111111111111111111111111")]
+                [(I64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "9223372036854775807"
+                    "7fffffffffffffff"
+                    "111111111111111111111111111111111111111111111111111111111111111")]
+                [(U8)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "255"
+                    "ff"
+                    "11111111")]
+                [(U16)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "65535"
+                    "ffff"
+                    "1111111111111111")]
+                [(U32)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "4294967295"
+                    "ffffffff"
+                    "11111111111111111111111111111111")]
+                [(U64)
+                  (ast.ast-int-literal-magnitude-fits-limit?
+                    (& text)
+                    "18446744073709551615"
+                    "ffffffffffffffff"
+                    "1111111111111111111111111111111111111111111111111111111111111111")]
+                [_ false]))
+            (match ty
+              [(I8) (and (>= value -128) (<= value 127))]
+              [(I16) (and (>= value -32768) (<= value 32767))]
+              [(I32) (and (>= value -2147483648) (<= value 2147483647))]
+              [(I64) true]
+              [(U8) (and (>= value 0) (<= value 255))]
+              [(U16) (and (>= value 0) (<= value 65535))]
+              [(U32) (and (>= value 0) (<= value 4294967295))]
+              [(U64) (>= value 0)]
+              [_ false]))))
         (Ok resolved-expected)
         (Err (tc-integer-literal-range-message ctx value text expected)))
       (Ok (I32)))))
@@ -58884,15 +58984,20 @@
     expr
     expected))
 
-(define (tc-integer-literal-expr? [ctx : TcContext] [expr : ast.AstExpr]) : bool
+(define (tc-integer-literal-expr-ref?
+  [ctx : TcContext]
+  [expr : (& expr ast.AstExpr)]) : bool
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-bases ctx)
-    (& expr))
+    expr)
     [(Literal lit)
       (match lit
         [(Int _ _) true]
         [_ false])]
     [_ false]))
+
+(define (tc-integer-literal-expr? [ctx : TcContext] [expr : ast.AstExpr]) : bool
+  (tc-integer-literal-expr-ref? ctx (& expr)))
 
 ;; Literal classification only peels span/expansion wrappers and cannot install
 ;; another pool. Snapshot its owner at the public boundary and keep that scalar
@@ -76623,9 +76728,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -76676,9 +76783,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -76778,9 +76887,11 @@
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     (set!
       result
-      (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
-        [(Ok _) Ok]
-        [(Err message) (Err message)]))
+      (tc-with-spmd-classification
+        ctx
+        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+          [(Ok _) ResultTcUnit.Ok]
+          [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
     result))
 
@@ -77028,7 +77139,10 @@
         Local
         ForeachIndex)]
     [_
-      (try (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value))]
+      (try
+        (tc-with-spmd-classification
+          ctx
+          (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value)))]
     Ok))
 
 (define (tc-spmd-expr
@@ -77622,39 +77736,12 @@
                   (Ok (TcSpmdExprInfo expr-ty class spmd-env))]
                 [else (tc-spmd-finish-ctx ctx (& expr-ty) class spmd-env)])]
             [(Missing) (tc-spmd-finish-ctx ctx (& expr-ty) Uniform spmd-env)])))]
-    [(Ann inner-box _)
+    [(or (Ann inner-box _) (Cast inner-box _))
       (let
         [inner : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases inner-box)]
         [info : TcSpmdExprInfo
-          (try
-            (tc-spmd-expr-with-expected-or-actual
-              ctx
-              expr-bases
-              env
-              spmd-env
-              inner
-              (ast.clone-ast-type (& expr-ty))))]
-        (match info
-          [(TcSpmdExprInfo _ class next-spmd-env)
-            (tc-spmd-finish-ctx ctx (& expr-ty) class next-spmd-env)]))]
-    [(Cast inner-box _)
-      (let
-        [inner : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases inner-box)]
-        [info : TcSpmdExprInfo
-          (try
-            (match (tc-cast-integer-literal-expected ctx inner-box)
-              [(ast.AstMaybeType.Some lit-ty)
-                (tc-spmd-expr-with-expected-or-actual
-                  ctx
-                  expr-bases
-                  env
-                  spmd-env
-                  inner
-                  lit-ty)]
-              [(ast.AstMaybeType.No)
-                (tc-spmd-expr ctx expr-bases env spmd-env inner)]))]
+          (try (tc-spmd-expr ctx expr-bases env spmd-env inner))]
         (match info
           [(TcSpmdExprInfo _ class next-spmd-env)
             (tc-spmd-finish-ctx ctx (& expr-ty) class next-spmd-env)]))]
@@ -77798,14 +77885,7 @@
           [(TcSpmdExprInfo _ array-class array-env)
             (let
               [index-info : TcSpmdExprInfo
-                (try
-                  (tc-spmd-expr-with-expected-or-actual
-                    ctx
-                    expr-bases
-                    env
-                    array-env
-                    index
-                    (ast.AstType.I64)))]
+                (try (tc-spmd-expr ctx expr-bases env array-env index))]
               (match index-info
                 [(TcSpmdExprInfo _ index-class index-env)
                   (let
@@ -83875,9 +83955,7 @@
       (let
         [array : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases array-box)]
-        [index : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases index-box)]
-        (match (tc-expr ctx env index)
+        (match (tc-expr-with-expected-or-actual-id ctx env index-box (I64))
           [(ResultTcType.Ok index-ty)
             (if (tc-integer-type? index-ty)
               (match (tc-borrow-place-with-access
@@ -90330,46 +90408,59 @@
   [op : ast.AstReduceOp]
   [init : ast.AstExpr]
   [value : ast.AstExpr]) : ResultTcType
-  (let
-    [init-ty (try (tc-expr ctx env (tc-global-shared-view init)))]
-    (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
-      (let
-        [_ (try (tc-spmd-value-pure-at expr-bases value false))]
-        (match (tc-semantic-spmd
-          ctx
-          value-env
-          (tc-expr-with-expected-or-actual
+  (match (tc-expr ctx env (tc-global-shared-view init))
+    [(Err message)
+      (if (tc-integer-literal-expr-ref? ctx (& init))
+        (let
+          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+          (tc-spmd-reduce-type-from-value-or-message
+            ctx
+            env
+            value-env
+            op
+            init
+            value
+            message))
+        (Err message))]
+    [(Ok init-ty)
+      (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& init-ty)))
+        (let
+          [_ (try (tc-spmd-value-pure-at expr-bases value false))]
+          (match (tc-semantic-spmd
             ctx
             value-env
-            (tc-global-shared-view value)
-            (tc-global-shared-view init-ty)))
-          [(Ok value-ty)
-            (match (tc-expect
-              (& value-ty)
-              (& init-ty)
-              (tc-kind-message
-                (Spmd)
-                "typecheck: spmd-reduce init and value type mismatch"))
-              [(Ok) (Ok init-ty)]
-              [(Err message)
-                (tc-spmd-reduce-type-from-value-or-message
-                  ctx
-                  env
-                  value-env
-                  op
-                  init
-                  value
-                  message)])]
-          [(Err message)
-            (tc-spmd-reduce-type-from-value-or-message
+            (tc-expr-with-expected-or-actual
               ctx
-              env
               value-env
-              op
-              init
-              value
-              message)]))
-      (Err (tc-reduce-op-type-msg op)))))
+              (tc-global-shared-view value)
+              (tc-global-shared-view init-ty)))
+            [(Ok value-ty)
+              (match (tc-expect
+                (& value-ty)
+                (& init-ty)
+                (tc-kind-message
+                  (Spmd)
+                  "typecheck: spmd-reduce init and value type mismatch"))
+                [(Ok) (Ok init-ty)]
+                [(Err message)
+                  (tc-spmd-reduce-type-from-value-or-message
+                    ctx
+                    env
+                    value-env
+                    op
+                    init
+                    value
+                    message)])]
+            [(Err message)
+              (tc-spmd-reduce-type-from-value-or-message
+                ctx
+                env
+                value-env
+                op
+                init
+                value
+                message)]))
+        (Err (tc-reduce-op-type-msg op)))]))
 
 (define (tc-spmd-scan-init-value-type
   [ctx : TcContext]
@@ -90566,30 +90657,32 @@
             (tc-context-job-state ctx))
           (set!
             result
-            (match (tc-spmd-masked-if-expr
+            (tc-with-spmd-classification
               ctx
-              expr-bases
-              index-env
-              index-spmd-env
-              (tc-global-shared-view keep))
-              [(Ok)
-                (match (tc-spmd-expr
-                  ctx
-                  expr-bases
-                  index-env
-                  index-spmd-env
-                  keep)
-                  [(Ok _)
-                    (match (tc-spmd-expr
-                      ctx
-                      expr-bases
-                      body-env
-                      body-spmd-env
-                      body)
-                      [(Ok _) Ok]
-                      [(Err message) (Err message)])]
-                  [(Err message) (Err message)])]
-              [(Err message) (Err message)]))
+              (match (tc-spmd-masked-if-expr
+                ctx
+                expr-bases
+                index-env
+                index-spmd-env
+                (tc-global-shared-view keep))
+                [(Ok)
+                  (match (tc-spmd-expr
+                    ctx
+                    expr-bases
+                    index-env
+                    index-spmd-env
+                    keep)
+                    [(Ok _)
+                      (match (tc-spmd-expr
+                        ctx
+                        expr-bases
+                        body-env
+                        body-spmd-env
+                        body)
+                        [(Ok _) ResultTcUnit.Ok]
+                        [(Err message) (ResultTcUnit.Err message)])]
+                    [(Err message) (ResultTcUnit.Err message)])]
+                [(Err message) (ResultTcUnit.Err message)])))
           (tc-spmd-inline-helper-stack-reset-for-job!
             (tc-context-job-state ctx))
           result))]

@@ -13976,12 +13976,54 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-file-with-paths-and-roots-expect-cfg
-    path
-    seen
+  (compiler-load-with-embedded-core-macro-prelude
+    (compiler-load-file-with-paths-and-roots-expect-cfg
+      path
+      seen
+      stdlib-roots
+      No
+      cfgs)
     stdlib-roots
-    No
     cfgs))
+
+;; This API loads no prelude, but every embedded stdlib module calls the core
+;; macros bare (`and` in `stdlib/format.tl`), and an explicit import of the
+;; embedded `stdlib.core_macros` (its inline tests blanked) can be skipped as
+;; an unused lazy import. So a load that resolved an embedded stdlib module and
+;; holds no core macros gets the core-macro prelude ahead of its declarations,
+;; as the CLI loads it (#11171).
+(define (compiler-load-with-embedded-core-macro-prelude
+  [loaded : ResultCompilerLoadWithPaths]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  (match loaded
+    [(Ok decls paths modules seen)
+      (if (or
+        (sym_i64_env.sym-i64-contains-id
+          seen
+          cbi.compiler-builtin-id-core-macros-module)
+        (=
+          (array-length
+            (&
+              (array-ref
+                compiler-load-active-session-state.embedded-stdlib-provenance.resolved-embedded
+                0)))
+          0))
+        (Ok decls paths modules seen)
+        (match (compiler-load-core-macro-prelude-with-roots-cfg
+          seen
+          stdlib-roots
+          cfgs)
+          [(Ok macro-decls macro-paths macro-modules macro-seen)
+            (Ok
+              (compiler-load-decl-list-append (& macro-decls) (& decls))
+              (compiler-load-decl-path-list-append (& macro-paths) (& paths))
+              (compiler-load-decl-module-list-append
+                (& macro-modules)
+                (& modules))
+              macro-seen)]
+          [(Err diag) (Err diag)]))]
+    [(Err diag) (Err diag)]))
 
 (define (compiler-load-file-with-paths-and-roots-cfg-with-pools
   [load-state : CompilerLoadSessionState]

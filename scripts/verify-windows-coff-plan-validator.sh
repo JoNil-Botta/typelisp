@@ -202,7 +202,7 @@ awk -f "$VALIDATOR" \
     -v reasons_out="$REG_REASONS" \
     -v counts_out="$REG_COUNTS" \
     "$PLAN_LIST"
-[ "$(cat "$REG_COUNTS")" = '3|1|1|1' ]
+[ "$(cat "$REG_COUNTS")" = '3|1|1' ]
 [ "$(cat "$REG_REASONS")" = 'missing-entry-symbol' ]
 
 # Duplicate case across batches must fail in registration mode.

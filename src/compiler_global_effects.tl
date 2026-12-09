@@ -193,3 +193,63 @@
 ;; Whether any function writes `key`.
 (define (written? [graph : (& graph Graph)] [key : i64]) : bool
   (!= (ids.get-value-or (& graph.writers) key 0) 0))
+
+;; Every key that has at least one direct writer in `graph`.
+(define (written-keys [graph : (& graph Graph)]) : words.Vec
+  (let
+    [out : words.Vec (words.new)]
+    (for [index (iterator.range 0 (ids.capacity (& graph.writers)))]
+      (match (ids.entry-at (& graph.writers) index)
+        [(EntrySome key head)
+          (when (!= head 0) (words.push-ref! (&mut out) key))]
+        [_ unit]))
+    out))
+
+;; Register a signature-bucket union node between `indirect` and `wild`.
+(define (reserve-bucket! [graph : (&mut graph Graph)] [node : i64] [wild : i64]) : unit
+  (reserve-node! graph node)
+  (add-call! graph graph.indirect node)
+  (add-call! graph node wild))
+
+;; Deterministic index into `keys` of the first reachable entry from `start`
+;; (smallest `globals[i]`, breaking ties by smallest `kinds[i]`), or -1.
+(define (first-reachable-index!
+  [graph : (&mut graph Graph)]
+  [start : i64]
+  [keys : (& keys words.Vec)]
+  [globals : (& globals words.Vec)]
+  [kinds : (& kinds words.Vec)]) : i64
+  (let
+    [best : i64 -1]
+    [best-global : i64 -1]
+    [best-kind : i64 0]
+    (for [i (iterator.range 0 (words.len keys))]
+      (let
+        [g : i64 (words.get globals i 0)]
+        [k : i64 (words.get kinds i 0)]
+        (when
+          (or
+            (< best 0)
+            (< g best-global)
+            (and (= g best-global) (< k best-kind)))
+          (when
+            (> (words.len (& (witness! graph start (words.get keys i 0)))) 0)
+            (set! best i)
+            (set! best-global g)
+            (set! best-kind k)))))
+    best))
+
+;; Whether any root in `[start-base, start-base + start-count)` reaches `node`
+;; via a fresh synthetic `marker-key`.
+(define (any-reaches-marker!
+  [graph : (&mut graph Graph)]
+  [start-base : i64]
+  [start-count : i64]
+  [node : i64]
+  [marker-key : i64]) : bool
+  (add-write! graph node marker-key)
+  (for [i (iterator.range 0 start-count)]
+    (when
+      (> (words.len (& (witness! graph (+ start-base i) marker-key))) 0)
+      (return true)))
+  false)

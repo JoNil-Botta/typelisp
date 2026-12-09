@@ -53,11 +53,13 @@
 ;# ```
 (import stdlib.byte_buf)
 (import stdlib.iterator)
+(import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_origin_auth as oauth)
 (import stdlib.net.http_pool as pool)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_redirect_chain as chain)
@@ -66,26 +68,44 @@
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_query as query)
 (import stdlib.net.url)
+(import stdlib.str_cat)
+
+;: Origin authentication. With `ClientAuthNone` a 401 is the final
+;: response. With `ClientAuthProvider` the client parses the challenges of a
+;: 401 and asks `provide` for one credential scoped to the challenged origin
+;: and realm. The credential is sent once, in a fresh exchange on a new
+;: connection, and wiped. It never enters the request fields, so a later
+;: redirect cannot carry it. `oauth.DriverLimits` bounds attempts, steps and
+;: credential size.
+(defenum HttpClientAuth
+  (ClientAuthNone)
+  (ClientAuthProvider
+    (-> (& request (oauth.ProviderRequest r c)) oauth.ProviderResult)
+    oauth.DriverLimits))
 
 ;: Pool, connector deadlines, the TLS mode for `https`, redirect policy,
-;: upload limits and the response trailer policy of one client.
+;: upload limits, the response trailer policy and origin authentication of
+;: one client.
 (defstruct HttpClientConfig
   (pool pool.HttpPoolConfig)
   (tls connector.HttpTlsMode)
   (redirect redirect.HttpRedirectPolicy)
   (upload encode.HttpRequestBodyLimits)
-  (trailers trailer_policy.HttpTrailerPolicy))
+  (trailers trailer_policy.HttpTrailerPolicy)
+  (auth HttpClientAuth))
 
 ;: Bounded pooling, verified HTTPS against the platform trust store, at most
-;: 20 safe-method redirects, default upload limits and no accepted response
-;: trailers. The trust store is read when an `https` connection needs it.
+;: 20 safe-method redirects, default upload limits, no accepted response
+;: trailers and no origin authentication. The trust store is read when an
+;: `https` connection needs it.
 (define (default-client-config) : HttpClientConfig
   (HttpClientConfig
     (pool.default-pool-config)
     (connector.HttpTlsVerified (connector.tls-profile-system))
     (redirect.default-redirect-policy)
     (encode.default-request-body-limits)
-    (trailer_policy.trailer-policy-empty)))
+    (trailer_policy.trailer-policy-empty)
+    (ClientAuthNone)))
 
 ;: The configuration section rejected before any network work.
 (defenum HttpClientConfigError
@@ -93,7 +113,8 @@
   (ClientInvalidTls)
   (ClientInvalidRedirect)
   (ClientInvalidUpload)
-  (ClientInvalidTrailers))
+  (ClientInvalidTrailers)
+  (ClientInvalidAuth))
 
 ;: A validated client and its connection pool. Closing it closes every idle
 ;: connection once.
@@ -103,6 +124,7 @@
   (limits exchange.HttpExchangeLimits (:opaque))
   (upload encode.HttpRequestBodyLimits (:opaque))
   (trailers trailer_policy.HttpTrailerPolicy (:opaque))
+  (auth HttpClientAuth (:opaque))
   (pool pool.HttpPool (:opaque) (:owned)))
 
 ;: A new client, or the first invalid configuration section.
@@ -111,6 +133,12 @@
   (:must-use)
   (HttpClientReady HttpClient (:owned))
   (HttpClientRejected HttpClientConfigError))
+
+;: Whether the authentication limits admit a session.
+(define (auth-valid? [auth : (& HttpClientAuth)]) : bool
+  (match auth
+    [(ClientAuthNone) true]
+    [(ClientAuthProvider _ limits) (oauth.driver-limits-valid? limits)]))
 
 ;: Validate every section of `config`, then create an empty pool.
 (define (client-new [config : HttpClientConfig]) : HttpClientNew
@@ -123,6 +151,8 @@
       (HttpClientRejected (ClientInvalidTrailers))]
     [(not (connector.tls-mode-valid? (& config.tls)))
       (HttpClientRejected (ClientInvalidTls))]
+    [(not (auth-valid? (& config.auth)))
+      (HttpClientRejected (ClientInvalidAuth))]
     [else
       (let
         [limits : exchange.HttpExchangeLimits
@@ -135,6 +165,7 @@
                 limits
                 config.upload
                 config.trailers
+                config.auth
                 owned))]
           [(HttpPoolErr _) (HttpClientRejected (ClientInvalidPool))]))]))
 
@@ -226,11 +257,12 @@
           [(HttpRedirectProvenanceMismatch)
             (HttpClientRequestRejected (ClientRequestInvalidFields))])])))
 
-;: Finite per-category counts of one logical request. Redirects never reset
-;: the stale-connection retry count and the reverse.
+;: Finite per-category counts of one logical request. Redirects, stale
+;: connection retries and credential attempts never reset one another.
 (defstruct HttpClientProgress
   (redirects i64)
-  (stale-retries i64))
+  (stale-retries i64)
+  (auth-attempts i64))
 
 ;: Terminal failure categories. No variant carries a URL path, query, header
 ;: value, credential or peer-supplied text.
@@ -238,6 +270,7 @@
   (ClientUnsupportedTransport String)
   (ClientInvalidBody)
   (ClientRedirectFailed redirect.HttpRedirectError)
+  (ClientAuthFailed wire.AuthFailure)
   (ClientPoolFailed pool.HttpPoolError))
 
 ;: A redacted failure and the counts reached before it.
@@ -261,6 +294,8 @@
         [(HttpRedirectLoop) "redirect-loop"]
         [(HttpRedirectReplayRequired) "redirect-replay-required"]
         [(HttpRedirectInvalidHead _) "redirect-invalid-head"])]
+    [(ClientAuthFailed reason)
+      (str_cat.str-cat "auth-" (wire.failure-reason reason))]
     [(ClientPoolFailed failure)
       (match failure
         [(PoolTransportError transport)
@@ -303,11 +338,12 @@
     http.HttpResponseHead)
   (pool.pooled-response-head (& response.inner)))
 
-;: Redirect and stale-retry counts used to reach this response.
+;: Redirect, stale-retry and credential counts used to reach this response.
 (define (response-progress [response : (& HttpClientResponse)]) : HttpClientProgress
   (HttpClientProgress
     response.progress.redirects
-    response.progress.stale-retries))
+    response.progress.stale-retries
+    response.progress.auth-attempts))
 
 ;: Whether the final exchange reused a pooled connection.
 (define (response-reused? [response : (& HttpClientResponse)]) : bool
@@ -524,7 +560,10 @@
   [progress : HttpClientProgress]
   [response : (& pool.HttpPooledResponse)]) : HttpClientProgress
   (if (pool.pooled-response-retried? response)
-    (HttpClientProgress progress.redirects (+ progress.stale-retries 1))
+    (HttpClientProgress
+      progress.redirects
+      (+ progress.stale-retries 1)
+      progress.auth-attempts)
     progress))
 
 ;: Close the body owner and report a terminal failure.
@@ -573,7 +612,8 @@
           [followed : HttpClientProgress
             (HttpClientProgress
               (redirect.redirect-count (& plan.history))
-              progress.stale-retries)]
+              progress.stale-retries
+              progress.auth-attempts)]
           (match (send-redirect! client state (& plan) owner cap)
             [(SendFailed failure kept) (fail kept failure followed)]
             [(Sent next kept)
@@ -626,7 +666,7 @@
   [cap : query.Capabilities]) : HttpClientResult
   (let
     [current : redirect.HttpRedirectRequest request.request]
-    [start : HttpClientProgress (HttpClientProgress 0 0)]
+    [start : HttpClientProgress (HttpClientProgress 0 0 0)]
     (unless
       (body-matches-plan? (& body) (& current.body-plan))
       (retire-client-body body)

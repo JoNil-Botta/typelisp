@@ -602,6 +602,26 @@
   (BudgetExhausted)
   (TransportFailure))
 
+;: The stable token of a failure category for events, logs and client errors.
+(define (failure-reason [failure : AuthFailure]) : String
+  (match failure
+    [(InvalidLimits) "invalid-limits"]
+    [(TargetMismatch) "target-mismatch"]
+    [(BodyReplayRequired) "body-replay-required"]
+    [(ProxyUnsupported) "proxy-unsupported"]
+    [(AttemptsExhausted) "attempts-exhausted"]
+    [(RepeatedChallenges) "repeated-challenges"]
+    [(MalformedChallenges) "malformed-challenges"]
+    [(Declined) "declined"]
+    [(ProviderFailure) "provider-failure"]
+    [(ScopeMismatch) "scope-mismatch"]
+    [(InvalidValue) "invalid-value"]
+    [(ValueTooLarge) "value-too-large"]
+    [(Cancelled) "cancelled"]
+    [(Expired) "expired"]
+    [(BudgetExhausted) "budget-exhausted"]
+    [(TransportFailure) "transport-failure"]))
+
 ;: Preserve adapter interruptions across both stages of an authenticated send.
 (define (transport-failure [signal : body.HttpBodyTerminalSignal]) : AuthFailure
   (match signal

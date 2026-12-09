@@ -189,6 +189,7 @@ coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Durability	unreviewed
+coverage	enum:stdlib.fs_rooted_windows/EntryKind	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/ReadResult	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/RenamePolicy	unreviewed
@@ -602,24 +603,49 @@ coverage	function:stdlib.fs_rooted_linux/linux-rooted-source-result	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-source-same-file?	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-unlock-result-from-raw	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-write-request-count	unreviewed
+coverage	function:stdlib.fs_rooted_windows/apply-attributes	unreviewed
 coverage	function:stdlib.fs_rooted_windows/clear-owned-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/create-population-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/directory-at	unreviewed
+coverage	function:stdlib.fs_rooted_windows/drop-guard-state	unreviewed
+coverage	function:stdlib.fs_rooted_windows/entry-kind	unreviewed
+coverage	function:stdlib.fs_rooted_windows/failed-source-snapshot	unreviewed
+coverage	function:stdlib.fs_rooted_windows/finish-with-source-attributes!	unreviewed
+coverage	function:stdlib.fs_rooted_windows/flush-directory	unreviewed
+coverage	function:stdlib.fs_rooted_windows/guard-acquire	unreviewed
+coverage	function:stdlib.fs_rooted_windows/guard-release!	unreviewed
+coverage	function:stdlib.fs_rooted_windows/guard-revalidate	unreviewed
+coverage	function:stdlib.fs_rooted_windows/guard-status	unreviewed
 coverage	function:stdlib.fs_rooted_windows/never-cancel	unreviewed
 coverage	function:stdlib.fs_rooted_windows/ok-outcome?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-mutation-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-owned-mutation	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publish-owned-directory!	unreviewed
+coverage	function:stdlib.fs_rooted_windows/query-info	unreviewed
 coverage	function:stdlib.fs_rooted_windows/relative-open-error	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-open-entry!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-tree-entry!	unreviewed
+coverage	function:stdlib.fs_rooted_windows/rename-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/rename-entry-no-replace	unreviewed
+coverage	function:stdlib.fs_rooted_windows/rename-entry-replace	unreviewed
 coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
+coverage	function:stdlib.fs_rooted_windows/same-id?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/same-object	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-attributes	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-attributes-admitted?	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-compare	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-identified?	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-length	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-links	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-result	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-same-file?	unreviewed
+coverage	function:stdlib.fs_rooted_windows/source-snapshot	unreviewed
 coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
+coverage	function:stdlib.fs_rooted_windows/unlink-entry	unreviewed
+coverage	function:stdlib.fs_rooted_windows/unlock-guard!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
 coverage	function:stdlib.hashmap.generated.i64.i64/debug-Map	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
@@ -1554,13 +1580,19 @@ coverage	struct:stdlib.fs_rooted_linux/FsLinuxRootedReadIntoResult	unreviewed
 coverage	struct:stdlib.fs_rooted_linux/FsLinuxRootedReadResult	unreviewed
 coverage	struct:stdlib.fs_rooted_linux/FsLinuxRootedSourceSnapshot	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/AttributeTag	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/BasicInfo	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Directory	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/File	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/FileId	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Finished	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/Guard	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/GuardRelease	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/HandleState	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/Overlapped	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Publication	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Reader	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/SourceSnapshot	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/StandardInfo	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Status	unreviewed
 coverage	struct:stdlib.io/BigNum	unreviewed
 coverage	struct:stdlib.io/FileHandle	unreviewed
@@ -1801,11 +1833,14 @@ coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat	unreviewe
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat2	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-unlinkat	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-write	unreviewed
+coverage	value:stdlib.fs_rooted_windows/admitted-attributes	unreviewed
 coverage	value:stdlib.fs_rooted_windows/child-share	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-access	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-mutation-access	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-tree-access	unreviewed
+coverage	value:stdlib.fs_rooted_windows/preserved-attributes	unreviewed
 coverage	value:stdlib.fs_rooted_windows/root-access	unreviewed
+coverage	value:stdlib.fs_rooted_windows/sidecar-disposition	unreviewed
 coverage	value:stdlib.io/ftoa-cap	unreviewed
 coverage	value:stdlib.io/ftoa-mask32	unreviewed
 coverage	value:stdlib.io/io-status-interrupted	unreviewed
@@ -4379,7 +4414,7 @@ evidence	function:stdlib.hashmap.generated.i64.i64/round-capacity	untrusted-inpu
 evidence	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	memory-validity	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	resource-state	fixture|tests/integration/hashmap_slot_update_shape.tl|      (= (scalar.get-value-or (& sm) 1 -1) 30)	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	resource-state	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index 1 7) 5) (return 18))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index 9 7) 7) (return 19))
-evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	untrusted-input	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 15) 8) (return 22))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 0) 0) (return 23))
+evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	untrusted-input	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 15) 15) (return 22))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 0) 0) (return 23))
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	lifetime-ownership	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	memory-validity	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	resource-state	-	-

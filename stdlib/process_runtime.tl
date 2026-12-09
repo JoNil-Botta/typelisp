@@ -5943,6 +5943,7 @@
 (cfg
   windows
   (defstruct ProcessWindowsSpawn
+    (:must-use)
     (stdin-read i64)
     (stdin-write i64)
     (stdout i64)
@@ -5954,6 +5955,7 @@
 (cfg
   windows
   (defstruct ProcessWindowsFailure
+    (:must-use)
     (operation String)
     (code i64)
     (spawn? bool)

@@ -29,6 +29,7 @@
 
 ;: Result type for copying TypeLisp bytes into caller-owned C string storage.
 (defenum FfiCStringCopyResult
+  (:must-use)
   (FfiCStringCopyOk i64)
   (FfiCStringInteriorNul)
   (FfiCStringBufferTooSmall i64))

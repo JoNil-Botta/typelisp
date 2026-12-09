@@ -28,10 +28,21 @@
   (reference-index i64 (:opaque))
   (san-index i64 (:opaque)))
 
-;: The failure carries the fatal TLS alert description.
+;: Why a chain was rejected, without certificate or key bytes. Validity
+;: windows, signatures and policy failures keep the path error category.
+(defenum Rejection
+  (NoRejection)
+  (MalformedChain)
+  (UntrustedChain)
+  (PathRejected path.Category)
+  (IdentityMismatch)
+  (UnsupportedKey)
+  (InvalidPolicy))
+
+;: The failure carries the fatal TLS alert description and its reason.
 (defenum Verification
   (Verified VerifiedLeaf)
-  (Rejected i64))
+  (Rejected i64 Rejection))
 
 ;: Only assigned fatal descriptions may be emitted for a verifier rejection.
 (define (rejection-alert [code : i64]) : i64
@@ -77,6 +88,12 @@
     [(path.UnsupportedAlgorithm) wire.alert-unsupported-certificate]
     [_ wire.alert-bad-certificate]))
 
+;: Report path failures as an untrusted chain or by error category.
+(define (path-rejection [error : (& path.Error)]) : Rejection
+  (match (& error.reason)
+    [(path.NoTrustedIssuer) (UntrustedChain)]
+    [_ (PathRejected (path.category (& error.reason)))]))
+
 ;: The server Certificate must have an empty request context. This client
 ;: offers no extensions for any CertificateEntry in the chain.
 (define (server-certificate-metadata-alert [chain : (& wire.TlsCertificate)]) : i64
@@ -103,16 +120,16 @@
   (let
     [count : i64 (array-length chain.entries)]
     [code (server-certificate-metadata-alert chain)]
-    (unless (= code 0) (return (Rejected code)))
+    (unless (= code 0) (return (Rejected code (MalformedChain))))
     (unless
       (and
         (x509.limits-valid? policy.certificate)
         (path.limits-valid? policy.path-search)
         (x509.service-identity-limits-valid? policy.identity))
-      (return (Rejected wire.alert-internal-error)))
+      (return (Rejected wire.alert-internal-error (InvalidPolicy))))
     (when
       (or (= count 0) (> (- count 1) policy.path-search.max-peers))
-      (return (Rejected wire.alert-bad-certificate)))
+      (return (Rejected wire.alert-bad-certificate (MalformedChain))))
     (let
       [items : (__tl_dyn-array x509.Certificate)
         (__tl_make-array x509.Certificate count)]
@@ -125,7 +142,7 @@
             (buf.as-bytes (& entry.data))
             policy.certificate)
             [(x509.CertificateErr _)
-              (return (Rejected wire.alert-bad-certificate))]
+              (return (Rejected wire.alert-bad-certificate (MalformedChain)))]
             [(x509.CertificateOk cert) (set! (array-ref items index) cert)]))
         (set! index (+ index 1)))
       (let
@@ -138,10 +155,13 @@
           anchors
           policy.path-search
           now-ms)
-          [(path.PathErr error) (return (Rejected (path-alert (& error))))]
+          [(path.PathErr error)
+            (return
+              (Rejected (path-alert (& error)) (path-rejection (& error))))]
           [(path.PathOk _) unit])
         (match (x509.service-identity leaf references policy.identity)
-          [(x509.ServiceIdentityErr _) (Rejected wire.alert-bad-certificate)]
+          [(x509.ServiceIdentityErr _)
+            (Rejected wire.alert-bad-certificate (IdentityMismatch))]
           [(x509.ServiceIdentityMatch reference-index san-index)
             (let
               [input : (& items bytes) (path.der-bytes leaf)]
@@ -156,7 +176,7 @@
                           (RsaEncryption key)
                           reference-index
                           san-index))]
-                    [_ (Rejected wire.alert-bad-certificate)])]
+                    [_ (Rejected wire.alert-bad-certificate (MalformedChain))])]
                 [(and
                     (x509.oid-is? input oid (path.ec-public-key-oid))
                     (x509.oid-is?
@@ -172,8 +192,9 @@
                     [(p256.OkP256PublicPoint key)
                       (Verified
                         (VerifiedLeaf (Secp256r1 key) reference-index san-index))]
-                    [_ (Rejected wire.alert-bad-certificate)])]
-                [else (Rejected wire.alert-unsupported-certificate)]))])))))
+                    [_ (Rejected wire.alert-bad-certificate (MalformedChain))])]
+                [else
+                  (Rejected wire.alert-unsupported-certificate (UnsupportedKey))]))])))))
 
 ;: Verify the server signature over the RFC 9846 role-specific transcript.
 ;: Return zero on success or the fatal alert description.

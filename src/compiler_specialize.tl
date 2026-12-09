@@ -5187,6 +5187,79 @@
         (ast.ast-expr-child-list-truncate! (&mut walk.scratch) start)
         (Ok out)))))
 
+;; An owned `for` binder's captured annotation is type syntax, read by
+;; `ctfe-expr-to-type`, not a runtime expression (#8783). A type parameter
+;; there becomes a literal of its binding; every other name, primitive type
+;; names included, stays a type name. A fixed array's length is the one value
+;; operand and takes the ordinary substitution. Unchanged nodes keep their id.
+(define (spec-substitute-type-expr-with-owner
+  [owner : (& owner SpecOwnerContext)]
+  [subs : (& subs SpecSubst)]
+  [walk : (&mut walk SpecSubstWalk)]
+  [expr-id : i64]) : ResultSpecSubExpr
+  (let
+    [expr : ast.AstExpr (spec-owner-expr-get owner expr-id)]
+    (match expr
+      [(Var name)
+        (match (ctfe.ctfe-type-name-id-to-type name)
+          [(Var _)
+            (match (spec-type-subst-lookup (& subs.types) name)
+              [(Some _)
+                (Ok
+                  (ast.ast-expr-type-literal-with-pools
+                    (spec-owner-pools owner)
+                    (& (spec-type-subst-type (& subs.types) name))))]
+              [(None) (Ok expr-id)])]
+          [_ (Ok expr-id)])]
+      [(Call callee args)
+        (let
+          [array? : bool
+            (and
+              (= args.len 2)
+              (match (spec-expr-var-name-id-with-owner
+                owner
+                (& (spec-owner-expr-get owner callee)))
+                [(Some id) (= id (cbi.compiler-builtin-ctfe "Array"))]
+                [(None) false]))]
+          [ch : bool false]
+          [rewritten : ast.AstExprList
+            (ast.ast-expr-list-with-capacity args.len)]
+          (for [index (iterator.range 0 args.len)]
+            (let
+              [arg : i64 (ast.ast-expr-list-get (& args) index 0)]
+              [next : i64
+                (try
+                  (if (and array? (= index 1))
+                    (spec-substitute-walk-with-owner owner subs walk arg)
+                    (spec-substitute-type-expr-with-owner owner subs walk arg)))]
+              (when (!= next arg) (set! ch true))
+              (ast.ast-expr-list-push (&mut rewritten) next)))
+          (Ok
+            (if ch
+              (ast.ast-expr-call-with-pools
+                (spec-owner-pools owner)
+                callee
+                rewritten)
+              expr-id)))]
+      ;; A borrow's lifetime is not an expression child; its operand and a
+      ;; source wrapper's inner node are type syntax.
+      [(or (Spanned _ _) (Borrow _ _ _))
+        (let
+          [ids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          [inner : i64 (ast.ast-expr-list-get (& ids) 0 -1)]
+          [next : i64
+            (try (spec-substitute-type-expr-with-owner owner subs walk inner))]
+          (if (= next inner)
+            (Ok expr-id)
+            (let
+              [rewritten : ast.AstExprList (ast.ast-expr-list-with-capacity 1)]
+              (ast.ast-expr-list-push (&mut rewritten) next)
+              (Ok
+                (spec-owner-expr-push
+                  owner
+                  (& (ast.ast-expr-with-child-ids expr (& rewritten))))))))]
+      [_ (spec-substitute-walk-with-owner owner subs walk expr-id)])))
+
 (define (spec-substitute-walk-with-owner
   [owner : (& owner SpecOwnerContext)]
   [subs : (& subs SpecSubst)]
@@ -5471,7 +5544,8 @@
       ;; A step binds its item and done names in its body. Its source and index
       ;; names are uses of the enclosing state's binders, and its expected type
       ;; is read outside the binding, so those keep the outer substitution
-      ;; (#8704). The slots are walked in their original order.
+      ;; (#8704); the expected type is type syntax (#8783). The slots are
+      ;; walked in their original order.
       [(ForOwnedStep payload)
         (let
           [ch : bool false]
@@ -5497,7 +5571,12 @@
           [mbn : i64 (spec-sub-step ch owner (& is) walk bn)]
           [met : i64
             (if (>= et 0)
-              (spec-sub-step ch owner subs walk et)
+              (let
+                [next : i64
+                  (try
+                    (spec-substitute-type-expr-with-owner owner subs walk et))]
+                (when (!= next et) (set! ch true))
+                next)
               -1)]
           [mdn : i64 (spec-sub-step ch owner (& is) walk dn)]
           [mbody : i64

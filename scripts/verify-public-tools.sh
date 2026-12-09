@@ -74,6 +74,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
+                tests/cli/public-package-policy.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
         3)
@@ -94,6 +95,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-lint-integration.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-prebuilt-lambda-callback.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \

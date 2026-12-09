@@ -229,7 +229,18 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    the arena-store graph reaches the whole callable union, bit15
    `ARENA_CALLBACK` when the function's value escapes in its module, so a
    consumer makes it a callback of its parameter types' arena-store bucket
-   as a source reference does). The producer checks the same
+   as a source reference does). A source check adds every runtime lambda
+   body to its parameter types' bucket and to the plain indirect union,
+   whether or not the lambda escapes, so each bucket that a module's lambdas
+   join gets one synthetic row `<lambda <module> <k>>`, a name no source
+   identifier spells, with the never-defined link symbol
+   `__tl_lambda_callback_<module>_<k>`: a never-called `(-> params unit)`
+   function with `ARENA_CALLBACK` and the bucket's arena-store effects,
+   call set and the indirect union's global writes (`ARENA_CALLS_ANY` when
+   the bucket is past the producer's effect tables). A consumer seeds it like an escaping function, so a prebuilt
+   lambda reaches what its source body reaches
+   ([#11068](https://github.com/JoNil-Botta/typelisp/issues/11068)). The
+   producer checks the same
    transitive body property as a source consumer. A caller can use a
    lane-safe callee as part of its own proof. `SPMD_SCALAR` additionally
    requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs

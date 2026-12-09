@@ -460,7 +460,7 @@
 (define (build-package-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+    "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
     (tli_cli.tli-sysroot-cli-options)))
@@ -502,6 +502,8 @@
             (&mut args)
             "build: accepts only one source file")]
         [else (set! has-source true)]))
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -537,7 +539,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
@@ -614,7 +616,8 @@
           (package_cache_core.package-source-inputs-empty)
           (lock_controls.empty)
           (native_tools.empty)
-          (pkg_policy.package-policy-default)))]
+          (pkg_policy.package-policy-default)
+          compiler_diagnostic.compiler-error-budget-default))]
     (when
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
@@ -879,6 +882,8 @@
             (&mut args)
             "build: unexpected package worker argument ")]))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -10727,7 +10732,7 @@
       (cli_option.cli-args
         "build"
         (str_cat.str-cat
-          "--cfg <name> --stdlib-root <dir> --target <target> --opt-level <0|1|2|s> -Os
+          "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
            --debug|-g|--backtrace -o <exe> --backend-mode <mode>
            --manifest-path <file> --profile --release --locked --update-lock "
           (tli_cli.tli-sysroot-cli-options)
@@ -10790,6 +10795,8 @@
           (> (string.string-length (& sysroot-error)) 0)
           (cli_option.cli-args-fail! (&mut args) sysroot-error))))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+    (compiler_driver_core.compiler-driver-use-error-limit!
+      options.paths.max-errors)
     (cond
       [args.failed (Err args.error)]
       [has-source

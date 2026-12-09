@@ -285,7 +285,7 @@
 (define (compile-cli-file-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
      --extra-tli <file> -o <file> --pic --no-entry --emit-ir --emit-tli
      --dump-ir --verify-ir --trace-passes "
@@ -294,7 +294,7 @@
 (define (compile-cli-batch-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
    --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
    --extra-tli <file> -o --emit-ir --dump-ir --emit-tli --pic --no-entry --verify-ir
    --prefix-cache-stats --windows-coff-plan "
@@ -383,6 +383,9 @@
           (&mut args)
           (& options)
           true)
+        (set! request.paths.max-errors options.paths.max-errors)
+        (compiler_driver_core.compiler-driver-use-error-limit!
+          options.paths.max-errors)
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
@@ -512,6 +515,9 @@
                   (+= args.next 1)])]
             [else (compile-cli-unknown-argument! (&mut args))])))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
+      (set! request.paths.max-errors options.paths.max-errors)
+      (compiler_driver_core.compiler-driver-use-error-limit!
+        options.paths.max-errors)
       (let
         [resolved : compiler_load.ResolvedCompilerConfig
           (compiler_load.compiler-resolve-source-config (& options))]

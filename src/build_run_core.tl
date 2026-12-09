@@ -3264,6 +3264,12 @@
       out
       (source-tool-worker-append-option
         out
+        "--max-errors"
+        (string.int->string paths.max-errors)))
+    (set!
+      out
+      (source-tool-worker-append-option
+        out
         "--worker-lock-controls"
         (string.copy (& paths.lock-controls.fault))))
     (set! out (source-tool-args-append out (& paths.lock-controls.pause)))

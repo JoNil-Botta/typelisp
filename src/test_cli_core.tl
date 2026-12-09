@@ -759,7 +759,7 @@
 (define (tltest-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--stdlib-root <dir> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
+    "--stdlib-root <dir> --max-errors <n> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
      --check --list --filter <substring> --exact <name> --include-ignored
      --include-slow --shuffle --seed <u64> --backend-mode <mode>
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
@@ -905,6 +905,7 @@
           [(Some _) true]
           [(No) false]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    (driver.compiler-driver-use-error-limit! options.paths.max-errors)
     (when
       (and
         invocation.execution.in-process
@@ -6927,6 +6928,9 @@
     (compiler_load.compiler-load-session-cache-enable!)
     (compiler_load.compiler-load-session-program-cache-disable!)
     (tc_core.tc-serial-job-state-set! (tc_core.TcJobState entry-job.address))
+    (driver.compiler-driver-inherit-error-limit!
+      (tc_core.tc-serial-job-state)
+      parent-job)
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     (TlTestEntry owner parent-load parent-default parent-job)))

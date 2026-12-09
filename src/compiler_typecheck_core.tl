@@ -749,6 +749,7 @@
   ;; One job-owned non-fatal channel is shared with lowering and codegen by
   ;; the compiler driver. Its payload arena remains lazy for ordinary jobs.
   (advisory-sink cdiag.CompilerAdvisorySink)
+  (error-budget cdiag.CompilerErrorBudget)
   (semantic-observer TcSemanticObserver)
   ;; Lazily allocated TcSelectedCertificateStoreData cell (zero when unused):
   ;; the ownership-certificate tables reused across this job's file boundaries.
@@ -1089,6 +1090,7 @@
           0
           0
           (cdiag.compiler-advisory-sink-new)
+          (cdiag.compiler-error-budget-new)
           (TcSemanticObserver 0)
           0
           0
@@ -1137,6 +1139,9 @@
 
 (define (tc-job-state-advisory-sink [state : TcJobState]) : cdiag.CompilerAdvisorySink
   (tc-job-state-field state advisory-sink cdiag.CompilerAdvisorySink))
+
+(define (tc-job-state-error-budget [state : TcJobState]) : cdiag.CompilerErrorBudget
+  (tc-job-state-field state error-budget cdiag.CompilerErrorBudget))
 
 (define (tc-job-state-reset-advisories! [state : TcJobState]) : unit
   (cdiag.compiler-advisory-sink-reset! (tc-job-state-advisory-sink state)))
@@ -144261,6 +144266,8 @@
           (cdiag.compiler-diagnostic-list-single
             (tc-diag-at-start "typecheck: internal decls walk"))))]
     [done : bool false]
+    [budget : cdiag.CompilerErrorBudget
+      (tc-job-state-error-budget (tc-context-job-state ctx))]
     (while (not done)
       (match (ast.ast-decl-list-step cur-decls)
         [(Nil)
@@ -144471,8 +144478,9 @@
                         (match checked
                           [(Ok) false]
                           [(Err message)
-                            (unless
-                              tc-poison-observed
+                            (if tc-poison-observed
+                              (cdiag.compiler-error-budget-note-suppressed!
+                                budget)
                               (cdiag.compiler-diagnostic-list-push!
                                 (&mut diagnostics)
                                 (tc-typecheck-diag-with-rest-path
@@ -144484,6 +144492,17 @@
                             true])]
                       (set! cur-decls rest)
                       (set! cur-paths rest-paths)
+                      (when
+                        (and
+                          failed?
+                          (not tc-poison-observed)
+                          (cdiag.compiler-error-budget-spend! budget)
+                          (> (ast.ast-decl-list-len (& cur-decls)) 0))
+                        ;; Leave through the end-of-list arm.
+                        (cdiag.compiler-error-budget-trip!
+                          budget
+                          (ast.ast-decl-list-len (& cur-decls)))
+                        (set! cur-decls (ast.ast-decl-list-new)))
                       (if (or failed? tc-poison-observed)
                         (begin
                           (set!

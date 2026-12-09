@@ -2223,3 +2223,63 @@
       (test.assert-true
         (string.contains (& why) "local-exec TLS access in a shared object")
         "local-exec TLS in a DSO is rejected")]))
+
+;; Review of #11280: a profile may turn RELRO off. A DSO with .data.rel.ro
+;; then links without PT_GNU_RELRO, and the validator does not ask for one.
+(test
+  dynamic-image-dso-relro-data-without-relro
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [relro : i64 (section! (&mut g) ".data.rel.ro" input.data 8)]
+    [api : i64 (symbol! (&mut g) "api" text 0 2)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    [plan : loader.LoaderPlan
+      (loader.LoaderPlan
+        true
+        (bind.Dso)
+        ""
+        "libdemo.so.1"
+        ""
+        dynamic.df-bind-now
+        dynamic.df-1-now
+        false
+        false
+        (loader.shared-segments false))]
+    (edge! (&mut g) relro 0 api r-64 0)
+    (graph.resolve-winners! (&mut g))
+    (match (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Dso)
+          false
+          false
+          (bind.ExportAll)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 0)
+      (& (selection (& (__tl_make-array String 0))))
+      (& plan)
+      "")
+      [(Ok i)
+        (test.assert-true (has-section? (& i) ".data.rel.ro") ".data.rel.ro")
+        (test.assert-i64-eq
+          (segment-of (& i) loader.pt-gnu-relro)
+          -1
+          "no PT_GNU_RELRO")
+        (test.assert-owned-string-eq
+          (validate.failure-text
+            (&
+              (validate.validate
+                (& i.bytes)
+                (&
+                  (validate.Policy
+                    (validate.Shared)
+                    ""
+                    (__tl_make-array "libc.so.6")
+                    (validate.NoRunpath)
+                    false
+                    true)))))
+          ""
+          "accepted without RELRO")]
+      [(Err why) (test.assert-owned-string-eq why "" "link without RELRO")])))

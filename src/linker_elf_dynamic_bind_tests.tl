@@ -1355,8 +1355,8 @@
 
 ;; TLS models (#11280), edges in this order: TLSGD `tv` (0) with its
 ;; `__tls_get_addr` call 8 bytes on (1), GOTTPOFF `tv` (2), TLSLD `tl` (3) with
-;; its call 5 bytes on (4), DTPOFF32 `tl` (5), TLSGD and GOTTPOFF of the
-;; DSO-provided `ti` (6, 7).
+;; its call 5 bytes on (4), DTPOFF32 `tl` (5), TLSGD of the DSO-provided `ti`
+;; with its call (6, 7) and GOTTPOFF `ti` (8).
 (define (tls-plan [o : i64] [extra : i64]) : bind.PlanResult
   (let
     [g : graph.Graph (graph.new)]
@@ -1378,7 +1378,8 @@
     (edge-at! (&mut g) text 32 get r-plt32)
     (edge-at! (&mut g) text 40 tl 21)
     (edge-at! (&mut g) text 50 ti 19)
-    (edge-at! (&mut g) text 60 ti 22)
+    (edge-at! (&mut g) text 58 get r-plt32)
+    (edge-at! (&mut g) text 66 ti 22)
     (when (> extra 0) (edge-at! (&mut g) text 44 tl extra))
     (graph.resolve-winners! (&mut g))
     (plan-of (& g) (& pol) (& providers))))
@@ -1412,6 +1413,7 @@
             bind.form-none
             bind.form-tls-le
             bind.form-tls-ie
+            bind.form-none
             bind.form-tls-ie))
         "PIE")
       ;; Symbol 3: the relaxed calls leave `__tls_get_addr` unreferenced.
@@ -1431,6 +1433,7 @@
             bind.form-plt
             bind.form-tls-dtpoff
             bind.form-tls-gd
+            bind.form-plt
             bind.form-tls-ie))
         "DSO")]
     [(Err why) (test.assert-owned-string-eq why "" "DSO TLS plan")])
@@ -1442,3 +1445,25 @@
     (tls-plan 2 36)
     "TLS descriptors (-mtls-dialect=gnu2) are not supported"
     "TLSDESC in a DSO"))
+
+;; Review of #11280: a TLSGD sequence whose call names another function is
+;; not the general-dynamic sequence, so an executable refuses to relax it
+;; rather than rewrite bytes that call would then patch.
+(test
+  dynamic-binding-tls-sequence-needs-its-call
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code)]
+    [tdata : i64 (section! (&mut g) ".tdata" input.tdata)]
+    [tv : i64 (tls! (&mut g) "tv" tdata true)]
+    [other : i64 (symbol! (&mut g) "other" text false 2 0)]
+    [providers : (__tl_dyn-array bind.Provider)
+      (__tl_make-array bind.Provider 0)]
+    [pol : bind.Policy (policy 0)]
+    (edge-at! (&mut g) text 4 tv 19)
+    (edge-at! (&mut g) text 12 other r-plt32)
+    (graph.resolve-winners! (&mut g))
+    (assert-rejected
+      (plan-of (& g) (& pol) (& providers))
+      "TLS sequence without its __tls_get_addr call cannot be relaxed"
+      "TLSGD followed by another call")))

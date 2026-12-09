@@ -15,8 +15,8 @@
 ;; A dynamically linked image (a shared object, or one with an interpreter)
 ;; whose sections include an allocated `.eh_frame` must carry
 ;; PT_GNU_EH_FRAME, read-only, over a well-formed `.eh_frame_hdr` with a
-;; sorted search table; PT_TLS must be aligned; and `.data.rel.ro*` sections
-;; must lie inside the RELRO interval.
+;; sorted search table; PT_TLS must be aligned; and when the image has RELRO,
+;; `.data.rel.ro*` sections must lie inside its interval.
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.eq)
@@ -1153,7 +1153,9 @@
   [shstrndx : i64]
   [dynamic : i64]
   [unwind : bool]
+  ;; The RELRO interval, and whether `.data.rel.ro*` must lie inside it.
   [relro : (Tuple i64 i64)]
+  [relro-data : bool]
   [out : (&mut Report)]) : unit
   (let
     [n : i64 (array-length image)]
@@ -1228,6 +1230,7 @@
               (fail! out (EhFrameHdrMissing) i addr))
             (when
               (and
+                relro-data
                 (< (+ name 12) names-end)
                 (text-at? image name 12 ".data.rel.ro")
                 (or
@@ -1370,6 +1373,10 @@
                   [_ false])
                 (> (string-length (& policy.interp)) 0)))
             relro
+            ;; Without RELRO (a profile may turn it off) nothing is protected.
+            (or
+              policy.relro-required
+              (< (tuple-ref relro 0) (tuple-ref relro 1)))
             out)))))
   unit)
 

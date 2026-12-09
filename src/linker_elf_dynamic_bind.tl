@@ -389,7 +389,10 @@
   (forms (__tl_dyn-array u8))
   ;; Per canonical symbol: the most constraining st_other visibility of the
   ;; definition and every reference to its name.
-  (visibility (__tl_dyn-array u8)))
+  (visibility (__tl_dyn-array u8))
+  ;; Per edge, in an executable: `tls-relaxed-call` for the `__tls_get_addr`
+  ;; call a relaxed TLS sequence overwrites.
+  (tls-calls (__tl_dyn-array u8)))
 
 ;; The graph symbol whose row stands for `index`: its winner, or for an
 ;; unresolved global the first symbol of that name.
@@ -682,8 +685,6 @@
     [target : i64 (canonical b edge.symbol)]
     [row : i64 (array-ref b.rows target)]
     [kind : elf.ElfRelocationKind (elf.relocation-kind edge.kind)]
-    ;; A relaxed sequence's `__tls_get_addr` call is overwritten.
-    (when (tls-call-relaxed? b section edge) (return (Ok)))
     (set! (array-ref b.rows target) (bit-or row bit-referenced))
     (when
       (and
@@ -747,36 +748,93 @@
         [class : i64 (array-ref g.sections.slots s.section).class]
         (or (= class input.tbss) (= class input.tdata))))))
 
-;; The `__tls_get_addr` call of a general- or local-dynamic sequence an
-;; executable relaxes: in the same section, 8 bytes after a TLSGD field
-;; (`call` or `call *GOT`), or 5 (`call`) or 6 (`call *GOT`) after a TLSLD
-;; field. The image checks the instruction bytes before it rewrites them.
-(define (tls-call-relaxed?
-  [b : (& (Builder g))]
-  [section : i64]
-  [edge : (& graph.LinkEdge)]) : bool
-  (unless (executable? (& b.policy.output)) (return false))
-  (unless
-    (or (= edge.kind 4) (= edge.kind 9) (= edge.kind 41) (= edge.kind 42))
-    (return false))
-  (unless
-    (string.eq
-      (& (array-ref b.g.symbols.slots edge.symbol).name)
-      "__tls_get_addr")
-    (return false))
+;; `tls-calls` marks.
+(define tls-relaxed-call : u8
+  (cast 1 : u8))
+
+;; The canonical symbol `__tls_get_addr` names, or -1.
+(define (tls-get-addr [b : (& (Builder g))]) : i64
   (let
-    [e : i64 (array-ref b.g.sections.slots section).first-edge]
-    (while (>= e 0)
-      (let
-        [other : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots e))]
-        [gap : i64 (- edge.offset other.offset)]
-        (when
-          (or
-            (and (= other.kind 19) (= gap 8))
-            (and (= other.kind 20) (or (= gap 5) (= gap 6))))
-          (return true))
-        (set! e other.next))))
-  false)
+    [global : i64 (graph.global b.g "__tls_get_addr")]
+    (if (>= global 0)
+      (canonical b global)
+      (lookup (& b.unresolved) "__tls_get_addr"))))
+
+;; An executable relaxes every general- and local-dynamic sequence, which
+;; overwrites its `__tls_get_addr` call: in the same section, 8 bytes after a
+;; TLSGD field (`call` or `call *GOT`), or 5 (`call`) or 6 (`call *GOT`) after
+;; a TLSLD field. Each such call is marked; a sequence without one, or whose
+;; call names another symbol, is refused rather than relaxed. The image checks
+;; the instruction bytes before it rewrites them.
+(define (pair-tls-calls! [b : (&mut (Builder g))]) : graph.Status
+  (let
+    [get : i64 (tls-get-addr b)]
+    (for [i (iterator.range 0 b.g.sections.len)]
+      (when
+        (selected? b i)
+        (let
+          [count : i64 0]
+          [first : i64 (array-ref b.g.sections.slots i).first-edge]
+          [e : i64 first]
+          (while (>= e 0)
+            (let
+              [edge : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots e))]
+              (when (or (= edge.kind 19) (= edge.kind 20)) (+= count 1))
+              (set! e edge.next)))
+          (when
+            (> count 0)
+            (let
+              [sequences : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [paired : (__tl_dyn-array bool) (__tl_make-array bool count)]
+              [at : i64 0]
+              (set! e first)
+              (while (>= e 0)
+                (let
+                  [edge : (& g graph.LinkEdge)
+                    (& (array-ref b.g.edges.slots e))]
+                  (when
+                    (or (= edge.kind 19) (= edge.kind 20))
+                    (set! (array-ref sequences at) e)
+                    (+= at 1))
+                  (set! e edge.next)))
+              (set! e first)
+              (while (>= e 0)
+                (let
+                  [edge : (& g graph.LinkEdge)
+                    (& (array-ref b.g.edges.slots e))]
+                  (when
+                    (and
+                      (>= get 0)
+                      (or
+                        (= edge.kind 4)
+                        (= edge.kind 9)
+                        (= edge.kind 41)
+                        (= edge.kind 42))
+                      (= (canonical b edge.symbol) get))
+                    (for [k (iterator.range 0 count)]
+                      (let
+                        [tls : (& g graph.LinkEdge)
+                          (&
+                            (array-ref b.g.edges.slots (array-ref sequences k)))]
+                        [gap : i64 (- edge.offset tls.offset)]
+                        (when
+                          (or
+                            (and (= tls.kind 19) (= gap 8))
+                            (and (= tls.kind 20) (or (= gap 5) (= gap 6))))
+                          (set! (array-ref b.tls-calls e) tls-relaxed-call)
+                          (set! (array-ref paired k) true)))))
+                  (set! e edge.next)))
+              (for [k (iterator.range 0 count)]
+                (unless
+                  (array-ref paired k)
+                  (return
+                    (Err
+                      (fail-at
+                        b
+                        (array-ref b.g.edges.slots (array-ref sequences k)).symbol
+                        i
+                        "TLS sequence without its __tls_get_addr call cannot be relaxed"))))))))))
+    (Ok)))
 
 ;; The TLS model of one access. An executable relaxes toward local-exec; a
 ;; shared object keeps the dynamic models and needs PIC code.
@@ -902,7 +960,6 @@
             edge.symbol
             section
             "PC-relative relocation against an absolute symbol is disallowed in position-independent output"))]
-      [(tls-call-relaxed? b section edge) (Ok form-none)]
       [(!= (tls-kind? (& kind)) (tls-symbol? b.g s))
         (Err (fail-at b edge.symbol section "TLS relocation type mismatch"))]
       [(tls-kind? (& kind)) (tls-form-of b section edge row s)]
@@ -993,24 +1050,28 @@
         (while (>= edge 0)
           (let
             [e : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots edge))]
-            (if assign
-              (match (edge-form-of b i e)
-                [(Ok form)
-                  (let
-                    [target : i64 (canonical b e.symbol)]
-                    (set! (array-ref b.forms edge) (cast form : u8))
-                    (set!
-                      (array-ref b.rows target)
-                      (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
-                [(Err why)
-                  (return
-                    (Err
-                      (cat.str-cat
-                        why
-                        " (offset "
-                        (string.int->string e.offset)
-                        ")")))])
-              (try (scan-edge! b i e)))
+            (cond
+              ;; A relaxed sequence overwrites its `__tls_get_addr` call.
+              [(= (array-ref b.tls-calls edge) tls-relaxed-call)
+                (set! (array-ref b.forms edge) (cast form-none : u8))]
+              [assign
+                (match (edge-form-of b i e)
+                  [(Ok form)
+                    (let
+                      [target : i64 (canonical b e.symbol)]
+                      (set! (array-ref b.forms edge) (cast form : u8))
+                      (set!
+                        (array-ref b.rows target)
+                        (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
+                  [(Err why)
+                    (return
+                      (Err
+                        (cat.str-cat
+                          why
+                          " (offset "
+                          (string.int->string e.offset)
+                          ")")))])]
+              [else (try (scan-edge! b i e))])
             (set! edge e.next))))))
   (Ok))
 
@@ -1045,7 +1106,8 @@
         marked
         (__tl_make-array i64 n)
         (__tl_make-array u8 g.edges.len)
-        (__tl_make-array u8 n))]
+        (__tl_make-array u8 n)
+        (__tl_make-array u8 g.edges.len))]
     (for [i (iterator.range 0 (array-length providers))]
       (let
         [p : (& l Provider) (& (array-ref providers i))]
@@ -1093,6 +1155,11 @@
         (match (bind-symbol (&mut b) i)
           [(Ok) unit]
           [(Err why) (return (Err why))])))
+    (when
+      (executable? (& policy.output))
+      (match (pair-tls-calls! (&mut b))
+        [(Ok) unit]
+        [(Err why) (return (Err why))]))
     (match (walk-edges! (&mut b) false)
       [(Ok) unit]
       [(Err why) (return (Err why))])

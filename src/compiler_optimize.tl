@@ -19384,9 +19384,8 @@
     [_ instr]))
 
 ;; 1:1 rewrite -> dense output sequence (see opt-global-copy-instr-seq). The
-;; in-place twin below (-instr-seq-rewrite!) stays reserved for the opt1 path,
-;; which owns its blocks; this form is the one the opt2 fixpoint can use,
-;; because it leaves its input alone.
+;; opt1 path uses the copy-on-write twin below (-block-cow), which copies only
+;; a block whose terminator folds.
 (define (opt-cfg-fold-branches-instr-seq [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 instrs.len]
@@ -19405,34 +19404,25 @@
     [(Block label instrs)
       (Block label (opt-cfg-fold-branches-instr-seq (& instrs)))]))
 
-(define (opt-cfg-fold-branches-instr-seq-rewrite!
-  [instrs : ir.CompilerIrInstrSeq]) : unit
-  (let
-    [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
-    ;; Branches terminate basic blocks. Leave all non-branch instructions and
-    ;; branches that cannot fold in their existing slots.
-    (when
-      (and
-        (>= last 0)
-        (opt-cfg-foldable-branch-instr?
-          (ir.compiler-ir-instr-seq-borrow instrs last)))
-      (ir.compiler-ir-instr-seq-set!
-        (&mut instrs)
-        last
-        (opt-cfg-fold-branch (ir.compiler-ir-instr-seq-ref instrs last))))))
-
-(define (opt-cfg-fold-branches-block-seq-rewrite!
-  [blocks : (& ir.CompilerIrBlockSeq)]) : unit
-  (let
-    [count : i64 (ir.compiler-ir-block-seq-count blocks)]
-    (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-block-seq-ref blocks index)
-        [(Block _ instrs) (opt-cfg-fold-branches-instr-seq-rewrite! instrs)]))))
-
-(define (opt-cfg-fold-branches-blocks-rewrite!
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
-  (match blocks
-    [(Array seq) (opt-cfg-fold-branches-block-seq-rewrite! (& seq))]))
+(define (opt-cfg-fold-branches-block-cow [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (match block
+    [(Block label instrs)
+      (let
+        [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+        ;; Branches terminate basic blocks. A block whose terminator cannot fold
+        ;; keeps its instruction array; one that folds gets its own copy.
+        (if (and
+          (>= last 0)
+          (opt-cfg-foldable-branch-instr?
+            (ir.compiler-ir-instr-seq-borrow instrs last)))
+          (let
+            [slots : (__tl_dyn-array ir.CompilerIrInstr)
+              (opt-copy-instr-slots (& instrs))]
+            (set!
+              (array-ref slots last)
+              (opt-cfg-fold-branch (ir.compiler-ir-instr-seq-ref instrs last)))
+            (Block label (ir.CompilerIrInstrSeq slots instrs.len)))
+          (Block label instrs)))]))
 
 (define (opt-cfg-instr-successors
   [set : OptLabelSet]
@@ -41622,22 +41612,34 @@
         unit))
     (set! blocks.len write)))
 
-;; Level 1 owns its post-fold block/instruction arrays in the per-function
-;; scratch arena. Keep that representation through CFG cleanup: fold branches
-;; and phis in place, compact unreachable blocks in the outer sequence, and let
-;; the final DCE+escape traversal clone only the live result.
+;; Level 1's CFG cleanup leaves its input alone, because fold may hand back the
+;; caller's own blocks: branches fold copy-on-write into one fresh outer array,
+;; and unreachable blocks compact out of that array while every kept block is
+;; cloned before its phis are cleaned in place.
 (define (opt-cfg-simplify-blocks-in-place
   [blocks : ir.CompilerIrBlockList]
   [used : (__tl_dyn-array i64)]) : ir.CompilerIrBlockList
-  (let
-    [folded : ir.CompilerIrBlockList blocks]
-    (opt-cfg-fold-branches-blocks-rewrite! folded)
-    (let
-      [index : OptCfgIndex (opt-cfg-index-build (& folded))]
-      (match folded
-        [(Array seq)
-          (opt-cfg-filter-clean-block-seq-rewrite! index (&mut used) (&mut seq))
-          (Array seq)]))))
+  (match blocks
+    [(Array input)
+      (let
+        [slots : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock input.len)]
+        (for [index (iterator.range 0 input.len)]
+          (set!
+            (array-ref slots index)
+            (opt-cfg-fold-branches-block-cow
+              (ir.compiler-ir-block-seq-ref (& input) index))))
+        (let
+          [folded : ir.CompilerIrBlockList
+            (Array (ir.CompilerIrBlockSeq slots input.len))]
+          [index : OptCfgIndex (opt-cfg-index-build (& folded))]
+          (match folded
+            [(Array seq)
+              (opt-cfg-filter-clean-block-seq-rewrite!
+                index
+                (&mut used)
+                (&mut seq))
+              (Array seq)])))]))
 
 (define (opt-cfg-simplify-blocks-with-context-result
   [input : OptBlockCtxResult]) : OptBlockCtxResult

@@ -183,6 +183,7 @@
     [(string.eq (io.arg 1) "--relocatable") (relocatable)]
     [(string.eq (io.arg 1) "--build-id-fixtures") (fixtures.run (io.arg 2))]
     [(string.eq (io.arg 1) "--dynamic-plan") (dynamic_plan.run-plan)]
+    [(string.eq (io.arg 1) "--dynamic-link") (dynamic_plan.run-link)]
     [(string.eq (io.arg 1) "--mutate-semantic-frames")
       (fixtures.check-semantic-bytes
         (io.read-file (string.copy (io.arg 2)))

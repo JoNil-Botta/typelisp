@@ -1,0 +1,21 @@
+/* Uses a DSO this linker wrote: links against it with the system linker,
+   copies its data, then dlopens it by path and calls through dlsym. */
+#include <dlfcn.h>
+
+extern int lib_entry(void);
+extern int lib_data;
+
+/* The provider DSO calls back into the executable. */
+int exec_cb(void) { return 0; }
+
+int main(int argc, char **argv) {
+    if (argc < 2 || lib_entry() != 11 || lib_data != 5)
+        return 1;
+    void *handle = dlopen(argv[1], RTLD_NOW);
+    if (!handle)
+        return 2;
+    int (*entry)(void) = (int (*)(void))dlsym(handle, "lib_entry");
+    if (!entry || entry() != 11)
+        return 3;
+    return 37;
+}

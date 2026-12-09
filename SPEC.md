@@ -4649,6 +4649,33 @@ Example:
   inactive dependency keeps its matching entry; a missing or refreshed one
   records its `rev` pin directly or resolves its tag or branch with
   `git ls-remote` alone, never creating a checkout or cache entry.
+- Every package consumer (`build`, `run`, `check`, `test`, `doc`, `lint`,
+  `config show`, and `fetch`) applies one package policy with three
+  independent axes, and passes it unchanged to its dependency and graph
+  workers. The lock axis is default, `--locked`, or `--update-lock`. The
+  network axis is online or `--offline`: an offline command runs no remote Git
+  operation (`clone` or `ls-remote`). It uses only locally provable pins (a
+  `rev`, or a matching lock entry; `--offline --update-lock` reads no lock, so
+  only `rev` pins) and verified existing cache entries. An unprovable tag or
+  branch fails with E0404; a missing (E0409) or corrupt (E0410) entry fails
+  without repair, naming the alias, exact commit, and entry path and never the
+  remote URL. A lock is written only when every row is provable, so a failure
+  publishes nothing. The source axis is mutable or `--frozen`, and `--frozen`
+  is `--locked` plus `--offline`: it creates, populates, repairs,
+  quarantines, or restores nothing in the package cache and creates no guard
+  or lease (it locks the entry's existing guard and lease files). Admission
+  verification always runs. Build outputs are still written to their normal
+  roots. A repeated flag, `--frozen` with `--locked` or `--offline`, and
+  `--update-lock` with `--locked` or `--frozen` are rejected before any
+  manifest, lock, cache, or Git I/O.
+- `typelisp fetch [--manifest-path <file>] [--target <target>]
+  [--dependency-context normal|test]` resolves the root's active remote
+  dependencies under that policy, publishes verified exact sources to the
+  package cache, and maintains the lock as the policy permits. The context
+  defaults to `test`, a superset of `normal`. Nothing is compiled, assembled,
+  linked, or run, and no runtime or TLCI artifact is produced. A later
+  `--frozen` or `--offline` command for the same target and context then needs
+  no remote operation.
 - `typelisp.lock` is a deterministic v2 S-expression lockfile for resolved
   remote package pins:
 
@@ -4782,8 +4809,9 @@ Example:
   | `release` | 2 | Off | `target/release/` |
 
   Where supported, `--opt-level 0|1|2|s` overrides the profile's optimizer level.
-- Package builds accept `--locked` and `--update-lock` as described above.
-  These flags are rejected for source-file builds and non-package commands.
+- Package commands accept `--locked`, `--offline`, `--frozen`, and
+  `--update-lock` as described above. These flags are rejected for source-file
+  builds and non-package commands.
 - Build outputs are written under `target/<profile>/` in the package root.
   `bin` packages produce `<package-name>` on Linux and `<package-name>.exe` on
   Windows. `staticlib` packages produce `lib<package-name>.a` on Linux and
@@ -9422,16 +9450,21 @@ can leave scope; registry acquisition and state transitions are serialized
 across threads. Registration and callback validation allocate no storage.
 
 A writer whose existing scalar capability is sufficient may instead define
-`format-writer-context` or `format-writer-context-<NominalName>` returning an
-`i64`; its callback must independently validate that value before performing a
-resource operation, and no cell capability adapter is required. The callback's
+an `unsafe` `format-writer-register` or `format-writer-register-<NominalName>`
+hook with signature `(& T) -> i64`. The formatter borrows the writer, calls the
+hook inside `unsafe`, passes the returned value to the callback as its context,
+and passes it to `format-writer-unregister` before the call returns, so the hook
+must return the token that its own `format-writer-register` call produced under
+the writer's canonical key. Its callback must acquire that token by key before
+performing a resource operation, and no cell capability adapter is required. The callback's
 `String` is a bounded byte value, so an ordinary first-class adapter never
 carries an unbounded pointer/count contract. Status zero means success and a
 nonzero value is a destination failure.
 `FormatResult` is `FormatOk` or `FormatErr status`; the formatter retains the
 first failure and skips every later plan piece and newline. `ByteBuf`, `TextBuf`,
 and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
-while `FileHandle` uses its validated table ID as a direct context. Internal
+while a borrowed `FileHandle` registers its token with the formatter writer
+registry for one `format.write!` call and is unregistered before it returns. Internal
 retained-Arguments String sinks use the same checked cell capability protocol.
 Debug entry points take an exclusive Formatter reference, and child dispatch
 evaluates it once before testing status or depth. A retained Arguments tuple
@@ -9619,15 +9652,21 @@ This section specifies the v1 source-level file-handle API for `stdlib.io`.
 The handle API reuses the existing `IoError` model in `stdlib.io` (§9
 catalogs the variants); it does not introduce a new error vocabulary.
 
-**Handle type.** A file handle is an opaque `FileHandle` value: programs
-obtain it from `file-open`, pass it to read/write/close helpers, and never
-inspect its representation. Internally it carries an id into a
-stdlib-managed table storing the host descriptor, open mode, and open/closed
-state; those fields are not part of the public contract and may change. A
-handle is an aggregate value under the move-only contract in section 4.7.2:
-each successful `FileHandle` is a single owner that is closed exactly once.
-There is no implicit close; scoped `(with ...)` cleanup (section 5.19) is
-the supported pattern.
+**Handle type.** A file handle is a sealed, move-only `FileHandle` capability:
+programs obtain it only from `file-open`, lend it as `(& FileHandle)` to
+read/write/flush helpers, and give it up to `file-close`. Its single private
+field is a token that packs a stdlib-managed table slot with the exact
+generation that slot issued for this open; the table stores the host
+descriptor, open mode, and open/closed state, none of which is public.
+Outside `stdlib.io` no code, safe or unsafe, can construct a `FileHandle`,
+read, write or reflect its token, zero-initialize one, or copy it: a copy is
+a move (section 4.7.2), so a moved or closed handle cannot be named again.
+`FileHandle` is a cleanup owner, so a struct or enum field that holds one
+must be `(:owned)` and its type must declare a `:cleanup`. A reused slot
+issues a new generation, and an operation whose token generation no longer
+matches the slot returns `IoUnsupported` without touching a host
+descriptor. A slot whose generation reaches 2^53-1 is retired rather than
+reused.
 
 **Open modes.** `file-open` takes a path and an `OpenMode`:
 
@@ -9645,24 +9684,25 @@ A combined read/write mode is explicitly deferred past v1.
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
 | `file-open` | `String OpenMode → ResultIoFile` | `OkIoFile FileHandle` on success; `ErrIoFile IoError` for empty paths (`IoInvalidPath`), missing files in read mode (`IoNotFound`), permission failures (`IoPermissionDenied`), and other host status codes mapped through `error-from-status`. |
-| `file-close` | `FileHandle → ResultIoUnit` | Attempts host close once and releases the slot even on failure. Returns `OkIoUnit` on success or the mapped host error on failure. Closing an already-closed handle returns `ErrIoUnit (IoUnsupported ...)` while its slot is vacant. |
+| `file-close` | `FileHandle → ResultIoUnit` | Consumes the handle, attempts host close once and releases the slot even on failure. Returns `OkIoUnit` on success or the mapped host error on failure. A handle whose file is no longer open returns `ErrIoUnit (IoUnsupported ...)`. |
 
 `ResultIoFile` is a monomorphic result enum mirroring the existing pattern:
 `(OkIoFile FileHandle)` / `(ErrIoFile IoError)`.
 
-**Close / lifetime semantics (v1).** v1 requires explicit `file-close`.
-There is no destructor, drop glue, or implicit close — an unclosed handle
-leaks its host descriptor for the life of the process, matching TypeLisp's
-no-reclamation memory direction (§7.3). While the released slot is vacant,
-operations through the closed handle return `IoUnsupported` and do not touch
-a host descriptor.
+**Close / lifetime semantics.** Every `FileHandle` must be discharged on
+every path, as for any cleanup owner: pass it to `file-close`, move it into
+a cleanup-owning aggregate, bind it in `(with ...)` (section 5.19), or
+return it. `file-close` is the only way to observe a host close failure.
+The handle's own cleanup, run by a `with` binding or an owning aggregate,
+closes a still-open file once and ignores the host result; after
+`file-close` it does nothing.
 
 **Streaming reads.** `file-read-chunk` reads up to a requested byte count
 from a read-mode handle:
 
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
-| `file-read-chunk` | `FileHandle i64 → ResultIoRead` | Read up to `count` bytes; `OkIoRead FileRead` carries the bytes read plus a sticky EOF flag. |
+| `file-read-chunk` | `(& FileHandle) i64 → ResultIoRead` | Read up to `count` bytes; `OkIoRead FileRead` carries the bytes read plus a sticky EOF flag. |
 
 `FileRead` mirrors the shape of `StdinRead`: an active-arena `ByteBuf`
 payload plus a sticky `eof` flag:
@@ -9682,8 +9722,8 @@ payload plus a sticky `eof` flag:
   returns an empty `ByteBuf` with `eof` = true.
 - A negative `count` returns `ErrIoRead (IoInvalidPath ...)` (an argument
   error) without performing a host read.
-- Reading a write-only (`OpenWriteTruncate` / `OpenWriteAppend`), closed, or
-  otherwise invalid handle returns `ErrIoRead (IoUnsupported ...)`.
+- Reading a write-only (`OpenWriteTruncate` / `OpenWriteAppend`) handle, or
+  one whose file is no longer open, returns `ErrIoRead (IoUnsupported ...)`.
 - Interrupted host reads map through `error-from-status` to `IoInterrupted`;
   other host failures map to their `IoError` variant or `IoSystemCode`.
 
@@ -9701,15 +9741,15 @@ therefore remain ordinary payload bytes.
 
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
-| `file-write` | `FileHandle (& r bytes) → ResultIoUnit` | Write the complete borrowed byte payload to a write-mode handle. |
-| `file-flush` | `FileHandle → ResultIoUnit` | Call `fsync` on Linux or `FlushFileBuffers` on Windows for a write-mode handle. |
+| `file-write` | `(& FileHandle) (& r bytes) → ResultIoUnit` | Write the complete borrowed byte payload to a write-mode handle. |
+| `file-flush` | `(& FileHandle) → ResultIoUnit` | Call `fsync` on Linux or `FlushFileBuffers` on Windows for a write-mode handle. |
 
 - `file-write` on an empty byte view succeeds without issuing a host write.
 - The runtime retries host short writes until all bytes are accepted. A host
   error maps through `error-from-status`; a zero-byte host write before all
   bytes are written maps to `IoSystemCode 5` / the common I/O error status.
-- Writing to or flushing an `OpenRead`, closed, invalid, or unsupported
-  handle returns `ErrIoUnit (IoUnsupported ...)`. Host flush failures map
+- Writing to or flushing an `OpenRead` handle, or one whose file is no
+  longer open, returns `ErrIoUnit (IoUnsupported ...)`. Host flush failures map
   through `error-from-status`.
 - `OpenWriteTruncate` starts from an empty file and writes advance the
   handle's file offset. `OpenWriteAppend` defines append semantics:
@@ -11144,6 +11184,7 @@ Commands:
   typelisp doc            Generate documentation or run doc tests
   typelisp expand         Show the checked expansion of a macro invocation
   typelisp explain        Explain a diagnostic code
+  typelisp fetch          Fetch package dependency sources without compiling
   typelisp fmt            Format source files or a package
   typelisp init           Scaffold a package in the current directory
   typelisp inspect        Inspect a TypeLisp comptime image
@@ -11178,9 +11219,9 @@ Selected Command Forms:
   typelisp compile --batch <input-output-list> [--no-entry]
   typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64
   typelisp build <file.tl> [-o <exe>] [--cfg <name>...]
-  typelisp build [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...]
+  typelisp build [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...]
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
-  typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...] [-- <args>...]
+  typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--offline|--frozen|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
   typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
@@ -11319,8 +11360,10 @@ than retaining every manifest entry in the process arena.
 `--manifest-path <file>` uses an explicit package manifest (default: the
 nearest `typelisp.pkg` upward). `--locked` requires a matching
 `typelisp.lock` and does not rewrite it; `--update-lock` refreshes remote
-pins and transactionally commits changed canonical lock bytes. The lock-policy
-flags are valid only for package builds. `--opt-level <0|1|2|s>` selects the
+pins and transactionally commits changed canonical lock bytes; `--offline`
+runs no remote Git operation; `--frozen` is `--locked` and `--offline` with an
+unchanged package cache (section 4.6). The package-policy flags are valid only
+for package commands. `--opt-level <0|1|2|s>` selects the
 optimizer level. `-Os` selects size optimization and is equivalent to
 `--opt-level s`. For package builds an explicit level overrides the profile
 default (release `2`, dev `0`).
@@ -11361,7 +11404,12 @@ together already cover, from the checked typecheck's enum facts),
 with an evaluation-preserving machine-applicable replacement unless the
 replaced text holds a comment), and `identical-if-branches` (an `if` whose
 branches are structurally identical; no edit, because the condition is still
-evaluated). Each is suppressible with `;; lint-allow: <rule-id>` or a project
+evaluated), and `redundant-reborrow` (a call argument `(& r)` or `(&mut r)`
+where `r` is already a reference of the needed kind and the call, of a
+declared function or a function value, reborrows a bare `r`; from the checked
+typecheck, outside top-level forms that hold a `cfg` form, when every check
+of the call agrees, with a machine-applicable
+edit that passes `r`). Each is suppressible with `;; lint-allow: <rule-id>` or a project
 `(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
 recorded findings by a portable identity; the repository's own gate keeps its
 remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.

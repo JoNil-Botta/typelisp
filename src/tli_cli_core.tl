@@ -208,6 +208,8 @@
 (define tli-batch-cache-max-extra-slots : i64
   16)
 
+;; Batch cache entries store the outcome of an earlier open for replay; it is
+;; not an operation result, so this and `TliBatchExtraOutcome` stay unmarked.
 (defenum TliBatchCatalogOutcome
   (Inactive)
   (Error String)
@@ -414,6 +416,7 @@
       result)))
 
 (defenum TliSysrootOpenCatalog
+  (:must-use)
   (Active hydrate.TliCatalog String String)
   (Inactive)
   (Error String))
@@ -682,6 +685,7 @@
     (tli-sysroot-target-eq? (& entry.target) target)))
 
 (defenum TliOpenNonStdlibDir
+  (:must-use)
   (Ok tli_codec.TliDirectory)
   (ErrRead String)
   (ErrIntegrity String))
@@ -865,10 +869,12 @@
       unit)))
 
 (defenum ResultTliCatalogOpen
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum TliExtraCatalogOpen
+  (:must-use)
   (Ok)
   (DifferentCfg)
   (Err String))
@@ -1159,6 +1165,7 @@
       file)))
 
 (defenum ResultTliPackageCatalogOpen
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -1171,6 +1178,7 @@
     (cdiag.compiler-diagnostic-package-at-start kind (string.copy path) message)))
 
 (defenum ResultTliSpmdCallables
+  (:must-use)
   (Ok tlci.TlciSpmdCallables)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -1296,6 +1304,7 @@
         [(Ok digest) (ResultTliPackageSourceDigest.Ok digest)])]))
 
 (defenum ResultTliPackageSourceDigest
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -1688,6 +1697,7 @@
           (target_cfg.compiler-target-cfg-host))))))
 
 (defenum TliInspectSysroot
+  (:must-use)
   (Path String String)
   (Err String))
 
@@ -1726,10 +1736,11 @@
     (string.eq arg "--target")))
 
 (defenum TliInspectBytes
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 
-(define (tli-inspect-read-handle [handle : io.FileHandle] [size-hint : i64]) : TliInspectBytes
+(define (tli-inspect-read-handle [handle : (& io.FileHandle)] [size-hint : i64]) : TliInspectBytes
   (let
     [out : buf.ByteBufBuilder
       (buf.byte-buf-builder-with-capacity
@@ -1802,7 +1813,7 @@
         ;; The path's size is only a capacity hint. The stream itself is
         ;; bounded and read to EOF even if the path changes after open.
         [result : TliInspectBytes
-          (tli-inspect-read-handle handle (fs.file-size path))]
+          (tli-inspect-read-handle (& handle) (fs.file-size path))]
         (io.file-close handle)
         result)]))
 
@@ -1868,6 +1879,7 @@
     [(Ok directory) (tli-inspect-render-directory (& directory))]))
 
 (defenum TliSysrootDirectory
+  (:must-use)
   (Ok tli_codec.TliDirectory)
   (Err String))
 

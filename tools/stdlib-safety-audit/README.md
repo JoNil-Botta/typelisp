@@ -32,6 +32,11 @@ fragments. For a reviewed graph, proof or authority change, run
 `scripts/verify-stdlib-proof-ledger.sh --regenerate` after updating the relevant
 fragments, and inspect the resulting snapshot diff.
 
+PR CI runs this gate only when a change selects it. The `ledger-freshness`
+job of `.github/workflows/self-compile-reference.yml` runs it on every push to
+main (`scripts/check-stdlib-proof-ledger-main.sh`). A merge that leaves the
+ledger stale fails there, and the job lists the stale shards and rows.
+
 PRs already green against a base before this gate was introduced may need
 fragments for their added or changed modules when they pick up the new base.
 A green result on the older base does not cover the new census. Include the
@@ -181,7 +186,7 @@ runtime hooks. Samples stay on stderr.
 | configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
 | anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
 | observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 640 | 1,737 / 1,616 |
-| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 32 | 426.4 / 451.7 |
+| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 44 | 426.4 / 451.7 |
 | verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
 | policy | Column, authority record or graph fact visited by the join | 65,536 | 96 | 282.7 / 305.1 |
 

@@ -2438,11 +2438,50 @@
   (No)
   (Some LowerVectorMapValue))
 
-;; The `let` bindings in scope of a direct-map value, most recent first, each
-;; with the plan of its value.
-(defenum LowerVectorMapLocals
-  (Nil)
-  (Cons i64 LowerVectorMapValue (Box LowerVectorMapLocals)))
+(define (lower-clone-vector-map-value [plan : (& LowerVectorMapValue)]) : LowerVectorMapValue
+  (match plan
+    [(Array id) (Array id)]
+    [(Gather source indexes) (Gather source indexes)]
+    [(GatherLaneOffset source offsets) (GatherLaneOffset source offsets)]
+    [(LaneArray id) (LaneArray id)]
+    [(Uniform value) (Uniform (ir.compiler-ir-clone-value value))]
+    [(BroadcastArray id value)
+      (BroadcastArray id (ir.compiler-ir-clone-value value))]
+    [(LaneIndex) (LaneIndex)]
+    [(LaneCount) (LaneCount)]
+    [(Shuffle source selector)
+      (Shuffle
+        (box (lower-clone-vector-map-value source))
+        (box (lower-clone-vector-map-value selector)))]
+    [(BinOp op lhs rhs)
+      (BinOp
+        (ir.clone-compiler-ir-bin-op op)
+        (box (lower-clone-vector-map-value lhs))
+        (box (lower-clone-vector-map-value rhs)))]
+    [(UnOp op src)
+      (UnOp
+        (ir.clone-compiler-ir-un-op op)
+        (box (lower-clone-vector-map-value src)))]
+    [(Stage staged value)
+      (Stage
+        (box (lower-clone-vector-map-value staged))
+        (box (lower-clone-vector-map-value value)))]))
+
+;; One binding frame in `LowerVectorMapLocals`: interned symbol ID, planned
+;; value, and the previous entry index for that name (`-1` when unbound in
+;; outer scopes) so scope exit restores shadowing in O(1).
+(defstruct LowerVectorMapLocalEntry
+  (name i64)
+  (value LowerVectorMapValue)
+  (prev-index i64))
+
+;; Indexed scoped `let` bindings of a direct-map value. `index` maps each live
+;; interned symbol ID to its newest entry index in `entries[0, count)`, while
+;; `entries[0, count)` is an explicit checkpoint/undo trail for nested scopes.
+(defstruct LowerVectorMapLocals
+  (index lower_i64_i64_map.Map)
+  (entries (__tl_dyn-array LowerVectorMapLocalEntry))
+  (count i64))
 
 (defstruct LowerVectorMapStore
   (array-var i64)
@@ -52570,16 +52609,93 @@
     [(UnOp _ src) (lower-vector-map-value-has-shuffle? (deref src))]
     [_ false]))
 
+;; Empty indexed local-binding scope for direct/masked vector-map planning.
+(define (lower-vector-map-locals-empty) : LowerVectorMapLocals
+  (LowerVectorMapLocals
+    (lower_i64_i64_map.with-capacity 0)
+    (__tl_make-array LowerVectorMapLocalEntry 0)
+    0))
+
+;; Independent non-aliasing snapshot of LOCALS's active scope prefix.
+(define (lower-vector-map-locals-clone
+  [locals : (& locals LowerVectorMapLocals)]) : LowerVectorMapLocals
+  (let
+    [count : i64 locals.count]
+    [entries : (__tl_dyn-array LowerVectorMapLocalEntry)
+      (__tl_make-array LowerVectorMapLocalEntry 0)]
+    (for [entry-index (iterator.range 0 count)]
+      (let
+        [entry : (& locals LowerVectorMapLocalEntry)
+          (& (array-ref locals.entries entry-index))]
+        (__tl_array-push!
+          entries
+          (LowerVectorMapLocalEntry
+            entry.name
+            (lower-clone-vector-map-value (& entry.value))
+            entry.prev-index))))
+    (LowerVectorMapLocals
+      (lower_i64_i64_map.clone-map (& locals.index))
+      entries
+      count)))
+
+;; Current undo-trail depth for restoring LOCALS after a nested scope.
+(define (lower-vector-map-locals-checkpoint
+  [locals : (& locals LowerVectorMapLocals)]) : i64
+  locals.count)
+
+;; Bind NAME to VALUE as the newest visible entry in LOCALS, recording any
+;; shadowed entry index on the undo trail.
+(define (lower-vector-map-locals-bind!
+  [locals : (&mut locals LowerVectorMapLocals)]
+  [name : i64]
+  [value : LowerVectorMapValue]) : unit
+  (let
+    [prev-index : i64 (lower_i64_i64_map.get-value-or (& locals.index) name -1)]
+    [entry-index : i64 locals.count]
+    [entry : LowerVectorMapLocalEntry
+      (LowerVectorMapLocalEntry name value prev-index)]
+    (if (< entry-index (__tl_array-length locals.entries))
+      (set! (array-ref locals.entries entry-index) entry)
+      (__tl_array-push! locals.entries entry))
+    (set! locals.count (+ entry-index 1))
+    (lower_i64_i64_map.insert-ref! (&mut locals.index) name entry-index)))
+
+;; Rewind LOCALS back to CHECKPOINT, restoring shadowed outer bindings and
+;; removing bindings introduced at or after CHECKPOINT.
+(define (lower-vector-map-locals-restore!
+  [locals : (&mut locals LowerVectorMapLocals)]
+  [checkpoint : i64]) : unit
+  (let
+    [target : i64
+      (if (< checkpoint 0)
+        0
+        checkpoint)]
+    (while (> locals.count target)
+      (let
+        [entry-index : i64 (- locals.count 1)]
+        [name : i64 (array-ref locals.entries entry-index).name]
+        [prev-index : i64 (array-ref locals.entries entry-index).prev-index]
+        (set! locals.count entry-index)
+        (if (>= prev-index 0)
+          (lower_i64_i64_map.insert-ref! (&mut locals.index) name prev-index)
+          (begin
+            (lower_i64_i64_map.remove-ref! (&mut locals.index) name)
+            unit))))))
+
 ;; The plan a `let` bound NAME to, or `No` outside every binding.
 (define (lower-vector-map-local-lookup
-  [locals : LowerVectorMapLocals]
+  [locals : (& locals LowerVectorMapLocals)]
   [name : i64]) : LowerMaybeVectorMapValue
-  (match locals
-    [(Nil) (No)]
-    [(Cons bound plan rest)
-      (if (= bound name)
-        (Some plan)
-        (lower-vector-map-local-lookup (deref rest) name))]))
+  (if (= locals.count 0)
+    (No)
+    (let
+      [slot-index : i64
+        (lower_i64_i64_map.get-value-or (& locals.index) name -1)]
+      (if (< slot-index 0)
+        (No)
+        (Some
+          (lower-clone-vector-map-value
+            (& (array-ref locals.entries slot-index).value)))))))
 
 ;; A `let` in a direct-map value, such as an inlined helper's argument staging
 ;; (#7541). Each binding is planned in order, in the map's element type, then
@@ -52596,7 +52712,7 @@
   [bindings : (& bindings ast.AstLetBindingList)]
   [at : i64]
   [body : ast.AstExpr]
-  [locals : LowerVectorMapLocals]) : LowerMaybeVectorMapValue
+  [locals : (&mut locals LowerVectorMapLocals)]) : LowerMaybeVectorMapValue
   (if (>= at (ast.ast-let-binding-list-len bindings))
     (lower-simple-vector-map-value
       scope
@@ -52634,23 +52750,37 @@
                   index
                   (& dst-elem)
                   (lower-context-expr-get scope.ctx init-box)
-                  (lower-global-shared-view locals))
+                  locals)
                   [(Some staged)
-                    (match (lower-simple-vector-map-let
-                      (LowerSpmdScope
-                        scope.ctx
-                        scope.env
-                        (tc_core.tc-bind-id scope.type-env name binding-ty))
-                      mode
-                      numeric-context
-                      index
-                      dst-elem
-                      bindings
-                      (+ at 1)
-                      body
-                      (Cons name (lower-global-shared-view staged) (box locals)))
-                      [(Some value) (Some (Stage (box staged) (box value)))]
-                      [(No) (No)])]
+                    (let
+                      [checkpoint : i64
+                        (lower-vector-map-locals-checkpoint locals)]
+                      (lower-vector-map-locals-bind!
+                        locals
+                        name
+                        (lower-clone-vector-map-value (& staged)))
+                      (let
+                        [result : LowerMaybeVectorMapValue
+                          (lower-simple-vector-map-let
+                            (LowerSpmdScope
+                              scope.ctx
+                              scope.env
+                              (tc_core.tc-bind-id
+                                scope.type-env
+                                name
+                                binding-ty))
+                            mode
+                            numeric-context
+                            index
+                            dst-elem
+                            bindings
+                            (+ at 1)
+                            body
+                            locals)]
+                        (lower-vector-map-locals-restore! locals checkpoint)
+                        (match result
+                          [(Some value) (Some (Stage (box staged) (box value)))]
+                          [(No) (No)])))]
                   [(No) (No)])
                 (No)))]
           [(No) (No)])])))
@@ -52662,7 +52792,7 @@
   [index : (& index str)]
   [dst-elem : (& dst-elem ast.AstType)]
   [value : ast.AstExpr]
-  [locals : LowerVectorMapLocals]) : LowerMaybeVectorMapValue
+  [locals : (&mut locals LowerVectorMapLocals)]) : LowerMaybeVectorMapValue
   (match (lower-global-shared-view value)
     [(or (Spanned inner-box _) (Ann inner-box _))
       (let
@@ -52674,7 +52804,7 @@
           index
           dst-elem
           inner
-          (lower-global-shared-view locals)))]
+          locals))]
     [(Cast inner-box cast-ty-id)
       (let
         [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
@@ -52709,7 +52839,7 @@
                     index
                     dst-elem
                     inner
-                    (lower-global-shared-view locals))
+                    locals)
                   (No))]
               [(Err _) (No)])]))]
     ;; `__tl_float_sqrt`, or a helper that is only that call (stdlib
@@ -52790,7 +52920,7 @@
               index
               dst-elem
               source
-              (lower-global-shared-view locals))
+              locals)
               [(Some source-plan)
                 (if (and (lower-mode-sse2? mode) identity-selector?)
                   (Some source-plan)
@@ -52801,7 +52931,7 @@
                     index
                     (& (I64))
                     selector
-                    (lower-global-shared-view locals))
+                    locals)
                     [(Some selector-plan)
                       (if (and
                         (lower-vector-shuffle-operand-plan? source-plan)
@@ -52841,7 +52971,7 @@
                   index
                   dst-elem
                   source
-                  (lower-global-shared-view locals))])]
+                  locals)])]
           [(No) (No)]))]
     [(SpmdProgramIndex)
       (if (and
@@ -52898,7 +53028,7 @@
             (& bindings)
             0
             (lower-context-expr-get scope.ctx body-box)
-            (lower-global-shared-view locals))])]
+            locals)])]
     [(Literal lit)
       (let
         [lit-ty : ast.AstType
@@ -52942,7 +53072,7 @@
             index
             dst-elem
             lhs
-            (lower-global-shared-view locals))
+            locals)
             [(Some lhs-plan)
               (match (lower-simple-vector-map-value
                 scope
@@ -52951,7 +53081,7 @@
                 index
                 dst-elem
                 rhs
-                (lower-global-shared-view locals))
+                locals)
                 [(Some rhs-plan)
                   (Some
                     (BinOp
@@ -53091,20 +53221,23 @@
               (let
                 [lanes : i64 (lower-simd-lanes-for-elem-type mode (& dst-elem))]
                 (if (> lanes 0)
-                  (match (lower-simple-vector-map-value
-                    (LowerSpmdScope ctx env type-env)
-                    mode
-                    (DirectMap)
-                    index
-                    (& dst-elem)
-                    value
-                    (Nil))
-                    [(Some value-plan)
-                      (Some
-                        (LowerVectorMapStore dst-var value-plan)
-                        dst-elem
-                        lanes)]
-                    [(No) (No)])
+                  (let
+                    [locals : LowerVectorMapLocals
+                      (lower-vector-map-locals-empty)]
+                    (match (lower-simple-vector-map-value
+                      (LowerSpmdScope ctx env type-env)
+                      mode
+                      (DirectMap)
+                      index
+                      (& dst-elem)
+                      value
+                      (&mut locals))
+                      [(Some value-plan)
+                        (Some
+                          (LowerVectorMapStore dst-var value-plan)
+                          dst-elem
+                          lanes)]
+                      [(No) (No)]))
                   (No)))]
             [(No) (No)])
           (No)))]
@@ -53393,21 +53526,24 @@
               (if (and
                 (> lanes 0)
                 (lower-simple-vector-reduce-op-supported? mode op elem))
-                (match (lower-simple-vector-map-value
-                  (LowerSpmdScope ctx env type-env)
-                  mode
-                  (FusedReduction)
-                  index
-                  (& elem)
-                  value
-                  (Nil))
-                  [(Some value-plan)
-                    (Value
-                      value-plan
-                      (lower-simple-vector-reduce-op op)
-                      elem
-                      lanes)]
-                  [(No) (No (ReductionValueShape))])
+                (let
+                  [locals : LowerVectorMapLocals
+                    (lower-vector-map-locals-empty)]
+                  (match (lower-simple-vector-map-value
+                    (LowerSpmdScope ctx env type-env)
+                    mode
+                    (FusedReduction)
+                    index
+                    (& elem)
+                    value
+                    (&mut locals))
+                    [(Some value-plan)
+                      (Value
+                        value-plan
+                        (lower-simple-vector-reduce-op op)
+                        elem
+                        lanes)]
+                    [(No) (No (ReductionValueShape))]))
                 (No
                   (if (<= lanes 0)
                     (LaneType)
@@ -77811,7 +77947,33 @@
   [target : i64]
   [count : i64])
   (:cold) : ir.CompilerDebugTypeNode
-  (ir.CompilerDebugTypeNode kind name size align target count 0 0 0))
+  (lower-debug-node-with-members kind name size align target count 0 0 0))
+
+;; Type and field names often arrive as views into intern-owned storage. The
+;; debug graph outlives lowering, and a reused driver state can release that
+;; storage before the backend renders DWARF, so every node and member owns a
+;; copy of its name.
+(define (lower-debug-node-with-members
+  [kind : i64]
+  [name : String]
+  [size : i64]
+  [align : i64]
+  [target : i64]
+  [count : i64]
+  [register-words : i64]
+  [first-member : i64]
+  [member-count : i64])
+  (:cold) : ir.CompilerDebugTypeNode
+  (ir.CompilerDebugTypeNode
+    kind
+    (string.copy (& name))
+    size
+    align
+    target
+    count
+    register-words
+    first-member
+    member-count))
 
 ;; The node for KEY, or -1. On a miss, the hash slot where KEY would go is the
 ;; first empty one probed.
@@ -77875,7 +78037,12 @@
   (:cold) : unit
   (ir.compiler-debug-type-graph-push-member!
     (&mut types.graph)
-    (ir.CompilerDebugTypeMember variant name name-id type-id offset)))
+    (ir.CompilerDebugTypeMember
+      variant
+      (string.copy (& name))
+      name-id
+      type-id
+      offset)))
 
 ;; The node id of TY, building it and everything it reaches on first use.
 (define (lower-debug-type-id!
@@ -77990,7 +78157,7 @@
     [first : i64 types.graph.member-count]
     (lower-debug-member! types -1 "data" -1 data 0)
     (lower-debug-member! types -1 "len" -1 len 8)
-    (ir.CompilerDebugTypeNode
+    (lower-debug-node-with-members
       ir.compiler-debug-type-view
       name
       size
@@ -78109,7 +78276,7 @@
           index
           (array-ref ids index)
           (array-ref offsets index)))
-      (ir.CompilerDebugTypeNode
+      (lower-debug-node-with-members
         ir.compiler-debug-type-tuple
         name
         size
@@ -78217,7 +78384,7 @@
                     field-id
                     (array-ref ids index)
                     offset)]))
-            (ir.CompilerDebugTypeNode
+            (lower-debug-node-with-members
               ir.compiler-debug-type-struct
               name
               size
@@ -78307,7 +78474,7 @@
                       offset)])
                 (+= slot 1))])
           (+= variant 1))
-        (ir.CompilerDebugTypeNode
+        (lower-debug-node-with-members
           ir.compiler-debug-type-enum
           name
           size

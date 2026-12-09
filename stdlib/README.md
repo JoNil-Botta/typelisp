@@ -150,7 +150,7 @@ so this section only maps the modules by area. Import a module with
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
   `net/connect`, `net/resolver`, `net/resolver_linux`, `net/resolver_windows`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
-  `net/tls_transcript`, `tls_schedule`, `tls_record`, `net/tls_client`,
+  `net/tls_transcript`, `tls_schedule`, `tls_record`, `net/tls_client`, `net/tls_stream`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`,
@@ -179,7 +179,8 @@ so this section only maps the modules by area. Import a module with
   system bundle discovery) and `x509_trust_windows` (registry Root store union,
   Disallowed filtering, ProtectedRoots policy and the serialized-element parser,
   over an injected registry) with `x509_trust_windows_host` (the live
-  read-only registry adapter through six named ntdll imports).
+  read-only registry adapter through six named ntdll imports), and
+  `x509_trust_system` (the current target's system anchors in one call).
   See [certificate parsing](../docs/x509.md) for limits, the supported profile
   and trust-anchor sources.
   `x509_path` builds and validates bounded RFC 5280 paths for TLS server
@@ -778,9 +779,9 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `write-file`, `try-write-file`, `write-file-status` | Take a borrowed `bytes` view and write it without a text-shaped intermediate. The recoverable form returns `OkIoUnit` on success or `ErrIoUnit` for empty paths, missing parents, permission failures, interrupted writes, and target status-code failures. |
 | `try-file-exists?` | Returns `OkIoBool` for existing or expected missing paths; empty paths and hard probe failures return `ErrIoBool`. |
 | `try-append-file` | Appends a borrowed `bytes` view through the recoverable stdlib status helper. It preserves existing contents, creates missing files, allocates no concatenated temporary, and uses best-effort host append semantics rather than truncating or rewriting the whole file. |
-| `file-open`, `file-close` | `file-open` returns `ResultIoFile` with an opaque stdlib-managed `FileHandle` for `OpenRead`, `OpenWriteTruncate`, `OpenWriteAppend`, and exclusive `OpenWriteCreateNew` on Linux and Windows. The stdlib copies the path into active-arena storage for the host call and tracks handle state in a process-global table. Create-new never opens an existing path. `file-close` releases the slot after one host close attempt and reports any host failure. Invalid handles and closed handles whose slot is vacant return `IoUnsupported`. |
-| `file-read-chunk`, `file-read-bytes`, `file-read-eof?` | `file-read-chunk` reads up to the requested byte count from a read-mode `FileHandle` and returns `ResultIoRead` with an active-arena `ByteBuf` plus the sticky EOF flag. For a valid read-mode handle, a positive request allocates its full byte count before host I/O; a short read or host error does not reclaim that storage. Repeated readers should use the [bounded scratch pattern](#streaming-file-read-allocation). Negative counts return `IoInvalidPath`; closed, invalid, write-only, and unsupported handles return `IoUnsupported`. The accessors are non-allocating field reads on `FileRead`. |
-| `file-write`, `file-flush` | `file-write` writes a borrowed `bytes` view to a write-mode handle, retrying host short writes until complete or an error is reported. `file-flush` calls `fsync` on Linux and `FlushFileBuffers` on Windows. Closed, invalid, read-only, and unsupported handles return `IoUnsupported`. Flushing a file does not flush its containing directory. |
+| `file-open`, `file-close` | `file-open` returns `ResultIoFile` with an opaque stdlib-managed `FileHandle` for `OpenRead`, `OpenWriteTruncate`, `OpenWriteAppend`, and exclusive `OpenWriteCreateNew` on Linux and Windows. The stdlib copies the path into active-arena storage for the host call and tracks handle state in a process-global table. Create-new never opens an existing path. `FileHandle` is sealed and move-only: only `stdlib.io` can construct it or see its generation-checked token. `file-close` consumes the handle, releases the slot after one host close attempt and reports any host failure. A handle whose file is no longer open returns `IoUnsupported`. |
+| `file-read-chunk`, `file-read-bytes`, `file-read-eof?` | `file-read-chunk` reads up to the requested byte count from a borrowed read-mode `(& FileHandle)` and returns `ResultIoRead` with an active-arena `ByteBuf` plus the sticky EOF flag. For a valid read-mode handle, a positive request allocates its full byte count before host I/O; a short read or host error does not reclaim that storage. Repeated readers should use the [bounded scratch pattern](#streaming-file-read-allocation). Negative counts return `IoInvalidPath`; write-only handles and handles whose file is no longer open return `IoUnsupported`. The accessors are non-allocating field reads on `FileRead`. |
+| `file-write`, `file-write-handle-status`, `file-flush` | `file-write` writes a borrowed `bytes` view through a borrowed write-mode handle, retrying host short writes until complete or an error is reported. `file-write-handle-status` returns the same outcome as a host status code. `file-flush` calls `fsync` on Linux and `FlushFileBuffers` on Windows. Read-only handles and handles whose file is no longer open return `IoUnsupported`. Flushing a file does not flush its containing directory. |
 | `read-file-or` | Returns a successful `ByteBuf` or the caller-provided `ByteBuf` fallback for every structured error. `io_caller_result.tl` provides an explicitly textual result shape for callers that deliberately materialize file bytes as `String`. |
 | `append-file` | Panic-on-error borrowed-`bytes` wrapper over `try-append-file`; preserves existing contents and creates missing files through host append mode. |
 | `file-nonempty?` | Convenience wrapper over `try-read-file`; allocates a temporary active-arena `ByteBuf` only when the path exists. |
@@ -940,11 +941,39 @@ successor from each consuming operation, for example
 After `authenticated?`, `write` queues one bounded application fragment and
 `consumed-input` reports accepted application bytes. Zero means retry after
 draining pending output. `negotiated-alpn` returns the selected protocol.
+`certificate-rejection` reports why the verifier refused the chain.
 Call `close-write` until `local-closed?` and then drain the close alert.
 `transport-status` accepts would-block, interruption, cancellation, timeout,
 I/O failure and EOF. Would-block and interruption preserve the cursors.
 EOF before peer close_notify reports truncation. Explicit cancellation and
 timeout terminate once. Release the owner on every exit.
+
+### TLS stream
+
+`stdlib.net.tls_stream` is the default-verifying TLS 1.3 client over an owned
+`net.TcpStream`. Build a `TlsConfig` with `config-from-pem`,
+`config-with-anchors` or `config-from-store` with a store load such as
+`x509_trust_system.system-anchors` (the first Linux CA bundle, or the Windows
+Root registry stores). An empty set is `NoTrustAnchors`; an
+unavailable, denied or malformed store is `TrustStoreFailed` with its
+`x509_trust.LoadError`. `config-with-alpn` offers one protocol and
+`config-with-validation-time` fixes the validity instant. Path, validity,
+key usage and the server name are always checked, only TLS 1.3 is offered,
+and revocation is not checked.
+
+`connect` takes the configuration, a DNS name or IP literal, a connected
+stream and `net.NetLimits` with the handshake deadline; `connect` and `close`
+retry only interruption, so an exhausted work budget is a `TransportFailure`. A DNS name is also
+sent as SNI. `read` and `write` move the stream in and return a
+`TlsStreamIo`, whose `TlsIo` is positive `TlsProgress`, `TlsWouldBlock`,
+`TlsEnd` after the peer's close_notify, or a terminal `TlsFailed`. An empty
+view returns `TlsProgress 0` without I/O. `close`
+sends and drains close_notify, then shuts down the TCP write half. Every
+failure wipes the session, closes the socket once and repeats on later calls.
+EOF before close_notify is `Truncated`; protocol_version from either side is
+`VersionRefused`. A rejected chain is `CertificateRejected` with the
+verifier's `tls_client_verify.Rejection` (untrusted chain, identity mismatch
+or an `x509_path` category such as validity); the wire alert is unchanged. Dropping a stream (`abort`) closes it without an alert.
 
 ### TLS 1.3 protected records
 
@@ -995,8 +1024,12 @@ traffic secret on retirement or structured cleanup.
 
 `SPEC.md` §6.4 specifies the v1 file-handle surface; the table above lists its
 helpers (`file-open`, `file-close`, `file-read-chunk`, `file-write`,
-`file-flush`). v1 requires an explicit close. All handle helpers reuse the
-`IoError` model: mode violations, closed or invalid handles, and unsupported
+`file-flush`). A `FileHandle` is a cleanup owner: discharge it on every path
+with `file-close`, a `with` binding, or an `(:owned)` field of an aggregate
+with a `:cleanup`. Only `file-close` reports a host close failure; the
+handle's own cleanup closes a still-open file once and ignores the result.
+Read, write and flush borrow the handle. All handle helpers reuse the
+`IoError` model: mode violations, stale handles, and unsupported
 operations return structured `IoError` results rather than panicking.
 
 ### Portable rooted exclusive creation

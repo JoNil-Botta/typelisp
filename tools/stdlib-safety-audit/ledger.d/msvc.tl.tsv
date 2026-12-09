@@ -480,6 +480,7 @@ reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/auto-result	surface:atomic-load
 reaches-operation	function:stdlib.msvc/auto-result	surface:begin
+reaches-operation	function:stdlib.msvc/auto-result	surface:bit-or
 reaches-operation	function:stdlib.msvc/auto-result	surface:cast
 reaches-operation	function:stdlib.msvc/auto-result	surface:if
 reaches-operation	function:stdlib.msvc/auto-result	surface:int->ptr
@@ -666,6 +667,7 @@ reaches-operation	function:stdlib.msvc/find-on-path	surface:array-length
 reaches-operation	function:stdlib.msvc/find-on-path	surface:array-ref
 reaches-operation	function:stdlib.msvc/find-on-path	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-on-path	surface:begin
+reaches-operation	function:stdlib.msvc/find-on-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-on-path	surface:cast
 reaches-operation	function:stdlib.msvc/find-on-path	surface:if
 reaches-operation	function:stdlib.msvc/find-on-path	surface:int->ptr
@@ -902,6 +904,7 @@ reaches-operation	function:stdlib.msvc/find-tool-configured	surface:array-length
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:array-ref
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:begin
+reaches-operation	function:stdlib.msvc/find-tool-configured	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:cast
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:if
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:int->ptr
@@ -1103,11 +1106,13 @@ reaches-operation	function:stdlib.msvc/path-exists?	surface:unsafe
 reaches-operation	function:stdlib.msvc/path-join	surface:+
 reaches-operation	function:stdlib.msvc/path-join	surface:-
 reaches-operation	function:stdlib.msvc/path-join	surface:<
+reaches-operation	function:stdlib.msvc/path-join	surface:<=
 reaches-operation	function:stdlib.msvc/path-join	surface:=
 reaches-operation	function:stdlib.msvc/path-join	surface:>
 reaches-operation	function:stdlib.msvc/path-join	surface:>=
 reaches-operation	function:stdlib.msvc/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join	surface:begin
+reaches-operation	function:stdlib.msvc/path-join	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join	surface:cast
 reaches-operation	function:stdlib.msvc/path-join	surface:if
 reaches-operation	function:stdlib.msvc/path-join	surface:not
@@ -1127,11 +1132,13 @@ reaches-operation	function:stdlib.msvc/path-join	surface:while
 reaches-operation	function:stdlib.msvc/path-join3	surface:+
 reaches-operation	function:stdlib.msvc/path-join3	surface:-
 reaches-operation	function:stdlib.msvc/path-join3	surface:<
+reaches-operation	function:stdlib.msvc/path-join3	surface:<=
 reaches-operation	function:stdlib.msvc/path-join3	surface:=
 reaches-operation	function:stdlib.msvc/path-join3	surface:>
 reaches-operation	function:stdlib.msvc/path-join3	surface:>=
 reaches-operation	function:stdlib.msvc/path-join3	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join3	surface:begin
+reaches-operation	function:stdlib.msvc/path-join3	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join3	surface:cast
 reaches-operation	function:stdlib.msvc/path-join3	surface:if
 reaches-operation	function:stdlib.msvc/path-join3	surface:not
@@ -1151,11 +1158,13 @@ reaches-operation	function:stdlib.msvc/path-join3	surface:while
 reaches-operation	function:stdlib.msvc/path-join4	surface:+
 reaches-operation	function:stdlib.msvc/path-join4	surface:-
 reaches-operation	function:stdlib.msvc/path-join4	surface:<
+reaches-operation	function:stdlib.msvc/path-join4	surface:<=
 reaches-operation	function:stdlib.msvc/path-join4	surface:=
 reaches-operation	function:stdlib.msvc/path-join4	surface:>
 reaches-operation	function:stdlib.msvc/path-join4	surface:>=
 reaches-operation	function:stdlib.msvc/path-join4	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join4	surface:begin
+reaches-operation	function:stdlib.msvc/path-join4	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join4	surface:cast
 reaches-operation	function:stdlib.msvc/path-join4	surface:if
 reaches-operation	function:stdlib.msvc/path-join4	surface:not
@@ -1175,11 +1184,13 @@ reaches-operation	function:stdlib.msvc/path-join4	surface:while
 reaches-operation	function:stdlib.msvc/path-join5	surface:+
 reaches-operation	function:stdlib.msvc/path-join5	surface:-
 reaches-operation	function:stdlib.msvc/path-join5	surface:<
+reaches-operation	function:stdlib.msvc/path-join5	surface:<=
 reaches-operation	function:stdlib.msvc/path-join5	surface:=
 reaches-operation	function:stdlib.msvc/path-join5	surface:>
 reaches-operation	function:stdlib.msvc/path-join5	surface:>=
 reaches-operation	function:stdlib.msvc/path-join5	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join5	surface:begin
+reaches-operation	function:stdlib.msvc/path-join5	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join5	surface:cast
 reaches-operation	function:stdlib.msvc/path-join5	surface:if
 reaches-operation	function:stdlib.msvc/path-join5	surface:not
@@ -1199,11 +1210,13 @@ reaches-operation	function:stdlib.msvc/path-join5	surface:while
 reaches-operation	function:stdlib.msvc/path-join6	surface:+
 reaches-operation	function:stdlib.msvc/path-join6	surface:-
 reaches-operation	function:stdlib.msvc/path-join6	surface:<
+reaches-operation	function:stdlib.msvc/path-join6	surface:<=
 reaches-operation	function:stdlib.msvc/path-join6	surface:=
 reaches-operation	function:stdlib.msvc/path-join6	surface:>
 reaches-operation	function:stdlib.msvc/path-join6	surface:>=
 reaches-operation	function:stdlib.msvc/path-join6	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join6	surface:begin
+reaches-operation	function:stdlib.msvc/path-join6	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join6	surface:cast
 reaches-operation	function:stdlib.msvc/path-join6	surface:if
 reaches-operation	function:stdlib.msvc/path-join6	surface:not
@@ -1223,10 +1236,12 @@ reaches-operation	function:stdlib.msvc/path-join6	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-offset
@@ -1240,10 +1255,12 @@ reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-offset
@@ -1257,10 +1274,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:ptr->int
@@ -1277,10 +1296,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-offset
@@ -1294,10 +1315,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:ptr->int
@@ -1314,10 +1337,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:ptr->int
@@ -1419,11 +1444,13 @@ reaches-operation	function:stdlib.msvc/sdk-candidate-newer?	surface:while
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:not
@@ -1454,6 +1481,7 @@ reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:__tl_string_l
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:atomic-load
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:if
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:int->ptr
@@ -1489,6 +1517,7 @@ reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:__tl_string_leng
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:array-ref
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:begin
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:bit-and
+reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:if
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:not
@@ -1510,11 +1539,13 @@ reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:not
@@ -1534,11 +1565,13 @@ reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:not
@@ -1558,11 +1591,13 @@ reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:+
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:-
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:if
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:not
@@ -1582,6 +1617,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-root	surface:while
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:+
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:-
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:<
+reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:=
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:>
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:>=
@@ -1592,6 +1628,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:__tl_string_l
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:array-ref
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:begin
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:bit-and
+reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:if
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:not
@@ -1613,6 +1650,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs	surface:>=
@@ -1623,6 +1661,7 @@ reaches-operation	function:stdlib.msvc/search-dirs	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs	surface:array-length
 reaches-operation	function:stdlib.msvc/search-dirs	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs	surface:not
@@ -1643,6 +1682,7 @@ reaches-operation	function:stdlib.msvc/search-dirs	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:>=
@@ -1653,6 +1693,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:__tl_string_len
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:array-length
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:not
@@ -1673,6 +1714,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:>=
@@ -1682,6 +1724,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:not
@@ -1702,6 +1745,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:>=
@@ -1711,6 +1755,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:__tl_make-a
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:not
@@ -1731,6 +1776,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:>=
@@ -1740,6 +1786,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:__tl_m
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:not
@@ -1856,6 +1903,7 @@ reaches-operation	function:stdlib.msvc/test-candidates-main	surface:__tl_string_
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:array-length
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-candidates-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:if
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:int->ptr
@@ -1882,6 +1930,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:/
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:<
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:<=
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:=
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:>
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:>=
@@ -1890,6 +1939,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_array-
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:begin
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:not
@@ -1911,6 +1961,7 @@ reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:/
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:<
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:<=
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:=
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:>
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:>=
@@ -1919,6 +1970,7 @@ reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_ar
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:begin
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:not
@@ -1964,6 +2016,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:+
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:-
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:/
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:<
+reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:<=
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:=
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:>
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:>=
@@ -1972,6 +2025,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:not
@@ -1993,6 +2047,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:+
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:-
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:/
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:<
+reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:<=
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:=
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:>
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:>=
@@ -2001,6 +2056,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_array
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:not
@@ -2118,6 +2174,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_ma
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:int->ptr
@@ -2314,11 +2371,13 @@ reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:while
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:+
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:-
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:if
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:not
@@ -2370,6 +2429,7 @@ reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:__tl_st
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:atomic-load
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:if
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:int->ptr
@@ -2404,6 +2464,7 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:__tl_make-ar
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:array-ref
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:if
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:not
@@ -2424,11 +2485,13 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:+
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:-
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:if
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:not
@@ -2490,11 +2553,13 @@ reaches-operation	function:stdlib.msvc/version-read-segment	surface:while
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:+
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:-
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:begin
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:bit-or
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:cast
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:if
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:not
@@ -3156,6 +3221,7 @@ reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_array-set!
 reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/auto-result	surface:begin
+reaches-operation	function:stdlib.msvc/auto-result	surface:bit-or
 reaches-operation	function:stdlib.msvc/auto-result	surface:cast
 reaches-operation	function:stdlib.msvc/auto-result	surface:if
 reaches-operation	function:stdlib.msvc/auto-result	surface:not
@@ -3332,6 +3398,7 @@ reaches-operation	function:stdlib.msvc/find-on-path	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/find-on-path	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-on-path	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/find-on-path	surface:begin
+reaches-operation	function:stdlib.msvc/find-on-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-on-path	surface:cast
 reaches-operation	function:stdlib.msvc/find-on-path	surface:if
 reaches-operation	function:stdlib.msvc/find-on-path	surface:int->ptr
@@ -3363,6 +3430,7 @@ reaches-operation	function:stdlib.msvc/find-sdk	surface:>=
 reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-sdk	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-sdk	surface:array
@@ -3406,6 +3474,7 @@ reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:>=
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:array
@@ -3448,6 +3517,7 @@ reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:>=
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:array
@@ -3490,6 +3560,7 @@ reaches-operation	function:stdlib.msvc/find-tool	surface:>=
 reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-tool	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-tool	surface:array
@@ -3533,6 +3604,7 @@ reaches-operation	function:stdlib.msvc/find-tool-auto	surface:>=
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:array
@@ -3583,6 +3655,7 @@ reaches-operation	function:stdlib.msvc/find-tool-configured	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:begin
+reaches-operation	function:stdlib.msvc/find-tool-configured	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:cast
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:if
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:int->ptr
@@ -3614,6 +3687,7 @@ reaches-operation	function:stdlib.msvc/find-toolset	surface:>=
 reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-toolset	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-toolset	surface:array
@@ -3623,6 +3697,7 @@ reaches-operation	function:stdlib.msvc/find-toolset	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/find-toolset	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-toolset	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/find-toolset	surface:begin
+reaches-operation	function:stdlib.msvc/find-toolset	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-toolset	surface:cast
 reaches-operation	function:stdlib.msvc/find-toolset	surface:if
 reaches-operation	function:stdlib.msvc/find-toolset	surface:int->ptr
@@ -3654,6 +3729,7 @@ reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:>=
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:array
@@ -3663,6 +3739,7 @@ reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:atomic-cas
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:begin
+reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:cast
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:if
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:int->ptr
@@ -3693,6 +3770,7 @@ reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:>=
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:array
@@ -3702,6 +3780,7 @@ reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:begin
+reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:cast
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:if
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:int->ptr
@@ -3805,11 +3884,13 @@ reaches-operation	function:stdlib.msvc/path-exists?	surface:while
 reaches-operation	function:stdlib.msvc/path-join	surface:+
 reaches-operation	function:stdlib.msvc/path-join	surface:-
 reaches-operation	function:stdlib.msvc/path-join	surface:<
+reaches-operation	function:stdlib.msvc/path-join	surface:<=
 reaches-operation	function:stdlib.msvc/path-join	surface:=
 reaches-operation	function:stdlib.msvc/path-join	surface:>
 reaches-operation	function:stdlib.msvc/path-join	surface:>=
 reaches-operation	function:stdlib.msvc/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join	surface:begin
+reaches-operation	function:stdlib.msvc/path-join	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join	surface:cast
 reaches-operation	function:stdlib.msvc/path-join	surface:if
 reaches-operation	function:stdlib.msvc/path-join	surface:not
@@ -3829,11 +3910,13 @@ reaches-operation	function:stdlib.msvc/path-join	surface:while
 reaches-operation	function:stdlib.msvc/path-join3	surface:+
 reaches-operation	function:stdlib.msvc/path-join3	surface:-
 reaches-operation	function:stdlib.msvc/path-join3	surface:<
+reaches-operation	function:stdlib.msvc/path-join3	surface:<=
 reaches-operation	function:stdlib.msvc/path-join3	surface:=
 reaches-operation	function:stdlib.msvc/path-join3	surface:>
 reaches-operation	function:stdlib.msvc/path-join3	surface:>=
 reaches-operation	function:stdlib.msvc/path-join3	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join3	surface:begin
+reaches-operation	function:stdlib.msvc/path-join3	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join3	surface:cast
 reaches-operation	function:stdlib.msvc/path-join3	surface:if
 reaches-operation	function:stdlib.msvc/path-join3	surface:not
@@ -3853,11 +3936,13 @@ reaches-operation	function:stdlib.msvc/path-join3	surface:while
 reaches-operation	function:stdlib.msvc/path-join4	surface:+
 reaches-operation	function:stdlib.msvc/path-join4	surface:-
 reaches-operation	function:stdlib.msvc/path-join4	surface:<
+reaches-operation	function:stdlib.msvc/path-join4	surface:<=
 reaches-operation	function:stdlib.msvc/path-join4	surface:=
 reaches-operation	function:stdlib.msvc/path-join4	surface:>
 reaches-operation	function:stdlib.msvc/path-join4	surface:>=
 reaches-operation	function:stdlib.msvc/path-join4	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join4	surface:begin
+reaches-operation	function:stdlib.msvc/path-join4	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join4	surface:cast
 reaches-operation	function:stdlib.msvc/path-join4	surface:if
 reaches-operation	function:stdlib.msvc/path-join4	surface:not
@@ -3877,11 +3962,13 @@ reaches-operation	function:stdlib.msvc/path-join4	surface:while
 reaches-operation	function:stdlib.msvc/path-join5	surface:+
 reaches-operation	function:stdlib.msvc/path-join5	surface:-
 reaches-operation	function:stdlib.msvc/path-join5	surface:<
+reaches-operation	function:stdlib.msvc/path-join5	surface:<=
 reaches-operation	function:stdlib.msvc/path-join5	surface:=
 reaches-operation	function:stdlib.msvc/path-join5	surface:>
 reaches-operation	function:stdlib.msvc/path-join5	surface:>=
 reaches-operation	function:stdlib.msvc/path-join5	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join5	surface:begin
+reaches-operation	function:stdlib.msvc/path-join5	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join5	surface:cast
 reaches-operation	function:stdlib.msvc/path-join5	surface:if
 reaches-operation	function:stdlib.msvc/path-join5	surface:not
@@ -3901,11 +3988,13 @@ reaches-operation	function:stdlib.msvc/path-join5	surface:while
 reaches-operation	function:stdlib.msvc/path-join6	surface:+
 reaches-operation	function:stdlib.msvc/path-join6	surface:-
 reaches-operation	function:stdlib.msvc/path-join6	surface:<
+reaches-operation	function:stdlib.msvc/path-join6	surface:<=
 reaches-operation	function:stdlib.msvc/path-join6	surface:=
 reaches-operation	function:stdlib.msvc/path-join6	surface:>
 reaches-operation	function:stdlib.msvc/path-join6	surface:>=
 reaches-operation	function:stdlib.msvc/path-join6	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join6	surface:begin
+reaches-operation	function:stdlib.msvc/path-join6	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join6	surface:cast
 reaches-operation	function:stdlib.msvc/path-join6	surface:if
 reaches-operation	function:stdlib.msvc/path-join6	surface:not
@@ -3925,10 +4014,12 @@ reaches-operation	function:stdlib.msvc/path-join6	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-offset
@@ -3942,10 +4033,12 @@ reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-offset
@@ -3959,10 +4052,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:ptr->int
@@ -3979,10 +4074,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-offset
@@ -3996,10 +4093,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:ptr->int
@@ -4016,10 +4115,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:ptr->int
@@ -4113,11 +4214,13 @@ reaches-operation	function:stdlib.msvc/sdk-candidate-newer?	surface:while
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:not
@@ -4147,6 +4250,7 @@ reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:__tl_make-arr
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:if
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:not
@@ -4208,11 +4312,13 @@ reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:not
@@ -4232,11 +4338,13 @@ reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:not
@@ -4256,11 +4364,13 @@ reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:+
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:-
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:if
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:not
@@ -4336,6 +4446,7 @@ reaches-operation	function:stdlib.msvc/search-dirs	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/search-dirs	surface:atomic-load
 reaches-operation	function:stdlib.msvc/search-dirs	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/search-dirs	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs	surface:int->ptr
@@ -4373,6 +4484,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:atomic-load
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:int->ptr
@@ -4410,6 +4522,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:atomic-load
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:int->ptr
@@ -4447,6 +4560,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:atomic-load
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:int->ptr
@@ -4484,6 +4598,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:atomic
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:atomic-load
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:int->ptr
@@ -4542,6 +4657,7 @@ reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:>=
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:array
@@ -4605,6 +4721,7 @@ reaches-operation	function:stdlib.msvc/test-candidates-main	surface:__tl_make-ar
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:array-length
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-candidates-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:if
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:not
@@ -4645,6 +4762,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:begin
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:int->ptr
@@ -4684,6 +4802,7 @@ reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:atomic-
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:begin
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:int->ptr
@@ -4755,6 +4874,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:atom
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:int->ptr
@@ -4793,6 +4913,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:atomic-cas
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:int->ptr
@@ -4824,6 +4945,7 @@ reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:array
@@ -4868,6 +4990,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:array
@@ -4878,6 +5001,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:atomic-loa
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:int->ptr
@@ -4919,6 +5043,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:int->ptr
@@ -4951,6 +5076,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_string_eq
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:__tl_string_length
@@ -4962,6 +5088,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:atomic
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:int->ptr
@@ -4994,6 +5121,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_array-push!
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:array
@@ -5004,6 +5132,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:at
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:int->ptr
@@ -5131,11 +5260,13 @@ reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:while
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:+
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:-
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:if
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:not
@@ -5186,6 +5317,7 @@ reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:__tl_ma
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:if
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:not
@@ -5223,6 +5355,7 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:atomic-cas!
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:atomic-load
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:if
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:int->ptr
@@ -5244,11 +5377,13 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:+
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:-
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:if
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:not
@@ -5310,11 +5445,13 @@ reaches-operation	function:stdlib.msvc/version-read-segment	surface:while
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:+
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:-
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:begin
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:bit-or
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:cast
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:if
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:not

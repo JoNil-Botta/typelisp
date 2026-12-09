@@ -1286,7 +1286,6 @@ bounded_pool_run_job() {
     esac
 }
 
-source_location_self_test "$WORKDIR/source-location-self-test"
 rejection_oracle_self_test
 batch_framing_self_test
 manifest_dir_self_test

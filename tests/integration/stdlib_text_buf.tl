@@ -66,10 +66,11 @@
                 (=
                   (text_buf.text-buf-store-capacity original)
                   (text_buf.text-buf-store-capacity copied))
-                (= original.len copied.len)
+                (=
+                  (text_buf.text-buf-store-committed original)
+                  (text_buf.text-buf-store-committed copied))
                 (= original-count copied-count)
-                (= original.owner-root copied.owner-root)
-                (= original.owner-head copied.owner-head))]
+                (text_buf.text-buf-store-same-owner? original copied))]
             [_ false])]
         [_ false])]
     [noise : String
@@ -85,7 +86,7 @@
       (match (& escaped.chunks)
         [(TextBufChunkDense store count)
           (and
-            (= store.len (+ count 1))
+            (= (text_buf.text-buf-store-committed store) (+ count 1))
             (string.eq (& (array-ref store.slots count)) "?"))]
         [_ false])
       (string.eq (& noise) "clobber:99")

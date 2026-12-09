@@ -585,10 +585,6 @@
               (doc-search-signature-end signature kind))
             ")")])]))
 
-(define (doc-source-line-at [src : (& src str)] [offset : i64])
-  (:cold) : i64
-  (+ 1 (doc-newlines-between src 0 offset)))
-
 (define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
@@ -708,6 +704,8 @@
     [pending-has : bool false]
     [items : (__tl_dyn-array DocItem) (__tl_make-array DocItem 0)]
     [seen-aliases : doc_alias_set.Set (doc_alias_set.new)]
+    [line : i64 1]
+    [line-pos : i64 0]
     (while (< i n)
       (let
         [step : DocScanStep (doc-scan-step src i)]
@@ -740,6 +738,8 @@
                               (string.copy (& name)))
                             (= count (doc_alias_set.len (& seen-aliases))))]
                         [_ false])
+                      (+= line (doc-newlines-between src line-pos line-start))
+                      (set! line-pos line-start)
                       (__tl_array-push!
                         items
                         (Item
@@ -748,7 +748,7 @@
                           (unsafe
                             (ptr-read (ptr-addr-of pending-doc)))
                           signature
-                          (doc-source-line-at src line-start))))]
+                          line)))]
                   [(No) unit])
                 unit)
               (set! pending-doc "")

@@ -2,4 +2,4 @@
 
 (define (main) : i64
   (unsafe
-    (comptime (offset-of (type io.FileHandle) id))))
+    (comptime (offset-of (type io.FileHandle) token))))

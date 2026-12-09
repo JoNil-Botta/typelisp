@@ -1159,10 +1159,12 @@ reaches-operation	function:stdlib.json/control-escape	surface:+
 reaches-operation	function:stdlib.json/control-escape	surface:-
 reaches-operation	function:stdlib.json/control-escape	surface:/
 reaches-operation	function:stdlib.json/control-escape	surface:<
+reaches-operation	function:stdlib.json/control-escape	surface:<=
 reaches-operation	function:stdlib.json/control-escape	surface:=
 reaches-operation	function:stdlib.json/control-escape	surface:>=
 reaches-operation	function:stdlib.json/control-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/control-escape	surface:begin
+reaches-operation	function:stdlib.json/control-escape	surface:bit-or
 reaches-operation	function:stdlib.json/control-escape	surface:if
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-cast
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-offset
@@ -1188,10 +1190,12 @@ reaches-operation	function:stdlib.json/escape-char	surface:+
 reaches-operation	function:stdlib.json/escape-char	surface:-
 reaches-operation	function:stdlib.json/escape-char	surface:/
 reaches-operation	function:stdlib.json/escape-char	surface:<
+reaches-operation	function:stdlib.json/escape-char	surface:<=
 reaches-operation	function:stdlib.json/escape-char	surface:=
 reaches-operation	function:stdlib.json/escape-char	surface:>=
 reaches-operation	function:stdlib.json/escape-char	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-char	surface:begin
+reaches-operation	function:stdlib.json/escape-char	surface:bit-or
 reaches-operation	function:stdlib.json/escape-char	surface:if
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-cast
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-offset
@@ -1218,6 +1222,7 @@ reaches-operation	function:stdlib.json/escape-string	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-string	surface:array-length
 reaches-operation	function:stdlib.json/escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/escape-string	surface:begin
+reaches-operation	function:stdlib.json/escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/escape-string	surface:box
 reaches-operation	function:stdlib.json/escape-string	surface:cast
 reaches-operation	function:stdlib.json/escape-string	surface:comptime
@@ -1243,6 +1248,7 @@ reaches-operation	function:stdlib.json/f32->number	surface:+
 reaches-operation	function:stdlib.json/f32->number	surface:-
 reaches-operation	function:stdlib.json/f32->number	surface:/
 reaches-operation	function:stdlib.json/f32->number	surface:<
+reaches-operation	function:stdlib.json/f32->number	surface:<=
 reaches-operation	function:stdlib.json/f32->number	surface:=
 reaches-operation	function:stdlib.json/f32->number	surface:>
 reaches-operation	function:stdlib.json/f32->number	surface:>=
@@ -1280,6 +1286,7 @@ reaches-operation	function:stdlib.json/f32->number-text	surface:+
 reaches-operation	function:stdlib.json/f32->number-text	surface:-
 reaches-operation	function:stdlib.json/f32->number-text	surface:/
 reaches-operation	function:stdlib.json/f32->number-text	surface:<
+reaches-operation	function:stdlib.json/f32->number-text	surface:<=
 reaches-operation	function:stdlib.json/f32->number-text	surface:=
 reaches-operation	function:stdlib.json/f32->number-text	surface:>
 reaches-operation	function:stdlib.json/f32->number-text	surface:>=
@@ -2046,6 +2053,7 @@ reaches-operation	function:stdlib.json/parse	surface:array-length
 reaches-operation	function:stdlib.json/parse	surface:array-ref
 reaches-operation	function:stdlib.json/parse	surface:begin
 reaches-operation	function:stdlib.json/parse	surface:bit-and
+reaches-operation	function:stdlib.json/parse	surface:bit-or
 reaches-operation	function:stdlib.json/parse	surface:box
 reaches-operation	function:stdlib.json/parse	surface:cast
 reaches-operation	function:stdlib.json/parse	surface:comptime
@@ -2085,6 +2093,7 @@ reaches-operation	function:stdlib.json/parse-array	surface:array-length
 reaches-operation	function:stdlib.json/parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/parse-array	surface:begin
 reaches-operation	function:stdlib.json/parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/parse-array	surface:box
 reaches-operation	function:stdlib.json/parse-array	surface:cast
 reaches-operation	function:stdlib.json/parse-array	surface:comptime
@@ -2122,6 +2131,7 @@ reaches-operation	function:stdlib.json/parse-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-escape	surface:if
 reaches-operation	function:stdlib.json/parse-escape	surface:not
@@ -2187,6 +2197,7 @@ reaches-operation	function:stdlib.json/parse-object	surface:array-length
 reaches-operation	function:stdlib.json/parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/parse-object	surface:begin
 reaches-operation	function:stdlib.json/parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/parse-object	surface:box
 reaches-operation	function:stdlib.json/parse-object	surface:cast
 reaches-operation	function:stdlib.json/parse-object	surface:comptime
@@ -2226,6 +2237,7 @@ reaches-operation	function:stdlib.json/parse-string	surface:array-length
 reaches-operation	function:stdlib.json/parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/parse-string	surface:begin
 reaches-operation	function:stdlib.json/parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/parse-string	surface:box
 reaches-operation	function:stdlib.json/parse-string	surface:cast
 reaches-operation	function:stdlib.json/parse-string	surface:comptime
@@ -2263,6 +2275,7 @@ reaches-operation	function:stdlib.json/parse-unicode-escape	surface:__tl_string_
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:not
@@ -2298,6 +2311,7 @@ reaches-operation	function:stdlib.json/parse-value	surface:array-length
 reaches-operation	function:stdlib.json/parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/parse-value	surface:begin
 reaches-operation	function:stdlib.json/parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/parse-value	surface:box
 reaches-operation	function:stdlib.json/parse-value	surface:cast
 reaches-operation	function:stdlib.json/parse-value	surface:comptime
@@ -2605,6 +2619,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	sur
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:comptime
@@ -2803,6 +2818,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:comptime
@@ -3019,6 +3035,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:__tl_s
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:comptime
@@ -3085,6 +3102,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:comptime
@@ -3122,6 +3140,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:_
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:not
@@ -3187,6 +3206,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:comptime
@@ -3226,6 +3246,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:comptime
@@ -3263,6 +3284,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	s
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:not
@@ -3298,6 +3320,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:comptime
@@ -3364,6 +3387,7 @@ reaches-operation	function:stdlib.json/stringify	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify	surface:array-length
 reaches-operation	function:stdlib.json/stringify	surface:array-ref
 reaches-operation	function:stdlib.json/stringify	surface:begin
+reaches-operation	function:stdlib.json/stringify	surface:bit-or
 reaches-operation	function:stdlib.json/stringify	surface:box
 reaches-operation	function:stdlib.json/stringify	surface:cast
 reaches-operation	function:stdlib.json/stringify	surface:comptime
@@ -3398,6 +3422,7 @@ reaches-operation	function:stdlib.json/stringify-list	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list	surface:begin
+reaches-operation	function:stdlib.json/stringify-list	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list	surface:box
 reaches-operation	function:stdlib.json/stringify-list	surface:cast
 reaches-operation	function:stdlib.json/stringify-list	surface:comptime
@@ -3432,6 +3457,7 @@ reaches-operation	function:stdlib.json/stringify-list-into	surface:__tl_string_l
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into	surface:comptime
@@ -3466,6 +3492,7 @@ reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:__tl_stri
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:comptime
@@ -3500,6 +3527,7 @@ reaches-operation	function:stdlib.json/stringify-list-ref	surface:__tl_string_le
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:comptime
@@ -3534,6 +3562,7 @@ reaches-operation	function:stdlib.json/stringify-members	surface:__tl_string_len
 reaches-operation	function:stdlib.json/stringify-members	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members	surface:begin
+reaches-operation	function:stdlib.json/stringify-members	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members	surface:box
 reaches-operation	function:stdlib.json/stringify-members	surface:cast
 reaches-operation	function:stdlib.json/stringify-members	surface:comptime
@@ -3568,6 +3597,7 @@ reaches-operation	function:stdlib.json/stringify-members-into	surface:__tl_strin
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into	surface:comptime
@@ -3602,6 +3632,7 @@ reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:__tl_s
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:comptime
@@ -3636,6 +3667,7 @@ reaches-operation	function:stdlib.json/stringify-members-ref	surface:__tl_string
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:comptime
@@ -3670,6 +3702,7 @@ reaches-operation	function:stdlib.json/stringify-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-ref	surface:comptime
@@ -3720,11 +3753,13 @@ reaches-operation	function:stdlib.json/unicode-escape-error	surface:+
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:-
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:/
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:<
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:<=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:__tl_string_length
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:begin
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:bit-or
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:cast
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:if
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:ptr-cast
@@ -5377,10 +5412,12 @@ reaches-operation	function:stdlib.json/control-escape	surface:+
 reaches-operation	function:stdlib.json/control-escape	surface:-
 reaches-operation	function:stdlib.json/control-escape	surface:/
 reaches-operation	function:stdlib.json/control-escape	surface:<
+reaches-operation	function:stdlib.json/control-escape	surface:<=
 reaches-operation	function:stdlib.json/control-escape	surface:=
 reaches-operation	function:stdlib.json/control-escape	surface:>=
 reaches-operation	function:stdlib.json/control-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/control-escape	surface:begin
+reaches-operation	function:stdlib.json/control-escape	surface:bit-or
 reaches-operation	function:stdlib.json/control-escape	surface:if
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-cast
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-offset
@@ -5406,10 +5443,12 @@ reaches-operation	function:stdlib.json/escape-char	surface:+
 reaches-operation	function:stdlib.json/escape-char	surface:-
 reaches-operation	function:stdlib.json/escape-char	surface:/
 reaches-operation	function:stdlib.json/escape-char	surface:<
+reaches-operation	function:stdlib.json/escape-char	surface:<=
 reaches-operation	function:stdlib.json/escape-char	surface:=
 reaches-operation	function:stdlib.json/escape-char	surface:>=
 reaches-operation	function:stdlib.json/escape-char	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-char	surface:begin
+reaches-operation	function:stdlib.json/escape-char	surface:bit-or
 reaches-operation	function:stdlib.json/escape-char	surface:if
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-cast
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-offset
@@ -5436,6 +5475,7 @@ reaches-operation	function:stdlib.json/escape-string	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-string	surface:array-length
 reaches-operation	function:stdlib.json/escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/escape-string	surface:begin
+reaches-operation	function:stdlib.json/escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/escape-string	surface:box
 reaches-operation	function:stdlib.json/escape-string	surface:cast
 reaches-operation	function:stdlib.json/escape-string	surface:comptime
@@ -5501,6 +5541,7 @@ reaches-operation	function:stdlib.json/f32->number-text	surface:+
 reaches-operation	function:stdlib.json/f32->number-text	surface:-
 reaches-operation	function:stdlib.json/f32->number-text	surface:/
 reaches-operation	function:stdlib.json/f32->number-text	surface:<
+reaches-operation	function:stdlib.json/f32->number-text	surface:<=
 reaches-operation	function:stdlib.json/f32->number-text	surface:=
 reaches-operation	function:stdlib.json/f32->number-text	surface:>
 reaches-operation	function:stdlib.json/f32->number-text	surface:>=
@@ -6275,6 +6316,7 @@ reaches-operation	function:stdlib.json/parse	surface:array-length
 reaches-operation	function:stdlib.json/parse	surface:array-ref
 reaches-operation	function:stdlib.json/parse	surface:begin
 reaches-operation	function:stdlib.json/parse	surface:bit-and
+reaches-operation	function:stdlib.json/parse	surface:bit-or
 reaches-operation	function:stdlib.json/parse	surface:box
 reaches-operation	function:stdlib.json/parse	surface:cast
 reaches-operation	function:stdlib.json/parse	surface:comptime
@@ -6314,6 +6356,7 @@ reaches-operation	function:stdlib.json/parse-array	surface:array-length
 reaches-operation	function:stdlib.json/parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/parse-array	surface:begin
 reaches-operation	function:stdlib.json/parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/parse-array	surface:box
 reaches-operation	function:stdlib.json/parse-array	surface:cast
 reaches-operation	function:stdlib.json/parse-array	surface:comptime
@@ -6351,6 +6394,7 @@ reaches-operation	function:stdlib.json/parse-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-escape	surface:if
 reaches-operation	function:stdlib.json/parse-escape	surface:not
@@ -6416,6 +6460,7 @@ reaches-operation	function:stdlib.json/parse-object	surface:array-length
 reaches-operation	function:stdlib.json/parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/parse-object	surface:begin
 reaches-operation	function:stdlib.json/parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/parse-object	surface:box
 reaches-operation	function:stdlib.json/parse-object	surface:cast
 reaches-operation	function:stdlib.json/parse-object	surface:comptime
@@ -6455,6 +6500,7 @@ reaches-operation	function:stdlib.json/parse-string	surface:array-length
 reaches-operation	function:stdlib.json/parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/parse-string	surface:begin
 reaches-operation	function:stdlib.json/parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/parse-string	surface:box
 reaches-operation	function:stdlib.json/parse-string	surface:cast
 reaches-operation	function:stdlib.json/parse-string	surface:comptime
@@ -6492,6 +6538,7 @@ reaches-operation	function:stdlib.json/parse-unicode-escape	surface:__tl_string_
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:not
@@ -6527,6 +6574,7 @@ reaches-operation	function:stdlib.json/parse-value	surface:array-length
 reaches-operation	function:stdlib.json/parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/parse-value	surface:begin
 reaches-operation	function:stdlib.json/parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/parse-value	surface:box
 reaches-operation	function:stdlib.json/parse-value	surface:cast
 reaches-operation	function:stdlib.json/parse-value	surface:comptime
@@ -6911,6 +6959,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	sur
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:atomic-store!
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:comptime
@@ -7144,6 +7193,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:comptime
@@ -7379,6 +7429,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:atomic
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:atomic-load
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:atomic-store!
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:comptime
@@ -7445,6 +7496,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:comptime
@@ -7482,6 +7534,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:_
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:not
@@ -7547,6 +7600,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:comptime
@@ -7586,6 +7640,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:comptime
@@ -7623,6 +7678,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	s
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:not
@@ -7658,6 +7714,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:comptime
@@ -7724,6 +7781,7 @@ reaches-operation	function:stdlib.json/stringify	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify	surface:array-length
 reaches-operation	function:stdlib.json/stringify	surface:array-ref
 reaches-operation	function:stdlib.json/stringify	surface:begin
+reaches-operation	function:stdlib.json/stringify	surface:bit-or
 reaches-operation	function:stdlib.json/stringify	surface:box
 reaches-operation	function:stdlib.json/stringify	surface:cast
 reaches-operation	function:stdlib.json/stringify	surface:comptime
@@ -7758,6 +7816,7 @@ reaches-operation	function:stdlib.json/stringify-list	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list	surface:begin
+reaches-operation	function:stdlib.json/stringify-list	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list	surface:box
 reaches-operation	function:stdlib.json/stringify-list	surface:cast
 reaches-operation	function:stdlib.json/stringify-list	surface:comptime
@@ -7792,6 +7851,7 @@ reaches-operation	function:stdlib.json/stringify-list-into	surface:__tl_string_l
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into	surface:comptime
@@ -7826,6 +7886,7 @@ reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:__tl_stri
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:comptime
@@ -7860,6 +7921,7 @@ reaches-operation	function:stdlib.json/stringify-list-ref	surface:__tl_string_le
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:comptime
@@ -7894,6 +7956,7 @@ reaches-operation	function:stdlib.json/stringify-members	surface:__tl_string_len
 reaches-operation	function:stdlib.json/stringify-members	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members	surface:begin
+reaches-operation	function:stdlib.json/stringify-members	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members	surface:box
 reaches-operation	function:stdlib.json/stringify-members	surface:cast
 reaches-operation	function:stdlib.json/stringify-members	surface:comptime
@@ -7928,6 +7991,7 @@ reaches-operation	function:stdlib.json/stringify-members-into	surface:__tl_strin
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into	surface:comptime
@@ -7962,6 +8026,7 @@ reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:__tl_s
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:comptime
@@ -7996,6 +8061,7 @@ reaches-operation	function:stdlib.json/stringify-members-ref	surface:__tl_string
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:comptime
@@ -8030,6 +8096,7 @@ reaches-operation	function:stdlib.json/stringify-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-ref	surface:comptime
@@ -8080,11 +8147,13 @@ reaches-operation	function:stdlib.json/unicode-escape-error	surface:+
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:-
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:/
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:<
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:<=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:__tl_string_length
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:begin
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:bit-or
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:cast
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:if
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:ptr-cast

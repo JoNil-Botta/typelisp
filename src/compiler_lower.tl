@@ -31487,7 +31487,8 @@
         (tc_core.tc-context-expr-get scope.ctx tuple-expr-box)
         index
         expr-ty)]
-    [(WithRegion region body) (lower-with-arena scope state region body)]
+    [(WithRegion region body)
+      (lower-with-arena scope state region body expr-ty)]
     [(WithEscape scratch-box body)
       (lower-with-escape
         scope
@@ -31510,11 +31511,12 @@
         [(WithScratch body)
           (lower-with-scratch scope state body step-box expr-ty)]
         [_ (Err (lower-err "lower: clone-out step without a scratch form"))])]
-    [(InArena arena-box body) (lower-in-arena scope state arena-box body)]
+    [(InArena arena-box body)
+      (lower-in-arena scope state arena-box body expr-ty)]
     [(WithResource wr-box)
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
-          (lower-with-resource scope state bindings body)])]
+          (lower-with-resource scope state bindings body expr-ty)])]
     [(Box inner-box)
       (lower-box
         scope
@@ -32087,8 +32089,8 @@
     ;; These forms were checked with this expected type. Recurse into their
     ;; lowering instead of checking scoped stores again in a reconstructed env.
     [(or (Unary _ _) (Binary _ _ _) (Let _) (Begin _) (Unsafe _)
-         (WithRegion _ _) (Return _) (Array _) (DynArray _) (Tuple _)
-         (Borrow _ _ _))
+         (WithRegion _ _) (InArena _ _) (WithResource _) (Return _) (Array _)
+         (DynArray _) (Tuple _) (Borrow _ _ _))
       (lower-expr-with-type-and-coerce
         scope
         state
@@ -43047,9 +43049,11 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [body : ast.AstExprList]
+  [expected : ast.AstMaybeType]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match mode
-    [(LowerResultMode.Value) (lower-begin scope state body)]
+    [(LowerResultMode.Value)
+      (lower-begin-sequence scope state (& body) expected)]
     [(LowerResultMode.Place vars)
       (match (lower-capture-store-begin
         scope
@@ -43081,13 +43085,13 @@
             [(tc_core.ResultTcType.Err error)
               (ResultLowerExpr.Err (lower-err-at scope.ctx place error))])])]
     [(ast.AstExpr.WithRegion region body)
-      (lower-with-arena-mode scope state region body mode)]
+      (lower-with-arena-mode scope state region body (No) mode)]
     [(ast.AstExpr.InArena arena body)
-      (lower-in-arena-mode scope state arena body mode)]
+      (lower-in-arena-mode scope state arena body (No) mode)]
     [(ast.AstExpr.WithResource payload)
       (match (__tl-box-place payload)
         [(ast.AstWithResource.WithResource bindings body)
-          (lower-with-resource-mode scope state bindings body mode)])]
+          (lower-with-resource-mode scope state bindings body (No) mode)])]
     [_
       (ResultLowerExpr.Err
         (lower-err-at scope.ctx place "lower: unsupported scoped destination"))]))
@@ -46008,14 +46012,22 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [bindings : ast.AstResourceBindingList]
-  [body : ast.AstExprList]) : ResultLowerExpr
-  (lower-with-resource-mode scope state bindings body (LowerResultMode.Value)))
+  [body : ast.AstExprList]
+  [expected-ty : ast.AstType]) : ResultLowerExpr
+  (lower-with-resource-mode
+    scope
+    state
+    bindings
+    body
+    (Some (tc_core.tc-type-without-regions expected-ty))
+    (LowerResultMode.Value)))
 
 (define (lower-with-resource-mode
   [scope : LowerExprScope]
   [state : LowerState]
   [bindings : ast.AstResourceBindingList]
   [body : ast.AstExprList]
+  [expected : ast.AstMaybeType]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match (try
     (lower-resource-bindings scope state bindings (lower-cleanup-stack-empty)))
@@ -46029,6 +46041,7 @@
           (LowerExprScope scope.ctx body-env body-type-env)
           binding-state
           body
+          expected
           mode))
         [(LowerExpr.Expr body-state value body-ty)
           (if (lower-never-type? (& body-ty))
@@ -46090,8 +46103,15 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [region : i64]
-  [body : ast.AstExprList]) : ResultLowerExpr
-  (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
+  [body : ast.AstExprList]
+  [expected-ty : ast.AstType]) : ResultLowerExpr
+  (lower-with-arena-mode
+    scope
+    state
+    region
+    body
+    (Some (tc_core.tc-type-without-regions expected-ty))
+    (LowerResultMode.Value)))
 
 ;; Fast pre-check over `ctx`'s expr pool: `lower-with-arena-mode` is only ever
 ;; reached when the pool contains at least one `with-arena` (`WithRegion`) node.
@@ -46365,6 +46385,7 @@
   [state : LowerState]
   [region : i64]
   [body : ast.AstExprList]
+  [expected : ast.AstMaybeType]
   [mode : LowerResultMode]) : ResultLowerExpr
   (if (lower-program-has-in-arena? scope.ctx state)
     (match (try
@@ -46410,6 +46431,7 @@
                         (LowerExprScope scope.ctx region-env region-type-env)
                         set-state
                         body
+                        expected
                         mode))]
                   (match lowered
                     [(LowerExpr.Expr body-state value body-ty)
@@ -46467,6 +46489,7 @@
                 (LowerExprScope scope.ctx region-env region-type-env)
                 marked-state
                 body
+                expected
                 mode))]
           (match lowered
             [(LowerExpr.Expr body-state value body-ty)
@@ -46539,14 +46562,22 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [arena-id : i64]
-  [body : ast.AstExprList]) : ResultLowerExpr
-  (lower-in-arena-mode scope state arena-id body (LowerResultMode.Value)))
+  [body : ast.AstExprList]
+  [expected-ty : ast.AstType]) : ResultLowerExpr
+  (lower-in-arena-mode
+    scope
+    state
+    arena-id
+    body
+    (Some (tc_core.tc-type-without-regions expected-ty))
+    (LowerResultMode.Value)))
 
 (define (lower-in-arena-mode
   [scope : LowerExprScope]
   [state : LowerState]
   [arena-id : i64]
   [body : ast.AstExprList]
+  [expected : ast.AstMaybeType]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match (lower-state-alloc-var state)
     [(LowerAlloc.Alloc saved-allocated saved-var)
@@ -46609,6 +46640,7 @@
                         (LowerExprScope scope.ctx body-env body-type-env)
                         set-state
                         body
+                        expected
                         mode))]
                   (match body-lowered
                     [(LowerExpr.Expr body-state value body-ty)

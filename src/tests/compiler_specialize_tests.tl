@@ -44,13 +44,13 @@
       (spec.spec-profile-reset! left)
       (spec.spec-profile-reset! right)
       (spec.spec-profile-note-structural-key
-        (profile_state.compiler-profile-state-shared-view left-metrics)
+        (profile_state.compiler-profile-state-metrics left)
         true)
       (spec.spec-profile-note-structural-key
-        (profile_state.compiler-profile-state-shared-view right-metrics)
+        (profile_state.compiler-profile-state-metrics right)
         false)
       (spec.spec-profile-note-name-render
-        (profile_state.compiler-profile-state-shared-view left-metrics)
+        (profile_state.compiler-profile-state-metrics left)
         true)
       (spec.spec-profile-note-name-render right-metrics false)
       (spec.spec-profile-note-generated-text-materialized left-metrics)
@@ -814,6 +814,13 @@
         (spec-specialized-name "name" vals-string)
         "__tl_specialized_name_string_3_97_32_98_none"))))
 
+(define (compiler-specialize-structural-values-a [nested : (& ast.AstType)]) : spec.SpecValueList
+  (spec.spec-value-cons
+    (Type (ast.clone-ast-type nested))
+    (spec.spec-value-cons
+      (I64 -3)
+      (spec.spec-value-cons (String "a b" 1) (spec.spec-value-list-new)))))
+
 (define (compiler-specialize-structural-key-ok?) : bool
   (let
     [pools-a : ast.AstNodePoolContext
@@ -831,11 +838,9 @@
     [nested-a : ast.AstType (ast.ast-ty-ptr-with-pools pools-a (& array-a))]
     [nested-b : ast.AstType (ast.ast-ty-ptr-with-pools pools-b (& array-b))]
     [values-a : spec.SpecValueList
-      (spec.spec-value-cons
-        (Type (ast.clone-ast-type (& nested-a)))
-        (spec.spec-value-cons
-          (I64 -3)
-          (spec.spec-value-cons (String "a b" 1) (spec.spec-value-list-new))))]
+      (compiler-specialize-structural-values-a (& nested-a))]
+    [reserved-values-a : spec.SpecValueList
+      (compiler-specialize-structural-values-a (& nested-a))]
     [values-a-name : spec.SpecValueList
       (spec.spec-value-cons
         (Type (ast.clone-ast-type (& nested-a)))
@@ -891,7 +896,7 @@
         (&mut owner-a)
         key-a
         "alloc"
-        (spec.spec-place-shared-view values-a)
+        reserved-values-a
         0)]
     [symbol-before : String
       (spec_ci.intern-compat-state-str intern-a symbol-handle)]
@@ -1368,19 +1373,22 @@
     "Box_String"
     (str_cat.str-cat (spec.spec-string-key "String") "_none")))
 
-(define (compiler-generated-decl-mark!
+(define (compiler-generated-decl-with-mark
   [program : ast.AstProgram]
   [index : i64]
   [generator : String]
   [item : String]
-  [arg : String]) : unit
+  [arg : String]) : ast.AstProgram
   (if (< index 0)
-    unit
+    program
     (match program
       [(Program decls-box)
         (let
           [decls : ast.AstDeclList (deref decls-box)]
           [args : ast.AstExprList (ast.ast-expr-list-new)]
+          [inner : ast.AstDecl
+            (ast.clone-ast-decl
+              (ast.ast-decl-list-ref-borrowed (& decls) index))]
           (ast.ast-expr-list-push
             (&mut args)
             (ast.ast-node-push (Literal (ast.ast-lit-generated-string arg))))
@@ -1388,7 +1396,8 @@
             (array-ref decls.slots (+ decls.offset index))
             (ast.ast-decl-comptime-decl-with-meta
               (Some generator item args "")
-              (spec.spec-array-shared-view decls.slots (+ decls.offset index)))))])))
+              inner))
+          (ast.ast-program decls))])))
 
 (define (compiler-generated-decl-pair
   [source : String]
@@ -1399,20 +1408,21 @@
   [second-index : i64]
   [second-arg : String]) : parser.ResultAstProgram
   (let
-    [program (try (parser.parse-ast-source (& source)))]
-    (compiler-generated-decl-mark!
-      (ast.ast-place-shared-view program)
-      first-index
-      (spec.spec-place-shared-view generator)
-      (spec.spec-place-shared-view item)
-      first-arg)
-    (compiler-generated-decl-mark!
-      (ast.ast-place-shared-view program)
-      second-index
-      generator
-      item
-      second-arg)
-    (Ok program)))
+    [parsed (try (parser.parse-ast-source (& source)))]
+    [first-marked : ast.AstProgram
+      (compiler-generated-decl-with-mark
+        parsed
+        first-index
+        (string.copy (& generator))
+        (string.copy (& item))
+        first-arg)]
+    (Ok
+      (compiler-generated-decl-with-mark
+        first-marked
+        second-index
+        generator
+        item
+        second-arg))))
 
 (define (compiler-generated-decl-reuse-program) : parser.ResultAstProgram
   (compiler-generated-decl-pair
@@ -1705,7 +1715,7 @@
       (spec.gen-registry-insert-with-owner
         (spec.gen-registry-empty)
         key
-        (ast.ast-place-shared-view decl))]
+        (ast.clone-ast-decl (& decl)))]
     (match (spec.gen-registry-lookup-with-owner registry key)
       [(Some found) (spec.gen-decl-eq? (& found) (& decl))]
       [(None) false])))

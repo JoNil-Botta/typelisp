@@ -43,7 +43,7 @@ src/compiler_ir_return_storage_tests.tl	stage2-selfhost-compile-manifest	@compil
 src/compiler_ir_return_storage.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ir_types.tl	stage2-selfhost-compile-manifest,stage2-core-ir-dependency-boundary	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_liveness.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_load.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_load.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Direct tracked input named by its owning verifier or compile manifest. Its must-use declarations are checked by an inline gate.
 src/compiler_lower.tl	stage2-selfhost-compile-manifest,ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	Direct tracked input named by its owning verifier or compile manifest. The public-tool runner invokes a structural guard that directly reads this source.
 src/compiler_lzss.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_module_name.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
@@ -87,7 +87,7 @@ src/lex.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2
 src/linker_ar_dialect_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_archive_core_tests.tl	stage2-selfhost-compile-manifest,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/linker_coff_import_reader.tl	stage2-selfhost-compile-manifest,stage2-static-pe-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/linker_elf_object_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/linker_elf_object_reader.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-elf-partial-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/read.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/sym_i64_env.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/token.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.

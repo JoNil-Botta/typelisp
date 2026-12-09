@@ -8,7 +8,7 @@
 (import stdlib.io)
 (import stdlib.string)
 
-(define (tc-string-list-len [items : tc_core.TcStringList]) : i64
+(define (tc-string-list-len [items : (& tc_core.TcStringList)]) : i64
   (match items
     [(Nil) 0]
     [(One _) 1]
@@ -20,17 +20,17 @@
       (tc_core.tc-string-list-cons Nil "root")]
     [string-base : tc_core.TcStringList
       (tc_core.tc-string-list-cons
-        (tc_core.tc-global-shared-view string-root)
+        (tc_core.tc-string-list-copy-ref (& string-root))
         "base")]
     ;; Retain the parent while extending two siblings. Both dense snapshots
     ;; share one append-only store, but neither tail may leak into the other.
     [string-left : tc_core.TcStringList
       (tc_core.tc-string-list-cons
-        (tc_core.tc-global-shared-view string-base)
+        (tc_core.tc-string-list-copy-ref (& string-base))
         "left")]
     [string-right : tc_core.TcStringList
       (tc_core.tc-string-list-cons
-        (tc_core.tc-global-shared-view string-base)
+        (tc_core.tc-string-list-copy-ref (& string-base))
         "right")]
     [string-deep : tc_core.TcStringList
       (tc_core.tc-string-list-cons
@@ -64,7 +64,7 @@
     (set!
       scratch-child
       (tc_core.tc-string-list-cons
-        (tc_core.tc-global-shared-view string-base)
+        (tc_core.tc-string-list-copy-ref (& string-base))
         (str_cat.str-cat "scratch-" "owned")))
     (unsafe
       (arena.set! home)
@@ -78,37 +78,32 @@
         (set!
           growth-sibling
           (tc_core.tc-string-list-cons
-            (tc_core.tc-global-shared-view string-base)
+            (tc_core.tc-string-list-copy-ref (& string-base))
             "sibling"))
         unit))
     (and
-      (= (tc-string-list-len string-root) 1)
-      (= (tc-string-list-len string-base) 2)
-      (= (tc-string-list-len (tc_core.tc-global-shared-view string-left)) 3)
-      (= (tc-string-list-len (tc_core.tc-global-shared-view string-right)) 3)
-      (= (tc-string-list-len growth-sibling) 3)
-      (= (tc-string-list-len string-deep) 258)
+      (= (tc-string-list-len (& string-root)) 1)
+      (= (tc-string-list-len (& string-base)) 2)
+      (= (tc-string-list-len (& string-left)) 3)
+      (= (tc-string-list-len (& string-right)) 3)
+      (= (tc-string-list-len (& growth-sibling)) 3)
+      (= (tc-string-list-len (& string-deep)) 258)
       (string.eq
         (tc_core.tc-string-list-head
-          (tc_core.tc-global-shared-view string-left))
+          (tc_core.tc-string-list-copy-ref (& string-left)))
         "left")
       (string.eq
         (tc_core.tc-string-list-head
-          (tc_core.tc-global-shared-view string-right))
+          (tc_core.tc-string-list-copy-ref (& string-right)))
         "right")
       (string.eq (tc_core.tc-string-list-head scratch-child) "scratch-owned")
       (string.eq
         (tc_core.tc-string-list-head
           (tc_core.tc-string-list-rest
-            (tc_core.tc-global-shared-view string-left)))
+            (tc_core.tc-string-list-copy-ref (& string-left))))
         "base")
-      (tc_core.tc-string-list-contains
-        (tc_core.tc-global-shared-view string-left)
-        "root")
-      (not
-        (tc_core.tc-string-list-contains
-          (tc_core.tc-global-shared-view string-left)
-          "right"))
+      (tc_core.tc-string-list-contains-ref (& string-left) "root")
+      (not (tc_core.tc-string-list-contains-ref (& string-left) "right"))
       (tc_core.tc-name-id-list-eq set-a set-b)
       ;; Preserve the historical left-membership behavior of this predicate.
       (tc_core.tc-name-id-list-eq set-a set-superset)
@@ -147,18 +142,10 @@
         [suffix : String (string.int->string index)]
         (set!
           macro-params
-          (str_cat.str-cat
-            macro-params
-            " [m"
-            (tc_core.tc-global-shared-view suffix)
-            " : Expr]"))
+          (str_cat.str-cat macro-params " [m" (& suffix) " : Expr]"))
         (set!
           function-params
-          (str_cat.str-cat
-            function-params
-            " [p"
-            (tc_core.tc-global-shared-view suffix)
-            " : i64]"))
+          (str_cat.str-cat function-params " [p" (& suffix) " : i64]"))
         (set! args (str_cat.str-cat args " " suffix))))
     (let
       [last : String (string.int->string (- count 1))]
@@ -166,13 +153,13 @@
         "(defmacro (wide-macro"
         macro-params
         ") : Expr m"
-        (tc_core.tc-global-shared-view last)
+        (& last)
         ")\n(define (wide-fn"
         function-params
         ") : i64 p"
         last
         ")\n(define (sibling [flag : bool]) : i64\n  (let [outer : i64 1]\n    (+ outer (if flag (let [left : i64 2] left) (let [right : i64 3] right)))))\n(define (main) : i64\n  (+ (sibling true)\n    (+ (wide-fn"
-        (tc_core.tc-global-shared-view args)
+        (& args)
         ")\n      (wide-macro"
         args
         "))))"))))

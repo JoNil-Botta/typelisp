@@ -572,6 +572,53 @@
       (write-guarded 2 "typelisp: failed to write machine event stream\n")
       1)))
 
+;; The phase that spent a root's error budget. Typecheck carries the number of
+;; declarations left unchecked; parsing stops before it can count them.
+(defenum DiagnosticSummaryPhase
+  (Parse)
+  (Typecheck i64))
+
+(defstruct DiagnosticSummary
+  (phase DiagnosticSummaryPhase)
+  (reported-errors i64)
+  (budget i64)
+  (truncated bool)
+  (suppressed-declarations i64))
+
+;; The E0900 error-budget trailer that follows a compiled root's diagnostics.
+(define (diagnostic-summary-record [summary : DiagnosticSummary]) : EventRecord
+  (let
+    [out : EventRecord (begin-record "diagnostic-summary")]
+    (string-field (&mut out) "code" "E0900")
+    (string-field
+      (&mut out)
+      "phase"
+      (match summary.phase
+        [(Parse) "parse"]
+        [(Typecheck _) "typecheck"]))
+    (int-field (&mut out) "reported_errors" summary.reported-errors)
+    (int-field (&mut out) "budget" summary.budget)
+    (field (&mut out) "truncated")
+    (append
+      (&mut out)
+      (if summary.truncated
+        "true"
+        "false"))
+    (int-field
+      (&mut out)
+      "suppressed_declarations"
+      summary.suppressed-declarations)
+    (match summary.phase
+      [(Parse) unit]
+      [(Typecheck unchecked)
+        (int-field (&mut out) "unchecked_declarations" unchecked)])
+    out))
+
+(define (diagnostic-summary! [summary : DiagnosticSummary]) : unit
+  (when
+    (enabled?)
+    (with-scratch (finish-record! (diagnostic-summary-record summary)))))
+
 ;; A `cache-path?` path is redacted like other filesystem paths; a plain one
 ;; is written as given.
 (define (artifact-record-with-state

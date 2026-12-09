@@ -82,15 +82,24 @@ inspect_linux_resolver() (
     bin="$WORKDIR/linux-resolver"
     build_linux_network tests/no-libc/linux_resolver.tl "$bin" || exit 1
     # resolve-plan! walks search candidates and combines the address families.
-    # This work remains in the linked image when O2 inlines the public entry.
+    # This work remains in the linked image when O2 inlines the public entry,
+    # and live-operation + direct syscall/address helpers remain when O2
+    # absorbs sole-call sret helpers (net_linux_dispatch, net_linux_sys_transfer)
+    # into their sole callers.
     for symbol in net_resolver_linux_open_system net_resolver_config_linux_system_source \
         net_resolver_resolve_plan_bang net_linux_now_ms net_linux_sys_resolver_random_step \
-        net_resolver_query_udp_io net_resolver_query_tcp_io net_linux_dispatch net_linux_sys_transfer; do
+        net_resolver_query_udp_io net_resolver_query_tcp_io \
+        net_linux_live_operation net_linux_sys_native_address net_linux_sys_decode \
+        net_linux_core_host net_linux_core_host_raw; do
         if ! grep -Eq "^_tl_.*_stdlib_$symbol [tT] " "$bin.symbols"; then
             echo "FAIL [Linux resolver]: missing live code for $symbol" >&2
             exit 1
         fi
     done
+    if ! grep -Eq "^(_tl_.*_stdlib_net_linux_dispatch|_tl___tl_lambda_stdlib_net_linux_stdlib_net_linux_adapter_with_host_0) [tT] " "$bin.symbols"; then
+        echo "FAIL [Linux resolver]: missing live code for net_linux_dispatch" >&2
+        exit 1
+    fi
     status=0
     "$bin" proof.test || status=$?
     [ "$status" -eq 42 ] || { echo "FAIL [Linux resolver]: fixture exited $status" >&2; exit 1; }

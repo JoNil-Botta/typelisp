@@ -32,8 +32,8 @@ scc	function:stdlib.hashmap/aggregate-key-descriptor-key	function:stdlib.hashmap
 scc	function:stdlib.hashmap/i64-key-descriptor-key	function:stdlib.hashmap/i64-key-descriptor-key
 scc	function:stdlib.hashmap/string-key-descriptor-key	function:stdlib.hashmap/string-key-descriptor-key
 scc	macro:stdlib.hashmap/hashmap	macro:stdlib.hashmap/hashmap
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown#1
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown#2
 shared	windows
 blocked-call-closure	macro:stdlib.hashmap/hashmap	unknown
 call	macro:stdlib.hashmap/hashmap	function:stdlib.comptime/comptime-error
@@ -68,5 +68,5 @@ scc	function:stdlib.hashmap/aggregate-key-descriptor-key	function:stdlib.hashmap
 scc	function:stdlib.hashmap/i64-key-descriptor-key	function:stdlib.hashmap/i64-key-descriptor-key
 scc	function:stdlib.hashmap/string-key-descriptor-key	function:stdlib.hashmap/string-key-descriptor-key
 scc	macro:stdlib.hashmap/hashmap	macro:stdlib.hashmap/hashmap
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@886:14
-unresolved-call	macro:stdlib.hashmap/hashmap	unknown@890:18
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown#1
+unresolved-call	macro:stdlib.hashmap/hashmap	unknown#2

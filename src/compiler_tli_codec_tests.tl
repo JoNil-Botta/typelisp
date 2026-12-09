@@ -130,14 +130,12 @@
         (tli.TliTypeBody.Enum variants)))
     decls))
 
-(define (tli-test-function [reversed? : bool] [abi : i64]) : tli.TliFnDecl
+(define (tli-test-function [abi : i64]) : tli.TliFnDecl
   (let
     [params : (__tl_dyn-array tli.TliParam) (__tl_make-array tli.TliParam 66)]
     [inputs : (__tl_dyn-array tli.TliExternLinkInput)
       (__tl_make-array tli.TliExternLinkInput 3)]
     [extra : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [writes : (__tl_dyn-array tli.TliGlobalWrite)
-      (__tl_make-array tli.TliGlobalWrite 2)]
     (for [i (iterator.range 0 66)]
       (set!
         (array-ref params i)
@@ -147,12 +145,6 @@
     (set! (array-ref inputs 2) (tli.TliExternLinkInput 1 "/fixture"))
     (set! (array-ref extra 0) 64)
     (set! (array-ref extra 1) 65)
-    (set!
-      (array-ref writes (tli-test-slot reversed? 2 0))
-      (tli.TliGlobalWrite "write.z" (cast 2 : u8)))
-    (set!
-      (array-ref writes (tli-test-slot reversed? 2 1))
-      (tli.TliGlobalWrite "write.a" (cast 1 : u8)))
     (tli.TliFnDecl
       "same-name"
       "fixture"
@@ -170,7 +162,7 @@
         -9223372036854775807
         extra
         0
-        writes
+        0
         -1
         (cast 0 : u8)
         0
@@ -223,9 +215,7 @@
     (set! (array-ref order 0) "__global_init_z")
     (set! (array-ref order 1) "__global_init_a")
     (for [i (iterator.range 0 4)]
-      (set!
-        (array-ref fns (tli-test-slot reversed? 4 i))
-        (tli-test-function reversed? i)))
+      (set! (array-ref fns (tli-test-slot reversed? 4 i)) (tli-test-function i)))
     (for [i (iterator.range 0 7)]
       (set!
         (array-ref values (tli-test-slot reversed? 7 i))
@@ -285,7 +275,7 @@
           3
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -307,7 +297,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array (tli.TliGlobalWrite "write.a" (cast 1 : u8)))
+          1
           -1
           (cast 0 : u8)
           0
@@ -343,7 +333,28 @@
         (set! (array-ref row 0) 0)
         (set! (array-ref sets 0) row)
         sets)
+      (tli-test-write-sets reversed?)
       (tli.tli-template-payload-empty))))
+
+;; Row 0 is written in either order; row 1 is a single write.
+(define (tli-test-write-sets [reversed? : bool]) : (__tl_dyn-array
+    (__tl_dyn-array tli.TliGlobalWrite))
+  (let
+    [writes : (__tl_dyn-array tli.TliGlobalWrite)
+      (__tl_make-array tli.TliGlobalWrite 2)]
+    [sets : (__tl_dyn-array (__tl_dyn-array tli.TliGlobalWrite))
+      (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 2)]
+    (set!
+      (array-ref writes (tli-test-slot reversed? 2 0))
+      (tli.TliGlobalWrite "write.z" (cast 2 : u8)))
+    (set!
+      (array-ref writes (tli-test-slot reversed? 2 1))
+      (tli.TliGlobalWrite "write.a" (cast 1 : u8)))
+    (set! (array-ref sets 0) writes)
+    (set!
+      (array-ref sets 1)
+      (__tl_make-array (tli.TliGlobalWrite "write.a" (cast 1 : u8))))
+    sets))
 
 (define (tli-test-plain-module [name : String] [ty : tli.TliType]) : tli.TliModuleRecord
   (let
@@ -375,6 +386,7 @@
       (__tl_make-array tli.TliDispatchDecl 0)
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
+      (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -556,8 +568,13 @@
                 "arena call bucket nominal")]
             [_ (test.assert-true false "arena call bucket struct")])]
         [_ (test.assert-true false "arena call bucket is a function type")])
+      (test.assert-i64-eq fn.summary.global-write-set 0 "global write set row")
+      (test.assert-i64-eq
+        dispatch.summary.global-write-set
+        1
+        "dispatch global write set row")
       (test.assert-string-eq
-        (& (array-ref fn.summary.global-writes 0).symbol)
+        (& (array-ref (array-ref module.global-write-sets 0) 0).symbol)
         "write.a"
         "sorted globals")
       (test.assert-string-eq
@@ -633,6 +650,28 @@
   (match (codec.tli-decode-bundle bytes)
     [(codec.TliBundleResult.Err error) (tli-test-error! (& error) expected)]
     [_ (test.assert-true false "bundle accepted invalid input")]))
+
+(test
+  tli-rejects-global-write-set-out-of-range
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+      (set! row.summary.global-write-set 2))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.OffsetOutOfRange))))
+
+(test
+  tli-rejects-empty-global-write-set
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (set!
+      (array-ref (array-ref bundle.modules 0).global-write-sets 1)
+      (__tl_make-array tli.TliGlobalWrite 0))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.UnknownTag))))
 
 (test
   tli-bad-header
@@ -858,7 +897,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v8-wire-tags-and-digests
+  tli-v9-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -867,8 +906,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 419 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 8 "wire schema")
+    (test.assert-i64-eq (array-length wire) 423 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 9 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -881,7 +920,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "7dd8d5efc5baa94d85e61318f2768fa8235bfccd245a60da102420aa72a91dc8"
+            "7e4f884f9a79c4ca9cfc892e90a15a6d205c0c17c86617b431d7deff83bcc92a"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -891,11 +930,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "22fec17e0ab11a80ef2a27ba2d2df871bfb4408491b3dfa2b2d8ed804eed01b1"
+              "eb64a95052755a06bc2394e786d0633912eba4153e96c0461d355bf0a928b4f5"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "6f2e5306f864993ae8d7e6436c72d00b62184bac8ccd9ce972e2a2be00986daa"
+            "f4718217cb44dd5901e45452240f9bda911ba0848ca9e181b584ac349069fb81"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -1152,7 +1191,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           0
           (cast 3 : u8)
           1
@@ -1178,7 +1217,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           5
           (cast 0 : u8)
           0
@@ -1204,7 +1243,7 @@
           0
           (__tl_make-array i64 0)
           -1
-          (__tl_make-array tli.TliGlobalWrite 0)
+          -1
           -1
           (cast 0 : u8)
           0
@@ -1572,10 +1611,11 @@
       unit)
     (let
       [row (&mut (array-ref (array-ref bundle.modules 0).functions 1))]
-      (set! row.summary.global-writes (__tl_make-array tli.TliGlobalWrite 1))
-      (set!
-        (array-ref row.summary.global-writes 0)
-        (tli.TliGlobalWrite "sink" (cast 1 : u8))))
+      (set! row.summary.global-write-set 0))
+    (set!
+      (array-ref bundle.modules 0).global-write-sets
+      (__tl_make-array
+        (__tl_make-array (tli.TliGlobalWrite "sink" (cast 1 : u8)))))
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.Flags))))

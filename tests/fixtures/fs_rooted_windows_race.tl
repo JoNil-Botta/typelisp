@@ -5,10 +5,9 @@
 ;; at file boundaries 4 and 5. It also creates `peer-N` in a retained
 ;; directory. Retained handles must follow the renamed objects. A file symbolic
 ;; link must be refused by a FILE_OPEN lookup through its retained parent, and
-;; every replaced name must collide on FILE_CREATE. The public surface has no
-;; directory FILE_OPEN, so a junction is only opened as a non-directory, which
-;; stops at WrongKind whether or not the junction is followed. The harness peer
-;; creates are sequential. Concurrent exclusive creates are covered by the
+;; every replaced name must collide on FILE_CREATE. A directory FILE_OPEN
+;; through its retained parent must refuse each junction with exactly
+;; UnsafeResolution. The harness peer creates are sequential. Concurrent exclusive creates are covered by the
 ;; two-process election scenarios in verify-fs-rooted-windows.ps1.
 (import stdlib.fs_rooted_windows as rooted)
 (import stdlib.byte_buf)
@@ -62,15 +61,20 @@
       [(UnsafeResolution) true]
       [_ false])))
 
-;; FILE_NON_DIRECTORY_FILE meets the directory itself, so a junction yields
-;; exactly WrongKind. A followed junction reaches the outside directory and
-;; yields the same result, so this only pins the kind check.
-(define (junction-wrong-kind? [parent : (& rooted.Directory)] [name : (& str)]) : bool
+;; A directory FILE_OPEN opens the junction itself and refuses it. Following
+;; it would reach the outside directory and succeed.
+(define (junction-refused? [parent : (& rooted.Directory)] [name : (& str)]) : bool
   (with
-    ([reader (rooted.open-reader parent name 255 never) rooted.drop-reader])
-    (match (rooted.reader-status (& reader)).operation
-      [(WrongKind) true]
+    ([dir (rooted.reopen-directory parent name 255 never) rooted.drop-directory])
+    (match (rooted.directory-status (& dir)).operation
+      [(UnsafeResolution) true]
       [_ false])))
+
+;; A directory FILE_OPEN of a real directory succeeds.
+(define (reopens? [parent : (& rooted.Directory)] [name : (& str)]) : bool
+  (with
+    ([dir (rooted.reopen-directory parent name 255 never) rooted.drop-directory])
+    (ok? (rooted.directory-status (& dir)).operation)))
 
 ;; A file symbolic link is a non-directory reparse point, so only the reparse
 ;; refusal itself is acceptable. Following it would open the outside sentinel,
@@ -92,9 +96,9 @@
     ([file (rooted.create-file parent name 255 never) rooted.drop-file])
     (exists? (rooted.file-status (& file)).operation)))
 
-;; A swapped directory name: a directory on open, colliding on create.
+;; A swapped directory name: a refused junction on open, colliding on create.
 (define (directory-swapped? [parent : (& rooted.Directory)] [name : (& str)]) : bool
-  (and (junction-wrong-kind? parent name) (directory-collides? parent name)))
+  (and (junction-refused? parent name) (directory-collides? parent name)))
 
 ;; The peer was created in a retained directory, so a collision proves attachment.
 (define (attached? [retained : (& rooted.Directory)] [peer : (& str)]) : bool
@@ -208,7 +212,11 @@
       ([c
           (rooted.create-directory (& root) "C" 255 never)
           rooted.drop-directory])
-      (unless (ok? (rooted.directory-status (& c)).operation) (return 53))
+      (unless
+        (and
+          (ok? (rooted.directory-status (& c)).operation)
+          (reopens? (& root) "C"))
+        (return 53))
       (unless
         (and
           (sync 2)

@@ -996,7 +996,7 @@
 (define (compiler-driver-state-clear-pool-backed-caches-for-state!
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-floors-set!
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
+    (& state.load-session)
     0
     0
     0)
@@ -1253,7 +1253,7 @@
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [key : (& key compiler_load.CompilerLoadPreludeCacheKey)]) : compiler_load.CompilerLoadPreludeCacheLookup
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-lookup
-    (owned_view.compiler-owned-reference-shared-view load-state)
+    load-state
     key))
 
 (define (compiler-driver-runtime-prelude-cache-store-with-state
@@ -1264,7 +1264,7 @@
   [modules : (& compiler_ast_types.AstDeclModuleList)]
   [seen : sym_i64_env.SymI64Env]) : unit
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-store
-    (owned_view.compiler-owned-reference-shared-view load-state)
+    load-state
     (& key)
     decls
     paths
@@ -1280,7 +1280,7 @@
   [seen : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : unit
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-store-with-pools
-    (owned_view.compiler-owned-reference-shared-view load-state)
+    load-state
     (& key)
     decls
     paths
@@ -3806,7 +3806,7 @@
       (match (& cold)
         [(Ok decls paths modules seen)
           (compiler-driver-runtime-prelude-cache-store-with-state
-            (& (compiler_load.compiler-load-active-session-state-shared-view))
+            (& compiler_load.compiler-load-active-session-state)
             persistent-key
             decls
             paths
@@ -3828,7 +3828,7 @@
           (& stdlib-roots)
           cfgs)]
       (match (compiler-driver-runtime-prelude-cache-lookup-with-state
-        (& (compiler_load.compiler-load-active-session-state-shared-view))
+        (& compiler_load.compiler-load-active-session-state)
         key)
         [(CompilerLoadPreludeCacheHit decls paths modules seen)
           (Ok decls paths modules seen)]
@@ -4055,7 +4055,7 @@
               load-state
               (& compiler_load.compiler-load-runtime-prelude-path))
             (compiler_load.compiler-load-session-state-note-embedded-stdlib-source!
-              (owned_view.compiler-owned-reference-shared-view load-state))
+              load-state)
             (compiler-driver-profile-note-prelude-hydration! profile-state)
             (compiler_load.ResultCompilerLoadWithPaths.Ok
               decls
@@ -4104,7 +4104,7 @@
             (startup_profile.compiler-startup-profile-mark-user-entry-start!)
             unit)
           (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
-            (owned_view.compiler-owned-reference-shared-view load-state)
+            load-state
             input-path
             prelude-seen
             stdlib-roots
@@ -4194,7 +4194,7 @@
     pools)
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
-        (owned_view.compiler-owned-reference-shared-view load-state)
+        load-state
         input-path
         prelude-seen
         stdlib-roots
@@ -4502,8 +4502,7 @@
     [_clear-source-floors : unit
       (if release-source-pools?
         (compiler_load.compiler-load-session-state-floors-set!
-          (owned_view.compiler-owned-reference-shared-view
-            (& state.load-session))
+          (& state.load-session)
           0
           0
           0)
@@ -6482,17 +6481,9 @@
   [diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [reported : i64]) : unit
   (if (compiler_diagnostic.compiler-diagnostic-budget-summary? diag)
-    (let
-      [out : events.EventRecord (events.begin-record "diagnostic-summary")]
-      (events.string-field (&mut out) "code" "E0900")
-      (events.string-field (&mut out) "phase" "parse")
-      (events.int-field (&mut out) "reported_errors" reported)
-      ;; The parser emits this trailer only after spending the entire budget.
-      (events.int-field (&mut out) "budget" reported)
-      (events.field (&mut out) "truncated")
-      (events.append (&mut out) "true")
-      (events.int-field (&mut out) "suppressed_declarations" 0)
-      (events.finish-record! out))
+    ;; The parser emits this trailer only after spending the entire budget.
+    (events.diagnostic-summary!
+      (events.DiagnosticSummary (events.Parse) reported reported true 0))
     (compiler-driver-emit-diagnostic-from! sources diag "")))
 
 (define (compiler-driver-emit-diagnostics!

@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
 Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
-`run`, `test`, `new`, `init`, `clean`, `cache`, `expand`, or `inspect` with the command's usual arguments. Add the option
+`run`, `test`, `new`, `init`, `clean`, `cache`, `expand`, `inspect`, or `explain` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -41,12 +41,15 @@ require a schema version increment.
   edits. Each edit has its own span and replacement. An empty secondary or
   edit path inherits the primary path before serialization. The phase can
   be null when the producer has no separate phase value.
-- **`diagnostic-summary`** follows the last reported error when parsing a
-  compiled root stops at the error limit with forms left to read. It carries
-  `code` (`E0900`), `phase` (`parse`), `reported_errors`, `budget`,
-  `truncated` (true), and `suppressed_declarations` (zero during parsing).
-  Parsing stops before counting the remaining forms, so this record omits
-  `unchecked_declarations`.
+- **`diagnostic-summary`** follows the diagnostics of a compiled root whose
+  error budget was spent. It carries `code` (`E0900`), `phase` (`parse` or
+  `typecheck`), `reported_errors`, `budget`, `truncated`, and
+  `suppressed_declarations`. A `typecheck` summary also carries
+  `unchecked_declarations`; parsing stops before counting the remaining
+  forms, so a `parse` summary omits it. Parsing emits the record when it
+  stops at the error limit with forms left to read, with `truncated` true and
+  zero `suppressed_declarations`. The typecheck phase does not emit it yet
+  ([#7896](https://github.com/JoNil-Botta/typelisp/issues/7896)).
 - **`command-error`** carries a message for a CLI or tool failure without a
   source diagnostic.
 - **`artifact`** identifies a published output by `package`, `target`,
@@ -243,15 +246,17 @@ require a schema version increment.
   `embedded_loader_macro_count`. Hashes and digests are decimal strings.
   `.tli` interfaces and `inspect sysroot` have a readable report only and
   refuse JSON mode with a `command-error`.
+- **`diagnostic-explanation`** is the answer of `explain <code>`. It carries
+  the canonical `code`, `category`, `summary`, `description`, nullable shell
+  `setup`, `examples` (each with `kind` `failing` or `corrected` and its
+  `source`), `fix`, and `links`, the references as strings.
+- **`diagnostic-code`** is one registry row of `explain --list` or
+  `explain --search`, in registry order. It carries `code`, `category` and
+  `summary`.
 - **`command-status`** carries `command` and the exit code. It occurs exactly
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status
   record of their own.
-
-Schema 1 reserves `diagnostic-summary` for the per-root error budget. The
-planned record follows the root's diagnostics and carries `reported_errors`,
-`budget`, `truncated`, `suppressed_declarations`, and `phase`. The `typecheck`
-phase also supplies `unchecked_declarations`. See [#7896](https://github.com/JoNil-Botta/typelisp/issues/7896).
 
 The ordinary source-to-assembly route reports `load`, `lower` (including
 expansion and checking), `optimize`, and `backend` as each operation runs.

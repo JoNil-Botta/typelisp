@@ -1,6 +1,8 @@
 ;; Standalone GNU-compatible static ELF linker driver for linker benchmarks.
 ;; Wraps src/linker_elf_static* with zero overhead in normal mode and optional
-;; per-phase monotonic timing via --phase-profile.
+;; per-phase monotonic timing via --phase-profile. `--link-explain <file>` and
+;; `--link-trace <file>` write the link's decision ledger as text and as a
+;; `link-trace-v1` NDJSON trace.
 (import linker_elf_object_reader as elf)
 (import linker_elf_static as linker)
 (import linker_elf_partial as partial)
@@ -11,6 +13,9 @@
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
+(import linker_explain as explain)
+(import linker_explain_render as explain_render)
+(import linker_explain_trace as explain_trace)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import native_link_manifest_builder as builder)
@@ -36,6 +41,9 @@
   (strip-debug bool)
   ;; `-r`: write an ET_REL partial link of the ordered objects instead.
   (relocatable bool)
+  ;; Where to write the explanation and the trace, or "".
+  (explain-path String)
+  (trace-path String)
   (inputs strings.Vec))
 
 (defenum ResultConfig
@@ -201,7 +209,8 @@
   (let
     [argc : i64 (io.arg-count)]
     [expanded : strings.Vec (strings.new)]
-    [cfg : LinkConfig (LinkConfig "" false false false false (strings.new))]
+    [cfg : LinkConfig
+      (LinkConfig "" false false false false "" "" (strings.new))]
     [i : i64 1]
     (while (< i argc)
       (match (expand-token! (io.arg i) (&mut expanded) 0)
@@ -226,6 +235,27 @@
             (+= i 1)]
           [(string.eq (& tok) "--phase-profile")
             (set! cfg.phase-profile true)
+            (+= i 1)]
+          [(or
+            (string.eq (& tok) "--link-explain")
+            (string.eq (& tok) "--link-trace"))
+            (+= i 1)
+            (when
+              (>= i expanded.len)
+              (return (ErrConfig (cat.str-cat "missing value for " tok))))
+            (if (string.eq (& tok) "--link-explain")
+              (set!
+                cfg.explain-path
+                (string.copy (& (array-ref expanded.slots i))))
+              (set!
+                cfg.trace-path
+                (string.copy (& (array-ref expanded.slots i)))))
+            (+= i 1)]
+          [(has-prefix? (& tok) "--link-explain=")
+            (set! cfg.explain-path (slice-from (& tok) 15))
+            (+= i 1)]
+          [(has-prefix? (& tok) "--link-trace=")
+            (set! cfg.trace-path (slice-from (& tok) 13))
             (+= i 1)]
           [(or (string.eq (& tok) "-e") (string.eq (& tok) "--entry"))
             (+= i 1)
@@ -297,7 +327,17 @@
     (when
       (and cfg.relocatable (or cfg.strip-debug cfg.phase-profile))
       (return (ErrConfig "-r takes no -S or --phase-profile")))
+    (when
+      (and (explaining? (& cfg)) (or cfg.relocatable cfg.phase-profile))
+      (return
+        (ErrConfig
+          "--link-explain and --link-trace take no -r or --phase-profile")))
     (OkConfig cfg)))
+
+(define (explaining? [cfg : (& LinkConfig)]) : bool
+  (or
+    (not (string.eq (& cfg.explain-path) ""))
+    (not (string.eq (& cfg.trace-path) ""))))
 
 (define (bytes-is-archive? [raw : (& bytes)]) : bool
   (and
@@ -426,6 +466,16 @@
         [(Failed failure) (Err failure.message)])))
   (let
     [g : graph.Graph (graph.new)]
+    [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+    (try (link-graph! (&mut g) cfg (&mut out)))
+    (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out)))))
+
+;; Read, resolve and render the inputs into `out`; the caller publishes it.
+(define (link-graph!
+  [g : (&mut graph.Graph)]
+  [cfg : (& c LinkConfig)]
+  [out : (&mut byte_buf.ByteBuf)]) : graph.Status
+  (let
     [groups : names.Map (names.with-capacity 64)]
     [events (builder.event-builder (+ cfg.inputs.len 16))]
     (for [i (iterator.range 0 cfg.inputs.len)]
@@ -434,10 +484,7 @@
         (when
           (> (fs.file-size-status path) input.max-input)
           (return
-            (Err
-              (graph.capacity!
-                (&mut g)
-                "static ELF input exceeds reader capacity"))))
+            (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
         (with
           ([scratch (arena.make) arena.destroy-safe!])
           (match (in-arena scratch (io.try-read-file path))
@@ -455,7 +502,7 @@
                           (input.file-text (& contents))))]
                     (try
                       (input.extract!
-                        (&mut g)
+                        g
                         (&mut groups)
                         path
                         (& text)
@@ -466,7 +513,7 @@
                     [_ (in-arena scratch (input.whole-file! (&mut contents)))]
                     (try
                       (input.add-object!
-                        (&mut g)
+                        g
                         (&mut groups)
                         (& contents.slots)
                         cfg.strip-debug)))]
@@ -481,17 +528,83 @@
         (try
           (prepare-image-input
             events
-            (and (not cfg.strip-debug) (input.has-dwarf-cu? (& g)))))]
-      [out : byte_buf.ByteBuf
+            (and (not cfg.strip-debug) (input.has-dwarf-cu? g))))]
+      (set!
+        (deref out)
         (byte_buf.from-array
           (try
             (image.render!
-              (&mut g)
+              g
               (& settings.entry)
               settings.id.policy
               (byte_buf.as-bytes (& settings.id.manifest))
-              (byte_buf.as-bytes (& settings.id.profile)))))]
-      (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out))))))
+              (byte_buf.as-bytes (& settings.id.profile))))))
+      (Ok))))
+
+;; Write `text` to a sibling and move it over `path`, so `path` only ever
+;; holds a whole file.
+(define (write-whole [path : (& str)] [text : (& str)]) : graph.Status
+  (let
+    [staged : String (cat.str-cat (string.copy path) ".partial")]
+    (match (io.try-write-file (& staged) (byte_buf.str-as-bytes text))
+      [(ErrIoUnit error) (return (Err (io.error-message error)))]
+      [(OkIoUnit) unit])
+    (match (fs.try-atomic-replace (& staged) path)
+      [(ErrIoUnit error) (Err (io.error-message error))]
+      [(OkIoUnit) (Ok)])))
+
+;; `--link-explain`/`--link-trace`: link through the graph with the ledger
+;; on and write what was asked for, on success or failure. The output is
+;; published only when the trace is complete; a trace limit fails the link.
+(define (status-ok? [status : (& graph.Status)]) : bool
+  (match status
+    [(Ok) true]
+    [(Err _) false]))
+
+(define (link-explained [cfg : (& c LinkConfig)]) : graph.Status
+  (let
+    [g : graph.Graph (graph.new)]
+    [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+    [_ (explain.set-enabled! (&mut g.explain) true)]
+    [status : graph.Status (link-graph! (&mut g) cfg (&mut out))]
+    [tracing? : bool (not (string.eq (& cfg.trace-path) ""))]
+    [limits : explain_trace.Limits (explain_trace.default-limits)]
+    [trace-text : String ""]
+    ;; Only a requested trace is encoded; a trace limit fails the link.
+    (when
+      tracing?
+      (let
+        [finished
+          (explain_trace.finish!
+            (&mut g)
+            "elf-x86_64"
+            (status-ok? (& status))
+            limits)]
+        (set! trace-text (string.copy (& finished.trace.text)))
+        (unless
+          (string.eq (& finished.failure) "")
+          (set! status (Err (string.copy (& finished.failure)))))))
+    (when
+      (status-ok? (& status))
+      (match (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out)))
+        [(Ok) unit]
+        [(Err why)
+          (set!
+            status
+            (Err (graph.fail! (&mut g) (graph.FailureKind.OutputWrite) why)))
+          (when
+            tracing?
+            (let
+              [failed (explain_trace.encode (& g) "elf-x86_64" false limits)]
+              (set! trace-text (string.copy (& failed.text)))))]))
+    (unless
+      (string.eq (& cfg.explain-path) "")
+      (try
+        (write-whole
+          (& cfg.explain-path)
+          (& (explain_render.render (& g) explain_render.default-max-rows)))))
+    (when tracing? (try (write-whole (& cfg.trace-path) (& trace-text))))
+    status))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String
   (let
@@ -684,6 +797,7 @@
             [cfg.relocatable
               (partial.link-relocatable (& cfg.inputs) (& cfg.out-path))]
             [cfg.phase-profile (link-profiled (& cfg))]
+            [(explaining? (& cfg)) (link-explained (& cfg))]
             [else (link-normal (& cfg))])]
         (match status
           [(Ok) 0]

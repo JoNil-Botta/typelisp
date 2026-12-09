@@ -6237,7 +6237,7 @@
   [parents : (& parents (__tl_dyn-array i64))]
   [vars : i64]) : (__tl_dyn-array CompilerRegIdSeq)
   (if (or
-    (not (compiler-reg-linux-abi? target-abi))
+    (cabi.compiler-abi-windows? target-abi)
     (< params.len 1)
     (< vars 1)
     (not
@@ -26245,11 +26245,6 @@
               (set! (array-ref slots out) (+ base b))
               (+= out 1)))
           (CompilerRegIdSeq slots cnt))))))
-
-(define (compiler-reg-linux-abi? [target-abi : cabi.CompilerRegTargetAbi]) : bool
-  (match target-abi
-    [(Linux) true]
-    [(Windows) false]))
 
 ;; True when a var's type is a >=2-word register-group per the program map.
 (define (compiler-reg-type-register-group?

@@ -1045,6 +1045,44 @@
     (load.compiler-load-prelude-importer? "stdlib/./core_macros.tl")
     (not (load.compiler-load-prelude-importer? "stdlib/clone.tl"))))
 
+;; The local stdlib tree of a load root (#2623, #10843): the root itself, or
+;; the parent of the innermost `stdlib` component, in either separator and
+;; with relative, absolute and drive-letter spellings.
+(define (compiler-load-local-stdlib-tree-ok?) : bool
+  (and
+    (string.eq (load.compiler-load-local-stdlib-tree "") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "../entry/") "../entry/")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib/") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "../w/stdlib/pkg/")
+      "../w/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "a/stdlib/b/stdlib/c/")
+      "a/stdlib/b/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/mystdlib/")
+      "/abs/mystdlib/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/stdlibx/")
+      "/abs/stdlibx/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "..\\w\\stdlib\\pkg\\")
+      "..\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib\\pkg\\") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:\\work\\w\\stdlib\\pkg\\")
+      "C:\\work\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "C:\\proj\\") "C:\\proj\\")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:/proj/stdlib")
+      "C:/proj/")
+    (load.compiler-load-cwd-directory? "")
+    (load.compiler-load-cwd-directory? ".")
+    (load.compiler-load-cwd-directory? "./")
+    (not (load.compiler-load-cwd-directory? "../entry/"))
+    (not (load.compiler-load-cwd-directory? "C:\\proj\\"))))
+
 (define (compiler-load-canonical-module-id-ok?) : bool
   (and
     (string.eq
@@ -6538,6 +6576,9 @@
     (compiler-load-normalize-ok?)
     (return (io.panic "compiler-load: normalize smoke mismatch")))
   (unless
+    (compiler-load-local-stdlib-tree-ok?)
+    (return (io.panic "compiler-load: local stdlib tree smoke mismatch")))
+  (unless
     (compiler-load-canonical-module-id-ok?)
     (return (io.panic "compiler-load: canonical module id smoke mismatch")))
   (unless
@@ -6837,3 +6878,64 @@
       (match (ci.intern-lookup-content module)
         [(InternLookupFound id) (sym_i64_env.sym-i64-contains-id ids id)]
         [(InternLookupMissing) false]))))
+
+(define (compiler-load-embedded-prelude-test-load [embedded? : bool]) : load.ResultCompilerLoadWithPaths
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-reset-interns!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (if embedded?
+    ;; Inline tests carry no embedded payload: record the settlement the
+    ;; resolver makes when this load reads `stdlib/format.tl` from it.
+    (begin
+      (load.compiler-load-session-state-note-resolved-source!
+        (& load.compiler-load-active-session-state)
+        "stdlib/format.tl"
+        true)
+      unit)
+    unit)
+  (load.compiler-load-file-with-paths-and-roots-cfg
+    "target/exp/compiler-load-embedded-prelude/entry.tl"
+    (sym_i64_env.sym-i64-empty)
+    (& (compiler-load-string-vec-one "stdlib"))
+    (parser.compiler-cfg-empty)))
+
+(define (compiler-load-core-macros-loaded?
+  [loaded : (& load.ResultCompilerLoadWithPaths)]) : bool
+  (match loaded
+    [(Ok _ paths _ seen)
+      (and
+        (sym_i64_env.sym-i64-contains-id
+          seen
+          cbi.compiler-builtin-id-core-macros-module)
+        (string.eq
+          (ast.ast-decl-path-list-get paths 0 "")
+          "stdlib/core_macros.tl"))]
+    [(Err _) false]))
+
+;; The in-process API loads no prelude, but embedded stdlib modules call the
+;; core macros bare (`and` in `stdlib/format.tl`). A load that resolves an
+;; embedded stdlib module gets the core-macro prelude ahead of its declarations;
+;; one that resolves none still loads only what it imports (#11171).
+(test
+  compiler-load-embedded-stdlib-load-gets-core-macro-prelude
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-embedded-prelude")
+  (compiler-load-write-file-text
+    "target/exp/compiler-load-embedded-prelude/entry.tl"
+    "(define (main) : i64 0)")
+  (let
+    [plain : load.ResultCompilerLoadWithPaths
+      (compiler-load-embedded-prelude-test-load false)]
+    [plain-ok : bool
+      (match (& plain)
+        [(Ok _ _ _ _) (not (compiler-load-core-macros-loaded? (& plain)))]
+        [(Err _) false])]
+    [embedded : load.ResultCompilerLoadWithPaths
+      (compiler-load-embedded-prelude-test-load true)]
+    (load.compiler-load-session-reset-pools!)
+    (unless
+      plain-ok
+      (io.panic "a load with no embedded stdlib module must load no prelude"))
+    (unless
+      (compiler-load-core-macros-loaded? (& embedded))
+      (io.panic "an embedded stdlib load must load the core-macro prelude"))))

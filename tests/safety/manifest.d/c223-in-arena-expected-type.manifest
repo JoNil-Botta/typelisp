@@ -1,0 +1,8 @@
+# Safety corpus cases: expected-type propagation through `in-arena`, `with-arena`, and `with` (#11143).
+# Run-exit case enables `tl_arena_poison_enable` so any 4-byte store into an 8-byte `(Box i64)` reads poisoned bytes and fails.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+in_arena_expected_type_ok|run-exit|tests/safety/in_arena_expected_type_ok.tl|0|-
+in_arena_box_mismatch_reject|check-fail|tests/safety/in_arena_box_mismatch_reject.tl|-|error[E0206]: typecheck: let binding `t` type mismatch: expected (Box i64), found (Box i32)
+with_arena_literal_overflow_reject|check-fail|tests/safety/with_arena_literal_overflow_reject.tl|-|error[E0206]: typecheck: integer literal 300 does not fit expected type u8
+with_resource_box_mismatch_reject|check-fail|tests/safety/with_resource_box_mismatch_reject.tl|-|error[E0206]: typecheck: let binding `t` type mismatch: expected (Box i64), found (Box i32)

@@ -163,7 +163,7 @@ scc	function:stdlib.crypto_random/interruption-limit	function:stdlib.crypto_rand
 scc	function:stdlib.crypto_random/linux-random-step	function:stdlib.crypto_random/linux-random-step
 scc	function:stdlib.crypto_random/pointer-range-valid?	function:stdlib.crypto_random/pointer-range-valid?
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
-unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
+unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown#1
 unsafe-declaration-path	function:stdlib.crypto_random/fill-failure!	present
 unsafe-declaration-path	function:stdlib.crypto_random/fill-random!	present
 unsafe-declaration-path	function:stdlib.crypto_random/fill-random-with!	present
@@ -466,8 +466,8 @@ scc	function:stdlib.crypto_random/windows-check-bcrypt-path	function:stdlib.cryp
 scc	function:stdlib.crypto_random/windows-random-step	function:stdlib.crypto_random/windows-random-step
 scc	function:stdlib.crypto_random/windows-request-limit	function:stdlib.crypto_random/windows-request-limit
 scc	function:stdlib.crypto_random/wipe!	function:stdlib.crypto_random/wipe!
-unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown@127:25
-unresolved-call	function:stdlib.crypto_random/windows-bcrypt-fill	unknown@368:18
+unresolved-call	function:stdlib.crypto_random/fill-random-with!	unknown#1
+unresolved-call	function:stdlib.crypto_random/windows-bcrypt-fill	unknown#1
 unsafe-declaration-path	extern:stdlib.crypto_random/windows-compare-paths	present
 unsafe-declaration-path	extern:stdlib.crypto_random/windows-free-library	present
 unsafe-declaration-path	extern:stdlib.crypto_random/windows-get-module-path	present

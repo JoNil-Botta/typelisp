@@ -45,6 +45,7 @@ tests/fixtures/elf-object/*.expected text eol=lf
 # DSO images are data; their readelf projections are exact LF byte oracles.
 tests/fixtures/elf-dso/*.in binary
 tests/fixtures/elf-dso/*.expected text eol=lf
+tests/fixtures/elf-image/*.in binary
 tests/fixtures/elf-dso/producer.manifest text eol=lf
 
 # GNU SFrame merge oracle: sources and goldens are LF text, objects exact bytes.

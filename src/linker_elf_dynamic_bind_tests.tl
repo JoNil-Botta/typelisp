@@ -10,6 +10,7 @@
 (import linker_elf_dso_select as select)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_object_reader as elf)
+(import native_link_manifest_types as native)
 (import stdlib.vector)
 (import (vector.vector bind.Provider core) as provider_vec)
 (import (vector.vector bind.CopyAlias core) as alias_vec)
@@ -123,7 +124,8 @@
     true
     (if (= o 2)
       (bind.ExportAll)
-      (bind.ExportReferenced))))
+      (bind.ExportReferenced))
+    (__tl_make-array String 0)))
 
 (define (plan-of
   [g : (& l graph.Graph)]
@@ -510,7 +512,12 @@
   (assert-rejected
     (copy-case
       (provider "x" bind.provider-object 16 false)
-      (bind.Policy (bind.Pie) false false (bind.ExportReferenced)))
+      (bind.Policy
+        (bind.Pie)
+        false
+        false
+        (bind.ExportReferenced)
+        (__tl_make-array String 0)))
     "copy relocations are forbidden by the profile"
     "forbidden")
   (assert-rejected
@@ -532,7 +539,12 @@
     [providers : (__tl_dyn-array bind.Provider)
       (__tl_make-array bind.Provider 1)]
     [pol : bind.Policy
-      (bind.Policy (bind.Pie) false false (bind.ExportReferenced))]
+      (bind.Policy
+        (bind.Pie)
+        false
+        false
+        (bind.ExportReferenced)
+        (__tl_make-array String 0))]
     (set! (array-ref providers 0) (provider "x" bind.provider-object 16 false))
     (ref! (&mut g) text x r-rex-gotpcrelx)
     (graph.resolve-winners! (&mut g))
@@ -554,7 +566,13 @@
     [x : i64 (symbol! (&mut g) "x" data false 1 0)]
     [providers : (__tl_dyn-array bind.Provider)
       (__tl_make-array bind.Provider 0)]
-    [pol : bind.Policy (bind.Policy (bind.Dso) true true (bind.ExportAll))]
+    [pol : bind.Policy
+      (bind.Policy
+        (bind.Dso)
+        true
+        true
+        (bind.ExportAll)
+        (__tl_make-array String 0))]
     (ref! (&mut g) text f r-plt32)
     (ref! (&mut g) text x r-rex-gotpcrelx)
     (ref! (&mut g) text x r-gotpcrel)
@@ -586,6 +604,11 @@
       [(Err why) (test.assert-owned-string-eq why "" "symbolic")])))
 
 (define (export-case [exports : bind.Exports]) : bind.PlanResult
+  (runtime-export-case exports (__tl_make-array String 0)))
+
+(define (runtime-export-case
+  [exports : bind.Exports]
+  [runtime : (__tl_dyn-array String)]) : bind.PlanResult
   (let
     [g : graph.Graph (graph.new)]
     [text : i64 (section! (&mut g) ".text" input.code)]
@@ -594,7 +617,7 @@
     [h : i64 (symbol! (&mut g) "h" text false 2 2)]
     [providers : (__tl_dyn-array bind.Provider)
       (__tl_make-array bind.Provider 0)]
-    [pol : bind.Policy (bind.Policy (bind.Dso) false true exports)]
+    [pol : bind.Policy (bind.Policy (bind.Dso) false true exports runtime)]
     (ref! (&mut g) text x r-plt32)
     (ref! (&mut g) text y r-plt32)
     (ref! (&mut g) text h r-plt32)
@@ -649,12 +672,58 @@
               (__tl_make-array u8 0)
               dynsym
               (alias_vec.new))]
-          (match (bind.check-exports (& injected) (& g) (& records))
+          (match (bind.check-exports
+            (& injected)
+            (& g)
+            (& records)
+            (& (bind.cdylib-runtime-exports (& (native.GlibcRuntime)))))
             [(Ok) (test.assert-true false "injected export accepted")]
             [(Err why)
               (test.assert-true
                 (string.contains (& why) "absent from the export records")
-                why)])))]
+                why)])
+          ;; #11106: a runtime export the profile names is accepted beside
+          ;; the records; one with no exported definition, an injected
+          ;; one and a repeated record each fail.
+          (match (bind.check-exports
+            (& injected)
+            (& g)
+            (& records)
+            (& (names-of "y" "")))
+            [(Ok) unit]
+            [(Err why) (test.assert-owned-string-eq why "" "runtime export")])
+          (match (bind.check-exports
+            (& injected)
+            (& g)
+            (& records)
+            (& (names-of "y" "rt_missing")))
+            [(Ok) (test.assert-true false "missing runtime export accepted")]
+            [(Err why)
+              (test.assert-true
+                (string.contains
+                  (& why)
+                  "rt_missing: runtime export has no exported definition")
+                why)])
+          (match (bind.check-exports
+            (& injected)
+            (& g)
+            (& (names-of "y" ""))
+            (& (names-of "x" "")))
+            [(Ok) unit]
+            [(Err why) (test.assert-owned-string-eq why "" "swapped lists")])
+          (match (bind.check-exports
+            (& injected)
+            (& g)
+            (& (names-of "x" ""))
+            (& (names-of "x" "y")))
+            [(Ok) (test.assert-true false "repeated export accepted")]
+            [(Err why)
+              (test.assert-true (string.contains (& why) "named twice") why)])
+          (test.assert-i64-eq
+            (array-length
+              (bind.cdylib-runtime-exports (& (native.CompilerFreestanding))))
+            0
+            "no runtime exports")))]
     [(Err why) (test.assert-owned-string-eq why "" "export records")])
   (assert-rejected
     (export-case (bind.ExportNames (names-of "x" "h")))
@@ -663,7 +732,22 @@
   (assert-rejected
     (export-case (bind.ExportNames (names-of "x" "missing")))
     "export record has no exported definition"
-    "missing export"))
+    "missing export")
+  ;; #11106 through the plan: a runtime export is exported beside the
+  ;; records, and one the image does not define fails.
+  (match (runtime-export-case
+    (bind.ExportNames (names-of "x" ""))
+    (names-of "y" ""))
+    [(Ok p)
+      (test.assert-i64-eq (array-length p.dynsym) 2 "record and runtime export")
+      (test.assert-true (bind.exported? (& p) 1) "y exported")]
+    [(Err why) (test.assert-owned-string-eq why "" "runtime export plan")])
+  (assert-rejected
+    (runtime-export-case
+      (bind.ExportNames (names-of "x" ""))
+      (names-of "y" "rt_missing"))
+    "rt_missing: runtime export has no exported definition"
+    "missing runtime export"))
 
 (test
   dynamic-binding-version-map-exports

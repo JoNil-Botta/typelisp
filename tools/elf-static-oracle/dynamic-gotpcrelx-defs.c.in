@@ -1,0 +1,6 @@
+/* The local definitions dynamic-gotpcrelx.c.in reaches through the GOT:
+   (1 + 5) + 10 + 26 is 42, and bump(42) - tail(0) + 16 is 42 again: the
+   exit status. */
+int counter = 1;
+int bump(int x) { return x + 10; }
+int tail(int x) { return x + 26; }

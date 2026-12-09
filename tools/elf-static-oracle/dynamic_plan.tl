@@ -4,6 +4,8 @@
 ;; provider table comes from #8293's DSO selection through the plan's adapter.
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_loader as loader)
+(import linker_elf_dynamic_image as image)
+(import linker_elf_static as linker)
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_dso_select as select)
@@ -58,9 +60,13 @@
 
 ;; #8293's selection over the link's inputs in order, then the binding
 ;; plan's provider rows through the adapter, one retained DSO at a time.
+(defenum SelectionResult
+  (Ok select.DsoSelection)
+  (Err String))
+
 (define (select-providers!
   [out : (&mut provider_vec.Vec)]
-  [paths : (& p (__tl_dyn-array String))]) : graph.Status
+  [paths : (& p (__tl_dyn-array String))]) : SelectionResult
   (let
     [request : select.SelectRequest (select.new-request)]
     ;; GNU ld defines these for every dynamic output.
@@ -94,12 +100,15 @@
             [(ReadDso object)
               (bind.add-selected-providers! out (& selection) row (& object))]
             [(ReadFailed _) (return (Err "unreadable DSO"))])))
-      (Ok))))
+      (Ok selection))))
 
+;; `*.so` or a versioned `*.so.N` such as libc.so.6.
 (define (shared-object? [path : (& str)]) : bool
   (let
     [n : i64 (string.string-length path)]
-    (and (> n 3) (string.is-string-prefix-at path ".so" (- n 3)))))
+    (or
+      (and (> n 3) (string.is-string-prefix-at path ".so" (- n 3)))
+      (string.contains path ".so."))))
 
 (define (path-ref
   [root : (& str)]
@@ -382,7 +391,9 @@
               [data : (__tl_dyn-array u8) (read-bytes (& path))]
               (try (input.add-object! (&mut g) (&mut groups) (& data) true))))
           (set! (array-ref paths (- i 4)) path)))
-      (try (select-providers! (&mut providers) (& paths))))
+      (match (select-providers! (&mut providers) (& paths))
+        [(Ok _) unit]
+        [(Err why) (return (Err why))]))
     (graph.resolve-winners! (&mut g))
     (let
       [policy : bind.Policy
@@ -390,7 +401,8 @@
           output
           (string.eq (& mode) "dso-symbolic")
           (not (string.eq (& mode) "pie-no-copy"))
-          exports)]
+          exports
+          (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
       (match (bind.plan
         (& g)
         (& policy)
@@ -410,3 +422,74 @@
           [(Ok p) (try (print-loader (& p)))]
           [(Err why) (return (Err why))])))
     (Ok)))
+
+;; `--dynamic-link MODE OUT ENTRY OBJECT... DSO...`: link objects against DSOs
+;; into a PIE (`pie`) or a shared object (`dso`, ENTRY `-`) with this
+;; linker's dynamic image writer, under the glibc-style profile of `semantic`
+;; with full RELRO and BIND_NOW, or a PIE without RELRO whose PLT binds lazily
+;; (`pie-lazy`) (scripts/verify-elf-dynamic-image.sh).
+(define (run-link) : graph.Status
+  (let
+    [mode : String (string.copy (io.arg 2))]
+    [out-path : String (string.copy (io.arg 3))]
+    [entry : String
+      (if (string.eq (io.arg 4) "-")
+        ""
+        (string.copy (io.arg 4)))]
+    [lazy : bool (string.eq (& mode) "pie-lazy")]
+    [executable : bool (or lazy (string.eq (& mode) "pie"))]
+    [output : bind.Output
+      (if executable
+        (bind.Pie)
+        (bind.Dso))]
+    [g : graph.Graph (graph.new)]
+    [groups : names.Map (names.with-capacity 8)]
+    [providers : provider_vec.Vec (provider_vec.new)]
+    [paths : (__tl_dyn-array String)
+      (__tl_make-array String (- (io.arg-count) 5))]
+    (unless
+      (or executable (string.eq (& mode) "dso"))
+      (return (Err "--dynamic-link: MODE is pie, pie-lazy or dso")))
+    (for [i (iterator.range 5 (io.arg-count))]
+      (let
+        [path : String (io.arg i)]
+        (unless
+          (shared-object? (& path))
+          (let
+            [data : (__tl_dyn-array u8) (read-bytes (& path))]
+            (try (input.add-object! (&mut g) (&mut groups) (& data) true))))
+        (set! (array-ref paths (- i 5)) path)))
+    (let
+      [selection : select.DsoSelection
+        (match (select-providers! (&mut providers) (& paths))
+          [(Ok value) value]
+          [(Err why) (return (Err why))])]
+      [policy : bind.Policy
+        (bind.Policy
+          output
+          false
+          ;; Copy relocations are executable-only.
+          executable
+          (if executable
+            (bind.ExportReferenced)
+            (bind.ExportAll))
+          (bind.cdylib-runtime-exports (& (native.GlibcRuntime))))]
+      [semantic-input : native.NativeLinkSemanticInput
+        (semantic (& output) (not lazy))]
+      [plan : loader.LoaderPlan
+        (match (loader.plan-output (& semantic-input) (& output))
+          [(Ok p) p]
+          [(Err why) (return (Err why))])]
+      (graph.resolve-winners! (&mut g))
+      (match (image.link!
+        (&mut g)
+        (& policy)
+        (slice-view providers.slots 0 providers.len)
+        (& selection)
+        (& plan)
+        (& entry))
+        [(Ok written)
+          (let
+            [bytes : byte_buf.ByteBuf (byte_buf.from-array written.bytes)]
+            (linker.publish (& out-path) (byte_buf.as-bytes (& bytes))))]
+        [(Err why) (Err why)]))))

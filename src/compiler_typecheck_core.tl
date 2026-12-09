@@ -281,6 +281,14 @@
   (symbol-revision csym.CompilerSymbolMapRevision)
   (field-revision csym.CompilerSymbolMapRevision))
 
+;; A source operand's inferred type (`tc-checked-expr-type-fact-record!`).
+(defstruct TcCheckedExprTypeFact
+  ;; tc-checked-expr-type-fact-key-of; zero marks an empty slot.
+  (key i64)
+  (result ast.AstType)
+  ;; tc-checked-expr-type-fact-conflicted and -lifetime-free bits.
+  (flags i64))
+
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -303,6 +311,13 @@
   (nominal-fact-arena i64)
   (nominal-session-owner i64)
   (nominal-generation i64)
+  (expr-type-facts (__tl_dyn-array TcCheckedExprTypeFact))
+  (expr-type-fact-count i64)
+  (expr-type-fact-arena i64)
+  ;; The facts' AstType payloads, kept across rehashes of the slot table.
+  (expr-type-payload-arena i64)
+  (expr-type-pool-cell i64)
+  (expr-type-expr-limit i64)
   ;; Facts can contain aggregate AstType payloads. Keep the whole generation in
   ;; a separately resettable arena rather than leaking boxes into the job arena.
   (payload-arena i64)
@@ -902,6 +917,12 @@
         0
         0
         -1
+        (__tl_make-array TcCheckedExprTypeFact 0)
+        0
+        0
+        0
+        0
+        0
         0
         0
         (arena.tl_arena_current)))
@@ -2760,7 +2781,10 @@
               (__tl_make-array TcCheckedBinaryFact 0))
             (set!
               (deref data).nominal-facts
-              (__tl_make-array TcCheckedNominalFact 0)))
+              (__tl_make-array TcCheckedNominalFact 0))
+            (set!
+              (deref data).expr-type-facts
+              (__tl_make-array TcCheckedExprTypeFact 0)))
           (set! (deref data).binary-pool-cell 0)
           (set! (deref data).binary-fact-count 0)
           (when
@@ -2775,6 +2799,17 @@
             (arena.tl_arena_destroy (deref data).nominal-fact-arena)
             (set! (deref data).nominal-fact-arena 0))
           (set! (deref data).nominal-generation -1)
+          (set! (deref data).expr-type-fact-count 0)
+          (set! (deref data).expr-type-pool-cell 0)
+          (set! (deref data).expr-type-expr-limit 0)
+          (when
+            (!= (deref data).expr-type-fact-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-fact-arena)
+            (set! (deref data).expr-type-fact-arena 0))
+          (when
+            (!= (deref data).expr-type-payload-arena 0)
+            (arena.tl_arena_destroy (deref data).expr-type-payload-arena)
+            (set! (deref data).expr-type-payload-arena 0))
           (set! (deref data).enabled false)
           (set! (deref data).complete-required false)
           (set! (deref data).recording false)
@@ -2896,6 +2931,12 @@
                 data.nominal-fact-arena
                 data.nominal-session-owner
                 data.nominal-generation
+                data.expr-type-facts
+                data.expr-type-fact-count
+                data.expr-type-fact-arena
+                data.expr-type-payload-arena
+                data.expr-type-pool-cell
+                data.expr-type-expr-limit
                 fresh
                 data.return-arena
                 data.owner-arena)))]
@@ -5373,22 +5414,33 @@
         ;; its arm's type, a literal adopting its annotation), which is an
         ;; adjustment rather than the expression's type. Record only
         ;; unadjusted results, as the legacy expected-type path does.
-        [intrinsic? : bool
-          (match (& ,expected)
-            [(ast.AstMaybeType.No) true]
-            [(ast.AstMaybeType.Some _) false])]
+        [fact-state : i64
+          (if (> tc-checked-expr-type-fact-recording-jobs 0)
+            (tc-checked-expr-type-fact-want-state ,ctx ,expr-id (& ,expected))
+            (match (& ,expected)
+              [(ast.AstMaybeType.No) 1]
+              [(ast.AstMaybeType.Some _) 0]))]
         (when ,observed? (tc-semantic-observe-enter! ,ctx ,env ,expr-id))
         (match ,body
           [(TcSelectedResult.Ok ty occurrence next)
             (when
-              intrinsic?
-              (tc-expr-id-record-type!
-                ,ctx
-                ,expr-id
-                ty
-                (match (& next)
-                  [(TcSelectedSink.Query) true]
-                  [_ false])))
+              (!= fact-state 0)
+              (when
+                (!= (bit-and fact-state 1) 0)
+                (tc-expr-id-record-type!
+                  ,ctx
+                  ,expr-id
+                  ty
+                  (match (& next)
+                    [(TcSelectedSink.Query) true]
+                    [_ false])))
+              (when
+                (>= fact-state 2)
+                (tc-checked-expr-type-fact-record!
+                  ,ctx
+                  ,expr-id
+                  fact-state
+                  (& ty))))
             (when
               ,observed?
               (tc-semantic-observe-expression!
@@ -14665,8 +14717,10 @@
   (Unrepresented))
 
 ;; The enclosing locals the lambda body names, innermost first: each scoped
-;; slot whose name the body uses free (a shadowed slot is skipped) and that a
+;; slot whose binder the body uses free (a shadowed slot is skipped) and that a
 ;; selected binder holds. A captured name without one keeps the legacy route.
+;; Slots match by environment key, so a macro binder never stands in for a
+;; caller binder of the same spelling (#10963).
 (define (tc-selected-lambda-captures
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -14689,10 +14743,9 @@
           (array-length carrier.sidecar.stack.slots))
           carrier.sidecar.stack.slot-count
           (array-length carrier.sidecar.stack.slots))]
-      [bound : TcStringList
-        (tc-param-bound-names
-          (owned_view.compiler-owned-reference-shared-view params))]
-      [seen : TcStringList TcStringList.Nil]
+      [session : cis.InternStructuralSessionHandle
+        (tc-context-structural-session ctx)]
+      [seen : TcNameIdList TcNameIdList.Nil]
       [captures : (__tl_dyn-array TcSelectedCapture)
         (__tl_make-array TcSelectedCapture 0)]
       [index : i64 (- count 1)]
@@ -14704,17 +14757,17 @@
           (when
             (= (bit-and slot.flags tc-type-env-scoped-flag-marker) 0)
             (let
-              [name : String (tc-env-key-name-text slot.name-id)]
+              [key : i64 (tc-env-name-key-id session slot.name-id)]
               (when
                 (and
-                  (not (tc-string-list-contains-ref (& seen) (& name)))
-                  (tc-expr-uses-free-name-ref?
+                  (not (tc-name-id-list-contains seen key))
+                  (tc-expr-uses-free-key?
+                    session
                     (tc-context-expr-bases ctx)
                     (tc-global-shared-view body)
-                    (& name)
-                    (& bound)
-                    false))
-                (set! seen (tc-string-list-add seen name))
+                    key
+                    params))
+                (set! seen (tc-name-id-list-add seen key))
                 (match (if (< index bindings.len)
                   (tc-selected-slot-binder bindings index slot.generation)
                   TcSelectedBinder.Unrepresented)
@@ -56942,32 +56995,72 @@
               [(Scalar) 1]
               [_ 0])))])))
 
-(define (tc-dispatch-symbol-key-id [ctx : TcContext] [name : i64]) : i64
-  (if (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-    (csym.compiler-symbol-name-id-key name)
-    (csym.compiler-symbol-module-key-id-by-id (tc-context-module-id ctx) name)))
+;; A dispatch name a macro template produced carries the template's hygienic
+;; global identity: it names the declaration its spelling resolves to in the
+;; macro's definition module, exactly as a template reference does. Any other
+;; name is looked up in `module-id`.
+(define (tc-dispatch-name-hygienic? [ctx : TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (and
+      (macro-hygiene-global-id? session name)
+      (not (macro-hygiene-global-legacy-id? session name))
+      (>= (macro-hygiene-global-source-name-id-or session name -1) 0))))
+
+(define (tc-dispatch-name-module-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [name : i64]) : i64
+  (if (tc-dispatch-name-hygienic? ctx name)
+    (macro-hygiene-global-module-id (tc-context-structural-session ctx) name)
+    module-id))
+
+(define (tc-dispatch-name-source-id [ctx : TcContext] [name : i64]) : i64
+  (if (tc-dispatch-name-hygienic? ctx name)
+    (macro-hygiene-global-source-name-id-or
+      (tc-context-structural-session ctx)
+      name
+      name)
+    name))
+
+(define (tc-dispatch-symbol-key-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [source : i64]) : i64
+  (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
+    (csym.compiler-symbol-name-id-key source)
+    (csym.compiler-symbol-module-key-id-by-id module-id source)))
 
 (define (tc-dispatch-variant-non-function-message [name : i64]) : String
   (str_cat.str-cat
     "typecheck: defdispatch variant is not a function "
     (tc-env-key-name-text name)))
 
-(define (tc-dispatch-variant-handle [ctx : TcContext] [variant-name : i64]) : i64
-  (if (tc-name-qualified-id? (tc-context-structural-session ctx) variant-name)
-    (csym.compiler-symbols-lookup-value-id-or
-      (tc-context-symbols ctx)
-      variant-name
-      (csym.compiler-symbols-missing-handle))
-    (csym.compiler-symbols-lookup-value-in-module-id-or
-      (tc-context-symbols ctx)
-      (tc-context-module-id ctx)
-      variant-name
-      (csym.compiler-symbols-missing-handle))))
+;; The symbol handle of a defdispatch variant named in `module-id`. Typecheck
+;; and lowering share it, so both resolve a generated variant identically.
+(define (tc-dispatch-variant-handle
+  [ctx : TcContext]
+  [module-id : i64]
+  [variant-name : i64]) : i64
+  (let
+    [source : i64 (tc-dispatch-name-source-id ctx variant-name)]
+    (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
+      (csym.compiler-symbols-lookup-value-id-or
+        (tc-context-symbols ctx)
+        source
+        (csym.compiler-symbols-missing-handle))
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        (tc-dispatch-name-module-id ctx module-id variant-name)
+        source
+        (csym.compiler-symbols-missing-handle)))))
 
 ;; The declaration index of a defdispatch variant function, or -1.
 (define (tc-dispatch-variant-decl-index [ctx : TcContext] [variant-name : i64]) : i64
   (let
-    [handle : i64 (tc-dispatch-variant-handle ctx variant-name)]
+    [handle : i64
+      (tc-dispatch-variant-handle ctx (tc-context-module-id ctx) variant-name)]
     (if (and
       (csym.compiler-symbols-handle-found? handle)
       (or
@@ -56985,13 +57078,27 @@
   [dispatch-name : i64]
   [variant-name : i64]) : ResultTcType
   (let
-    [logical-key : i64 (tc-dispatch-symbol-key-id ctx dispatch-name)]
-    [lookup-key : i64 (tc-dispatch-symbol-key-id ctx variant-name)]
+    ;; The dispatch is declared where the form is spliced; only its variant
+    ;; resolves at a macro's definition site.
+    [logical-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-context-module-id ctx)
+        (tc-dispatch-name-source-id ctx dispatch-name))]
+    [lookup-key : i64
+      (tc-dispatch-symbol-key-id
+        ctx
+        (tc-dispatch-name-module-id ctx (tc-context-module-id ctx) variant-name)
+        (tc-dispatch-name-source-id ctx variant-name))]
     (if (= lookup-key logical-key)
       (Err "typecheck: defdispatch cannot use itself as a variant")
       (let
         [symbols-ctx : TcContext ctx]
-        [handle : i64 (tc-dispatch-variant-handle ctx variant-name)]
+        [handle : i64
+          (tc-dispatch-variant-handle
+            ctx
+            (tc-context-module-id ctx)
+            variant-name)]
         (if (csym.compiler-symbols-handle-found? handle)
           (let
             [kind : i64 (csym.compiler-symbol-handle-kind handle)]
@@ -59783,6 +59890,550 @@
     (tc-checked-binary-scalar-type (bit-and fact 15))
     (tc-checked-binary-scalar-type (bit-and (shr fact 4) 15))
     (tc-checked-binary-fact-result fact)))
+
+;; Count of active lowering typecheck jobs recording checked expression-type
+;; facts. Keeps `tc-infer-id-checked` to a single global check when inactive
+;; (e.g. `check`) and avoids `unsafe` in the macro body.
+(define tc-checked-expr-type-fact-recording-jobs : i64
+  0)
+
+(define (tc-checked-expr-type-fact-recording-begin!) : unit
+  (+= tc-checked-expr-type-fact-recording-jobs 1))
+
+(define (tc-checked-expr-type-fact-recording-end!) : unit
+  (-= tc-checked-expr-type-fact-recording-jobs 1))
+
+;; Lowering queries that typecheck already answered for a source operand reuse
+;; its retained type instead of re-walking the operand. A fact is intrinsic
+;; (inferred without an expected type) or contextual (inferred under an
+;; expected type equal to the result with regions erased); lowering's query
+;; under expected type E reuses a fact whose result with regions erased is E.
+;; Two different observations under one key conflict, and a conflicted fact is
+;; never reused.
+(define (tc-checked-expr-type-fact-recorded-kind? [expr : (& ast.AstExpr)]) : bool
+  (match expr
+    [(or (Spanned _ _) (MacroExpansion _ _ _) (Literal _) (Var _) (Call _ _)
+         (Unary _ _) (Binary _ _ _) (Borrow _ _ _) (Return _) (Set _ _)
+         (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
+         (ArrayPush _ _) (PtrWrite _ _) (Break) (Continue) (BinaryData _)
+         (StringData _) (MakeArray _ _) (SpmdProgramIndex) (SpmdProgramCount)
+         (PtrNullCheck _) (PtrToInt _) (Ann _ _) (Cast _ _) (PtrNull _)
+         (PtrCast _ _) (IntToPtr _ _))
+      false]
+    [_ true]))
+
+;; Bit 0 of a key marks a contextual fact; the expression id and declaration
+;; ordinal plus one fill the bits above, so zero marks an empty slot.
+(define (tc-checked-expr-type-fact-key-of
+  [ordinal : i64]
+  [expr-id : i64]
+  [contextual? : bool]) : i64
+  (+
+    (shl (+ ordinal 1) 33)
+    (shl expr-id 1)
+    (if contextual?
+      1
+      0)))
+
+(define (tc-checked-expr-type-fact-slot
+  [facts : (& facts (__tl_dyn-array TcCheckedExprTypeFact))]
+  [key : i64]) : i64
+  (let
+    [mask (- (array-length facts) 1)]
+    [index (bit-and (bit-xor key (shr key 17)) mask)]
+    (while (let
+      [stored (array-ref facts index).key]
+      (and (!= stored 0) (!= stored key)))
+      (set! index (bit-and (+ index 1) mask)))
+    index))
+
+(define (tc-checked-expr-type-facts-grow!
+  [data : (MutPtr TcCheckedLetBindingFactStateData)]) : unit
+  (unsafe
+    (let
+      [old-arena (deref data).expr-type-fact-arena]
+      [fresh (arena.tl_arena_make)]
+      [old (deref data).expr-type-facts]
+      [old-len (array-length old)]
+      [old-slots (ptr-cast (__tl_array-data old) : (Ptr TcCheckedExprTypeFact))]
+      [capacity (* 2 old-len)]
+      (in-arena
+        (arena.from-raw-handle fresh)
+        (let
+          [next (__tl_make-array TcCheckedExprTypeFact capacity)]
+          [next-slots
+            (ptr-cast (__tl_array-data next) : (MutPtr TcCheckedExprTypeFact))]
+          (for [index (iterator.range 0 old-len)]
+            (let
+              [src (ptr-offset old-slots index)]
+              [key (deref src).key]
+              (when
+                (!= key 0)
+                (ptr-write!
+                  (ptr-offset
+                    next-slots
+                    (tc-checked-expr-type-fact-slot (& next) key))
+                  (ptr-read src)))))
+          (set! (deref data).expr-type-facts next)))
+      (set! (deref data).expr-type-fact-arena fresh)
+      (arena.tl_arena_destroy old-arena))))
+
+;; DAG-memoized `tc-type-contains-any-region` (or non-Region lifetimes when
+;; `include-region?` is false). Fails closed (returns true) after the 64-visit
+;; budget when no type-walk table is bound so deep DAGs never walk exponentially.
+(define (tc-checked-expr-type-fact-has-region-list?
+  [types : (& types ast.AstTypeList)]
+  [include-region? : bool]) : bool
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (let
+      [id : i64 (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      (when
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get id))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? id include-region?))
+        (return true))))
+  false)
+
+(define (tc-checked-expr-type-fact-has-region?
+  [ty : (& ty ast.AstType)]
+  [include-region? : bool]) : bool
+  (match ty
+    [(Func args ret)
+      (if (tc-checked-expr-type-fact-has-region-list? args include-region?)
+        true
+        (tc-walk-fan
+          tc-walk-visits-0
+          tc-walk-serial-0
+          0
+          0
+          (tc-checked-expr-type-fact-has-region?
+            (& (ast.ty-node-get ret))
+            include-region?)
+          (tc-checked-expr-type-fact-has-region-id? ret include-region?)))]
+    [(Tuple elems)
+      (tc-checked-expr-type-fact-has-region-list? elems include-region?)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem))
+      (tc-checked-expr-type-fact-has-region?
+        (& (ast.ty-node-get elem))
+        include-region?)]
+    [(Region _ inner)
+      (if include-region?
+        true
+        (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get inner))
+          false))]
+    [(or (Ref _ _) (MutRef _ _) (Invalidate _ _)) true]
+    [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
+      (> (tc-lifetime-list-count lifetimes) 0)]
+    [_ false]))
+
+(define (tc-checked-expr-type-fact-has-region-id?
+  [id : i64]
+  [include-region? : bool]) : bool
+  (if (<= tc-walk-serial-0 0)
+    true
+    (let
+      [code : i64 (tc-walk-probe-table! 0 tc-walk-serial-0 id)]
+      (if (= code 2)
+        (= tc-walk-hit 1)
+        (let
+          [answer : bool
+            (tc-checked-expr-type-fact-has-region?
+              (& (ast.ty-node-get id))
+              include-region?)]
+          (when
+            (= code 1)
+            (tc-walk-store!
+              tc-walk-serial-0
+              id
+              (if answer
+                1
+                0)))
+          answer)))))
+
+;; Compact non-negative encoding of a lifetime-free erased type for single-word
+;; contextual matching, or -2 for types that carry lifetimes or composite lists.
+(define (tc-checked-expr-type-fact-encode-type
+  [ctx : TcContext]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+    [stripped : ast.AstType (tc-type-strip-region-ref (& resolved))]
+    (match (& stripped)
+      [(Struct name-id) (bit-or (shl name-id 4) 1)]
+      [(Enum name-id) (bit-or (shl name-id 4) 2)]
+      [(StructArgs name-id _) (bit-or (shl name-id 4) 9)]
+      [(EnumArgs name-id _) (bit-or (shl name-id 4) 10)]
+      [(or (Tuple _) (Func _ _) (Array _ _) (Slice _) (CFunc _ _)) -2]
+      [(or (DynArray elem-id) (Ptr elem-id) (MutPtr elem-id) (Box elem-id))
+        (if (tc-checked-expr-type-fact-has-region?
+          (& (ast.ty-node-get elem-id))
+          false)
+          -2
+          (let
+            [erased : ast.AstType (tc-type-without-regions resolved)]
+            (match (& erased)
+              [(DynArray e) (bit-or (shl e 4) 3)]
+              [(Ptr e) (bit-or (shl e 4) 4)]
+              [(MutPtr e) (bit-or (shl e 4) 5)]
+              [(Box e) (bit-or (shl e 4) 6)]
+              [_ -2])))]
+      [(or (Ref _ elem-id) (MutRef _ elem-id))
+        (match (tc-type-strip-region-ref (& (ast.ty-node-get elem-id)))
+          [(or (Tuple _) (Func _ _)) -2]
+          [_
+            (let
+              [erased : ast.AstType (tc-type-without-regions resolved)]
+              (match (& erased)
+                [(Ref _ e) (bit-or (shl e 4) 7)]
+                [(MutRef _ e) (bit-or (shl e 4) 8)]
+                [_ -2]))])]
+      [_
+        (let
+          [tag : i64 (ast.ast-type-tag (& stripped))]
+          (if (and (>= tag 1) (<= tag 17))
+            (shl tag 4)
+            -2))])))
+
+;; How operand `expr-id` records its result under `expected` while packing
+;; `intrinsic?` in bit 0: 0/1 skip, 3 record intrinsic, >= 4 contextual with
+;; encoded expected type `(shr state 2)`.
+(define (tc-checked-expr-type-fact-want-state
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]) : i64
+  (let
+    [intrinsic-bit : i64
+      (match expected
+        [(ast.AstMaybeType.No) 1]
+        [(ast.AstMaybeType.Some _) 0])]
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (if (and
+        (deref data).recording
+        (not (deref data).complete-required)
+        (>= (deref data).current-declaration-ordinal 0)
+        (< (deref data).current-declaration-ordinal 536870912)
+        (>= expr-id 0)
+        (< expr-id 2147483648)
+        (tc-checked-expr-type-fact-recorded-kind?
+          (& (tc-context-expr-get ctx expr-id))))
+        (let
+          [pools (tc-context-pools ctx)]
+          [pool-cell (ast.ast-node-pool-context-expr-cell-address pools)]
+          (when
+            (= (deref data).expr-type-pool-cell 0)
+            (set! (deref data).expr-type-fact-arena (arena.tl_arena_make))
+            (set! (deref data).expr-type-payload-arena (arena.tl_arena_make))
+            (in-arena
+              (arena.from-raw-handle (deref data).expr-type-fact-arena)
+              (set!
+                (deref data).expr-type-facts
+                (__tl_make-array TcCheckedExprTypeFact 4096)))
+            (set! (deref data).expr-type-pool-cell pool-cell)
+            (set!
+              (deref data).expr-type-expr-limit
+              (ast.ast-node-pool-context-expr-len pools)))
+          (if (and
+            (= pool-cell (deref data).expr-type-pool-cell)
+            (< expr-id (deref data).expr-type-expr-limit))
+            (match expected
+              [(ast.AstMaybeType.No) 3]
+              [(ast.AstMaybeType.Some want)
+                (let
+                  [encoded : i64
+                    (tc-checked-expr-type-fact-encode-type ctx want)]
+                  (if (>= encoded 0)
+                    (+ (shl encoded 2) 4)
+                    0))])
+            intrinsic-bit))
+        intrinsic-bit))))
+
+;; Bits of a fact's flags.
+(define (tc-checked-expr-type-fact-conflicted) : i64
+  1)
+
+(define (tc-checked-expr-type-fact-lifetime-free) : i64
+  2)
+
+;; Record `result`. A contextual result is retained only when its expected
+;; type is the result with regions erased, and no result whose regions-erased
+;; form still names a lifetime is retained, since none is reused.
+(define (tc-checked-expr-type-fact-record!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [fact-state : i64]
+  [result : (& ast.AstType)]) : unit
+  (if (= fact-state 3)
+    (let
+      [encoded : i64 (tc-checked-expr-type-fact-encode-type ctx result)]
+      (if (>= encoded 0)
+        (tc-checked-expr-type-fact-store! ctx expr-id false result)
+        (let
+          [resolved : ast.AstType (tc-resolve-type-ref ctx result)]
+          (unless
+            (tc-checked-expr-type-fact-has-region? (& resolved) true)
+            (tc-checked-expr-type-fact-store! ctx expr-id false result)))))
+    (when
+      (and
+        (>= fact-state 4)
+        (=
+          (tc-checked-expr-type-fact-encode-type ctx result)
+          (shr (- fact-state 4) 2)))
+      (tc-checked-expr-type-fact-store! ctx expr-id true result))))
+
+(define (tc-checked-expr-type-fact-store!
+  [ctx : TcContext]
+  [expr-id : i64]
+  [contextual? : bool]
+  [result : (& ast.AstType)]) : unit
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr state)]
+    (unsafe
+      (let
+        [facts (deref data).expr-type-facts]
+        (when
+          (and (deref data).recording (> (array-length facts) 0))
+          (let
+            [key
+              (tc-checked-expr-type-fact-key-of
+                (deref data).current-declaration-ordinal
+                expr-id
+                contextual?)]
+            [index (tc-checked-expr-type-fact-slot (& facts) key)]
+            [poison? : bool
+              (match result
+                [(Var id) (= id tc-poison-type-name-id)]
+                [_ false])]
+            (if (= (array-ref facts index).key 0)
+              (begin
+                (in-arena
+                  (arena.from-raw-handle (deref data).expr-type-payload-arena)
+                  (set!
+                    (array-ref facts index)
+                    (TcCheckedExprTypeFact
+                      key
+                      (ast.ty-node-persist result)
+                      (if poison?
+                        (tc-checked-expr-type-fact-conflicted)
+                        (if (tc-checked-expr-type-fact-has-region? result true)
+                          0
+                          (tc-checked-expr-type-fact-lifetime-free))))))
+                (let
+                  [count (+ (deref data).expr-type-fact-count 1)]
+                  (set! (deref data).expr-type-fact-count count)
+                  (when
+                    (> (* count 4) (* (array-length facts) 3))
+                    (tc-checked-expr-type-facts-grow! data))))
+              (when
+                (=
+                  (bit-and
+                    (array-ref facts index).flags
+                    (tc-checked-expr-type-fact-conflicted))
+                  0)
+                (unless
+                  (and
+                    (not poison?)
+                    (ast.ast-type-eq-with-pools?
+                      (tc-context-pools ctx)
+                      (& (array-ref facts index).result)
+                      result))
+                  (set!
+                    (array-ref facts index).flags
+                    (bit-or
+                      (array-ref facts index).flags
+                      (tc-checked-expr-type-fact-conflicted))))))))))))
+
+;; The type typecheck inferred for source operand `expr-id` of the declaration
+;; being lowered under `expected`, or Miss. `lifetime-free?` asks for a type
+;; naming no lifetime, for a site that reads the type as it is.
+(define (tc-checked-expr-type-fact-inner
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (let
+    [state (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-view state)]
+    (unsafe
+      (let
+        [ordinal (deref data).current-declaration-ordinal]
+        [facts (deref data).expr-type-facts]
+        (if (and
+          (>= ordinal 0)
+          (>= expr-id 0)
+          (not (deref data).recording)
+          (> (array-length facts) 0)
+          (< expr-id (deref data).expr-type-expr-limit)
+          (=
+            (deref data).expr-type-pool-cell
+            (ast.ast-node-pool-context-expr-cell-address (tc-context-pools ctx))))
+          (match expected
+            [(ast.AstMaybeType.No)
+              (let
+                [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+                (tc-checked-expr-type-fact-use
+                  ctx
+                  (&
+                    (array-ref
+                      facts
+                      (tc-checked-expr-type-fact-slot
+                        (& facts)
+                        (tc-checked-expr-type-fact-key-of ordinal expr-id false))))
+                  (& no-expected)
+                  lifetime-free?
+                  erase-regions?))]
+            [(ast.AstMaybeType.Some want)
+              (let
+                [want-code : i64
+                  (tc-checked-expr-type-fact-encode-type ctx want)]
+                (if (>= want-code 0)
+                  (match (tc-checked-expr-type-fact-use-code
+                    ctx
+                    (&
+                      (array-ref
+                        facts
+                        (tc-checked-expr-type-fact-slot
+                          (& facts)
+                          (tc-checked-expr-type-fact-key-of
+                            ordinal
+                            expr-id
+                            true))))
+                    want-code
+                    lifetime-free?
+                    erase-regions?)
+                    [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                    [(TcBodyTypeFact.Miss)
+                      (tc-checked-expr-type-fact-use-code
+                        ctx
+                        (&
+                          (array-ref
+                            facts
+                            (tc-checked-expr-type-fact-slot
+                              (& facts)
+                              (tc-checked-expr-type-fact-key-of
+                                ordinal
+                                expr-id
+                                false))))
+                        want-code
+                        lifetime-free?
+                        erase-regions?)])
+                  (let
+                    [resolved-want : ast.AstType (tc-resolve-type-ref ctx want)]
+                    (if (tc-checked-expr-type-fact-has-region?
+                      (& resolved-want)
+                      false)
+                      TcBodyTypeFact.Miss
+                      (let
+                        [want-erased : ast.AstMaybeType
+                          (ast.AstMaybeType.Some
+                            (tc-type-without-regions resolved-want))]
+                        (match (tc-checked-expr-type-fact-use
+                          ctx
+                          (&
+                            (array-ref
+                              facts
+                              (tc-checked-expr-type-fact-slot
+                                (& facts)
+                                (tc-checked-expr-type-fact-key-of
+                                  ordinal
+                                  expr-id
+                                  true))))
+                          (& want-erased)
+                          lifetime-free?
+                          erase-regions?)
+                          [(TcBodyTypeFact.Hit ty) (TcBodyTypeFact.Hit ty)]
+                          [(TcBodyTypeFact.Miss)
+                            (tc-checked-expr-type-fact-use
+                              ctx
+                              (&
+                                (array-ref
+                                  facts
+                                  (tc-checked-expr-type-fact-slot
+                                    (& facts)
+                                    (tc-checked-expr-type-fact-key-of
+                                      ordinal
+                                      expr-id
+                                      false))))
+                              (& want-erased)
+                              lifetime-free?
+                              erase-regions?)]))))))])
+          TcBodyTypeFact.Miss)))))
+
+(define (tc-checked-expr-type-fact
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? false))
+
+(define (tc-checked-expr-type-fact-erased
+  [ctx : TcContext]
+  [expr-id : i64]
+  [expected : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]) : TcBodyTypeFact
+  (tc-checked-expr-type-fact-inner ctx expr-id expected lifetime-free? true))
+
+(define (tc-checked-expr-type-fact-hit-type
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erase-regions? : bool]) : ast.AstType
+  (if erase-regions?
+    (let
+      [resolved : ast.AstType (tc-resolve-type-ref ctx (& fact.result))]
+      (if (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0)
+        resolved
+        (tc-type-without-regions resolved)))
+    (ast.clone-ast-type (& fact.result))))
+
+(define (tc-checked-expr-type-fact-use-code
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [want-code : i64]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (= (tc-checked-expr-type-fact-encode-type ctx (& fact.result)) want-code))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
+
+;; Reuse `fact` when it exists, agreed, and its result with regions erased is
+;; `erased` when given.
+(define (tc-checked-expr-type-fact-use
+  [ctx : TcContext]
+  [fact : (& TcCheckedExprTypeFact)]
+  [erased : (& ast.AstMaybeType)]
+  [lifetime-free? : bool]
+  [erase-regions? : bool]) : TcBodyTypeFact
+  (if (and
+    (!= fact.key 0)
+    (= (bit-and fact.flags (tc-checked-expr-type-fact-conflicted)) 0)
+    (or
+      (not lifetime-free?)
+      (!= (bit-and fact.flags (tc-checked-expr-type-fact-lifetime-free)) 0))
+    (match erased
+      [(ast.AstMaybeType.No) true]
+      [(ast.AstMaybeType.Some want)
+        (tc-type-eq-ref (& (tc-resolve-type-ref ctx (& fact.result))) want)]))
+    (TcBodyTypeFact.Hit
+      (tc-checked-expr-type-fact-hit-type ctx fact erase-regions?))
+    TcBodyTypeFact.Miss))
 
 (define (tc-infer-selected-binary-plain
   [ctx : TcContext]
@@ -78633,11 +79284,15 @@
 
 (defenum TcFreeVarQuery
   (Names TcStringList bool)
-  (SourceIds cis.InternStructuralSessionHandle i64 i64))
+  (SourceIds cis.InternStructuralSessionHandle i64 i64)
+  ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
+  ;; a same-spelled one by its hygiene identity, as scope lookup does.
+  (Keys cis.InternStructuralSessionHandle i64))
 
 (defenum TcFreeVarBound
   (Names TcStringList)
-  (SourceIds TcNameIdList))
+  (SourceIds TcNameIdList)
+  (Keys TcNameIdList))
 
 (define (tc-free-var-bound-copy [bound : (& bound TcFreeVarBound)]) : TcFreeVarBound
   (match bound
@@ -78647,7 +79302,8 @@
           [(Nil) Nil]
           [(One item) (One (string.copy item))]
           [(Dense address tail len) (Dense address tail len)]))]
-    [(SourceIds items) (SourceIds items)]))
+    [(SourceIds items) (SourceIds items)]
+    [(Keys items) (Keys items)]))
 
 (define (tc-free-var-bound-add
   [query : (& query TcFreeVarQuery)]
@@ -78666,6 +79322,12 @@
             (tc-name-id-list-add
               items
               (tc-env-key-source-id-or-neg session name-id)))]
+        [_ bound])]
+    [(Keys session _)
+      (match bound
+        [(Keys items)
+          (Keys
+            (tc-name-id-list-add items (tc-env-name-key-id session name-id)))]
         [_ bound])]))
 
 (define (tc-free-var-bound-add-ref
@@ -78759,6 +79421,31 @@
         [(SourceIds bound-ids) (not (tc-name-id-list-contains bound-ids sid))]
         [_ true]))))
 
+;; The environment key of the binder `var-name` reads: the name itself, or the
+;; root of a dotted field path (`p.items` reads `p`), in the name's own
+;; hygiene namespace.
+(define (tc-free-var-root-key
+  [session : cis.InternStructuralSessionHandle]
+  [var-name : i64]) : i64
+  (tc-env-name-key-id
+    session
+    (if (>= (tc-dotted-name-first-dot-id session var-name) 0)
+      (tc-dotted-name-with-source-id
+        session
+        var-name
+        (ci.intern-leading-dot-id (tc-dotted-name-source-id session var-name)))
+      var-name)))
+
+(define (tc-free-var-key-matches?
+  [target : i64]
+  [bound : (& bound TcFreeVarBound)]
+  [var-key : i64]) : bool
+  (and
+    (= var-key target)
+    (match bound
+      [(Keys bound-keys) (not (tc-name-id-list-contains bound-keys target))]
+      [_ true])))
+
 (define (tc-free-var-exact-matches?
   [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcFreeVarBound)]
@@ -78774,7 +79461,12 @@
               (not (tc-string-list-contains-ref bound-names (& text)))]
             [_ true])))]
     [(SourceIds session target-1 target-2)
-      (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]))
+      (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
+    [(Keys session target)
+      (tc-free-var-key-matches?
+        target
+        bound
+        (tc-env-name-key-id session var-name))]))
 
 (define (tc-expr-id-uses-free-var-with?
   [expr-bases : i64]
@@ -78986,7 +79678,12 @@
             target-1
             target-2
             bound
-            var-name)])]
+            var-name)]
+        [(Keys session target)
+          (tc-free-var-key-matches?
+            target
+            bound
+            (tc-free-var-root-key session var-name))])]
     [(or (Literal _) (Break) (Continue) (TypeLiteral _) (PtrNull _)
          (BinaryData _) (ProgramArgc) (ProgramArgv) (ProgramEnvp)
          (SpmdProgramIndex) (SpmdProgramCount))
@@ -79115,7 +79812,7 @@
                 [(Some root-id)
                   (tc-free-var-exact-matches? query bound root-id)]
                 [(No) false]))]
-          [(SourceIds _ _ _) false])
+          [_ false])
         (tc-expr-id-uses-free-var-with?
           expr-bases
           query
@@ -79394,6 +80091,21 @@
 ;; two source-name ids matched in a single walk and the bound set is keyed by
 ;; source-name id (the exact id form of the string-keyed set for the dot-free
 ;; target texts the compat prescan uses).
+;; Whether `expr` reads the binder whose environment key is `key` where
+;; `params` does not shadow it. Unlike the spelling walks, a macro's hygienic
+;; binder and a caller's binder of the same spelling stay distinct.
+(define (tc-expr-uses-free-key?
+  [session : cis.InternStructuralSessionHandle]
+  [expr-bases : i64]
+  [expr : ast.AstExpr]
+  [key : i64]
+  [params : (& params ast.AstParamList)]) : bool
+  (let
+    [query : TcFreeVarQuery (Keys session key)]
+    [bound-set : TcFreeVarBound
+      (tc-free-var-bound-add-params (& query) params (Keys TcNameIdList.Nil))]
+    (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
+
 (define (tc-expr-uses-free-source-id?
   [session : cis.InternStructuralSessionHandle]
   [expr-bases : i64]
@@ -120843,9 +121555,37 @@
   [expr : ast.AstExpr]) : ResultTcType
   (let
     [observer : TcSemanticObserver (tc-discarding-errors-enter! ctx env)]
-    [result : ResultTcType (tc-expr ctx env expr)]
+    [result : ResultTcType (macro-operand-type-probe ctx env expr)]
     (tc-discarding-errors-exit! ctx env observer)
     result))
+
+;; A macro operand is typed before expansion, away from the position its
+;; expansion puts it in, where the checked expansion gives the verdict
+;; (#10965). Its root takes the permissive position of each position-dependent
+;; rule: a `&mut` of a by-value place is typed as an immediate call argument,
+;; and a lambda's reference captures as a `let` initializer's. Nested forms keep
+;; their own positions' checks.
+(define (macro-operand-type-probe
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : ast.AstExpr]) : ResultTcType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& expr))
+    [(ast.AstExpr.Borrow _ _ _)
+      (tc-infer-query-value ctx env expr ast.AstMaybeType.No true)]
+    [(ast.AstExpr.Lambda lambda-box)
+      (match (__tl-box-place lambda-box)
+        [(ast.AstLambda.Lambda params maybe-ret body-box)
+          (tc-lambda-expr-with-capture-check
+            ctx
+            env
+            params
+            maybe-ret
+            (tc-context-expr-get ctx body-box)
+            body-box
+            true)])]
+    [_ (tc-expr ctx env expr)]))
 
 ;; Open a check whose errors are dropped unseen: unbound-name suggestions are
 ;; suppressed and the semantic observer, returned for the exit, is suspended.
@@ -132204,6 +132944,27 @@
       (return true)))
   false)
 
+;; A form headed by a binding declaration keyword (`define`, `defmacro`).
+(define (macro-declaration-head-id?
+  [state : TcMacroState]
+  [expr-bases : i64]
+  [func-box : i64]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    expr-bases
+    (& (ast.ast-expr-segment-bases-get expr-bases func-box)))
+    [(Var head-id)
+      (let
+        [tag : i64
+          (parser.compiler-parse-default-dispatch-tag-id
+            (tc-hygiene-template-source-id-or
+              (tc-macro-state-structural-session state)
+              head-id
+              head-id))]
+        (or
+          (= tag (parser.compiler-parse-tag-decl-define))
+          (= tag (parser.compiler-parse-tag-decl-defmacro))))]
+    [_ false]))
+
 (define (macro-expr-id-might-fire?
   [state : TcMacroState]
   [expr-bases : i64]
@@ -132228,6 +132989,12 @@
         (let
           [func : ast.AstExpr
             (ast.ast-expr-segment-bases-get expr-bases func-box)]
+          ;; Declaration syntax handed to a macro as an operand (`(define (f
+          ;; [k : i64]) ...)`) is no expression: its binders are invisible
+          ;; here, so it expands once spliced as a declaration, with them bound.
+          (when
+            (macro-declaration-head-id? state expr-bases func-box)
+            (return false))
           (or
             (match (& func)
               [(Spanned inner-box _)

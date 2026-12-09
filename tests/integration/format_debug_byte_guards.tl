@@ -35,7 +35,9 @@
     [elided (fmt.formatter-writer 0 observe)]
     [closed (fmt.Formatter observe 0 77)]
     [opening-fails (fmt.formatter-writer 2 observe)]
-    (bb.debug (& buf) (&mut elided) (context 0))
+    (let
+      [_elided-result (bb.debug (& buf) (&mut elided) (context 0))]
+      unit)
     (unless (and (= writes 1) (= last-piece 46)) (return false))
     (unless
       (failed? (bb.debug (& buf) (&mut closed) (context 1)))

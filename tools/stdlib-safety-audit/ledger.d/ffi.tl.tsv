@@ -46,27 +46,27 @@ call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
 call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
 decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	104	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	80	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	59	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	42	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	38	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	168	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	158	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	147	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	138	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	134	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	126	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	174	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	212	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	230	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	206	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	201	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	185	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	179	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	236	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	193	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	103	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	79	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	58	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	41	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	37	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	167	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	157	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	146	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	137	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	220	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	205	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	200	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	178	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	192	3	unsafe	-	-	-
 operation	function:stdlib.ffi/c-bytes-alloc	surface:__tl_array-data
 operation	function:stdlib.ffi/c-bytes-alloc	surface:__tl_make-array
 operation	function:stdlib.ffi/c-bytes-alloc	surface:begin
@@ -435,27 +435,27 @@ call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
 call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
 decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	104	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	80	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	59	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	42	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	38	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	168	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	158	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	147	3	unsafe	-	-	-
-decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	138	1	ordinary	-	-	-
-decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	134	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	126	1	ordinary	-	-	-
-decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	174	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	212	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	230	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	206	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	201	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	185	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	179	3	unsafe	-	-	-
-decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	236	1	ordinary	-	-	-
-decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	193	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	103	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	79	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-copy-bytes!	function	stdlib/ffi.tl	58	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-bytes-interior-nul?	function	stdlib/ffi.tl	41	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-bytes-required-bytes	function	stdlib/ffi.tl	37	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-alloc	function	stdlib/ffi.tl	167	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-copy!	function	stdlib/ffi.tl	157	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-copy-bytes!	function	stdlib/ffi.tl	146	3	unsafe	-	-	-
+decl	function:stdlib.ffi/c-string-interior-nul?	function	stdlib/ffi.tl	137	1	ordinary	-	-	-
+decl	function:stdlib.ffi/c-string-required-bytes	function	stdlib/ffi.tl	133	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cbytes	function	stdlib/ffi.tl	125	1	ordinary	-	-	-
+decl	function:stdlib.ffi/cstr	function	stdlib/ffi.tl	173	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-copy-ok	function	stdlib/ffi.tl	211	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-interior-nul	function	stdlib/ffi.tl	229	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-too-small	function	stdlib/ffi.tl	220	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-assert-u8-eq	function	stdlib/ffi.tl	205	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-fail	function	stdlib/ffi.tl	200	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-read-const-u8	function	stdlib/ffi.tl	184	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-read-u8	function	stdlib/ffi.tl	178	3	unsafe	-	-	-
+decl	function:stdlib.ffi/test-string-with-nul	function	stdlib/ffi.tl	235	1	ordinary	-	-	-
+decl	function:stdlib.ffi/test-write-u8!	function	stdlib/ffi.tl	192	3	unsafe	-	-	-
 operation	function:stdlib.ffi/c-bytes-alloc	surface:__tl_array-data
 operation	function:stdlib.ffi/c-bytes-alloc	surface:__tl_make-array
 operation	function:stdlib.ffi/c-bytes-alloc	surface:begin

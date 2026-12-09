@@ -5,6 +5,7 @@
 (import cli_option_core as cli_option)
 (import compiler_optimize.opt-natural-loop-work-empty-slots)
 (cfg test (import compiler_allocation_profile as allocation_profile))
+(cfg test (import stdlib.profile))
 (import compiler_ir_types as ir)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_ir_text as irt)
@@ -25023,22 +25024,29 @@
 ;; The middle link: a straight-line, single-site, multiblock caller that itself
 ;; calls the acyclic leaf, at the tier's arity and with an acyclic body of its
 ;; own.
-;; The fail-closed staged-argument refusal. The identical leaf with an `__sret`
-;; parameter stays out of line: the clone's staged path is where the recorded
-;; wrong-code reproducer lives (see the note under
-;; opt-inline-sole-call-absorb-ok?), so this tier does not go there. A callee
-;; that writes its own parameter slots is refused by the same clause.
-(define (compiler-optimize-inline-sole-call-staged-args-refusal-ok?) : bool
+;; Caller-owned result-place admission (#7144): the identical acyclic leaf with
+;; an `__sret` parameter now absorbs at its sole straight-line site because the
+;; clone never stages the hidden `sret` parameter into a local copy.
+(define (compiler-optimize-inline-sole-call-sret-absorb-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    (=
-      (opt-inline-wide-remaining-calls
-        (&
-          (opt-inline-wide-two-function-optimized
-            (opt-inline-sole-call-caller symbols.main callee-name)
-            (opt-inline-sole-call-sret-leaf callee-name))))
-      1)))
+    [optimized : ir.CompilerIrFunctionSeq
+      (opt-inline-wide-two-function-optimized
+        (opt-inline-sole-call-caller symbols.main callee-name)
+        (opt-inline-sole-call-sret-leaf callee-name))]
+    (match (opt-function-seq-find (& optimized) "main")
+      [(Some main)
+        (let
+          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+          (and
+            (=
+              (opt-count-direct-call-name-blocks
+                (ir.compiler-ir-block-list-view blocks)
+                "inline_switch")
+              0)
+            (opt.opt-inline-structure-ok? (& blocks))))]
+      [(No) false])))
 
 (define (opt-inline-sole-call-middle [func-name : i64] [leaf-name : i64]) : ir.CompilerIrFunction
   (let
@@ -28512,7 +28520,7 @@
                         private-caller-name))
                     (not
                       (opt.opt-inline-multiblock-callee-body-ok?
-                        true
+                        1
                         (& private-params)
                         (& (U64))
                         2
@@ -28638,12 +28646,12 @@
   (irt.params "cond=%0:bool, slot=%1:u64"))
 
 (define (opt-inline-alloc-sret-shape-reason
-  [sret? : bool]
+  [sret-index : i64]
   [params : ir.CompilerIrParamSeq]
   [ret : ast.AstType]
   [blocks : ir.CompilerIrBlockList]) : i64
   (opt.opt-inline-multiblock-callee-shape-reason
-    sret?
+    sret-index
     (& params)
     (& ret)
     9
@@ -28671,7 +28679,7 @@
 
 (define (opt-inline-one-block-test-shape-reason [count : i64]) : i64
   (opt.opt-inline-multiblock-callee-shape-reason
-    false
+    -1
     (& (irt.params "x=%0:i64"))
     (& (I64))
     (+ count 2)
@@ -28705,56 +28713,56 @@
     [agg-id : i64 (opt-test-symbol "alloc_sret_agg")]
     [admitted : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [addr-param : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 1 2))]
     [alloc-param : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 5 0))]
     [private-memory : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         private-params
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [return-type : i64
       (opt-inline-alloc-sret-shape-reason
-        false
+        -1
         (opt-inline-alloc-sret-value-params)
         (Struct agg-id)
         (opt-inline-alloc-sret-body 5 2))]
     [shifted : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-shifted-params)
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [single : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-single-block-body))]
     [store : i64
       (opt-inline-alloc-sret-shape-reason
-        true
+        1
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-store-body))]
     (and
       (= admitted (opt.opt-inline-shape-ok))
       (opt.opt-inline-multiblock-callee-body-ok?
-        true
+        1
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
@@ -28768,7 +28776,7 @@
       ;; INL-6: admitted, and admitted as a BODY, not merely as a reason code.
       (= store (opt.opt-inline-shape-ok))
       (opt.opt-inline-multiblock-callee-body-ok?
-        true
+        1
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
@@ -100288,3 +100296,1543 @@ i0.cont:
           (test.assert-true
             (string.contains (& out-u8) "return 0")
             "direct Return rewrite normalizes against u8 ret-ty"))))))
+
+;; --- #7144 caller-owned sret result-place invariant & -Os sole-call relaxation ---
+(define (opt-inline-run-pass-level-size
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (let
+    [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+    (match (opt.opt-inline-program-functions-with-spans
+      (ast.ast-node-pool-reader-context-current)
+      (&mut input)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      globals
+      functions
+      (& (ir.compiler-ir-extern-seq-empty))
+      3
+      (ir.compiler-source-spans-empty))
+      [(Program result _) result])))
+
+(define (opt-test-blocks-has-mov-of-var?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [src-var : i64]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (for [ii (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Mov _ (Var v) _) (when (= v src-var) (return true))]
+                [_ unit]))]))])
+  false)
+
+(define (opt-test-blocks-has-store-to-var?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [dst-var : i64]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (for [ii (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(StorePtr (Var v) _ _) (when (= v dst-var) (return true))]
+                [_ unit]))]))])
+  false)
+
+(defstruct OptTest7144CopyAgg
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(defstruct OptTest7144MoveAgg
+  (label String)
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define (opt-test-7144-helper-inc [x : i64]) : i64
+  (if (> x 10)
+    (+ x 3)
+    (+ x 1)))
+
+(define (opt-test-7144-direct-copy [x : i64]) : OptTest7144CopyAgg
+  (OptTest7144CopyAgg x (+ x 1) (+ x 2) (+ x 3)))
+
+(define (opt-test-7144-branch-and-call [x : i64] [flag : bool]) : OptTest7144CopyAgg
+  (when (< x 0) (return (OptTest7144CopyAgg 7 8 9 x)))
+  (let
+    [step : i64 (opt-test-7144-helper-inc x)]
+    (if flag
+      (OptTest7144CopyAgg step (+ step 1) (+ step 2) (+ step 3))
+      (OptTest7144CopyAgg (+ step 10) (+ step 11) (+ step 12) (+ step 13)))))
+
+(define (opt-test-7144-param-mut [x : i64]) : OptTest7144CopyAgg
+  (if (> x 2)
+    (set! x (+ x 5))
+    (set! x (+ x 1)))
+  (OptTest7144CopyAgg x (* x 2) (+ x 3) (+ x 4)))
+
+(define (opt-test-7144-self-update [cur : OptTest7144CopyAgg]) : OptTest7144CopyAgg
+  (let
+    [sum : i64 (+ cur.a cur.d)]
+    (if (> sum 0)
+      (OptTest7144CopyAgg cur.d cur.c cur.b (+ sum 1))
+      (OptTest7144CopyAgg 1 2 3 4))))
+
+(define (opt-test-7144-move-wrap [label : String] [x : i64]) : OptTest7144MoveAgg
+  (if (> x 0)
+    (OptTest7144MoveAgg label x (+ x 1) (+ x 2))
+    (OptTest7144MoveAgg label 0 0 0)))
+
+(define (opt-test-7144-two-views
+  [v : (& OptTest7144CopyAgg)]
+  [w : (& OptTest7144CopyAgg)]) : i64
+  (+ (+ v.a v.b) (+ w.c w.d)))
+
+(define (opt-test-sret-args-2
+  [a : ir.CompilerIrValue]
+  [b : ir.CompilerIrValue]
+  [sret-index : i64]) : ir.CompilerIrCallArgs
+  (let
+    [out : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue 2)]
+    (set! (array-ref out 0) a)
+    (set! (array-ref out 1) b)
+    (ir.CompilerIrCallArgs.Sret out sret-index)))
+
+(define (opt-test-sret-args-3
+  [a : ir.CompilerIrValue]
+  [b : ir.CompilerIrValue]
+  [c : ir.CompilerIrValue]
+  [sret-index : i64]) : ir.CompilerIrCallArgs
+  (let
+    [out : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue 3)]
+    (set! (array-ref out 0) a)
+    (set! (array-ref out 1) b)
+    (set! (array-ref out 2) c)
+    (ir.CompilerIrCallArgs.Sret out sret-index)))
+
+(test
+  inline-sret-staging-and-sret-param-def-guard
+  ;; 1) Caller-owned result-place invariant: `opt-inline-stage-arg?` never
+  ;;    stages the hidden `sret` parameter, even when `staging.all?` is true,
+  ;;    and `staging.count` excludes the hidden `sret` slot.
+  (let
+    [params3 (irt.params "$__sret=%0:u64, x=%1:i64, y=%2:i64")]
+    [params1 (irt.params "$__sret=%0:u64")]
+    [blocks (irt.blocks "entry:\nreturn %0")]
+    [args3 (opt-test-sret-args-3 (Var 3) (Var 0) (Var 1) 0)]
+    [args1 : ir.CompilerIrCallArgs (One (Var 3))]
+    [lead-plain
+      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) false 0)]
+    [lead-mut
+      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 0)]
+    [trail-mut
+      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 2)]
+    [only-sret
+      (opt.opt-inline-arg-staging (& params1) (& args1) (& blocks) false 0)]
+    (test.assert-i64-eq
+      lead-plain.count
+      2
+      "leading sret excludes sret from staging count")
+    (test.assert-true
+      (not (opt.opt-inline-stage-arg? (& lead-plain) 0))
+      "leading sret slot 0 is never staged")
+    (test.assert-true
+      (opt.opt-inline-stage-arg? (& lead-plain) 1)
+      "non-sret slot 1 stays staged")
+    (test.assert-i64-eq
+      lead-mut.count
+      2
+      "param-mutating leading sret excludes sret from staging count")
+    (test.assert-true
+      (not (opt.opt-inline-stage-arg? (& lead-mut) 0))
+      "param-mutating leading sret must never stage sret slot 0")
+    (test.assert-true
+      (and
+        (opt.opt-inline-stage-arg? (& lead-mut) 1)
+        (opt.opt-inline-stage-arg? (& lead-mut) 2))
+      "param-mutating leading sret stages non-sret slots")
+    (test.assert-i64-eq
+      trail-mut.count
+      2
+      "param-mutating trailing sret excludes sret from staging count")
+    (test.assert-true
+      (not (opt.opt-inline-stage-arg? (& trail-mut) 2))
+      "param-mutating trailing sret must never stage sret slot 2")
+    (test.assert-true
+      (and
+        (opt.opt-inline-stage-arg? (& trail-mut) 0)
+        (opt.opt-inline-stage-arg? (& trail-mut) 1))
+      "param-mutating trailing sret stages non-sret slots")
+    (test.assert-i64-eq
+      only-sret.count
+      0
+      "sole-sret-param callee needs zero staging moves"))
+  ;; 2) Shape guard `sret-param-def` refuses a body that redefines its sret param.
+  (let
+    [params (irt.params "$__sret=%0:u64, x=%1:i64")]
+    [redef-blocks
+      (irt.blocks
+        "entry:
+           %2 = gt %1, 0 : bool
+           branch %2, then_b, else_b
+         then_b:
+           %0 = mov %1 : u64
+           return %0
+         else_b:
+           return %0")]
+    [reason : i64
+      (opt.opt-inline-multiblock-callee-shape-reason
+        0
+        (& params)
+        (& (U64))
+        4
+        (& redef-blocks))]
+    (test.assert-i64-eq
+      reason
+      (opt.opt-inline-shape-sret-param-def)
+      "redefining the hidden sret parameter must report sret-param-def")
+    (test.assert-true
+      (string.eq (opt.opt-inline-shape-reason-text reason) "sret-param-def")
+      "sret-param-def reason text must match"))
+  ;; 3) Inlining a param-mutating sret callee (leading and trailing sret) must
+  ;;    write directly to the caller's result place without staging `%3` via Mov.
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 2
+       %4 = call fill_lead([sret arg 0] %3, %0) : u64
+       %5 = load %3 : i64
+       return %5
+     }
+     function @fill_lead($__sret=%0:u64, x=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output SretPair result u64 params (u64 i64) source (-> i64 SretPair) {
+     entry:
+       %2 = gt %1, 0 : bool
+       branch %2, pos, neg
+     pos:
+       %1 = add %1, 10 : i64
+       store_ptr %0, %1 : i64
+       return %0
+     neg:
+       store_ptr %0, %1 : i64
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "fill_lead")
+                0
+                "param-mutating leading sret callee must inline")
+              (test.assert-true
+                (not (opt-test-blocks-has-mov-of-var? (& blocks) 3))
+                "leading sret pointer %3 must never be copied into a staging slot")
+              (test.assert-true
+                (opt-test-blocks-has-store-to-var? (& blocks) 3)
+                "leading sret writes must land directly in caller result storage %3")
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "tl_alloc")
+                0
+                "leading sret inlining must introduce zero tl_alloc calls")
+              (test.assert-true
+                (opt.opt-inline-structure-ok? (& blocks))
+                "leading sret caller must keep inline structure valid")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+                "leading sret caller must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing in leading sret test")]))])
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 2
+       %4 = call fill_trail([sret arg 1] %0, %3) : u64
+       %5 = load %3 : i64
+       return %5
+     }
+     function @fill_trail(x=%0:i64, $__sret=%1:u64) -> u64 vars 6 abi return-storage internal-leading arg 1 bytes 16 align 8 output SretPair result u64 params (i64 u64) source (-> i64 SretPair) {
+     entry:
+       %2 = gt %0, 0 : bool
+       branch %2, pos, neg
+     pos:
+       %0 = add %0, 7 : i64
+       store_ptr %1, %0 : i64
+       return %1
+     neg:
+       store_ptr %1, %0 : i64
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "fill_trail")
+                0
+                "param-mutating trailing sret callee must inline")
+              (test.assert-true
+                (not (opt-test-blocks-has-mov-of-var? (& blocks) 3))
+                "trailing sret pointer %3 must never be copied into a staging slot")
+              (test.assert-true
+                (opt-test-blocks-has-store-to-var? (& blocks) 3)
+                "trailing sret writes must land directly in caller result storage %3")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+                "trailing sret caller must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing in trailing sret test")]))]))
+
+(test
+  inline-sret-sole-call-contract-and-alias-hazard
+  ;; 1) Call-carrying, branch-initialized, multi-view sret sole-call callee
+  ;;    absorbs cleanly at both -O2 and -Os while keeping writes aimed directly
+  ;;    at caller storage and passing --verify-ir.
+  (let
+    [prog-text : String
+      "function @opaque(x=%0:i64) -> i64 vars 2 {
+       entry:
+         %1 = entry_argc
+         %1 = add %1, %0 : i64
+         return %1
+       }
+       function @make_call_sret($__sret=%0:u64, x=%1:i64, y=%2:i64) -> u64 vars 12 abi return-storage internal-leading arg 0 bytes 24 align 8 output SretTriple result u64 params (u64 i64 i64) source (-> i64 i64 SretTriple) {
+       entry:
+         %3 = gt %1, 0 : bool
+         branch %3, arm_call, arm_early
+       arm_early:
+         store_ptr %0, 99 : i64
+         %4 = gep %0, 8 : u8
+         store_ptr %4, %2 : i64
+         return %0
+       arm_call:
+         %5 = call opaque(%1) : i64
+         %6 = add %5, %2 : i64
+         store_ptr %0, %5 : i64
+         %7 = gep %0, 8 : u8
+         store_ptr %7, %6 : i64
+         %8 = gep %0, 16 : u8
+         store_ptr %8, %1 : i64
+         return %0
+       }
+       function @main(x=%0:i64, y=%1:i64) -> i64 vars 12 {
+       entry:
+         %2 = alloc i64
+         %3 = alloc i64
+         %4 = alloc i64
+         %5 = addr_of %4 storage 3
+         %6 = call make_call_sret([sret arg 0] %5, %0, %1) : u64
+         %7 = load %5 : i64
+         %8 = gep %5, 8 : u8
+         %9 = load %8 : i64
+         %10 = add %7, %9 : i64
+         return %10
+       }"]
+    (for [mode (iterator.range 0 2)]
+      (match (irt.program (string.copy prog-text))
+        [(Program globals functions _ _)
+          (let
+            [out : ir.CompilerIrFunctionSeq
+              (if (= mode 0)
+                (opt-inline-run-pass-level2 (& globals) functions)
+                (opt-inline-run-pass-level-size (& globals) functions))]
+            (match (opt-function-seq-find (& out) "main")
+              [(Some main)
+                (let
+                  [blocks : ir.CompilerIrBlockList
+                    (opt.opt-function-blocks main)]
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "make_call_sret")
+                    0
+                    "call-carrying sret sole-call callee must absorb at -O2 and -Os")
+                  (test.assert-true
+                    (not (opt-test-blocks-has-mov-of-var? (& blocks) 5))
+                    "caller result slot %5 must not be staged via Mov")
+                  (test.assert-true
+                    (opt-test-blocks-has-store-to-var? (& blocks) 5)
+                    "absorbed sret writes must address caller result slot %5")
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "tl_alloc")
+                    0
+                    "absorbed sret callee must introduce zero tl_alloc calls")
+                  (test.assert-true
+                    (opt.opt-inline-structure-ok? (& blocks))
+                    "absorbed call-carrying sret caller must be structurally valid")
+                  (test.assert-true
+                    (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+                    "absorbed call-carrying sret caller must pass --verify-ir"))]
+              [(No)
+                (test.assert-true
+                  false
+                  "main missing in call-carrying sret test")]))])))
+  ;; 2) Direct alias-hazard unit checks and fail-closed refusal at -O2 and -Os.
+  (let
+    [g (ir.compiler-ir-symbol "sret_alias_global")]
+    [other (ir.compiler-ir-symbol "sret_other_global")]
+    (test.assert-true
+      (not
+        (opt.opt-inline-sret-arg-alias-hazard?
+          (& (opt-test-sret-args-2 (Var 5) (Var 0) 0))
+          0))
+      "disjoint sret and value args must not trigger alias hazard")
+    (test.assert-true
+      (opt.opt-inline-sret-arg-alias-hazard?
+        (& (opt-test-sret-args-2 (Var 5) (Var 5) 0))
+        0)
+      "identical sret and value var must trigger alias hazard")
+    (test.assert-true
+      (opt.opt-inline-sret-arg-alias-hazard?
+        (& (opt-test-sret-args-2 (Var 5) (Var 0) 1))
+        0)
+      "mismatched Sret argument index must fail closed")
+    (test.assert-true
+      (opt.opt-inline-sret-arg-alias-hazard?
+        (& (opt-test-sret-args-2 (GlobalAddr g) (Global g) 0))
+        0)
+      "GlobalAddr sret aliasing a Global value arg must trigger alias hazard")
+    (test.assert-true
+      (not
+        (opt.opt-inline-sret-arg-alias-hazard?
+          (& (opt-test-sret-args-2 (GlobalAddr g) (Global other) 0))
+          0))
+      "distinct GlobalAddr sret and Global arg must not trigger alias hazard"))
+  (let
+    [alias-text : String
+      "function @hazard_sret($__sret=%0:u64, src=%1:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output SretPair result u64 params (u64 u64) source (-> u64 SretPair) {
+       entry:
+         %2 = load %1 : i64
+         %3 = gt %2, 0 : bool
+         branch %3, a, b
+       a:
+         store_ptr %0, 1 : i64
+         %4 = load %1 : i64
+         store_ptr %0, %4 : i64
+         return %0
+       b:
+         store_ptr %0, 2 : i64
+         return %0
+       }
+       function @main(x=%0:i64) -> i64 vars 8 {
+       entry:
+         %1 = alloc i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 2
+         store_ptr %3, %0 : i64
+         %4 = call hazard_sret([sret arg 0] %3, %3) : u64
+         %5 = load %3 : i64
+         return %5
+       }"]
+    (for [mode (iterator.range 0 2)]
+      (match (irt.program (string.copy alias-text))
+        [(Program globals functions _ _)
+          (let
+            [out : ir.CompilerIrFunctionSeq
+              (if (= mode 0)
+                (opt-inline-run-pass-level2 (& globals) functions)
+                (opt-inline-run-pass-level-size (& globals) functions))]
+            (match (opt-function-seq-find (& out) "main")
+              [(Some main)
+                (let
+                  [blocks : ir.CompilerIrBlockList
+                    (opt.opt-function-blocks main)]
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "hazard_sret")
+                    1
+                    "sret alias hazard must decline inlining fail-closed without allocation")
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "tl_alloc")
+                    0
+                    "declined alias hazard must introduce zero tl_alloc calls"))]
+              [(No)
+                (test.assert-true false "main missing in alias hazard test")]))])))
+  ;; 3) Nested sret forwarding tailcall keeps caller result slot `%5` directly.
+  (match (irt.program
+    "function @inner_sret($__sret=%0:u64, x=%1:i64) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 16 align 8 output SretPair result u64 params (u64 i64) source (-> i64 SretPair) {
+     entry:
+       %2 = entry_argc
+       %3 = add %1, %2 : i64
+       store_ptr %0, %3 : i64
+       return %0
+     }
+     function @forward_sret($__sret=%0:u64, x=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output SretPair result u64 params (u64 i64) source (-> i64 SretPair) {
+     entry:
+       %2 = gt %1, 0 : bool
+       branch %2, fwd, zero
+     fwd:
+       tailcall inner_sret([sret arg 0] %0, %1) : u64
+     zero:
+       store_ptr %0, 0 : i64
+       return %0
+     }
+     function @main(x=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 2
+       %4 = call forward_sret([sret arg 0] %3, %0) : u64
+       %5 = load %3 : i64
+       return %5
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level2 (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "forward_sret")
+                0
+                "forwarding sret sole-call callee must absorb")
+              (test.assert-true
+                (not (opt-test-blocks-has-mov-of-var? (& blocks) 3))
+                "forwarded sret slot %3 must never be staged via Mov")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+                "forwarded sret caller must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing in forwarding sret test")]))]))
+
+(test
+  inline-sret-native-copy-moveonly-and-zero-alloc
+  ;; Native runtime check covering Copy and MoveOnly sret payloads, direct
+  ;; return, branch-initialized + early return, call-carrying callee, param
+  ;; mutation, multi-view caller uses, and `(set! b (f b))` alias hazard,
+  ;; all within a zero-allocation `profile.alloc-total` window.
+  (let
+    [owned-label : String (string.copy "sret-moveonly")]
+    [before : i64 (profile.alloc-total)]
+    [direct : OptTest7144CopyAgg (opt-test-7144-direct-copy 10)]
+    [branched-t : OptTest7144CopyAgg (opt-test-7144-branch-and-call 12 true)]
+    [branched-f : OptTest7144CopyAgg (opt-test-7144-branch-and-call 3 false)]
+    [early : OptTest7144CopyAgg (opt-test-7144-branch-and-call -2 true)]
+    [mutated : OptTest7144CopyAgg (opt-test-7144-param-mut 4)]
+    [aliased : OptTest7144CopyAgg (OptTest7144CopyAgg 2 3 4 5)]
+    [moved : OptTest7144MoveAgg (opt-test-7144-move-wrap owned-label 7)]
+    [views-sum : i64 (opt-test-7144-two-views (& branched-t) (& branched-t))]
+    (set! aliased (opt-test-7144-self-update aliased))
+    (let
+      [after : i64 (profile.alloc-total)]
+      (test.assert-i64-eq
+        after
+        before
+        "sret sole-call returns and self-update must introduce zero heap/arena allocation")
+      (test.assert-i64-eq (+ direct.a direct.d) 23 "direct copy sret intact")
+      (test.assert-i64-eq
+        (+ branched-t.a branched-t.d)
+        33
+        "call-carrying branch-true sret intact")
+      (test.assert-i64-eq
+        (+ branched-f.a branched-f.d)
+        31
+        "call-carrying branch-false sret intact")
+      (test.assert-i64-eq (+ early.a early.d) 5 "early-return sret intact")
+      (test.assert-i64-eq
+        (+ mutated.a mutated.b)
+        27
+        "param-mutating sret intact")
+      (test.assert-i64-eq
+        (+ (+ aliased.a aliased.b) (+ aliased.c aliased.d))
+        20
+        "self-update (set! b (f b)) alias hazard must preserve result")
+      (test.assert-i64-eq views-sum 66 "multi-view caller reads intact")
+      (test.assert-i64-eq
+        (+ moved.a moved.c)
+        16
+        "MoveOnly sret scalar fields intact")
+      (test.assert-true
+        (string.eq (& moved.label) "sret-moveonly")
+        "MoveOnly String payload moved intact"))))
+
+(define (opt-test-size-acyclic-body [steps : i64]) : ir.CompilerIrBlockList
+  (let
+    [b0 : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ steps 2))]
+    [b1 : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 2)]
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (ir.CompilerIrInstr.BinOp 2 (Gt) (Var 0) (I64 0) (Bool)))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b0)
+      (ir.CompilerIrInstr.Branch
+        (Var 2)
+        (ir.compiler-ir-label "work")
+        (ir.compiler-ir-label "done")))
+    (for [k (iterator.range 0 steps)]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut b1)
+        (ir.CompilerIrInstr.BinOp
+          (+ 3 k)
+          (Add)
+          (Var
+            (if (= k 0)
+              0
+              (+ 2 k)))
+          (I64 1)
+          (I64))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut b1)
+      (ir.CompilerIrInstr.Return
+        (Some
+          (Var
+            (if (= steps 0)
+              0
+              (+ 2 steps))))))
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-builder-to-seq b0))
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "work")
+        (ir.compiler-ir-instr-builder-to-seq b1))
+      (irt.block "done:\nreturn %1"))))
+
+(test
+  inline-size-sole-call-relaxation
+  ;; 1) -Os acyclic sole-call with body-cost in (32, 64] and
+  ;;    body-cost + frame-growth <= 160 absorbs; > 64 stays out.
+  (let
+    [caller-name : i64 (ir.compiler-ir-symbol "main")]
+    [callee-name : i64 (ir.compiler-ir-symbol "size_acyclic")]
+    [make-pair
+      (lambda ([steps : i64]) : ir.CompilerIrFunctionSeq
+        (let
+          [caller : ir.CompilerIrFunction
+            (Function
+              caller-name
+              (irt.params "x=%0:i64, y=%1:i64")
+              (I64)
+              4
+              (irt.blocks
+                "entry:
+                   %2 = call size_acyclic(%0, %1) : i64
+                   return %2")
+              Ordinary
+              false)]
+          [callee : ir.CompilerIrFunction
+            (Function
+              callee-name
+              (irt.params "x=%0:i64, y=%1:i64")
+              (I64)
+              (+ steps 4)
+              (opt-test-size-acyclic-body steps)
+              Ordinary
+              false)]
+          (ir.compiler-ir-function-seq-prepend
+            (& caller)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& callee)
+                (& (ir.compiler-ir-function-seq-empty)))))))]
+    [fit-out : ir.CompilerIrFunctionSeq
+      (opt-inline-run-pass-level-size
+        (& (ir.compiler-ir-global-seq-empty))
+        (make-pair 40))]
+    [over-out : ir.CompilerIrFunctionSeq
+      (opt-inline-run-pass-level-size
+        (& (ir.compiler-ir-global-seq-empty))
+        (make-pair 70))]
+    (match (opt-function-seq-find (& fit-out) "main")
+      [(Some main)
+        (let
+          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+          (test.assert-i64-eq
+            (opt-count-direct-call-name-blocks
+              (ir.compiler-ir-block-list-view blocks)
+              "size_acyclic")
+            0
+            "-Os must absorb acyclic sole-call with body-cost <= 64 and cost+frame <= 160")
+          (test.assert-true
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+            "-Os absorbed acyclic sole-call must pass --verify-ir"))]
+      [(No) (test.assert-true false "main missing in -Os acyclic fit test")])
+    (match (opt-function-seq-find (& over-out) "main")
+      [(Some main)
+        (let
+          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+          (test.assert-i64-eq
+            (opt-count-direct-call-name-blocks
+              (ir.compiler-ir-block-list-view blocks)
+              "size_acyclic")
+            1
+            "-Os must keep acyclic sole-call > 64 instrs out of line"))]
+      [(No) (test.assert-true false "main missing in -Os acyclic over test")]))
+  ;; 2) -Os small cyclic sole-call (<= 48 instrs, <= 8 blocks, merged-vars <= 192,
+  ;;    caller <= 64 blocks) absorbs; > 8 blocks stays out.
+  (match (irt.program
+    "function @main(n=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = call small_loop(%0) : i64
+       return %1
+     }
+     function @small_loop(n=%0:i64) -> i64 vars 8 {
+     entry:
+       jump hdr
+     hdr:
+       %1 = phi [0, entry], [%3, body] : i64
+       %2 = lt %1, %0 : bool
+       branch %2, body, exit
+     body:
+       %3 = add %1, 1 : i64
+       jump hdr
+     exit:
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "small_loop")
+                0
+                "-Os must absorb small cyclic sole-call within <= 48 instrs and <= 8 blocks")
+              (test.assert-true
+                (opt.opt-inline-structure-ok? (& blocks))
+                "-Os absorbed cyclic sole-call must keep inline structure valid")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& main))))
+                "-Os absorbed cyclic sole-call must pass --verify-ir"))]
+          [(No)
+            (test.assert-true false "main missing in -Os small cyclic test")]))])
+  (match (irt.program
+    "function @main(n=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = call big_loop(%0) : i64
+       return %1
+     }
+     function @big_loop(n=%0:i64) -> i64 vars 12 {
+     entry:
+       jump b1
+     b1:
+       %1 = phi [0, entry], [%3, b7] : i64
+       %2 = lt %1, %0 : bool
+       branch %2, b2, exit
+     b2:
+       jump b3
+     b3:
+       jump b4
+     b4:
+       jump b5
+     b5:
+       jump b6
+     b6:
+       jump b7
+     b7:
+       %3 = add %1, 1 : i64
+       jump b1
+     exit:
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "big_loop")
+                1
+                "-Os must refuse cyclic sole-call exceeding 8 blocks"))]
+          [(No) (test.assert-true false "main missing in -Os big cyclic test")]))])
+  ;; 3) -Os keeps param-mutating sole-call fail-closed AND library functions
+  ;;    without `main` retained via `opt-inline-size-retained-functions!`.
+  (match (irt.program
+    "function @main(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = call mut_param(%0) : i64
+       return %1
+     }
+     function @mut_param(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = gt %0, 0 : bool
+       branch %1, a, b
+     a:
+       %0 = add %0, 1 : i64
+       return %0
+     b:
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "mut_param")
+                1
+                "-Os sole-call absorption must keep param-mutating callee fail-closed"))]
+          [(No) (test.assert-true false "main missing in -Os param-mut test")]))])
+  (match (irt.program
+    "function @lib_caller(n=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = call lib_helper(%0) : i64
+       return %1
+     }
+     function @lib_helper(n=%0:i64) -> i64 vars 8 {
+     entry:
+       jump hdr
+     hdr:
+       %1 = phi [0, entry], [%3, body] : i64
+       %2 = lt %1, %0 : bool
+       branch %2, body, exit
+     body:
+       %3 = add %1, 1 : i64
+       jump hdr
+     exit:
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "lib_caller")
+          [(Some caller)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks caller)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "lib_helper")
+                1
+                "-Os library module without main must retain exported sole-call helper"))]
+          [(No)
+            (test.assert-true false "lib_caller missing in -Os retained test")]))])
+  ;; 4) -Os multi-block sole-call absorption skips tail-call sites (`tail-site?`),
+  ;;    matching `-O2`'s `band-admits?` (tail calls already lower to a single `jmp`).
+  (match (irt.program
+    "function @main(x=%0:i64, y=%1:i64) -> i64 vars 4 {
+     entry:
+       tailcall tail_acyclic(%0, %1) : i64
+     }
+     function @tail_acyclic(x=%0:i64, y=%1:i64) -> i64 vars 6 {
+     entry:
+       %2 = gt %0, 0 : bool
+       branch %2, work, done
+     work:
+       %3 = add %0, %1 : i64
+       return %3
+     done:
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-tail-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "tail_acyclic")
+                1
+                "-Os multi-block sole-call absorption must skip acyclic tail-site?"))]
+          [(No)
+            (test.assert-true
+              false
+              "main missing in -Os acyclic tail-site test")]))])
+  (match (irt.program
+    "function @main(n=%0:i64) -> i64 vars 6 {
+     entry:
+       tailcall tail_loop(%0) : i64
+     }
+     function @tail_loop(n=%0:i64) -> i64 vars 8 {
+     entry:
+       jump hdr
+     hdr:
+       %1 = phi [0, entry], [%3, body] : i64
+       %2 = lt %1, %0 : bool
+       branch %2, body, exit
+     body:
+       %3 = add %1, 1 : i64
+       jump hdr
+     exit:
+       return %1
+     }")
+    [(Program globals functions _ _)
+      (let
+        [out : ir.CompilerIrFunctionSeq
+          (opt-inline-run-pass-level-size (& globals) functions)]
+        (match (opt-function-seq-find (& out) "main")
+          [(Some main)
+            (let
+              [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+              (test.assert-i64-eq
+                (opt-count-tail-call-name-blocks
+                  (ir.compiler-ir-block-list-view blocks)
+                  "tail_loop")
+                1
+                "-Os multi-block sole-call absorption must skip cyclic tail-site?"))]
+          [(No)
+            (test.assert-true false "main missing in -Os cyclic tail-site test")]))]))
+
+(test
+  inline-icache-scale-hot-loop-leaf-loop-free-gate
+  (match (irt.program
+    "function @big_caller(x=%0:i64) -> i64 vars 16 {
+     entry:
+       %1 = gt %0, 0 : bool
+       branch %1, b1, b2
+     b1:
+       %2 = add %0, 1 : i64
+       %3 = add %2, 2 : i64
+       %4 = add %3, 3 : i64
+       %5 = add %4, 4 : i64
+       jump b3
+     b2:
+       %6 = add %0, 5 : i64
+       %7 = add %6, 6 : i64
+       %8 = add %7, 7 : i64
+       %9 = add %8, 8 : i64
+       jump b3
+     b3:
+       %10 = gt %0, 10 : bool
+       branch %10, b4, b5
+     b4:
+       %11 = call big_loop_leaf(%0) : i64
+       jump b6
+     b5:
+       %12 = call small_loop_leaf(%0) : i64
+       jump b6
+     b6:
+       %13 = gt %0, 20 : bool
+       branch %13, b7, b8
+     b7:
+       return %0
+     b8:
+       return %0
+     }
+     function @tiny_wrapper(x=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = call big_loop_leaf(%0) : i64
+       return %1
+     }
+     function @extra_sites(x=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = call big_loop_leaf(%0) : i64
+       %2 = call big_loop_leaf(%1) : i64
+       %3 = call big_loop_leaf(%2) : i64
+       %4 = call small_loop_leaf(%3) : i64
+       return %4
+     }
+     function @big_loop_leaf(n=%0:i64) -> i64 vars 48 {
+     entry:
+       %1 = mov 0 : i64
+       jump header
+     header:
+       %2 = phi [%1, entry], [%40, body] : i64
+       %3 = lt %2, %0 : bool
+       branch %3, body, exit
+     body:
+       %4 = add %2, 1 : i64
+       %5 = add %4, 1 : i64
+       %6 = add %5, 1 : i64
+       %7 = add %6, 1 : i64
+       %8 = add %7, 1 : i64
+       %9 = add %8, 1 : i64
+       %10 = add %9, 1 : i64
+       %11 = add %10, 1 : i64
+       %12 = add %11, 1 : i64
+       %13 = add %12, 1 : i64
+       %14 = add %13, 1 : i64
+       %15 = add %14, 1 : i64
+       %16 = add %15, 1 : i64
+       %17 = add %16, 1 : i64
+       %18 = add %17, 1 : i64
+       %19 = add %18, 1 : i64
+       %20 = add %19, 1 : i64
+       %21 = add %20, 1 : i64
+       %22 = add %21, 1 : i64
+       %23 = add %22, 1 : i64
+       %24 = add %23, 1 : i64
+       %25 = add %24, 1 : i64
+       %26 = add %25, 1 : i64
+       %27 = add %26, 1 : i64
+       %28 = add %27, 1 : i64
+       %29 = add %28, 1 : i64
+       %30 = add %29, 1 : i64
+       %31 = add %30, 1 : i64
+       %32 = add %31, 1 : i64
+       %33 = add %32, 1 : i64
+       %34 = add %33, 1 : i64
+       %35 = add %34, 1 : i64
+       %36 = add %35, 1 : i64
+       %37 = add %36, 1 : i64
+       %38 = add %37, 1 : i64
+       %39 = add %38, 1 : i64
+       %40 = add %39, 1 : i64
+       jump header
+     exit:
+       return %2
+     }
+     function @small_loop_leaf(n=%0:i64) -> i64 vars 8 {
+     entry:
+       %1 = mov 0 : i64
+       jump header
+     header:
+       %2 = phi [%1, entry], [%4, body] : i64
+       %3 = lt %2, %0 : bool
+       branch %3, body, exit
+     body:
+       %4 = add %2, 1 : i64
+       jump header
+     exit:
+       return %2
+     }")
+    [(Program _ functions _ _)
+      (let
+        [index : opt.OptFunctionIndex
+          (opt.opt-function-index-build (& functions))]
+        [census : opt.OptInlineCensus
+          (opt.opt-inline-census-build (& index) (& functions))]
+        [big-caller-id : i64 (opt-test-symbol "big_caller")]
+        [tiny-wrapper-id : i64 (opt-test-symbol "tiny_wrapper")]
+        [big-leaf-id : i64 (opt-test-symbol "big_loop_leaf")]
+        [small-leaf-id : i64 (opt-test-symbol "small_loop_leaf")]
+        (opt.opt-inline-callee-summaries-reset!)
+        (match (opt.opt-function-index-slot (& index) big-caller-id)
+          [(Some bc-slot)
+            (match (& (array-ref index.values bc-slot))
+              [(Function _ _ _ _ bc-blocks _ _)
+                (match (opt.opt-function-index-slot (& index) big-leaf-id)
+                  [(Some bl-slot)
+                    (match (& (array-ref index.values bl-slot))
+                      [(Function _ _ _ _ bl-blocks _ _)
+                        (let
+                          [bl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [admit-big : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              big-caller-id
+                              big-leaf-id
+                              0
+                              5
+                              5
+                              1
+                              bl-instrs
+                              5
+                              9
+                              0
+                              64
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-caller-facts-install!
+                            (& index)
+                            (& census)
+                            big-caller-id
+                            bc-blocks
+                            false)
+                          (opt.opt-inline-static-set-program-instrs! 0)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-big)
+                              bl-blocks)
+                            "scale<4 admits big loop leaf into large loop-free caller")
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (not
+                              (opt.opt-inline-hot-loop-leaf-ok?
+                                (& index)
+                                (& census)
+                                (& admit-big)
+                                bl-blocks))
+                            "scale>=4 refuses big multi-site loop leaf in >=8-block loop-free caller"))])]
+                  [(None) (test.assert-true false "big_loop_leaf slot missing")])
+                (match (opt.opt-function-index-slot (& index) small-leaf-id)
+                  [(Some sl-slot)
+                    (match (& (array-ref index.values sl-slot))
+                      [(Function _ _ _ _ sl-blocks _ _)
+                        (let
+                          [sl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
+                          [admit-small : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              big-caller-id
+                              small-leaf-id
+                              2
+                              2
+                              2
+                              1
+                              sl-instrs
+                              5
+                              9
+                              0
+                              24
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-small)
+                              sl-blocks)
+                            "scale>=4 preserves <=3-ref <=36i/8b loop leaf in loop-free caller"))])]
+                  [(None)
+                    (test.assert-true false "small_loop_leaf slot missing")])])]
+          [(None) (test.assert-true false "big_caller slot missing")])
+        (match (opt.opt-function-index-slot (& index) tiny-wrapper-id)
+          [(Some tw-slot)
+            (match (& (array-ref index.values tw-slot))
+              [(Function _ _ _ _ tw-blocks _ _)
+                (match (opt.opt-function-index-slot (& index) big-leaf-id)
+                  [(Some bl-slot)
+                    (match (& (array-ref index.values bl-slot))
+                      [(Function _ _ _ _ bl-blocks _ _)
+                        (let
+                          [bl-instrs : i64
+                            (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [admit-tiny : opt.OptInlineAdmitCtx
+                            (opt.OptInlineAdmitCtx
+                              tiny-wrapper-id
+                              big-leaf-id
+                              0
+                              5
+                              5
+                              1
+                              bl-instrs
+                              5
+                              1
+                              0
+                              52
+                              0
+                              false
+                              false)]
+                          (opt.opt-inline-caller-facts-install!
+                            (& index)
+                            (& census)
+                            tiny-wrapper-id
+                            tw-blocks
+                            false)
+                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (test.assert-true
+                            (opt.opt-inline-hot-loop-leaf-ok?
+                              (& index)
+                              (& census)
+                              (& admit-tiny)
+                              bl-blocks)
+                            "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
+                  [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
+          [(None) (test.assert-true false "tiny_wrapper slot missing")])
+        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-callee-summaries-reset!))]))
+
+(test
+  inline-icache-scale-single-block-in-loop-zero-gates
+  (match (irt.program
+    "function @caller(x=%0:i64, n=%1:i64) -> i64 vars 16 {
+     entry:
+       %2 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %3 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %4 = call const_heavy(1, 2, 3, 4, 5, 6, 7, 8) : i64
+       %5 = call call_heavy(%0) : i64
+       %6 = call call_heavy(%0) : i64
+       %7 = call call_heavy(%0) : i64
+       %8 = call call_tiny(%0) : i64
+       %9 = call call_tiny(%0) : i64
+       %10 = call call_tiny(%0) : i64
+       %11 = call bounds_heavy(%0, %1) : i64
+       %12 = call bounds_heavy(%0, %1) : i64
+       %13 = call bounds_heavy(%0, %1) : i64
+       %14 = call pure_getter(%0) : i64
+       %15 = call pure_getter(%0) : i64
+       return %15
+     }
+     function @ext_helper(x=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = add %0, 1 : i64
+       return %1
+     }
+     function @const_heavy(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 40 {
+     entry:
+       %8 = add %0, %1 : i64
+       %9 = add %8, %2 : i64
+       %10 = add %9, %3 : i64
+       %11 = add %10, %4 : i64
+       %12 = add %11, %5 : i64
+       %13 = add %12, %6 : i64
+       %14 = add %13, %7 : i64
+       %15 = add %14, 1 : i64
+       %16 = add %15, 2 : i64
+       %17 = add %16, 3 : i64
+       %18 = add %17, 4 : i64
+       %19 = add %18, 5 : i64
+       %20 = add %19, 6 : i64
+       %21 = add %20, 7 : i64
+       %22 = add %21, 8 : i64
+       %23 = add %22, 9 : i64
+       %24 = add %23, 10 : i64
+       %25 = add %24, 11 : i64
+       %26 = add %25, 12 : i64
+       %27 = add %26, 13 : i64
+       %28 = add %27, 14 : i64
+       %29 = add %28, 15 : i64
+       %30 = add %29, 16 : i64
+       %31 = add %30, 17 : i64
+       %32 = add %31, 18 : i64
+       %33 = add %32, 19 : i64
+       %34 = add %33, 20 : i64
+       %35 = add %34, 21 : i64
+       %36 = add %35, 22 : i64
+       %37 = add %36, 23 : i64
+       return %37
+     }
+     function @call_heavy(x=%0:i64) -> i64 vars 12 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = add %1, 2 : i64
+       %3 = add %2, 3 : i64
+       %4 = add %3, 4 : i64
+       %5 = add %4, 5 : i64
+       %6 = add %5, 6 : i64
+       %7 = add %6, 7 : i64
+       %8 = add %7, 8 : i64
+       %9 = call ext_helper(%8) : i64
+       return %9
+     }
+     function @call_tiny(x=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = call ext_helper(%1) : i64
+       return %2
+     }
+     function @bounds_heavy(x=%0:i64, n=%1:i64) -> i64 vars 34 {
+     entry:
+       bounds_check %0, %1 message \"chk_ok\"
+       %2 = add %0, 1 : i64
+       %3 = add %2, 2 : i64
+       %4 = add %3, 3 : i64
+       %5 = add %4, 4 : i64
+       %6 = add %5, 5 : i64
+       %7 = add %6, 6 : i64
+       %8 = add %7, 7 : i64
+       %9 = add %8, 8 : i64
+       %10 = add %9, 9 : i64
+       %11 = add %10, 10 : i64
+       %12 = add %11, 11 : i64
+       %13 = add %12, 12 : i64
+       %14 = add %13, 13 : i64
+       %15 = add %14, 14 : i64
+       %16 = add %15, 15 : i64
+       %17 = add %16, 16 : i64
+       %18 = add %17, 17 : i64
+       %19 = add %18, 18 : i64
+       %20 = add %19, 19 : i64
+       %21 = add %20, 20 : i64
+       %22 = add %21, 21 : i64
+       %23 = add %22, 22 : i64
+       %24 = add %23, 23 : i64
+       %25 = add %24, 24 : i64
+       %26 = add %25, 25 : i64
+       %27 = add %26, 26 : i64
+       %28 = add %27, 27 : i64
+       %29 = add %28, 28 : i64
+       %30 = add %29, 29 : i64
+       return %30
+     }
+     function @pure_getter(x=%0:i64) -> i64 vars 6 {
+     entry:
+       %1 = add %0, 1 : i64
+       %2 = add %1, 2 : i64
+       %3 = add %2, 3 : i64
+       return %3
+     }")
+    [(Program _ functions _ _)
+      (let
+        [index : opt.OptFunctionIndex
+          (opt.opt-function-index-build (& functions))]
+        [graph : opt.OptCallGraph (opt.opt-callgraph-build (& index))]
+        [scc-result : opt.OptSccResult (opt.opt-scc-compute (& graph))]
+        [census : opt.OptInlineCensus
+          (opt.opt-inline-census-build (& index) (& functions))]
+        [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+        [caller-id : i64 (opt-test-symbol "caller")]
+        [site-ctx : opt.OptInlineSpanSiteCtx
+          (opt.OptInlineSpanSiteCtx caller-id 1 0 0 0 0 0 16 0)]
+        [const8-vals : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue 8)]
+        [_init-c8 : unit
+          (for [i (iterator.range 0 8)]
+            (set! (array-ref const8-vals i) (ir.CompilerIrValue.I64 (+ i 1))))]
+        [const8-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.Array const8-vals)]
+        [one-var-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))]
+        [two-var-args : ir.CompilerIrCallArgs
+          (ir.CompilerIrCallArgs.Two
+            (box
+              (ir.CompilerIrCallArgsTwo
+                (ir.CompilerIrValue.Var 0)
+                (ir.CompilerIrValue.Var 1))))]
+        (opt.opt-inline-callee-summaries-reset!)
+        (match (opt.opt-function-index-slot (& index) caller-id)
+          [(Some cslot)
+            (match (& (array-ref index.values cslot))
+              [(Function _ _ _ _ cblocks _ _)
+                (opt.opt-inline-caller-facts-install!
+                  (& index)
+                  (& census)
+                  caller-id
+                  cblocks
+                  false)])]
+          [(None) (test.assert-true false "caller slot missing")])
+        ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "const_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& const8-args)
+                      8
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >20i const-arg single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& const8-args)
+                        8
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >20i const-arg single-block dup at in-loop=0")]))]
+          [(None) (test.assert-true false "const_heavy slot missing")])
+        ;; 2) call_heavy (body-cost=9, non-trap call): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "call_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >8i non-trap call single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& one-var-args)
+                        1
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >8i non-trap call single-block dup at in-loop=0")]))]
+          [(None) (test.assert-true false "call_heavy slot missing")])
+        ;; 3) call_tiny (body-cost=2, non-trap call): admitted at both scale=0 and scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "call_tiny"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale>=4 preserves <=8i tiny call wrapper at in-loop=0")]))]
+          [(None) (test.assert-true false "call_tiny slot missing")])
+        ;; 4) bounds_heavy (body-cost=30, bounds-leaf): admitted at scale=0, refused at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "bounds_heavy"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 0)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& two-var-args)
+                      2
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale<4 admits >12i bounds-leaf single-block callee")
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (not
+                      (opt.opt-inline-single-block-site-admitted?
+                        (opt.OptInlineSpanInputs
+                          (& index)
+                          (& census)
+                          (& scc-result)
+                          (& spans))
+                        (- 0 1)
+                        callee
+                        cname
+                        (& two-var-args)
+                        2
+                        0
+                        cvars
+                        cblocks
+                        cret
+                        (& site-ctx)))
+                    "scale>=4 refuses >12i bounds-leaf dup at in-loop=0")]))]
+          [(None) (test.assert-true false "bounds_heavy slot missing")])
+        ;; 5) pure_getter (call-free <=16i): admitted at scale=4
+        (match (opt.opt-function-index-slot
+          (& index)
+          (opt-test-symbol "pure_getter"))
+          [(Some slot)
+            (let
+              [callee (& (array-ref index.values slot))]
+              (match callee
+                [(Function cname _ cret cvars cblocks _ _)
+                  (opt.opt-inline-static-set-program-instrs! 262144)
+                  (test.assert-true
+                    (opt.opt-inline-single-block-site-admitted?
+                      (opt.OptInlineSpanInputs
+                        (& index)
+                        (& census)
+                        (& scc-result)
+                        (& spans))
+                      (- 0 1)
+                      callee
+                      cname
+                      (& one-var-args)
+                      1
+                      0
+                      cvars
+                      cblocks
+                      cret
+                      (& site-ctx))
+                    "scale>=4 preserves call-free getter at in-loop=0")]))]
+          [(None) (test.assert-true false "pure_getter slot missing")])
+        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-callee-summaries-reset!))]))

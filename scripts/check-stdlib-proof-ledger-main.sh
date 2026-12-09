@@ -1,6 +1,6 @@
 #!/bin/sh
 # Freshness of the committed stdlib proof ledger on main: the `ledger-freshness`
-# job of .github/workflows/self-compile-reference.yml. PR CI runs the
+# job of .github/workflows/stdlib-proof-ledger-main.yml. PR CI runs the
 # stdlib-proof-ledger gate only when a change selects it, so a squash merge can
 # land ledger rows that are stale on the combined tree. This runs exactly that
 # gate (scripts/verify-stdlib-proof-ledger.sh --verify, which includes

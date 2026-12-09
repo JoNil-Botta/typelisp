@@ -54,7 +54,8 @@
       (match (tlci_core.tlci-aux-pack-rodata
         (& (tlci_core.tlci-empty-bytes))
         sections)
-        [(Ok packed) (set! bound (inspect.tlci-inspect-source-binding packed))]
+        [(Ok packed)
+          (set! bound (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (set!
         (array-ref sections 0)
@@ -66,7 +67,7 @@
         (& (tlci_core.tlci-empty-bytes))
         sections)
         [(Ok packed)
-          (set! unsupported (inspect.tlci-inspect-source-binding packed))]
+          (set! unsupported (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (set!
         (array-ref sections 0)
@@ -78,11 +79,11 @@
         (& (tlci_core.tlci-empty-bytes))
         sections)
         [(Ok packed)
-          (set! malformed (inspect.tlci-inspect-source-binding packed))]
+          (set! malformed (inspect.tlci-inspect-source-binding (& packed)))]
         [_ unit])
       (let
         [missing : String
-          (inspect.tlci-inspect-source-binding (tlci_core.tlci-empty-bytes))]
+          (inspect.tlci-inspect-source-binding (& (tlci_core.tlci-empty-bytes)))]
         (if (and
           (string.contains (& bound) (& bound-schema))
           (string.contains (& bound) (& bound-digest))
@@ -335,6 +336,26 @@
           "B:")
         "one\n\n  two")
       (io.panic "explain: section extraction failed"))))
+
+(cfg
+  test
+  (test
+    diagnostic-summary-record-fields
+    (unless
+      (and
+        (string.eq
+          (&
+            (events.record-text
+              (events.diagnostic-summary-record
+                (events.DiagnosticSummary (events.Parse) 50 50 true 0))))
+          "{\"schema_version\":1,\"kind\":\"diagnostic-summary\",\"code\":\"E0900\",\"phase\":\"parse\",\"reported_errors\":50,\"budget\":50,\"truncated\":true,\"suppressed_declarations\":0}\n")
+        (string.eq
+          (&
+            (events.record-text
+              (events.diagnostic-summary-record
+                (events.DiagnosticSummary (events.Typecheck 7) 3 50 false 2))))
+          "{\"schema_version\":1,\"kind\":\"diagnostic-summary\",\"code\":\"E0900\",\"phase\":\"typecheck\",\"reported_errors\":3,\"budget\":50,\"truncated\":false,\"suppressed_declarations\":2,\"unchecked_declarations\":7}\n"))
+      (io.panic "events: diagnostic-summary record mismatch"))))
 
 (cfg
   test

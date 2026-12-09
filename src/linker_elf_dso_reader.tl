@@ -1643,6 +1643,22 @@
           (set! i (+ i 1)))
         (elf.ElfSpan 0 0))]))
 
+;: A dynamic symbol another module can bind to: defined, global, weak or
+;: unique, with default or protected visibility. Lookup and provider selection
+;: (#8293) share this admission.
+(define (exported? [symbol : (& elf.ElfSymbol)]) : bool
+  (and
+    (!= symbol.raw-section 0)
+    (match symbol.binding
+      [(Global) true]
+      [(Weak) true]
+      [(GnuUnique) true]
+      [_ false])
+    (match symbol.visibility
+      [(DefaultVisibility) true]
+      [(Protected) true]
+      [_ false])))
+
 (define (lookup-match?
   [object : (& o (DsoObject input))]
   [index : i64]
@@ -1652,16 +1668,7 @@
     [symbol : (& o elf.ElfSymbol) (& (array-ref object.symbols index))]
     (unless
       (and
-        (not (= symbol.raw-section 0))
-        (match symbol.binding
-          [(Global) true]
-          [(Weak) true]
-          [(GnuUnique) true]
-          [_ false])
-        (match symbol.visibility
-          [(DefaultVisibility) true]
-          [(Protected) true]
-          [_ false])
+        (exported? symbol)
         (equal-name? object.bytes (& symbol.name) request.name check))
       (return false))
     (let

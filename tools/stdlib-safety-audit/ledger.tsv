@@ -620,6 +620,7 @@ coverage	function:stdlib.fs_rooted_windows/never-cancel	unreviewed
 coverage	function:stdlib.fs_rooted_windows/ok-outcome?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-mutation-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-owned-mutation	unreviewed
+coverage	function:stdlib.fs_rooted_windows/publication-volume	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publish-owned-directory!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/query-info	unreviewed
 coverage	function:stdlib.fs_rooted_windows/relative-open-error	unreviewed

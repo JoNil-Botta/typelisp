@@ -85,3 +85,9 @@ src/tests/fixtures/coff_object_amd64/*.bin binary
 src/tests/fixtures/coff_object_amd64/*.shape text eol=lf
 tests/integration/linker_pe/fixtures/coff_library_amd64/*.bin binary
 tests/integration/linker_pe/fixtures/coff_library_amd64/*.lib.in binary
+# Import-library oracles (#7127) and GNU dlltool-topology members (#11108).
+tests/fixtures/coff_import_library_amd64/*.lib.in binary
+tests/fixtures/coff_import_library_amd64/*.def text eol=lf
+tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/*.in binary
+tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/*.bin binary
+tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/src/*.s.in text eol=lf

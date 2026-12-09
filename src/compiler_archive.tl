@@ -149,7 +149,10 @@
 ;; Microsoft bigobj objects share the short-import signature (Sig1 0, Sig2
 ;; 0xFFFF), so those payloads take the COFF reader's full classification
 ;; (version, class ID and header); only a checked object is a member.
-(define (supported-payload? [bytes : (& str)] [windows? : bool]) : bool
+(define (supported-payload?
+  [bytes : (& str)]
+  [windows? : bool]
+  [imports? : bool]) : bool
   (and
     (not (string.is-string-prefix-at bytes "!<arch>\n" 0))
     (not (string.is-string-prefix-at bytes "!<thin>\n" 0))
@@ -164,6 +167,7 @@
         (& (buf.to-array (buf.from-bytes (buf.str-as-bytes bytes))))
         (& (cor.default-limits)))
         [(Object _) true]
+        [(ShortImport) imports?]
         [_ false]))))
 
 (define (member-error [ordinal : i64] [message : String]) : String
@@ -172,6 +176,7 @@
 (define (layout
   [members : (& m (Slice object.Member))]
   [windows? : bool]
+  [imports? : bool]
   [limits : (& core.ArchiveLimits)]) : ResultLayout
   (let
     [count (array-length members)]
@@ -235,7 +240,7 @@
                   [(Windows) true]
                   [(Linux) false]))
               (object.valid-member-name? name)
-              (supported-payload? bytes windows?))
+              (supported-payload? bytes windows? imports?))
             (return
               (Err (member-error i "invalid name, object format or payload"))))
           (when
@@ -591,13 +596,26 @@
   [members : (__tl_dyn-array object.Member)]
   [format : target.CompilerBackendTarget]
   [limits : core.ArchiveLimits]) : ResultArchive
+  (encode-profile members format limits false))
+
+;; The import-library profile (#7127) also admits short import payloads.
+(define (encode-import-library
+  [members : (__tl_dyn-array object.Member)]
+  [limits : core.ArchiveLimits]) : ResultArchive
+  (encode-profile members (Windows) limits true))
+
+(define (encode-profile
+  [members : (__tl_dyn-array object.Member)]
+  [format : target.CompilerBackendTarget]
+  [limits : core.ArchiveLimits]
+  [imports? : bool]) : ResultArchive
   (let
     [windows?
       (match format
         [(Windows) true]
         [(Linux) false])]
     [view (slice-view members 0 (array-length members))]
-    [plan (try (layout view windows? (& limits)))]
+    [plan (try (layout view windows? imports? (& limits)))]
     [count (length view)]
     [prefix (special-count (& plan) windows?)]
     [rows (__tl_make-array output.ArchiveEncodeMember (+ prefix count))]
@@ -726,7 +744,7 @@
         [(Linux) false])]
     [profile (profile windows?)]
     [plan
-      (match (layout members windows? (& limits))
+      (match (layout members windows? false (& limits))
         [(Ok plan) plan]
         [(Err _)
           (return
@@ -1383,7 +1401,8 @@
                 bytes
                 member.content-offset
                 member.content-size)
-              windows?)
+              windows?
+              false)
             (ar.fail!
               (&mut check)
               (Container (InvalidMember))

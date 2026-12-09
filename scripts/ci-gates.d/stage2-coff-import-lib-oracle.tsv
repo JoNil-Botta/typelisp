@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-coff-import-lib-oracle	1182	linux	COFF import library writer vs llvm-dlltool	bootstrap-compiler	stage2	1024	-	scripts/verify-coff-import-lib.sh	linux-2	-	compiler,stdlib,corpus	Builds tools/coff-import-lib with the staged compiler and compares its import libraries with llvm-dlltool.

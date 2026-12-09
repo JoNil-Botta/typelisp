@@ -1,0 +1,11 @@
+# dlltool make_tail output for x86_64 (DLL example.dll, library libexample.a).
+	.section	.idata$4
+	.long	0
+	.long	0
+	.section	.idata$5
+	.long	0
+	.long	0
+	.section	.idata$7
+	.global	libexample_a_iname
+libexample_a_iname:
+	.ascii	"example.dll\0"

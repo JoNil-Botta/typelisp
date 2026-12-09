@@ -1,0 +1,4 @@
+# Safety corpus cases: a comptime layout that is not known yet is reported at the type, never guessed (#11054, #11055).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+ctfe_unpublished_alias_layout_reject|check-fail|tests/safety/ctfe_unpublished_alias_layout_reject.tl|tests/safety/ctfe_unpublished_alias_layout_reject.tl:14:31|error[E0506]: size-of expects a known type argument

@@ -1,0 +1,7 @@
+/* Archive members for scripts/verify-sframe-merge.sh: `libuse` is extracted
+   by reference; the member holding `libunused` is never selected. */
+#ifdef UNUSED_MEMBER
+int libunused(int x) { return x * 7; }
+#else
+int libuse(int x) { return x * 5; }
+#endif

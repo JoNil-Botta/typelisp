@@ -483,6 +483,39 @@ typelisp fetch --locked
 typelisp test --frozen
 ```
 
+`typelisp tree [--manifest-path <file>] [--target <target>]
+[--dependency-context normal|test] [--invert <selector>|--duplicates]` lists
+the root package's direct dependencies in manifest order (default context
+`test`). The root owns every normal dependency, so the graph is one level deep.
+Each line names the alias, the package (`?` until its manifest is read), the
+declared source, the locked commit, and a status:
+
+```text
+app 1 (target linux-x86_64, dependency context normal)
+  util -> util 0.2.0 (path "../util")  active
+  zcore -> pin_dep 1 (git "https://github.com/a/core.git" rev "0123...") locked 0123...  active
+  later -> ? (git "https://github.com/a/core.git" tag "v1")  unresolved: no typelisp.lock row
+  kit -> ? (path "../kit")  omitted: test-only, inactive in dependency context normal
+```
+
+`active` dependencies have a readable manifest. `omitted` dependencies are
+inactive for the selected target or context, and their checkout is never
+opened. `unresolved` dependencies are active but have no `typelisp.pkg`, no
+`typelisp.lock` (or no matching row), or no package cache entry for the locked
+commit. `tree` reads only the manifest, the lock, and the package cache: it
+never fetches, writes the lock, builds, or runs anything, so run `fetch` to
+resolve an unresolved remote. An invalid lock or root manifest fails with no
+output; an invalid dependency manifest prints its diagnostic, marks the line
+`unresolved: invalid typelisp.pkg`, and exits 1.
+
+`--duplicates` keeps the lines that share one source with another alias, that
+provide a package name another source also provides, or that pin the same
+remote differently, each naming the first such alias in manifest order.
+`--invert <selector>` prints one source and the root's edges to it. The
+selector is an alias first, then a package name; a package name that several
+sources provide is ambiguous and the error lists their aliases. An unknown
+selector lists the declared aliases.
+
 Macro-free packages use a metadata-only image. Macro-defining packages include
 one deterministic registration-table record per package-owned macro. Supported
 expression/value transformer bodies compile into native template (nested calls,

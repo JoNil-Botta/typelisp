@@ -206,6 +206,17 @@
             (cdiag.compiler-diagnostic-list-get diagnostics index)))
         (set! index (+ index 1))))))
 
+;; `path` relative to the invocation directory or the import root that holds
+;; it, with `/` separators, so reports do not depend on how inputs are spelled.
+(define (selfhost-expand-portable
+  [config : (& config SelfhostExpandConfig)]
+  [path : (& path str)])
+  (:cold) : String
+  (cli_option.cli-portable-path
+    path
+    (& config.paths.cwd)
+    (& config.options.stdlib-bindings)))
+
 ;; --- machine output ----------------------------------------------------------
 (define (selfhost-expand-json-position
   [out : (&mut out events.EventRecord)]
@@ -237,11 +248,12 @@
   (selfhost-expand-json-position out source end-line end-col)
   (events.append out "}"))
 
-;; An invocation: its macro, the path that defines it, and its call-site span.
+;; An invocation: its macro, the path that defines it, its call-site span,
+;; and the route that ran its transformer. A call site outside the inspected
+;; source carries no byte offsets.
 (define (selfhost-expand-json-frame
   [out : (&mut out events.EventRecord)]
   [config : (& config SelfhostExpandConfig)]
-  [path : (& path str)]
   [source : (& source cdiag.CompilerDiagnosticSource)]
   [frame : (& frame expand.CompilerExpandFrame)])
   (:cold) : unit
@@ -252,39 +264,43 @@
     (&
       (if (string.eq (& frame.module-path) "")
         ""
-        (cli_option.cli-portable-path
-          (& frame.module-path)
-          (& config.paths.cwd)
-          (& config.options.stdlib-bindings)))))
+        (selfhost-expand-portable config (& frame.module-path)))))
   (events.field out "call_site")
-  (selfhost-expand-json-span
-    out
-    path
-    source
-    frame.start-line
-    frame.start-col
-    frame.end-line
-    frame.end-col))
+  (let
+    [elsewhere : cdiag.CompilerDiagnosticSource
+      (cdiag.compiler-diagnostic-source-unavailable)]
+    (selfhost-expand-json-span
+      out
+      (& (selfhost-expand-portable config (& frame.call-path)))
+      (if (string.eq (& frame.call-path) (& config.input-path))
+        source
+        (& elsewhere))
+      frame.start-line
+      frame.start-col
+      frame.end-line
+      frame.end-col))
+  (events.string-field out "route" (& frame.route)))
 
 ;; `frames` as an array under `key`, each with its depth.
 (define (selfhost-expand-json-frames
   [out : (&mut out events.EventRecord)]
   [config : (& config SelfhostExpandConfig)]
-  [path : (& path str)]
   [source : (& source cdiag.CompilerDiagnosticSource)]
   [key : (& key str)]
-  [frames : (& frames expand.CompilerExpandFrames)])
+  [frames : (& frames expand.CompilerExpandFrames)]
+  [start : i64]
+  [end : i64])
   (:cold) : unit
   (events.field out key)
   (events.append out "[")
-  (for [index (iterator.range 0 frames.len)]
+  (for [index (iterator.range start end)]
     (let
       [frame : expand.CompilerExpandFrame
         (expand.compiler-expand-frame-ref frames index)]
-      (when (> index 0) (events.append out ","))
+      (when (> index start) (events.append out ","))
       (events.append out "{\"depth\":")
       (events.append out (string.int->string frame.depth))
-      (selfhost-expand-json-frame out config path source (& frame))
+      (selfhost-expand-json-frame out config source (& frame))
       (events.append out "}")))
   (events.append out "]"))
 
@@ -393,27 +409,23 @@
   [selection : (& selection expand.CompilerExpandSelection)])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-expansion" config (& path))]
     [frames : (& selection expand.CompilerExpandFrames) (& selection.frames)]
     (selfhost-expand-json-frame
       (&mut out)
       config
-      (& path)
       source
       (& (expand.compiler-expand-frame-ref frames (- frames.len 1))))
     (selfhost-expand-json-frames
       (&mut out)
       config
-      (& path)
       source
       "frames"
-      frames)
+      frames
+      0
+      frames.len)
     (events.string-field (&mut out) "expansion" (& selection.text))
     (selfhost-expand-json-segments
       (&mut out)
@@ -453,24 +465,39 @@
   [truncated : bool])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-invocations" config (& path))]
     (selfhost-expand-json-frames
       (&mut out)
       config
-      (& path)
       source
       "invocations"
-      frames)
+      frames
+      0
+      frames.len)
     (selfhost-expand-json-bool (&mut out) "truncated" truncated)
     (events.int-field (&mut out) "max_depth" config.max-depth)
     (events.int-field (&mut out) "limit" expand.compiler-expand-list-limit)
     out))
+
+;; The row after the invocation chain of the declaration that starts at row
+;; `start` of `frames`: the next depth-1 row, or the end.
+(define (selfhost-expand-chain-end
+  [frames : (& frames expand.CompilerExpandFrames)]
+  [start : i64])
+  (:cold) : i64
+  (let
+    [end : i64 (+ start 1)]
+    (while (and
+      (< end frames.len)
+      (>
+        (array-ref
+          frames.slots
+          (+ (* end expand.compiler-expand-frame-words) 6))
+        1))
+      (set! end (+ end 1)))
+    end))
 
 (define (selfhost-expand-declarations-note)
   (:cold) : String
@@ -484,31 +511,41 @@
   [decls : (& decls expand.CompilerExpandDecls)])
   (:cold) : events.EventRecord
   (let
-    [path : String
-      (cli_option.cli-portable-path
-        (& config.input-path)
-        (& config.paths.cwd)
-        (& config.options.stdlib-bindings))]
+    [path : String (selfhost-expand-portable config (& config.input-path))]
     [out : events.EventRecord
       (selfhost-expand-json-begin "macro-declarations" config (& path))]
+    [row : i64 0]
     (events.field (&mut out) "declarations")
     (events.append (&mut out) "[")
-    (for [index (iterator.range 0 decls.frames.len)]
-      (when (> index 0) (events.append (&mut out) ","))
-      (events.append (&mut out) "{\"kind\":")
-      (events.json-quote (&mut out) (& (svec.get (& decls.kinds) index "")))
-      (events.nullable-string-field
-        (&mut out)
-        "name"
-        (& (svec.get (& decls.names) index "")))
-      (selfhost-expand-json-frame
-        (&mut out)
-        config
-        (& path)
-        source
-        (& (expand.compiler-expand-frame-ref (& decls.frames) index)))
-      (events.append (&mut out) "}"))
+    (for [index (iterator.range 0 (svec.len (& decls.kinds)))]
+      (let
+        [end : i64 (selfhost-expand-chain-end (& decls.frames) row)]
+        (when (> index 0) (events.append (&mut out) ","))
+        (events.append (&mut out) "{\"kind\":")
+        (events.json-quote (&mut out) (& (svec.get (& decls.kinds) index "")))
+        (events.nullable-string-field
+          (&mut out)
+          "name"
+          (& (svec.get (& decls.names) index "")))
+        (selfhost-expand-json-frame
+          (&mut out)
+          config
+          source
+          (& (expand.compiler-expand-frame-ref (& decls.frames) row)))
+        (selfhost-expand-json-frames
+          (&mut out)
+          config
+          source
+          "frames"
+          (& decls.frames)
+          row
+          end)
+        (events.append (&mut out) "}")
+        (set! row end)))
     (events.append (&mut out) "]")
+    (selfhost-expand-json-bool (&mut out) "truncated" decls.truncated)
+    (events.int-field (&mut out) "max_depth" config.max-depth)
+    (events.int-field (&mut out) "limit" expand.compiler-expand-list-limit)
     (events.string-field
       (&mut out)
       "note"
@@ -529,7 +566,9 @@
             (text_buf.append
               (text_buf.append-int
                 (text_buf.append
-                  (text_buf.append buf (string.copy (& config.input-path)))
+                  (text_buf.append
+                    buf
+                    (selfhost-expand-portable config (& frame.call-path)))
                   ":")
                 frame.start-line)
               ":")
@@ -538,6 +577,25 @@
         frame.end-line)
       ":")
     frame.end-col))
+
+;; `buf` followed by `macro at span (route)` and a newline.
+(define (selfhost-expand-frame-line
+  [buf : text_buf.TextBuf]
+  [config : (& config SelfhostExpandConfig)]
+  [frame : (& frame expand.CompilerExpandFrame)])
+  (:cold) : text_buf.TextBuf
+  (let
+    [out : text_buf.TextBuf
+      (selfhost-expand-frame-span
+        (text_buf.append
+          (text_buf.append buf (string.copy (& frame.macro-name)))
+          " at ")
+        config
+        frame)]
+    (text_buf.append! out " (")
+    (text_buf.append! out (string.copy (& frame.route)))
+    (text_buf.append! out ")\n")
+    out))
 
 ;: The readable report: the selected invocation, its frames from the outermost
 ;: invocation inward, the names the macro introduced, and the checked
@@ -557,9 +615,13 @@
     (text_buf.append! out "macro: ")
     (text_buf.append! out (string.copy (& selected.macro-name)))
     (text_buf.append! out "\ndefined in: ")
-    (text_buf.append! out (string.copy (& selected.module-path)))
+    (text_buf.append!
+      out
+      (selfhost-expand-portable config (& selected.module-path)))
     (text_buf.append! out "\ninvoked at: ")
     (set! out (selfhost-expand-frame-span out config (& selected)))
+    (text_buf.append! out "\nroute: ")
+    (text_buf.append! out (string.copy (& selected.route)))
     (text_buf.append! out "\nframes:\n")
     (for [index (iterator.range 0 frames.len)]
       (let
@@ -568,10 +630,7 @@
         (text_buf.append! out "  ")
         (text_buf.append-int! out frame.depth)
         (text_buf.append! out ". ")
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set! out (selfhost-expand-frame-line out config (& frame)))))
     (when
       (> names 0)
       (text_buf.append! out "generated names:\n")
@@ -617,10 +676,7 @@
           (expand.compiler-expand-frame-ref frames index)]
         (for [_ (iterator.range 0 frame.depth)]
           (text_buf.append! out "  "))
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set! out (selfhost-expand-frame-line out config (& frame)))))
     (when
       truncated
       (text_buf.append! out "; truncated: more than ")
@@ -630,32 +686,52 @@
       (text_buf.append! out " levels\n"))
     (text_buf.render out)))
 
-;; The generated declarations and their invocations.
+;; The generated declarations, each with its invocation and the invocations
+;; nested inside it.
 (define (selfhost-expand-declarations-report
   [config : (& config SelfhostExpandConfig)]
   [decls : (& decls expand.CompilerExpandDecls)])
   (:cold) : String
   (let
+    [count : i64 (svec.len (& decls.kinds))]
     [out : text_buf.TextBuf
       (text_buf.append
         (text_buf.empty)
-        (if (= decls.frames.len 0)
+        (if (= count 0)
           "generated declarations: none\n"
           "generated declarations:\n"))]
-    (for [index (iterator.range 0 decls.frames.len)]
+    [row : i64 0]
+    (for [index (iterator.range 0 count)]
       (let
-        [frame : expand.CompilerExpandFrame
-          (expand.compiler-expand-frame-ref (& decls.frames) index)]
+        [end : i64 (selfhost-expand-chain-end (& decls.frames) row)]
         [name : String (svec.get (& decls.names) index "")]
         (text_buf.append! out "  ")
         (text_buf.append! out (svec.get (& decls.kinds) index ""))
         (unless (string.eq (& name) "") (text_buf.append! out " "))
         (text_buf.append! out name)
         (text_buf.append! out " from ")
-        (text_buf.append! out (string.copy (& frame.macro-name)))
-        (text_buf.append! out " at ")
-        (set! out (selfhost-expand-frame-span out config (& frame)))
-        (text_buf.append! out "\n")))
+        (set!
+          out
+          (selfhost-expand-frame-line
+            out
+            config
+            (& (expand.compiler-expand-frame-ref (& decls.frames) row))))
+        (for [nested (iterator.range (+ row 1) end)]
+          (let
+            [frame : expand.CompilerExpandFrame
+              (expand.compiler-expand-frame-ref (& decls.frames) nested)]
+            (text_buf.append! out "    ")
+            (text_buf.append-int! out frame.depth)
+            (text_buf.append! out ". ")
+            (set! out (selfhost-expand-frame-line out config (& frame)))))
+        (set! row end)))
+    (when
+      decls.truncated
+      (text_buf.append! out "; truncated: more than ")
+      (text_buf.append-int! out expand.compiler-expand-list-limit)
+      (text_buf.append! out " declarations, or invocations nested deeper than ")
+      (text_buf.append-int! out config.max-depth)
+      (text_buf.append! out " levels\n"))
     (text_buf.append! out "; ")
     (text_buf.append! out (selfhost-expand-declarations-note))
     (text_buf.append! out "\n")

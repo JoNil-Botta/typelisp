@@ -320,7 +320,9 @@ Summary:
     invocation that covers a position, with every enclosing invocation from
     the outermost inward. Without --at, list every invocation of the file.
     The expansion is the production expansion the check used; inspecting it
-    never builds or runs code.
+    never builds or runs code. Each invocation reports the route that ran its
+    transformer, native TLCI code or source CTFE; the route never changes the
+    expansion. Generated declarations list the invocations nested inside them.
 
 Options:
     --message-format <human|json>  Write versioned macro records to stdout in json mode

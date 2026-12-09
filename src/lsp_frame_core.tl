@@ -8477,7 +8477,13 @@
                   manifest.deps
                   (build_run_core.source-tool-package-deps-view
                     (& manifest.deps)
-                    (lsp-package-dep-context (& directory) path)
+                    (lsp-package-dep-context
+                      (&
+                        (compiler_load.compiler-load-normalize-path
+                          (compiler_load.compiler-load-join-root-path
+                            (string.copy (& directory))
+                            (string.copy (& manifest.entry)))))
+                      path)
                     (target_cfg.clone-compiler-target-cfg
                       (& resolved.values.target))))]
               [manifests : (__tl_dyn-array
@@ -8516,23 +8522,17 @@
                     manifest-path
                     ""))))])])))
 
-;: The dependency view of an editor check of `path` in the package rooted at
-;: `directory`. The editor checks a document without `cfg test`, as production
-;: source in the normal view; a document under a `tests` directory, which
-;: package discovery leaves to test validation, sees test-only dependencies.
-(define (lsp-package-dep-context [directory : (& str)] [path : (& str)]) : package_dep_core.PackageDepContext
-  (let
-    [skip : i64
-      (if (string.is-string-prefix-at path directory 0)
-        (string.string-length directory)
-        0)]
-    [relative : String
-      (cat.str-cat
-        "/"
-        (string.substring path skip (- (string.string-length path) skip)))]
-    (if (string.contains (& relative) "/tests/")
-      (package_dep_core.PackageDepContext.TestContext)
-      (package_dep_core.PackageDepContext.NormalContext))))
+;: The dependency view of an editor check of `path`. The editor checks a
+;: document without `cfg test`; the manifest entry is production source, as
+;: `check` checks it, and resolves in the normal view (the modules it loads
+;: resolve with it). Any other document may be test material, reached only
+;: under `cfg test`, so it sees test-only dependencies.
+(define (lsp-package-dep-context [entry-path : (& str)] [path : (& str)]) : package_dep_core.PackageDepContext
+  (if (string.eq
+    entry-path
+    (& (compiler_load.compiler-load-normalize-path path)))
+    (package_dep_core.PackageDepContext.NormalContext)
+    (package_dep_core.PackageDepContext.TestContext)))
 
 (define (lsp-resolved-cfgs [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs

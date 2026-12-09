@@ -3700,9 +3700,10 @@
       [(OkIoUnit) unit]
       [(ErrIoUnit _) unit])))
 
-;; The editor checks a document as production source: a test-only dependency
-;; is inactive for it unless the import is test material or the document is a
-;; repository test root (#10835).
+;; The editor checks the manifest entry as production source: a test-only
+;; dependency is inactive for it unless the import is test material. Any other
+;; document, such as a support file only tests import or a repository test
+;; root, may be test material and sees test-only dependencies (#10835).
 (test
   lsp-frame-package-dep-view-per-document
   (compiler_load.compiler-load-session-cache-disable-for-test!)
@@ -3742,6 +3743,8 @@
       (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/src/main.tl")]
     [test-root-uri : String
       (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/tests/kit_use.tl")]
+    [support-uri : String
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_dep_view/src/support.tl")]
     (lsp.lsp-workspace-roots-add-uri! (&mut state.workspace.roots) root)
     (set!
       state
@@ -3792,6 +3795,22 @@
         (& state.documents)
         (& test-root-uri))
       (io.panic "a repository test root lost its test-only dependency"))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          support-uri
+          "(import kit.src.lib as kit)
+(define (kit-seven) : i64 (kit.seven))"
+          1)
+        transport
+        job))
+    (unless
+      (lsp-documents-smoke-check-cache-ok? (& state.documents) (& support-uri))
+      (io.panic
+        "a support file only tests import lost its test-only dependency"))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

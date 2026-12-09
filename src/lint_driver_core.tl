@@ -2351,6 +2351,12 @@
             (if observed?
               (parser.compiler-parse-state-cfgs parse-state cfgs)
               cfgs)]
+          ;; Only production source gets a production check beside its tests;
+          ;; a package source only test material reaches is test material.
+          [production-source? : bool
+            (match context
+              [(FileContext) true]
+              [(PackageContext _ _ _ _ production-source?) production-source?])]
           [cfg-shift : i64
             (if tests?
               (selfhost-lint-source-cfg-test-shift (& source) cfgs typed-cfgs)
@@ -2374,15 +2380,19 @@
                 coverage
                 reborrow)]
             ;; The test phase sees every declaration but `main` and code that
-            ;; `test` deselects; with neither and one dependency view it is the
-            ;; only check.
+            ;; `test` deselects; with neither and one dependency view, or for
+            ;; test material, it is the only check.
             [(not
-                (or
-                  (selfhost-lint-program-has-main? (& program))
-                  (selfhost-lint-context-test-only-deps? context)
-                  (!=
-                    (bit-and cfg-shift selfhost-lint-cfg-shift-production-only)
-                    0)))
+                (and
+                  production-source?
+                  (or
+                    (selfhost-lint-program-has-main? (& program))
+                    (selfhost-lint-context-test-only-deps? context)
+                    (!=
+                      (bit-and
+                        cfg-shift
+                        selfhost-lint-cfg-shift-production-only)
+                      0))))
               (let
                 ;; When enabling `test` changes a cfg predicate, that check
                 ;; parses the text with its own cfgs.
@@ -4829,7 +4839,7 @@
     final-status))
 
 ;: The package sources reachable from the manifest entry without `test`, the
-;: sources `check` loads with the entry. A closure that cannot be read keeps
+;: sources `check` loads with the entry, as normalized paths. A closure that cannot be read keeps
 ;: the entry alone, whose production check then reports the failure.
 (define (selfhost-lint-package-production-sources
   [source-set : (& package_source_core.PackageSourceSet)]
@@ -4846,7 +4856,15 @@
       true
       (selfhost-lint-language-cfgs invocation)
       invocation)
-      [(Ok sources) sources]
+      [(Ok sources)
+        (let
+          [normalized : lint_svec.Vec (lint_svec.new)]
+          (for [index (iterator.range 0 (lint_svec.len (& sources)))]
+            (lint_svec.push-ref!
+              (&mut normalized)
+              (compiler_load.compiler-load-normalize-path
+                (lint_svec.get (& sources) index ""))))
+          normalized)]
       [(Err _)
         (let
           [entry-only : lint_svec.Vec (lint_svec.new)]
@@ -4863,9 +4881,9 @@
   (match context
     [(FileContext) (FileContext)]
     [(PackageContext manifest-dir normal-deps test-deps options _)
-      (if (selfhost-lint-package-source-list-contains-from
+      (if (lint_svec.contains?
         production-sources
-        path)
+        (& (compiler_load.compiler-load-normalize-path path)))
         (PackageContext
           (string.copy manifest-dir)
           (compiler_load.clone-compiler-pkg-deps normal-deps)

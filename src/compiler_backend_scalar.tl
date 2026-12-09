@@ -3183,6 +3183,11 @@
   (let
     [fs : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
+    ;; SCAV2: flush any emergency-borrowed scratch before frame teardown and
+    ;; the tail jump so the enclosing emergency-wrap does not append an
+    ;; unreachable restore after `jmp`.
+    [emergency-restore : String
+      (compiler-backend-emergency-restore-before-jumps backend-state)]
     (if (be_state.compiler-backend-function-state-bool?
       fs
       be_state.compiler-backend-function-bool-direct-rsp-active)
@@ -3192,6 +3197,7 @@
             fs
             be_state.compiler-backend-function-i64-direct-rsp-sub-s)]
         (str_cat.str-cat
+          emergency-restore
           (compiler-backend-vzeroupper-for
             backend-state
             be_state.compiler-backend-function-bool-vzeroupper-calls)
@@ -3202,6 +3208,7 @@
           target
           "\n"))
       (str_cat.str-cat
+        emergency-restore
         (compiler-backend-vzeroupper-for
           backend-state
           be_state.compiler-backend-function-bool-vzeroupper-calls)
@@ -14461,7 +14468,6 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [fty : compiler_ast_types.AstType]
-  [return-tail : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [rhs-operand : String
@@ -14489,8 +14495,7 @@
             (compiler-backend-float-suffix fty)
             " "
             rhs-operand
-            ", %xmm0\n"
-            return-tail)))
+            ", %xmm0\n")))
       (let
         [lhs-reg : String
           (compiler-backend-float-value-register backend-state assignments lhs)]
@@ -14535,8 +14540,7 @@
             (compiler-backend-float-suffix fty)
             " "
             rhs-temp
-            ", %xmm0\n"
-            return-tail))))))
+            ", %xmm0\n"))))))
 
 (define (compiler-backend-emit-float-compare-return
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -14544,7 +14548,6 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [fty : compiler_ast_types.AstType]
-  [return-tail : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_facts.compiler-backend-compare-op? op)
     (let
@@ -14559,14 +14562,12 @@
           backend-state)]
       (if (and (not (string.eq lhs-home "")) (not (string.eq rhs-direct "")))
         (Ok
-          (str_cat.str-cat
-            (compiler-backend-float-compare-reg-asm
-              op
-              fty
-              lhs-home
-              rhs-direct
-              "%rax")
-            return-tail))
+          (compiler-backend-float-compare-reg-asm
+            op
+            fty
+            lhs-home
+            rhs-direct
+            "%rax"))
         (let
           [rhs-reg : String
             (compiler-backend-float-value-register
@@ -14644,8 +14645,7 @@
                     fty
                     lhs-temp
                     rhs-temp
-                    "%rax")
-                  return-tail)))
+                    "%rax"))))
             (let
               [lhs-asm
                 (try
@@ -14663,8 +14663,7 @@
                     fty
                     lhs-temp
                     rhs-operand
-                    "%rax")
-                  return-tail)))))))
+                    "%rax"))))))))
     (backend-err "backend: unsupported float return compare")))
 
 (define (compiler-backend-scavenge-binop-return-rhs-reg
@@ -14728,7 +14727,6 @@
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [operand-ty : compiler_ast_types.AstType]
   [lhs-asm : String]
-  [return-tail : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [rhs-home : String
@@ -14756,8 +14754,7 @@
               (be_operand.compiler-backend-type-size
                 type-segment-bases
                 operand-ty))
-            "%rax")
-          return-tail))
+            "%rax")))
       ;; Otherwise the RHS remains loadable after staging the LHS. Preserve the
       ;; LHS in memory, load RHS into %rax, and reverse the comparison.
       (let
@@ -14787,8 +14784,243 @@
                   (be_operand.compiler-backend-type-size
                     type-segment-bases
                     operand-ty))
-                "%rax"))
-            return-tail))))))
+                "%rax"))))))))
+
+(define (compiler-backend-emit-binop-return-body
+  [type-segment-bases : i64]
+  [backend-state : be_state.CompilerBackendState]
+  [types : compiler_regalloc.CompilerRegVarTypes]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [op : compiler_ir_types.CompilerIrBinOp]
+  [lhs : compiler_ir_types.CompilerIrValue]
+  [rhs : compiler_ir_types.CompilerIrValue]
+  [ty : compiler_ast_types.AstType]) : be_state.ResultCompilerBackend
+  (if (compiler-backend-binop-f64? types global-types lhs rhs ty)
+    (let
+      [fty : compiler_ast_types.AstType
+        (compiler-backend-binop-operand-ty types global-types op lhs rhs ty)]
+      (if (compiler-backend-float-arith-op? op)
+        (compiler-backend-emit-float-arith-return
+          assignments
+          op
+          lhs
+          rhs
+          fty
+          backend-state)
+        (compiler-backend-emit-float-compare-return
+          assignments
+          op
+          lhs
+          rhs
+          fty
+          backend-state)))
+    (let
+      [operand-ty : compiler_ast_types.AstType
+        (compiler-backend-binop-operand-ty types global-types op lhs rhs ty)]
+      (if (compiler-backend-signed-literal-divisor?
+        type-segment-bases
+        op
+        rhs
+        operand-ty)
+        (compiler-backend-emit-signed-literal-divmod-here
+          type-segment-bases
+          assignments
+          op
+          lhs
+          rhs
+          operand-ty
+          backend-state)
+        (let
+          [lhs-address : String
+            (compiler-backend-value-scalar-memory-operand
+              assignments
+              lhs
+              backend-state)]
+          [rhs-home : String
+            (be_facts.compiler-backend-value-register-home
+              backend-state
+              assignments
+              rhs)]
+          [rhs-address : String
+            (compiler-backend-value-scalar-memory-operand
+              assignments
+              rhs
+              backend-state)]
+          [swap-return-compare? : bool
+            (and
+              (be_facts.compiler-backend-compare-op? op)
+              (not (string.eq lhs-address ""))
+              (string.eq rhs-home "")
+              (string.eq rhs-address ""))]
+          (if swap-return-compare?
+            ;; When the LHS is already memory-addressable and a rematerialized
+            ;; RHS has no home, stage the RHS in the fixed accumulator and
+            ;; reverse the predicate.  This keeps the comparison within x86's
+            ;; one-memory-operand constraint without another scratch.
+            (let
+              [rhs-asm
+                (try
+                  (be_operand.compiler-backend-emit-load-value
+                    assignments
+                    rhs
+                    "%rax"
+                    backend-state))]
+              (Ok
+                (str_cat.str-cat
+                  rhs-asm
+                  (let
+                    [op-2 (be_operand.compiler-backend-compare-swapped-op op)]
+                    (compiler-backend-binop-compare-set-reg-asm
+                      type-segment-bases
+                      op-2
+                      operand-ty
+                      lhs-address
+                      (compiler-backend-register-part
+                        "%rax"
+                        (be_operand.compiler-backend-type-size
+                          type-segment-bases
+                          operand-ty))
+                      "%rax")))))
+            (let
+              [lhs-asm
+                (try
+                  (be_operand.compiler-backend-emit-load-value
+                    assignments
+                    lhs
+                    "%rax"
+                    backend-state))]
+              (match (compiler-backend-literal-divmod-at
+                type-segment-bases
+                op
+                rhs
+                operand-ty
+                0
+                true
+                backend-state)
+                [(Some op-asm) (Ok (str_cat.str-cat lhs-asm op-asm))]
+                [(No)
+                  (match (compiler-backend-immediate-operand-with-assignments
+                    backend-state
+                    assignments
+                    rhs)
+                    [(Some imm)
+                      (match (compiler-backend-binop-immediate-asm
+                        type-segment-bases
+                        op
+                        imm
+                        operand-ty
+                        "%rax"
+                        "%rax"
+                        (compiler-backend-value-integer-zero-with-assignments?
+                          backend-state
+                          assignments
+                          rhs))
+                        [(Some op-asm)
+                          (return (Ok (str_cat.str-cat lhs-asm op-asm)))]
+                        [(No) unit])]
+                    [(No)
+                      (let
+                        [rhs-address : String
+                          (compiler-backend-value-scalar-memory-operand
+                            assignments
+                            rhs
+                            backend-state)]
+                        (when
+                          (and
+                            (be_facts.compiler-backend-compare-op? op)
+                            (not (string.eq rhs-address "")))
+                          (return
+                            (Ok
+                              (str_cat.str-cat
+                                lhs-asm
+                                (compiler-backend-binop-compare-set-reg-asm
+                                  type-segment-bases
+                                  op
+                                  operand-ty
+                                  rhs-address
+                                  (compiler-backend-register-part
+                                    "%rax"
+                                    (be_operand.compiler-backend-type-size
+                                      type-segment-bases
+                                      operand-ty))
+                                  "%rax"))))))])
+                  (let
+                    [rhs-reg : String
+                      (compiler-backend-scavenge-binop-return-rhs-reg
+                        backend-state
+                        assignments
+                        op
+                        lhs
+                        rhs)]
+                    [rhs-frame? : bool (string.eq rhs-reg "@return-rhs-frame")]
+                    [rhs-operand : String
+                      (if rhs-frame?
+                        (compiler-backend-cycle-temp-slot-with-backend-state
+                          backend-state
+                          0)
+                        (owned_view.compiler-owned-shared-view rhs-reg))]
+                    (if rhs-frame?
+                      (compiler-backend-emit-return-compare-frame-fallback
+                        type-segment-bases
+                        assignments
+                        op
+                        rhs
+                        operand-ty
+                        lhs-asm
+                        backend-state)
+                      (let
+                        [rhs-asm
+                          (try
+                            (be_operand.compiler-backend-emit-load-value
+                              assignments
+                              rhs
+                              (compiler-backend-register-spelling rhs-reg)
+                              backend-state))]
+                        ;; %rax-pool: load rhs before lhs->%rax (see above).
+                        (Ok
+                          (str_cat.str-cat
+                            (if (and
+                              (not
+                                (string.eq
+                                  (be_facts.compiler-backend-value-register-home
+                                    backend-state
+                                    assignments
+                                    lhs)
+                                  ""))
+                              (string.eq
+                                (be_facts.compiler-backend-value-register-home
+                                  backend-state
+                                  assignments
+                                  lhs)
+                                rhs-reg))
+                              (owned_view.compiler-owned-shared-view lhs-asm)
+                              (owned_view.compiler-owned-shared-view rhs-asm))
+                            (if (and
+                              (not
+                                (string.eq
+                                  (be_facts.compiler-backend-value-register-home
+                                    backend-state
+                                    assignments
+                                    lhs)
+                                  ""))
+                              (string.eq
+                                (be_facts.compiler-backend-value-register-home
+                                  backend-state
+                                  assignments
+                                  lhs)
+                                rhs-reg))
+                              rhs-asm
+                              lhs-asm)
+                            (compiler-backend-binop-asm
+                              type-segment-bases
+                              op
+                              operand-ty
+                              rhs-operand
+                              "%rax"
+                              ""
+                              ""
+                              backend-state))))))]))))))))
 
 (define (compiler-backend-emit-binop-return
   [type-segment-bases : i64]
@@ -14803,252 +15035,30 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [ty : compiler_ast_types.AstType]) : be_state.ResultCompilerBackend
+  ;; Build the return tail AFTER emitting the binop body so any emergency-
+  ;; borrowed scratch from the binop is restored before `ret`/`jmp .Lret`.
   (let
-    [return-tail : String
-      (compiler-backend-return-tail
-        backend-state
-        source-function
-        assignments
-        vars
-        blocks)]
-    (if (compiler-backend-binop-f64? types global-types lhs rhs ty)
-      (let
-        [fty : compiler_ast_types.AstType
-          (compiler-backend-binop-operand-ty types global-types op lhs rhs ty)]
-        (if (compiler-backend-float-arith-op? op)
-          (compiler-backend-emit-float-arith-return
-            assignments
-            op
-            lhs
-            rhs
-            fty
-            return-tail
-            backend-state)
-          (compiler-backend-emit-float-compare-return
-            assignments
-            op
-            lhs
-            rhs
-            fty
-            return-tail
-            backend-state)))
-      (let
-        [operand-ty : compiler_ast_types.AstType
-          (compiler-backend-binop-operand-ty types global-types op lhs rhs ty)]
-        (if (compiler-backend-signed-literal-divisor?
+    [body
+      (try
+        (compiler-backend-emit-binop-return-body
           type-segment-bases
+          backend-state
+          types
+          global-types
+          assignments
           op
+          lhs
           rhs
-          operand-ty)
-          (let
-            [asm
-              (try
-                (compiler-backend-emit-signed-literal-divmod-here
-                  type-segment-bases
-                  assignments
-                  op
-                  lhs
-                  rhs
-                  operand-ty
-                  backend-state))]
-            (Ok (str_cat.str-cat asm return-tail)))
-          (let
-            [lhs-address : String
-              (compiler-backend-value-scalar-memory-operand
-                assignments
-                lhs
-                backend-state)]
-            [rhs-home : String
-              (be_facts.compiler-backend-value-register-home
-                backend-state
-                assignments
-                rhs)]
-            [rhs-address : String
-              (compiler-backend-value-scalar-memory-operand
-                assignments
-                rhs
-                backend-state)]
-            [swap-return-compare? : bool
-              (and
-                (be_facts.compiler-backend-compare-op? op)
-                (not (string.eq lhs-address ""))
-                (string.eq rhs-home "")
-                (string.eq rhs-address ""))]
-            (if swap-return-compare?
-              ;; When the LHS is already memory-addressable and a rematerialized
-              ;; RHS has no home, stage the RHS in the fixed accumulator and
-              ;; reverse the predicate.  This keeps the comparison within x86's
-              ;; one-memory-operand constraint without another scratch.
-              (let
-                [rhs-asm
-                  (try
-                    (be_operand.compiler-backend-emit-load-value
-                      assignments
-                      rhs
-                      "%rax"
-                      backend-state))]
-                (Ok
-                  (str_cat.str-cat
-                    rhs-asm
-                    (let
-                      [op-2 (be_operand.compiler-backend-compare-swapped-op op)]
-                      (compiler-backend-binop-compare-set-reg-asm
-                        type-segment-bases
-                        op-2
-                        operand-ty
-                        lhs-address
-                        (compiler-backend-register-part
-                          "%rax"
-                          (be_operand.compiler-backend-type-size
-                            type-segment-bases
-                            operand-ty))
-                        "%rax"))
-                    return-tail)))
-              (let
-                [lhs-asm
-                  (try
-                    (be_operand.compiler-backend-emit-load-value
-                      assignments
-                      lhs
-                      "%rax"
-                      backend-state))]
-                (match (compiler-backend-literal-divmod-at
-                  type-segment-bases
-                  op
-                  rhs
-                  operand-ty
-                  0
-                  true
-                  backend-state)
-                  [(Some op-asm)
-                    (Ok (str_cat.str-cat lhs-asm op-asm return-tail))]
-                  [(No)
-                    (match (compiler-backend-immediate-operand-with-assignments
-                      backend-state
-                      assignments
-                      rhs)
-                      [(Some imm)
-                        (match (compiler-backend-binop-immediate-asm
-                          type-segment-bases
-                          op
-                          imm
-                          operand-ty
-                          "%rax"
-                          "%rax"
-                          (compiler-backend-value-integer-zero-with-assignments?
-                            backend-state
-                            assignments
-                            rhs))
-                          [(Some op-asm)
-                            (return
-                              (Ok (str_cat.str-cat lhs-asm op-asm return-tail)))]
-                          [(No) unit])]
-                      [(No)
-                        (let
-                          [rhs-address : String
-                            (compiler-backend-value-scalar-memory-operand
-                              assignments
-                              rhs
-                              backend-state)]
-                          (when
-                            (and
-                              (be_facts.compiler-backend-compare-op? op)
-                              (not (string.eq rhs-address "")))
-                            (return
-                              (Ok
-                                (str_cat.str-cat
-                                  lhs-asm
-                                  (compiler-backend-binop-compare-set-reg-asm
-                                    type-segment-bases
-                                    op
-                                    operand-ty
-                                    rhs-address
-                                    (compiler-backend-register-part
-                                      "%rax"
-                                      (be_operand.compiler-backend-type-size
-                                        type-segment-bases
-                                        operand-ty))
-                                    "%rax")
-                                  return-tail)))))])
-                    (let
-                      [rhs-reg : String
-                        (compiler-backend-scavenge-binop-return-rhs-reg
-                          backend-state
-                          assignments
-                          op
-                          lhs
-                          rhs)]
-                      [rhs-frame? : bool
-                        (string.eq rhs-reg "@return-rhs-frame")]
-                      [rhs-operand : String
-                        (if rhs-frame?
-                          (compiler-backend-cycle-temp-slot-with-backend-state
-                            backend-state
-                            0)
-                          (owned_view.compiler-owned-shared-view rhs-reg))]
-                      (if rhs-frame?
-                        (compiler-backend-emit-return-compare-frame-fallback
-                          type-segment-bases
-                          assignments
-                          op
-                          rhs
-                          operand-ty
-                          lhs-asm
-                          return-tail
-                          backend-state)
-                        (let
-                          [rhs-asm
-                            (try
-                              (be_operand.compiler-backend-emit-load-value
-                                assignments
-                                rhs
-                                (compiler-backend-register-spelling rhs-reg)
-                                backend-state))]
-                          ;; %rax-pool: load rhs before lhs->%rax (see above).
-                          (Ok
-                            (str_cat.str-cat
-                              (if (and
-                                (not
-                                  (string.eq
-                                    (be_facts.compiler-backend-value-register-home
-                                      backend-state
-                                      assignments
-                                      lhs)
-                                    ""))
-                                (string.eq
-                                  (be_facts.compiler-backend-value-register-home
-                                    backend-state
-                                    assignments
-                                    lhs)
-                                  rhs-reg))
-                                (owned_view.compiler-owned-shared-view lhs-asm)
-                                (owned_view.compiler-owned-shared-view rhs-asm))
-                              (if (and
-                                (not
-                                  (string.eq
-                                    (be_facts.compiler-backend-value-register-home
-                                      backend-state
-                                      assignments
-                                      lhs)
-                                    ""))
-                                (string.eq
-                                  (be_facts.compiler-backend-value-register-home
-                                    backend-state
-                                    assignments
-                                    lhs)
-                                  rhs-reg))
-                                rhs-asm
-                                lhs-asm)
-                              (compiler-backend-binop-asm
-                                type-segment-bases
-                                op
-                                operand-ty
-                                rhs-operand
-                                "%rax"
-                                ""
-                                ""
-                                backend-state)
-                              return-tail)))))])))))))))
+          ty))]
+    (Ok
+      (str_cat.str-cat
+        body
+        (compiler-backend-return-tail
+          backend-state
+          source-function
+          assignments
+          vars
+          blocks)))))
 
 (define (compiler-backend-jump-label [function : (& str)] [label : i64]) : String
   (asm1 "    jmp " (& (be_operand.compiler-backend-asm-label function label))))
@@ -20597,10 +20607,14 @@
       (be_state.compiler-backend-function-state-string
         function-state
         be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
+    ;; SCAV2: flush any emergency-borrowed scratch before vzeroupper / frame
+    ;; teardown / `ret` / shared-return `jmp` so the enclosing emergency-wrap
+    ;; does not append an unreachable restore after the terminator.
     ;; Every return site leads with the upper-state duty, ahead of a shared
     ;; return's `jmp` too: shrink-wrap tail duplication copies a site's body
     ;; and gives it a bare `ret`.
     (str_cat.str-cat
+      (compiler-backend-emergency-restore-before-jumps backend-state)
       (compiler-backend-vzeroupper-for
         backend-state
         be_state.compiler-backend-function-bool-vzeroupper-ret)

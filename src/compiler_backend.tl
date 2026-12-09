@@ -4323,14 +4323,15 @@
                   (if (< rest instrs.len)
                     false
                     true))
-                (be_state.compiler-backend-asm-append
+                (be_scalar.compiler-backend-emergency-append
                   out
                   (be_scalar.compiler-backend-return-tail
                     ctx.backend-state
                     ctx.source-function
                     ctx.assignments
                     ctx.vars
-                    ctx.blocks))
+                    ctx.blocks)
+                  ctx.backend-state)
                 (return (Ok "")))]
             [(No) unit])]
         [_ unit]))
@@ -8434,7 +8435,7 @@
                     ctx.ret-ty
                     ctx.program-index)
                   (compiler-backend-emission-instr-diagnostic ctx instr)))]
-            (be_state.compiler-backend-asm-append
+            (be_scalar.compiler-backend-emergency-append
               out
               (if (string.eq plain-direct-return "")
                 (str_cat.str-cat
@@ -8443,10 +8444,14 @@
                     target-label
                     fallthrough)
                     ""
-                    (be_scalar.compiler-backend-jump-label
-                      ctx.function
-                      target-label)))
-                plain-direct-return))
+                    (str_cat.str-cat
+                      (be_scalar.compiler-backend-emergency-restore-before-jumps
+                        ctx.backend-state)
+                      (be_scalar.compiler-backend-jump-label
+                        ctx.function
+                        target-label))))
+                plain-direct-return)
+              ctx.backend-state)
             (return
               (be_state.compiler-backend-emit-instrs-continue-normal!
                 ctx.function-state
@@ -9036,14 +9041,46 @@
                             env-asm))
                         (str_cat.str-cat args-asm func-asm env-asm))]
                     (if register-only
-                      (Ok
-                        (str_cat.str-cat
-                          body-asm
-                          (be_scalar.compiler-backend-tail-jump-tail
-                            assignments
-                            vars
-                            target-addr
-                            backend-state)))
+                      (let
+                        [function-state : be_state.CompilerBackendFunctionState
+                          (be_state.compiler-backend-state-function-state
+                            backend-state)]
+                        [clo-id : i64
+                          (compiler_abi.compiler-abi-gp-register-id-from-spelling
+                            clo-reg)]
+                        ;; SCAV2: if any register was emergency-borrowed (which
+                        ;; may include `clo-reg` itself) or `clo-reg` is callee-
+                        ;; saved, `tail-jump-tail` restores those registers
+                        ;; before `jmp`. Materialize the code pointer into
+                        ;; caller-saved non-arg `%rax` first so the indirect
+                        ;; tail jump cannot dereference a restored occupant.
+                        [need-target-detach? : bool
+                          (or
+                            (be_state.compiler-backend-function-scratch-bool?
+                              function-state
+                              be_state.compiler-backend-scratch-bool-emergency-pending)
+                            (be_operand.compiler-backend-callee-saved-reg?
+                              clo-id))]
+                        (if need-target-detach?
+                          (Ok
+                            (str_cat.str-cat
+                              body-asm
+                              "    movq ("
+                              clo-reg
+                              "), %rax\n"
+                              (be_scalar.compiler-backend-tail-jump-tail
+                                assignments
+                                vars
+                                "*%rax"
+                                backend-state)))
+                          (Ok
+                            (str_cat.str-cat
+                              body-asm
+                              (be_scalar.compiler-backend-tail-jump-tail
+                                assignments
+                                vars
+                                target-addr
+                                backend-state)))))
                       (Ok
                         (str_cat.str-cat
                           body-asm
@@ -9054,7 +9091,7 @@
                             type-segment-bases
                             ty)
                           (be_scalar.compiler-backend-return-tail
-                            program-index.backend-state
+                            backend-state
                             source-function
                             assignments
                             vars

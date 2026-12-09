@@ -35609,7 +35609,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         target
         callee-id
-        blocks
+        (ir.clone-compiler-ir-block-list (& blocks))
         (ir.compiler-ir-label "entry")
         (Var 0)
         (Nil)
@@ -54595,3 +54595,385 @@ entry:
           "phi parallel move emits reg-to-reg read of %r12 before zeroing %r12")]
       [(Err _)
         (test.assert-true false "phi edge copy emission unexpectedly failed")])))
+
+(define (compiler-backend-tail-call-emergency-restore-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (let
+    [direct-id : i64 (ci.intern "tail_em_direct")]
+    [extern-id : i64 (ci.intern "tail_em_callee")]
+    [caller-id : i64 (ci.intern "tail_em_caller")]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq1
+        (&
+          (ir.CompilerIrFunction.Function
+            direct-id
+            (ir.compiler-ir-param-seq-prepend
+              (ir.CompilerIrParam.Param "x" (I64) 0)
+              (ir.compiler-ir-param-seq-empty))
+            (I64)
+            1
+            (ir.compiler-ir-block-list-empty)
+            Ordinary
+            false)))]
+    [externs : ir.CompilerIrExternSeq
+      (ir.compiler-ir-extern-seq1
+        (compiler-backend-non-direct-tail-call-extern
+          extern-id
+          "tail_em_callee"
+          (ci.intern "tl_tail_em_callee")
+          (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
+          (I64)
+          (C)))]
+    [index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.clone-compiler-ir-function-seq (& functions))
+        (ir.clone-compiler-ir-extern-seq (& externs)))]
+    [backend-state : be_state.CompilerBackendState index.backend-state]
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [_abi : unit
+      (be_state.compiler-backend-set-current-fn-abi!
+        backend-state
+        (be_state.compiler-backend-target-abi target))]
+    [_slot : unit (set-scratch-emergency-slot-offset! fs -192)]
+    (match (compiler-backend-runtime-plan-for
+      (ir.clone-compiler-ir-function-seq (& functions))
+      (ir.clone-compiler-ir-extern-seq (& externs)))
+      [(Ok plan)
+        (let
+          ;; Case 1: direct Internal tail jump on both Linux and Win64 with %r12.
+          [_em1 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+          [jmp-res : be_state.ResultCompilerBackend
+            (be_calls.compiler-backend-emit-tail-call
+              (ast.ast-node-pool-reader-type-segment-bases)
+              target
+              caller-id
+              (ir.compiler-ir-block-list-empty)
+              (ir.compiler-ir-label "entry")
+              direct-id
+              (One (I64 42))
+              (I64)
+              (regalloc.compiler-reg-assignment-table-empty)
+              (regalloc.compiler-reg-var-types-empty)
+              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+              0
+              plan
+              (ir.clone-compiler-ir-function-seq (& functions))
+              (ir.clone-compiler-ir-extern-seq (& externs))
+              index
+              (cdiag.compiler-diagnostic-at-start "" "")
+              backend-state)]
+          [jmp-wrapped : String
+            (match jmp-res
+              [(Ok head)
+                (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+              [(Err _) ""])]
+          ;; Case 2: fallback call + return-tail (Unit return normalizes -> no jmp).
+          [_em2 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+          [call-res : be_state.ResultCompilerBackend
+            (be_calls.compiler-backend-emit-tail-call
+              (ast.ast-node-pool-reader-type-segment-bases)
+              target
+              caller-id
+              (ir.compiler-ir-block-list-empty)
+              (ir.compiler-ir-label "entry")
+              extern-id
+              (One (I64 42))
+              (Unit)
+              (regalloc.compiler-reg-assignment-table-empty)
+              (regalloc.compiler-reg-var-types-empty)
+              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+              0
+              plan
+              functions
+              externs
+              index
+              (cdiag.compiler-diagnostic-at-start "" "")
+              backend-state)]
+          [call-wrapped : String
+            (match call-res
+              [(Ok head)
+                (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+              [(Err _) ""])]
+          (and
+            (asm-has?
+              jmp-wrapped
+              "    movq %r12, -192(%rbp)\n"
+              "    movq -192(%rbp), %r12\n    leave\n    jmp _tl_tail_em_direct\n")
+            (asm-lacks?
+              jmp-wrapped
+              "    jmp _tl_tail_em_direct\n    movq -192(%rbp), %r12\n")
+            (asm-has?
+              call-wrapped
+              "    movq %r12, -192(%rbp)\n"
+              "    call tl_tail_em_callee\n"
+              "    movq -192(%rbp), %r12\n    leave\n    ret\n")
+            (asm-lacks? call-wrapped "    ret\n    movq -192(%rbp), %r12\n")))]
+      [(Err _) false])))
+
+(define (compiler-backend-tail-indirect-call-emergency-restore-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (let
+    [program-index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [_abi : unit
+      (be_state.compiler-backend-set-current-fn-abi!
+        backend-state
+        (be_state.compiler-backend-target-abi target))]
+    [saved : EmitterScratch (emitter-scratch-save backend-state)]
+    [callee-ty : ast.AstType
+      (ast.ast-ty-func (ast.ast-type-list-new) (& (I64)))]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%r11 %1=%r10")]
+    [types : regalloc.CompilerRegVarTypes
+      (regalloc.compiler-reg-var-types-insert
+        (regalloc.compiler-reg-var-types-empty)
+        0
+        callee-ty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks "entry:
+           tailcall* %0() : i64")]
+    [callee-id : i64 (ci.intern "indirect_tail_em_shape")]
+    [_ctx : unit
+      (begin
+        (compiler-backend-test-scavenge-install-ctx!
+          "indirect_tail_em_shape"
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          2
+          (ir.clone-compiler-ir-block-list (& blocks))
+          assignments
+          backend-state)
+        (set-state-emit-instr-post-base! backend-state 1)
+        (set-state-emit-current-count! backend-state 1)
+        (set-scratch-emergency-slot-offset! fs -192))]
+    ;; Case 1: register-only tail-jump with pending emergency borrow of %r10
+    ;; (clo-reg itself) -> must materialize code pointer into %rax BEFORE
+    ;; restoring %r10 and executing `leave; jmp *%rax`.
+    [_em1 : unit (be_operand.compiler-backend-emergency-add! fs "%r10")]
+    [jmp-res : be_state.ResultCompilerBackend
+      (backend.compiler-backend-emit-tail-indirect-call
+        (ast.ast-node-pool-reader-type-segment-bases)
+        target
+        callee-id
+        (ir.clone-compiler-ir-block-list (& blocks))
+        (ir.compiler-ir-label "entry")
+        (Var 0)
+        (Nil)
+        (I64)
+        assignments
+        types
+        2
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        program-index
+        (cdiag.compiler-diagnostic-at-start "" "")
+        backend-state)]
+    [jmp-wrapped : String
+      (match jmp-res
+        [(Ok head)
+          (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+        [(Err _) ""])]
+    ;; Case 2: non-register-only indirect tail call (`call *` + `return-tail`),
+    ;; triggered by passing 7 i64 args (overflows both SysV and Win64 banks).
+    [seven-params : ast.AstTypeList
+      (ast.ast-type-cons
+        (& (I64))
+        (&
+          (ast.ast-type-cons
+            (& (I64))
+            (&
+              (ast.ast-type-cons
+                (& (I64))
+                (&
+                  (ast.ast-type-cons
+                    (& (I64))
+                    (&
+                      (ast.ast-type-cons
+                        (& (I64))
+                        (&
+                          (ast.ast-type-cons
+                            (& (I64))
+                            (&
+                              (ast.ast-type-cons
+                                (& (I64))
+                                (& (ast.ast-type-list-new)))))))))))))))]
+    [types7 : regalloc.CompilerRegVarTypes
+      (regalloc.compiler-reg-var-types-insert
+        (regalloc.compiler-reg-var-types-empty)
+        0
+        (ast.ast-ty-func seven-params (& (I64))))]
+    [args7 : ir.CompilerIrCallArgs
+      (Array
+        (__tl_make-array
+          (I64 1)
+          (I64 2)
+          (I64 3)
+          (I64 4)
+          (I64 5)
+          (I64 6)
+          (I64 7)))]
+    [_em2 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+    [call-res : be_state.ResultCompilerBackend
+      (backend.compiler-backend-emit-tail-indirect-call
+        (ast.ast-node-pool-reader-type-segment-bases)
+        target
+        callee-id
+        blocks
+        (ir.compiler-ir-label "entry")
+        (Var 0)
+        args7
+        (I64)
+        assignments
+        types7
+        2
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        program-index
+        (cdiag.compiler-diagnostic-at-start "" "")
+        backend-state)]
+    [call-wrapped : String
+      (match call-res
+        [(Ok head)
+          (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+        [(Err _) ""])]
+    [_restore : unit (emitter-scratch-restore! backend-state saved)]
+    (and
+      (asm-has?
+        jmp-wrapped
+        "    movq %r10, -192(%rbp)\n"
+        "    movq (%r10), %rax\n    movq -192(%rbp), %r10\n    leave\n    jmp *%rax\n")
+      (asm-lacks?
+        jmp-wrapped
+        "    jmp *(%r10)\n"
+        "    jmp *%rax\n    movq -192(%rbp), %r10\n")
+      (asm-has?
+        call-wrapped
+        "    movq %r12, -192(%rbp)\n"
+        "    call *(%r10)\n    movq -192(%rbp), %r12\n    leave\n    ret\n")
+      (asm-lacks? call-wrapped "    ret\n    movq -192(%rbp), %r12\n"))))
+
+(define (compiler-backend-return-emergency-restore-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (let
+    [program-index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [fs : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [_abi : unit
+      (be_state.compiler-backend-set-current-fn-abi!
+        backend-state
+        (be_state.compiler-backend-target-abi target))]
+    [_slot : unit (set-scratch-emergency-slot-offset! fs -192)]
+    [fn-id : i64 (ci.intern "ret_em_fn")]
+    ;; Case 1: inline return-tail (return-count 1) with pending %r12 borrow.
+    [_em1 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+    [inline-res : be_state.ResultCompilerBackend
+      (be_scalar.compiler-backend-emit-return-with-return-count
+        (ast.ast-node-pool-reader-type-segment-bases)
+        fn-id
+        1
+        (Some (I64 7))
+        (regalloc.compiler-reg-assignment-table-empty)
+        0
+        (& (I64))
+        program-index)]
+    [inline-wrapped : String
+      (match inline-res
+        [(Ok head)
+          (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+        [(Err _) ""])]
+    ;; Case 2: shared return-tail (return-count 2 + callee-saved reg in plan ->
+    ;; `jmp .L..._return`) with pending %r12 borrow.
+    [_em2 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+    [shared-res : be_state.ResultCompilerBackend
+      (be_scalar.compiler-backend-emit-return-with-return-count
+        (ast.ast-node-pool-reader-type-segment-bases)
+        fn-id
+        2
+        (Some (I64 9))
+        (reg-homes "%0=%rbx")
+        1
+        (& (I64))
+        program-index)]
+    [shared-wrapped : String
+      (match shared-res
+        [(Ok head)
+          (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+        [(Err _) ""])]
+    ;; Case 3: fused BinOp+Return (`compiler-backend-emit-binop-return`) with %r12.
+    [_em3 : unit (be_operand.compiler-backend-emergency-add! fs "%r12")]
+    [binop-res : be_state.ResultCompilerBackend
+      (be_scalar.compiler-backend-emit-binop-return
+        (ast.ast-node-pool-reader-type-segment-bases)
+        backend-state
+        fn-id
+        (ir.compiler-ir-block-list-empty)
+        (regalloc.compiler-reg-var-types-empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        (regalloc.compiler-reg-assignment-table-empty)
+        0
+        (Add)
+        (I64 3)
+        (I64 4)
+        (I64))]
+    [binop-wrapped : String
+      (match binop-res
+        [(Ok head)
+          (be_scalar.compiler-backend-emergency-wrap head backend-state)]
+        [(Err _) ""])]
+    (and
+      (asm-has?
+        inline-wrapped
+        "    movq %r12, -192(%rbp)\n"
+        "    movl $7, %eax\n    movq -192(%rbp), %r12\n    leave\n    ret\n")
+      (asm-lacks? inline-wrapped "    ret\n    movq -192(%rbp), %r12\n")
+      (asm-has?
+        shared-wrapped
+        "    movq %r12, -192(%rbp)\n"
+        "    movl $9, %eax\n    movq -192(%rbp), %r12\n    jmp ")
+      (asm-lacks? shared-wrapped "_return\n    movq -192(%rbp), %r12\n")
+      (asm-has?
+        binop-wrapped
+        "    movq %r12, -192(%rbp)\n"
+        "    movq -192(%rbp), %r12\n    leave\n    ret\n")
+      (asm-lacks? binop-wrapped "    ret\n    movq -192(%rbp), %r12\n"))))
+
+(test
+  backend-emergency-restore-before-tail-call-and-return-terminators
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (compiler-backend-tail-call-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    "Linux TailCall restores emergency-borrowed regs before leave/jmp and leave/ret")
+  (test.assert-true
+    (compiler-backend-tail-call-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    "Win64 TailCall restores emergency-borrowed regs before leave/jmp and leave/ret")
+  (test.assert-true
+    (compiler-backend-tail-indirect-call-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    "Linux TailCallIndirect detaches target before restoring emergency regs on jmp* and restores before ret on call*")
+  (test.assert-true
+    (compiler-backend-tail-indirect-call-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    "Win64 TailCallIndirect detaches target before restoring emergency regs on jmp* and restores before ret on call*")
+  (test.assert-true
+    (compiler-backend-return-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    "Linux Return and BinOp+Return restore emergency-borrowed regs before leave/ret and shared-return jmp")
+  (test.assert-true
+    (compiler-backend-return-emergency-restore-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    "Win64 Return and BinOp+Return restore emergency-borrowed regs before leave/ret and shared-return jmp"))

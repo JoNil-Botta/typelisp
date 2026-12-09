@@ -109539,9 +109539,12 @@
           summaries
           (& (opt-pass-params s))
           (opt-pass-frame s)
-          (opt-const-divisor-rewrite-summary-blocks
-            summaries
-            (opt-pass-blocks s)))
+          (match (& s.func)
+            [(Function _ _ ret-ty _ _ _ _)
+              (opt-const-divisor-rewrite-summary-blocks
+                summaries
+                (& ret-ty)
+                (opt-pass-blocks s))]))
         s)]
     [s
       (opt-stage-effect
@@ -112797,7 +112800,7 @@
                 "bounds_group"
                 level
                 _profile-name
-                (if (opt_level.opt-level-full? level)
+                (if (opt_level.opt-level-speed? level)
                   (opt-mul-latency-function
                     (opt-bg-function type-segment-bases (& body-optimized)))
                   body-optimized))]
@@ -114699,6 +114702,45 @@
           [(Block _ instrs) (opt-inline-single-block-seq-ok? (& instrs) np)])
         false)]))
 
+;; Pure value-computing instructions that collapse to a literal when every
+;; parameter at the call site is a compile-time constant.
+(define (opt-inline-pure-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
+         (UnOp _ _ _ _) (Pack _ _ _) (Word _ _ _ _) (Select _) (Return _))
+      true]
+    [_ false]))
+
+(define (opt-inline-pure-blocks? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (unless
+                (opt-inline-pure-instr?
+                  (ir.compiler-ir-instr-seq-borrow instrs ii))
+                (return false)))]))
+      true]))
+
+(define (opt-inline-single-block-pure-ok?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [np : i64]) : bool
+  (match blocks
+    [(Array seq)
+      (if (= (ir.compiler-ir-block-seq-count seq) 1)
+        (match (ir.compiler-ir-block-seq-borrow seq 0)
+          [(Block _ instrs)
+            (let
+              [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+              (and
+                (>= n 1)
+                (<= (- n 1) 24)
+                (opt-inline-instr-seq-ok-from? instrs np 0 (- n 1))
+                (opt-inline-pure-blocks? blocks)))])
+        false)]))
+
 (define (opt-inline-single-block-cost-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
   (match blocks
@@ -115929,6 +115971,9 @@
               (or
                 (opt-inline-single-block-ok? cblocks np)
                 (opt-inline-bounds-leaf-ok? cblocks np (& cret))
+                (and
+                  opt-inline-callee-summaries-size-mode?
+                  (opt-inline-single-block-pure-ok? cblocks np))
                 (and
                   (>= (opt-inline-static-icache-scale) 4)
                   (opt-inline-single-block-alloc-ok?
@@ -121910,6 +121955,67 @@
   (vars i64)
   (added-so-far i64))
 
+(define (opt-inline-caller-const-var?
+  [table : (& table OptInlineLiteralTable)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [var : i64]
+  [fuel : i64]) : bool
+  (if (or (<= fuel 0) (< var 0) (>= var table.dense-cap))
+    false
+    (let
+      [base : i64 (* 3 var)]
+      (if (!= (array-ref table.defs base) 1)
+        false
+        (let
+          [bi : i64 (array-ref table.defs (+ base 1))]
+          [ii : i64 (array-ref table.defs (+ base 2))]
+          (match blocks
+            [(Array seq)
+              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                [(Block _ instrs)
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(or (Mov _ src _) (Cast _ src _ _) (UnOp _ _ src _))
+                      (match (& src)
+                        [(Var next)
+                          (opt-inline-caller-const-var?
+                            table
+                            blocks
+                            next
+                            (- fuel 1))]
+                        [_ (opt-inline-value-constant? src)])]
+                    [_ false])])]))))))
+
+(define (opt-inline-caller-value-const? [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(Var var)
+      (opt-inline-checked-literal-table-ensure!
+        (& (array-ref opt-inline-caller-facts-blocks 0)))
+      (match (& (array-ref opt-inline-checked-literal-table 0))
+        [(OptMaybeInlineLiteralTable.Some table)
+          (opt-inline-caller-const-var?
+            table
+            (& (array-ref opt-inline-caller-facts-blocks 0))
+            var
+            4)]
+        [(OptMaybeInlineLiteralTable.No) false])]
+    [_ (opt-inline-value-constant? v)]))
+
+(define (opt-inline-caller-all-const-args?
+  [args : (& args ir.CompilerIrCallArgs)]) : bool
+  (match args
+    [(Nil) true]
+    [(One value) (opt-inline-caller-value-const? value)]
+    [(Two pair)
+      (and
+        (opt-inline-caller-value-const? (& pair.first))
+        (opt-inline-caller-value-const? (& pair.second)))]
+    [(or (Array values) (Sret values _))
+      (for [i (iterator.range 0 (array-length (& values)))]
+        (unless
+          (opt-inline-caller-value-const? (& (array-ref values i)))
+          (return false)))
+      true]))
+
 ;; Both single-block exit policies add zero blocks and receive the same call
 ;; boundary credit. The credit is conservative for a direct tail-call site,
 ;; which also removes the wrapper's frame setup and transfer.
@@ -121954,7 +122060,23 @@
           (and
             (< body-cost (opt-inline-cost-call-bonus))
             (= summary.call-count 0)
-            (not summary.has-bounds?)))))
+            (not summary.has-bounds?))
+          (and
+            inputs.census.optimize-for-size
+            (or
+              (and
+                (>= np 1)
+                (= summary.call-count 0)
+                (not summary.has-bounds?)
+                (<= body-cost 24)
+                (opt-inline-pure-blocks? cblocks)
+                (opt-inline-caller-all-const-args? cargs))
+              (and
+                (<= body-cost 3)
+                (= summary.call-count 1)
+                (not summary.has-bounds?)
+                (= captures 0)
+                (not summary.has-sret?)))))))
     (let
       [added-blocks : i64 0]
       [const-args : i64 (opt-inline-args-const-count cargs)]
@@ -122505,16 +122627,34 @@
                   (or
                     (< staging.sret-index 0)
                     (not (opt-inline-checked-fixed-work-caller? callee-name)))
-                  (opt-inline-size-sole-call-absorb-ok?
-                    absorb-class
-                    (& staging)
-                    cblocks
-                    site-ctx.caller-blocks
-                    site-ctx.added-so-far
-                    added-blocks
-                    merged-vars
-                    (- merged-vars site-ctx.vars)
-                    callee-instrs))
+                  (or
+                    (opt-inline-size-sole-call-absorb-ok?
+                      absorb-class
+                      (& staging)
+                      cblocks
+                      site-ctx.caller-blocks
+                      site-ctx.added-so-far
+                      added-blocks
+                      merged-vars
+                      (- merged-vars site-ctx.vars)
+                      callee-instrs)
+                    (and
+                      census.optimize-for-size
+                      (<= np 2)
+                      (<= summary.block-count 4)
+                      (<= summary.instr-count 6)
+                      summary.acyclic?
+                      (= summary.call-count 0)
+                      (not summary.has-bounds?)
+                      (not stage-args?)
+                      (not summary.has-sret?)
+                      (not summary.has-alloc?)
+                      (<=
+                        (+
+                          site-ctx.caller-blocks
+                          (+ site-ctx.added-so-far added-blocks))
+                        128)
+                      (<= merged-vars 192))))
                   (return
                     (SitePlan
                       (OptInlineSitePlan
@@ -122524,7 +122664,7 @@
                         staging
                         callee-instrs
                         absorb-class
-                        1
+                        (opt-inline-census-refcount index census callee-name)
                         false
                         false
                         false
@@ -124856,52 +124996,59 @@
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]
-  [speed? : bool]) : ir.CompilerIrFunctionSeq
-  (when (or (not speed?) (<= functions.len 0)) (return functions))
+  [level : i64]) : ir.CompilerIrFunctionSeq
   (let
-    [count : i64 functions.len]
-    [scratch : arena.Arena (arena.make)]
-    [scan : OptInlinePreCleanupScan
-      (in-arena scratch (opt-inline-pre-cleanup-scan (& functions)))]
+    [speed? : bool (opt_level.opt-level-speed? level)]
+    [size-opt? : bool (opt_level.opt-level-size? level)]
     (when
-      (< scan.total-instrs 262144)
-      (arena.destroy-safe! scratch)
+      (or (and (not speed?) (not size-opt?)) (<= functions.len 0))
       (return functions))
     (let
-      [prev-suppressed? : bool compiler-opt-debug-suppressed?]
-      (set! compiler-opt-debug-suppressed? true)
-      (for [i (iterator.range 0 count)]
-        (let
-          [plan : OptInlinePreCleanupPlan
-            (opt-inline-pre-cleanup-plan
-              (& scan.called)
-              (& (array-ref functions.slots i)))]
-          (when
-            plan.eligible?
-            (let
-              [phase : arena.ArenaPhase (arena.phase scratch)]
-              (match (in-arena
-                scratch
-                (unsafe
-                  ;; unsafe: per-function addr-taken global is invalidated below before rewind
-                  (opt-inline-pre-cleanup-run-function
-                    pools
-                    type-segment-bases
-                    (& (array-ref functions.slots i))
-                    plan.orig-block-count
-                    plan.orig-instr-count
-                    plan.had-alloc?
-                    plan.const-fold?)))
-                [(Cleaned cleaned)
-                  (set!
-                    (array-ref functions.slots i)
-                    (ir.compiler-ir-clone-function pools (& cleaned)))]
-                [(Unchanged) unit])
-              (opt-function-addr-taken-invalidate!)
-              (arena.rewind-safe! phase)))))
-      (set! compiler-opt-debug-suppressed? prev-suppressed?)
-      (arena.destroy-safe! scratch)
-      functions)))
+      [count : i64 functions.len]
+      [scratch : arena.Arena (arena.make)]
+      [scan : OptInlinePreCleanupScan
+        (in-arena scratch (opt-inline-pre-cleanup-scan (& functions)))]
+      (when
+        (and speed? (< scan.total-instrs 262144))
+        (arena.destroy-safe! scratch)
+        (return functions))
+      (let
+        [prev-suppressed? : bool compiler-opt-debug-suppressed?]
+        (set! compiler-opt-debug-suppressed? true)
+        (for [i (iterator.range 0 count)]
+          (let
+            [plan : OptInlinePreCleanupPlan
+              (opt-inline-pre-cleanup-plan
+                (& scan.called)
+                (& (array-ref functions.slots i)))]
+            (when
+              (and
+                plan.eligible?
+                (or (not size-opt?) (<= plan.orig-block-count 2)))
+              (let
+                [phase : arena.ArenaPhase (arena.phase scratch)]
+                (match (in-arena
+                  scratch
+                  (unsafe
+                    ;; unsafe: per-function addr-taken global is invalidated below before rewind
+                    (opt-inline-pre-cleanup-run-function
+                      pools
+                      type-segment-bases
+                      (& (array-ref functions.slots i))
+                      plan.orig-block-count
+                      plan.orig-instr-count
+                      plan.had-alloc?
+                      plan.const-fold?)))
+                  [(Cleaned cleaned)
+                    (set!
+                      (array-ref functions.slots i)
+                      (ir.compiler-ir-clone-function pools (& cleaned)))]
+                  [(Unchanged) unit])
+                (opt-function-addr-taken-invalidate!)
+                (arena.rewind-safe! phase)))))
+        (set! compiler-opt-debug-suppressed? prev-suppressed?)
+        (arena.destroy-safe! scratch)
+        functions))))
 
 ;; Full optimization uses the census and SCC walk. Level 1 uses only the
 ;; call-free tiny-leaf pass above.
@@ -124936,7 +125083,7 @@
               (opt-tailrec-function-seq!
                 type-segment-bases
                 (opt-devirt-known-function-seq functions))
-              (opt_level.opt-level-speed? level))))]
+              level)))]
       [index : OptFunctionIndex (opt-function-index-build devirt)]
       [_input-chunks : bool
         (opt-inline-input-chunks-begin! (& input-names) (& index))]
@@ -127258,26 +127405,30 @@
       (+ index 1)
       disq
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global name _ value _)
-          (match value
-            [(I64 n)
-              (if (or
-                (not
-                  (or
-                    (opt-const-globals-imm32-fits? n)
-                    (opt-bounds-dom-positive-power-of-two? n)))
-                (opt_i64_i64_map.contains?
-                  (& disq)
-                  (ir.compiler-ir-symbol-id name)))
-                map
+        [(Global name ty value _)
+          (if (not (opt-integer-type? ty))
+            map
+            (match value
+              [(I64 n)
                 (let
-                  [next-map : opt_i64_i64_map.Map map]
-                  (opt_i64_i64_map.insert-ref!
-                    (&mut next-map)
-                    (ir.compiler-ir-symbol-id name)
-                    n)
-                  next-map))]
-            [_ map])]))))
+                  [norm : i64 (opt-normalize-int-to-i64 n ty)]
+                  (if (or
+                    (not
+                      (or
+                        (opt-const-globals-imm32-fits? norm)
+                        (opt-bounds-dom-positive-power-of-two? norm)))
+                    (opt_i64_i64_map.contains?
+                      disq
+                      (ir.compiler-ir-symbol-id name)))
+                    map
+                    (let
+                      [next-map : opt_i64_i64_map.Map map]
+                      (opt_i64_i64_map.insert-ref!
+                        (&mut next-map)
+                        (ir.compiler-ir-symbol-id name)
+                        norm)
+                      next-map)))]
+              [_ map]))]))))
 
 ;; --- CL-1: compile-time lengths of never-resized literal-sized array globals --
 ;;
@@ -129308,8 +129459,128 @@
 ;; wide constant: its multiply becomes a shift only in the final pipeline slot
 ;; (opt-const-global-mul-shift-final), after every pass that reads
 ;; ir.compiler-ir-binop-may-fault? has seen it as the pure Mul it is.
-(define (opt-const-divisor-rewrite-instr
+(define (opt-const-global-subst-eligible?
+  [const-divisors : (& opt_i64_i64_map.Map)]
+  [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(Global name)
+      (match (opt_i64_i64_map.get
+        const-divisors
+        (ir.compiler-ir-symbol-id name))
+        [(LookupFound n) (opt-const-globals-imm32-fits? n)]
+        [(LookupMissing) false])]
+    [_ false]))
+
+(define (opt-const-divisor-call-args-has-subst?
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [args : (& ir.CompilerIrCallArgs)]) : bool
+  (match args
+    [(Nil) false]
+    [(One v) (opt-const-global-subst-eligible? const-divisors v)]
+    [(Two pair)
+      (or
+        (opt-const-global-subst-eligible? const-divisors (& pair.first))
+        (opt-const-global-subst-eligible? const-divisors (& pair.second)))]
+    [(Array arr)
+      (for [i (iterator.range 0 (array-length arr))]
+        (when
+          (opt-const-global-subst-eligible?
+            const-divisors
+            (& (array-ref arr i)))
+          (return true)))
+      false]
+    [(Sret arr sret-idx)
+      (for [i (iterator.range 0 (array-length arr))]
+        (when
+          (and
+            (!= i sret-idx)
+            (opt-const-global-subst-eligible?
+              const-divisors
+              (& (array-ref arr i))))
+          (return true)))
+      false]))
+
+(define (opt-const-divisor-rewrite-call-args
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [args : (& ir.CompilerIrCallArgs)]) : ir.CompilerIrCallArgs
+  (match args
+    [(Nil) (Nil)]
+    [(One v) (One (opt-const-global-subst-value const-divisors v))]
+    [(Two pair)
+      (ir.compiler-ir-call-args-two
+        (opt-const-global-subst-value const-divisors (& pair.first))
+        (opt-const-global-subst-value const-divisors (& pair.second)))]
+    [(Array arr)
+      (let
+        [n : i64 (array-length arr)]
+        [out : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue n)]
+        (for [i (iterator.range 0 n)]
+          (set!
+            (array-ref out i)
+            (opt-const-global-subst-value const-divisors (& (array-ref arr i)))))
+        (Array out))]
+    [(Sret arr sret-idx)
+      (let
+        [n : i64 (array-length arr)]
+        [out : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue n)]
+        (for [i (iterator.range 0 n)]
+          (set!
+            (array-ref out i)
+            (if (= i sret-idx)
+              (ir.compiler-ir-clone-value (& (array-ref arr i)))
+              (opt-const-global-subst-value
+                const-divisors
+                (& (array-ref arr i))))))
+        (Sret out sret-idx))]))
+
+(define (opt-const-divisor-value-seq-has-subst?
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [values : (& ir.CompilerIrValueSeq)]) : bool
+  (for [i (iterator.range 0 (ir.compiler-ir-value-seq-count values))]
+    (when
+      (opt-const-global-subst-eligible?
+        const-divisors
+        (ir.compiler-ir-value-seq-borrow values i))
+      (return true)))
+  false)
+
+(define (opt-const-divisor-phi-inputs-has-subst?
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
+  (for [i (iterator.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
+    (let
+      [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
+      (when
+        (opt-const-global-subst-eligible? const-divisors (& inp.value))
+        (return true))))
+  false)
+
+(define (opt-const-divisor-rewrite-phi-inputs
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [ty : (& ast.AstType)]) : ir.CompilerIrPhiInputSeq
+  (let
+    [n : i64 (ir.compiler-ir-phi-input-seq-count inputs)]
+    [slots : (__tl_dyn-array ir.CompilerIrPhiInput)
+      (__tl_make-array ir.CompilerIrPhiInput n)]
+    (for [i (iterator.range 0 n)]
+      (let
+        [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
+        (set!
+          (array-ref slots i)
+          (ir.CompilerIrPhiInput
+            (opt-normalize-value-for-type
+              (opt-const-global-subst-value const-divisors (& inp.value))
+              ty)
+            inp.label))))
+    (ir.CompilerIrPhiInputSeq slots 0 n)))
+
+(define (opt-const-divisor-rewrite-instr-with-size
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match instr
     [(BinOp dst op lhs rhs ty)
@@ -129389,13 +129660,114 @@
         (opt-const-global-subst-value const-divisors index)
         (opt-const-global-subst-value const-divisors length)
         label)]
-    [_ instr]))
+    [_
+      (if size-opt?
+        (match instr
+          [(Pack dst values ty)
+            (if (opt-const-divisor-value-seq-has-subst?
+              const-divisors
+              (& values))
+              (let
+                [n : i64 (ir.compiler-ir-value-seq-count (& values))]
+                [slots : (__tl_dyn-array ir.CompilerIrValue)
+                  (__tl_make-array ir.CompilerIrValue n)]
+                (for [i (iterator.range 0 n)]
+                  (set!
+                    (array-ref slots i)
+                    (opt-const-global-subst-value
+                      const-divisors
+                      (ir.compiler-ir-value-seq-borrow (& values) i))))
+                (Pack dst (ir.CompilerIrValueSeq slots n) ty))
+              (Pack dst values ty))]
+          [(Call dst callee args ty)
+            (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
+              (Call
+                dst
+                callee
+                (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                ty)
+              (Call dst callee args ty))]
+          [(TailCall callee args ty)
+            (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
+              (TailCall
+                callee
+                (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                ty)
+              (TailCall callee args ty))]
+          [(Return maybe-val)
+            (match maybe-val
+              [(Some val)
+                (if (opt-const-global-subst-eligible? const-divisors (& val))
+                  (Return
+                    (Some
+                      (opt-normalize-value-for-type
+                        (opt-const-global-subst-value const-divisors (& val))
+                        ret-ty)))
+                  (Return (Some val)))]
+              [(No) (Return (No))])]
+          [(Select payload)
+            (if (and
+              (= (deref payload).lanes 0)
+              (or
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-true))
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-false))))
+              (match payload
+                [(box p)
+                  (Select
+                    (box
+                      (ir.CompilerIrInstrSelectPayload
+                        p.dst
+                        p.mask
+                        (opt-normalize-value-for-type
+                          (opt-const-global-subst-value
+                            const-divisors
+                            (& p.on-true))
+                          (& p.ty))
+                        (opt-normalize-value-for-type
+                          (opt-const-global-subst-value
+                            const-divisors
+                            (& p.on-false))
+                          (& p.ty))
+                        p.lanes
+                        p.ty)))])
+              (Select payload))]
+          [(Phi dst inputs ty)
+            (if (opt-const-divisor-phi-inputs-has-subst?
+              const-divisors
+              (& inputs))
+              (Phi
+                dst
+                (opt-const-divisor-rewrite-phi-inputs
+                  const-divisors
+                  (& inputs)
+                  (& ty))
+                ty)
+              (Phi dst inputs ty))]
+          [_ instr])
+        instr)]))
+
+(define (opt-const-divisor-rewrite-instr
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt-const-divisor-rewrite-instr-with-size
+      const-divisors
+      false
+      (& ret-ty)
+      instr)))
 
 ;; One rewritten instruction per input instruction, so write straight into a
 ;; sized target sequence. The cons-and-reverse form this replaces allocated two
 ;; cells per instruction and then rebuilt the array it started from.
-(define (opt-const-divisor-rewrite-seq
+(define (opt-const-divisor-rewrite-seq-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -129404,34 +129776,67 @@
     (for [index (iterator.range 0 count)]
       (set!
         (array-ref slots index)
-        (opt-const-divisor-rewrite-instr
+        (opt-const-divisor-rewrite-instr-with-size
           const-divisors
+          size-opt?
+          ret-ty
           (ir.compiler-ir-instr-seq-ref instrs index))))
     (ir.CompilerIrInstrSeq slots count)))
 
-(define (opt-const-divisor-rewrite-block
+(define (opt-const-divisor-rewrite-block-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
     [(Block label instrs)
-      (Block label (opt-const-divisor-rewrite-seq const-divisors (& instrs)))]))
+      (Block
+        label
+        (opt-const-divisor-rewrite-seq-with-size
+          const-divisors
+          size-opt?
+          ret-ty
+          (& instrs)))]))
+
+(define (opt-const-divisor-rewrite-blocks-for-size
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [size-opt? : bool]
+  [ret-ty : (& ast.AstType)]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (opt-blocks-map
+    blocks
+    opt-const-divisor-rewrite-block-with-size
+    const-divisors
+    size-opt?
+    ret-ty))
 
 (define (opt-const-divisor-rewrite-blocks
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map blocks opt-const-divisor-rewrite-block const-divisors))
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt-const-divisor-rewrite-blocks-for-size
+      const-divisors
+      false
+      (& ret-ty)
+      blocks)))
 
 ;; Skip the whole pass (returning the blocks untouched) when no constant-global
 ;; divisor exists -- the common case, so the level-2 fixpoint pays only a length
 ;; check per function rather than a block walk.
 (define (opt-const-divisor-rewrite-summary-blocks
   [summaries : (& summaries OptProgramSummaries)]
+  [ret-ty : (& ast.AstType)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [const-divisors (& summaries.const-divisors)]
     (if (= (opt_i64_i64_map.len (& const-divisors)) 0)
       blocks
-      (opt-const-divisor-rewrite-blocks const-divisors (& blocks)))))
+      (opt-const-divisor-rewrite-blocks-for-size
+        const-divisors
+        summaries.optimize-for-size
+        ret-ty
+        (& blocks)))))
 
 ;; --- function-scope global-cell invariance (opt-global-entry-loads) ----------
 ;;

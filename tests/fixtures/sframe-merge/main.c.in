@@ -1,0 +1,28 @@
+/* Live and dead functions for scripts/verify-sframe-merge.sh. Compiled with
+   -ffunction-sections, so section GC drops `dead` and its SFrame descriptor
+   while its neighbours from the same .sframe table stay. */
+extern void outer(void);
+extern int libuse(int x);
+extern void realign(int n);
+
+__attribute__((noinline)) int live(int x) {
+    volatile int a[8];
+    for (int i = 0; i < 8; i++) a[i] = x + i;
+    return a[3] * x;
+}
+
+__attribute__((noinline)) int dead(int x) { return x + live(x) + 1; }
+
+__attribute__((noinline)) long big(long x) {
+    volatile char buf[300];
+    buf[x] = 1;
+    return buf[x + 1] + live((int)x);
+}
+
+void _tl_start(void) {
+    realign((int)big(live(2)));
+    libuse(3);
+    outer();
+    for (;;) {
+    }
+}

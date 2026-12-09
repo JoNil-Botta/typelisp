@@ -230,6 +230,7 @@
         (cat.str-cat "\"occurrence\":" (string.int->string occurrence) "}\n")))))
 
 (defenum Decode
+  (:must-use)
   (Invalid String)
   (Valid strings.Vec))
 

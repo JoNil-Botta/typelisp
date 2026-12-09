@@ -80948,7 +80948,8 @@
   [mode : CompilerLowerMode]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String]) : ResultCompilerLower
+  [cache-scope : String]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state-with-context
     (LowerDriverContext
       lower-state
@@ -80965,7 +80966,8 @@
     cfgs
     cache-scope
     (ci.intern-compat-state-capture-active)
-    (cbi.state-capture)))
+    (cbi.state-capture)
+    post-expand))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache
   [entry-path : String]
@@ -80987,7 +80989,8 @@
         mode
         stdlib-roots
         cfgs
-        cache-scope))))
+        cache-scope
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-program-has-module-macro-import? [program : (& ast.AstProgram)]) : bool
   (match program
@@ -81007,7 +81010,8 @@
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
   [intern-state-input : ci.InternCompatState]
-  [builtin-state : cbi.CompilerBuiltinIdsState]) : ResultCompilerLower
+  [builtin-state : cbi.CompilerBuiltinIdsState]
+  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
   (let
     [intern-state : ci.InternCompatState intern-state-input]
     (begin
@@ -81133,7 +81137,7 @@
                     (cfg
                       embedded-stdlib-tlci
                       (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))]
-                  [macro-result : tc_core.ResultMacroExpand
+                  [expanded-result : tc_core.ResultMacroExpand
                     (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
                       (lower-global-shared-view load-state)
                       (lower-global-shared-view macro-program)
@@ -81144,6 +81148,8 @@
                       (lower-global-shared-view stdlib-roots)
                       cfgs
                       macro-intern-state)]
+                  [macro-result : tc_core.ResultMacroExpand
+                    (post-expand expanded-result)]
                   (ci.intern-compat-state-capture-from-globals!
                     (&mut intern-state))
                   (match macro-result
@@ -81344,7 +81350,8 @@
     cfgs
     cache-scope
     intern-state-input
-    builtin-state))
+    builtin-state
+    tc_api.typecheck-post-expand-keep))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools
   [entry-path : String]
@@ -81375,7 +81382,8 @@
         cfgs
         cache-scope
         (ci.intern-compat-state-capture-active)
-        (cbi.state-capture)))))
+        (cbi.state-capture)
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
   (lower-compiler-source-with-path "<source>" src))
@@ -81603,7 +81611,8 @@
             (lower-clone-sym-i64-env (& context.cfgs))
             (string.copy (& context.cache-scope))
             (ci.intern-compat-state-capture-active)
-            (cbi.state-capture))]
+            (cbi.state-capture)
+            tc_api.typecheck-post-expand-keep)]
         [(Err diagnostic) (Err diagnostic)])]
     ;; No checked context escapes this boundary: successful IR and spans own
     ;; their escaped data, and failures already live in the caller's arena.

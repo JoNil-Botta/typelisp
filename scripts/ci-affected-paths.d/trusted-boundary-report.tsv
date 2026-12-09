@@ -11,7 +11,7 @@ src/tests/compiler_ir_types*smoke.tl	trusted-boundary-report	-	Consumes the audi
 src/tests/compiler_typecheck_tests.tl	trusted-boundary-report	-	Consumes the audit generator, report, or its checked evidence.
 tests/safety/manifest.d/box-pointers-unsafe.manifest	trusted-boundary-report	-	Consumes the audit generator, report, or its checked evidence.
 tests/safety/manifest.d/macros-generated-decls.manifest	trusted-boundary-report	-	Consumes the audit generator, report, or its checked evidence.
-tests/safety/unsafe_callable_value_launder_reject.tl	trusted-boundary-report	-	Consumes the audit generator, report, or its checked evidence.
+tests/safety/unsafe_callable_value_launder_reject.tl	trusted-boundary-report,stage2-public-language-surface-provenance	-	Consumes the audit generator, report, or its checked evidence.
 tests/safety/decls_module_env_carry_unsafe_reject.tl	trusted-boundary-report	-	Consumes the audit generator, report, or its checked evidence.
 tools/public-language-surface/policy*.tsv	trusted-boundary-report	-	The report consumes the public-language classification and reachability policy.
 tools/stdlib-safety-audit/ledger*.tsv	trusted-boundary-report	-	The report consumes the checked closure, configurations and joined proof rows.

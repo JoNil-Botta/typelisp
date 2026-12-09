@@ -122,6 +122,7 @@
   (records wire.TlsRecordReader (:opaque))
   (messages wire.TlsHandshakeReader (:opaque))
   (identity Identity (:opaque))
+  (rejection verify.Rejection (:opaque))
   (alpn buf.ByteBuf (:opaque))
   (retried bool (:opaque))
   (client-cert bool (:opaque))
@@ -220,6 +221,7 @@
               (wire.record-reader-new limits)
               (wire.handshake-reader-new limits)
               (NoLeaf)
+              (verify.NoRejection)
               (buf.new)
               false
               false
@@ -260,6 +262,10 @@
 ;: True after the authenticated peer sends close_notify.
 (define (peer-closed? [c : (& Client)]) : bool
   c.peer-closed)
+
+;: Why the verifier rejected the server chain, or NoRejection.
+(define (certificate-rejection [c : (& c Client)]) : (& c verify.Rejection)
+  (& c.rejection))
 
 ;: Inspect the terminal status without consuming pending alert output.
 (define (termination [c : (& c Client)]) : (& c End)
@@ -562,7 +568,9 @@
                 (& c.auth.references)
                 policy
                 c.auth.now-ms)
-                [(verify.Rejected code) (return (verify.rejection-alert code))]
+                [(verify.Rejected code why)
+                  (set! c.rejection why)
+                  (return (verify.rejection-alert code))]
                 [(verify.Verified leaf) (set! c.identity (Leaf leaf))]))])
         (set! c.phase (CertificateVerify))]
       [(and

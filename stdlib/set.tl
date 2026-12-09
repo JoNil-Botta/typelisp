@@ -104,7 +104,7 @@
           [1 `(stdlib.string.copy (& key))]
           [2 `key]
           [4 `key]
-          [_ `(stdlib.clone.deep key)])]
+          [_ `(stdlib.clone.clone-value ,T key (deref key) "" "clone.deep")])]
       [key-eq : comptime.Expr
         (match key-kind
           [1 `(key-eq-borrowed? existing key)]
@@ -204,9 +204,9 @@
       [string-key-eq : comptime.ExprList
         (if string-key?
           (comptime.expr-list-cons
-            `(define (key-eq-borrowed? [left : String] [right : (& right str)]) : bool
+            `(define (key-eq-borrowed? [left : (& left str)] [right : (& right str)]) : bool
               (let
-                [left-len : i64 (key-length (& left))]
+                [left-len : i64 (key-length left)]
                 [right-len : i64 (key-length right)]
                 (if (not (= left-len right-len))
                   false
@@ -216,7 +216,7 @@
                     (while (if same
                       (< i left-len)
                       false)
-                      (if (= (key-ref (& left) i) (key-ref right i))
+                      (if (= (key-ref left i) (key-ref right i))
                         (set! i (+ i 1))
                         (set! same false)))
                     same))))

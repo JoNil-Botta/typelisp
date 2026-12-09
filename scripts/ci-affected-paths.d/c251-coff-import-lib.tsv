@@ -1,0 +1,6 @@
+path	required	advisory	reason
+scripts/verify-coff-import-lib.sh	stage2-coff-import-lib-oracle	-	COFF import library oracle gate.
+tools/coff-import-lib/*.tl	stage2-coff-import-lib-oracle	-	The import library tool the gate builds and runs.
+src/linker_coff_import_*.tl	stage2-coff-import-lib-oracle	-	Import library planning and member payloads the gate compares with llvm-dlltool.
+src/compiler_archive*.tl	stage2-coff-import-lib-oracle	-	The archive layout (and its tests) the import-library profile shares.
+tests/fixtures/coff_import_library_amd64/*	stage2-coff-import-lib-oracle	-	The DEF file the gate writes with both tools.

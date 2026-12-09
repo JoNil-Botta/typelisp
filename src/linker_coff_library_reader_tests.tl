@@ -53,6 +53,32 @@
 
 (include-bin llvm22-descriptor "tests/fixtures/coff_import_amd64/example-0.bin")
 
+;; GNU dlltool topology (#11108); provenance in
+;; ../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/README.md.
+(include-bin
+  gnu-lib
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/libexample.a.in")
+
+(include-bin
+  gnu-func
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/gnuex_s00001.o.in")
+
+(include-bin
+  gnu-data
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/gnuex_s00002.o.in")
+
+(include-bin
+  gnu-ordinal
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/gnuex_s00003.o.in")
+
+(include-bin
+  gnu-head
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/gnuex_h.o.in")
+
+(include-bin
+  gnu-tail
+  "../tests/integration/linker_pe/fixtures/gnu_dlltool_amd64/gnuex_t.o.in")
+
 (define (owned [data : (& d (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (let
     [out (__tl_make-array u8 (array-length data))]
@@ -80,6 +106,18 @@
     [(ImportDescriptor dll) (format.format "descriptor {}" dll)]
     [(NullImportDescriptor) "null-descriptor"]
     [(NullThunk stem) (format.format "null-thunk {}" stem)]
+    [(GnuImport g)
+      (format.format
+        "gnu-import {} {} ordinal {} hint {} kind {} mode {} head {}"
+        g.plan.public-name
+        g.plan.import-name
+        g.plan.ordinal
+        g.plan.hint
+        g.plan.kind
+        g.plan.name-mode
+        g.head)]
+    [(GnuHead label name) (format.format "gnu-head {} {}" label name)]
+    [(GnuTail label dll key) (format.format "gnu-tail {} {} {}" label dll key)]
     [(Rejected reason at) (format.format "rejected {}@{}" reason at)]))
 
 (define (classify-bytes [data : (& d (__tl_dyn-array u8))]) : String
@@ -296,6 +334,172 @@
       table
       "nonzero null descriptor")))
 
+;; Per-symbol members, head and tail as GNU dlltool writes them, and the
+;; library that holds them (a GNU-format archive with one index).
+(define (gnu-member-tests) : unit
+  (test.assert-string-eq
+    (classify-bytes (& gnu-func))
+    "gnu-import Func Func ordinal 0 hint 3 kind 0 mode 1 head _head_libexample_a"
+    "code import by name")
+  (test.assert-string-eq
+    (classify-bytes (& gnu-data))
+    "gnu-import Data Data ordinal 0 hint 2 kind 1 mode 1 head _head_libexample_a"
+    "data import by name")
+  (test.assert-string-eq
+    (classify-bytes (& gnu-ordinal))
+    "gnu-import Ord  ordinal 7 hint 0 kind 0 mode 0 head _head_libexample_a"
+    "code import by ordinal")
+  (test.assert-string-eq
+    (classify-bytes (& gnu-head))
+    "gnu-head _head_libexample_a libexample_a_iname"
+    "head")
+  (test.assert-string-eq
+    (classify-bytes (& gnu-tail))
+    "gnu-tail libexample_a_iname example.dll example.dll"
+    "tail")
+  (test.assert-string-eq
+    (summary (& (text-of (& gnu-lib))))
+    "M\t0\t8\t/\t112\tfirst-index\nM\t1\t180\tgnuex_h.o\t640\tgnu-head _head_libexample_a libexample_a_iname\nM\t2\t880\tgnuex_s00001.o\t590\tgnu-import Func Func ordinal 0 hint 3 kind 0 mode 1 head _head_libexample_a\nM\t3\t1530\tgnuex_s00002.o\t554\tgnu-import Data Data ordinal 0 hint 2 kind 1 mode 1 head _head_libexample_a\nM\t4\t2144\tgnuex_s00003.o\t561\tgnu-import Ord  ordinal 7 hint 0 kind 0 mode 0 head _head_libexample_a\nM\t5\t2766\tgnuex_t.o\t545\tgnu-tail libexample_a_iname example.dll example.dll\nH\t0\t_head_libexample_a\t1\nH\t1\tFunc\t2\nH\t2\t__imp_Func\t2\nH\t3\t__imp_Data\t3\nH\t4\tOrd\t4\nH\t5\t__imp_Ord\t4\nH\t6\tlibexample_a_iname\t5\n"
+    "GNU dlltool library"))
+
+(define (symbol-field
+  [data : (& d (__tl_dyn-array u8))]
+  [index : i64]
+  [field : i64]) : i64
+  (+ (le.read-u32 data 8) (* 18 index) field))
+
+(define (gnu-near-miss-tests) : unit
+  (let
+    [h (section-header (& gnu-func) ".idata$7")]
+    (near-miss!
+      (& gnu-func)
+      (+ (relocation-table (& gnu-func) ".text") 8)
+      1
+      h
+      "ADDR64 thunk relocation")
+    (near-miss!
+      (& gnu-func)
+      (section-data (& gnu-func) ".text")
+      0xe9
+      h
+      "direct jump thunk")
+    (near-miss!
+      (& gnu-func)
+      (+ (relocation-table (& gnu-func) ".idata$7") 4)
+      3
+      h
+      "head reference to a section symbol")
+    (near-miss!
+      (& gnu-func)
+      (+ (relocation-table (& gnu-func) ".idata$4") 4)
+      4
+      h
+      "lookup slot against .idata$5")
+    (near-miss!
+      (& gnu-func)
+      (+ (section-data (& gnu-func) ".idata$5") 3)
+      1
+      h
+      "nonzero named IAT slot")
+    (near-miss!
+      (& gnu-func)
+      (+ (section-data (& gnu-func) ".idata$6") 7)
+      1
+      h
+      "nonzero hint/name pad")
+    (near-miss!
+      (& gnu-func)
+      (+ (section-data (& gnu-func) ".idata$6") 2)
+      0
+      h
+      "empty import name")
+    (near-miss!
+      (& gnu-func)
+      (+ (section-header (& gnu-func) ".data") 1)
+      0x72
+      h
+      "renamed .data section")
+    (near-miss!
+      (& gnu-func)
+      (symbol-field (& gnu-func) 7 16)
+      3
+      h
+      "static public thunk")
+    (near-miss!
+      (& gnu-func)
+      (symbol-field (& gnu-func) 9 12)
+      1
+      h
+      "defined head symbol")
+    (near-miss!
+      (& gnu-func)
+      (symbol-field (& gnu-func) 3 17)
+      1
+      h
+      "section symbol with an auxiliary record"))
+  (let
+    [h (section-header (& gnu-data) ".idata$7")]
+    (near-miss!
+      (& gnu-data)
+      (symbol-field (& gnu-data) 7 12)
+      6
+      h
+      "IAT symbol outside .idata$5"))
+  (let
+    [h (section-header (& gnu-ordinal) ".idata$7")]
+    (near-miss!
+      (& gnu-ordinal)
+      (+ (section-data (& gnu-ordinal) ".idata$5") 7)
+      0
+      h
+      "ordinal slot without bit 63")
+    (near-miss!
+      (& gnu-ordinal)
+      (section-data (& gnu-ordinal) ".idata$4")
+      8
+      h
+      "lookup ordinal differs")
+    (near-miss!
+      (& gnu-ordinal)
+      (section-data (& gnu-ordinal) ".idata$5")
+      0
+      h
+      "ordinal zero"))
+  (let
+    [h (section-header (& gnu-head) ".idata$2")]
+    (near-miss!
+      (& gnu-head)
+      (+ (relocation-table (& gnu-head) ".idata$2") 10)
+      8
+      h
+      "DLL-name row at offset 8")
+    (near-miss!
+      (& gnu-head)
+      (+ (section-data (& gnu-head) ".idata$2") 4)
+      1
+      h
+      "nonzero head descriptor"))
+  (let
+    [h (section-header (& gnu-tail) ".idata$4")]
+    (near-miss!
+      (& gnu-tail)
+      (+ (section-data (& gnu-tail) ".idata$7") 3)
+      47
+      h
+      "DLL name with a slash")
+    (near-miss!
+      (& gnu-tail)
+      (+ (section-data (& gnu-tail) ".idata$7") 11)
+      65
+      h
+      "unterminated DLL name")
+    (near-miss!
+      (& gnu-tail)
+      (+ (section-data (& gnu-tail) ".idata$5") 2)
+      1
+      h
+      "nonzero tail terminator")))
+
 (define (bytes-of [raw : (& r str)]) : (__tl_dyn-array u8)
   (byte_buf.to-array (byte_buf.from-string (string.copy raw))))
 
@@ -414,10 +618,14 @@
   (library-tests)
   (import-member-tests)
   (near-miss-tests)
+  (gnu-member-tests)
+  (gnu-near-miss-tests)
   (malformed-tests))
 
 (test coff-library-members-and-indexes (library-tests))
 
 (test coff-library-long-import-members (import-member-tests) (near-miss-tests))
+
+(test coff-library-gnu-dlltool-members (gnu-member-tests) (gnu-near-miss-tests))
 
 (test coff-library-malformed-archives (malformed-tests))

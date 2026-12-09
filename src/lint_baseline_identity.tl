@@ -57,6 +57,7 @@
   (ends (__tl_dyn-array i64)))
 
 (defenum Indexed
+  (:must-use)
   (Ok Source)
   (Invalid))
 

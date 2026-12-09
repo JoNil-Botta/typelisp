@@ -1391,12 +1391,21 @@ categories:
 - `: Module` means the macro body produces exactly one `(module ...)`
   declaration. It is called only through import syntax:
   `(import (macro args) as alias)`, `(import (macro args).*)`,
-  `(import (macro args).item)`, or `(import (macro args).item as alias)`.
-  A generated module has no inherent final identity segment, so bare
-  `(import (macro args))` is rejected. `as` binds a qualified module alias;
+  `(import (macro args).item)`, `(import (macro args).item as alias)`, or
+  bare `(import (macro args))`. A generated module has no inherent final
+  identity segment, so a bare import binds no module alias: it binds the
+  generated module flat under the importer, making its top-level items
+  visible unqualified. In this section a *flat* generated import means only
+  this bare form, not `.*`. The importer's own module-scope declarations
+  (types and values) shadow same-named items of a flat generated import
+  instead of colliding with them (see section 4.4 for the exception inside a
+  generated module, #10696). `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
-  combine with `as`. The macro operand is always the nested call form; a flat
+  combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
+  import are specified but not yet implemented: the parser currently accepts
+  only the bare form and `as alias` after the macro call (#11233). The macro
+  operand is always the nested call form; a flat
   import such as `(import vector i64)` is not a module macro import. The
   generated module participates in ordinary dot-qualified lookup,
   typechecking, lowering, tests, docs, and diagnostics after expansion.
@@ -1446,10 +1455,13 @@ A macro with `: Module` used
 outside `import`, a macro with `: Decls` used in expression position or
 import syntax, and an expression macro used at module scope are diagnostics.
 
-Two unqualified generated module imports, whether through `.*` or `.item`,
-that bring in the same name create the same kind of namespace collision as
-hand-written imports. The diagnostic should name both generated module
-identities and suggest qualified access through an explicit alias.
+Two flat generated module imports that bring in the same name are not an
+error at the imports. A value use of that name is ambiguous and rejected;
+the diagnostic names both generated module identities and suggests an
+explicit alias or qualified access. A name the importer declares itself is
+not ambiguous, because the importer's declaration shadows both imports. A
+type use of a name both flat imports bring in is currently not rejected:
+it silently binds the first import's type instead (#11232).
 
 Generated module identity and deduplication are keyed by the canonical macro
 module identity, macro name, and evaluated argument-key strings. Each
@@ -3940,7 +3952,12 @@ declared by the resolved module.
 
 Two unqualified imports, whether through `.*` or `.item`, that bring in the
 same name are a namespace collision. The diagnostic names both module
-identities and suggests alias-qualified access instead. Prelude bare names and
+identities and suggests alias-qualified access instead. A bare generated
+module import `(import (macro args))` follows section 3.7 instead: its overlap
+with another flat generated import is reported only on a value use, and the
+importer's own declarations shadow its items. A type use of such an
+overlapping name currently binds the first import's type instead of being
+rejected (#11232). Prelude bare names and
 deliberately retained prelude exceptions come
 from the implicit prelude and are not affected by these import rules.
 
@@ -12051,8 +12068,12 @@ Import grammar constraints:
   `as`.
 - `.item` imports that single visible top-level item unqualified and may
   combine with `as` to rename the bound item.
-- A whole-module `macro-call` import requires `as alias`; otherwise the import
-  must use `.*` or `.item`. Bare `(import (macro args))` is rejected.
+- A whole-module `macro-call` import without `as alias`, `.*` or `.item`
+  binds the generated module flat under the importer (see section 3.7). A
+  flat import is this bare form only, not `.*`.
+- `item-suffix` after a `macro-call` (`.*`, `.item`, `.item as alias`) is
+  specified but not yet implemented; the parser currently accepts only an
+  empty tail or `as alias` after a macro call (#11233).
 - For named modules, item resolution uses the longest module prefix; a single
   remaining segment is the selected visible item. For macro-call imports, the
   parenthesized macro call is the module expression and an optional suffix

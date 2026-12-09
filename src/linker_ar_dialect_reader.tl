@@ -112,47 +112,46 @@
     reason))
 
 (define (error-message [path : (& str)] [e : (& ArError)]) : String
-  (diagnostic
-    path
-    e.member
-    e.entry
-    e.offset
-    (match e.kind
-      [(Container kind)
-        (match kind
-          [(InputLimit) "archive exceeds input limit"]
-          [(MemberLimit) "archive exceeds member limit"]
-          [(RetainedLimit) "archive exceeds reader storage limit"]
-          [(SpecialLimit) "archive exceeds special member limit"]
-          [(IndexLimit) "archive exceeds index entry limit"]
-          [(WorkLimit) "archive exceeds reader work limit"]
-          [(BadSignature) "unsupported archive signature"]
-          [(TruncatedHeader) "truncated archive member header"]
-          [(BadTerminator) "invalid archive header terminator"]
-          [(BadNumeric) "invalid archive numeric field"]
-          [(NumericOverflow) "archive numeric field out of range"]
-          [(BadName) "invalid archive header name"]
-          [(BadPadding) "invalid archive member padding"]
-          [(PayloadRange) "archive member payload is out of range"]
-          [(InvalidMember) "unsupported archive member"]
-          [(InvalidIndexTarget)
-            "archive index offset does not name a member header"]
-          [(SpecialTarget) "archive index refers to a special member"]
-          [_ "invalid archive directory"])]
-      [(WrongDialect) "unsupported archive member format"]
-      [(BadName) "invalid archive member name"]
-      [(NameReference) "invalid archive long-name reference"]
-      [(NameLength) "archive name exceeds member size"]
-      [(UnterminatedName) "unterminated archive long name"]
-      [(EmptyLongNameTable) "empty archive long-name table"]
-      [(UnusedLongNameData) "unused archive long-name table data"]
-      [(SpecialOrder) "unexpected archive index or long-name member"]
-      [(IndexSize) "invalid archive index size or mapping"]
-      [(NumberOverflow) "archive index word out of range"]
-      [(StringOffset) "archive index string offset out of range"]
-      [(UnterminatedSymbol) "unterminated archive index symbol"]
-      [(TrailingData) "invalid archive index padding"]
-      [(UnsortedIndex) "archive index symbols are out of order"])))
+  (diagnostic path e.member e.entry e.offset (error-reason e)))
+
+;; What went wrong, without the archive path or position.
+(define (error-reason [e : (& ArError)]) : String
+  (match e.kind
+    [(Container kind)
+      (match kind
+        [(InputLimit) "archive exceeds input limit"]
+        [(MemberLimit) "archive exceeds member limit"]
+        [(RetainedLimit) "archive exceeds reader storage limit"]
+        [(SpecialLimit) "archive exceeds special member limit"]
+        [(IndexLimit) "archive exceeds index entry limit"]
+        [(WorkLimit) "archive exceeds reader work limit"]
+        [(BadSignature) "unsupported archive signature"]
+        [(TruncatedHeader) "truncated archive member header"]
+        [(BadTerminator) "invalid archive header terminator"]
+        [(BadNumeric) "invalid archive numeric field"]
+        [(NumericOverflow) "archive numeric field out of range"]
+        [(BadName) "invalid archive header name"]
+        [(BadPadding) "invalid archive member padding"]
+        [(PayloadRange) "archive member payload is out of range"]
+        [(InvalidMember) "unsupported archive member"]
+        [(InvalidIndexTarget)
+          "archive index offset does not name a member header"]
+        [(SpecialTarget) "archive index refers to a special member"]
+        [_ "invalid archive directory"])]
+    [(WrongDialect) "unsupported archive member format"]
+    [(BadName) "invalid archive member name"]
+    [(NameReference) "invalid archive long-name reference"]
+    [(NameLength) "archive name exceeds member size"]
+    [(UnterminatedName) "unterminated archive long name"]
+    [(EmptyLongNameTable) "empty archive long-name table"]
+    [(UnusedLongNameData) "unused archive long-name table data"]
+    [(SpecialOrder) "unexpected archive index or long-name member"]
+    [(IndexSize) "invalid archive index size or mapping"]
+    [(NumberOverflow) "archive index word out of range"]
+    [(StringOffset) "archive index string offset out of range"]
+    [(UnterminatedSymbol) "unterminated archive index symbol"]
+    [(TrailingData) "invalid archive index padding"]
+    [(UnsortedIndex) "archive index symbols are out of order"]))
 
 (define (fail!
   [check : (&mut c ArCheck)]

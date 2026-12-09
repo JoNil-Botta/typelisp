@@ -1045,6 +1045,44 @@
     (load.compiler-load-prelude-importer? "stdlib/./core_macros.tl")
     (not (load.compiler-load-prelude-importer? "stdlib/clone.tl"))))
 
+;; The local stdlib tree of a load root (#2623, #10843): the root itself, or
+;; the parent of the innermost `stdlib` component, in either separator and
+;; with relative, absolute and drive-letter spellings.
+(define (compiler-load-local-stdlib-tree-ok?) : bool
+  (and
+    (string.eq (load.compiler-load-local-stdlib-tree "") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "../entry/") "../entry/")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib/") "")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "../w/stdlib/pkg/")
+      "../w/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "a/stdlib/b/stdlib/c/")
+      "a/stdlib/b/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/mystdlib/")
+      "/abs/mystdlib/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "/abs/stdlibx/")
+      "/abs/stdlibx/")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "..\\w\\stdlib\\pkg\\")
+      "..\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "stdlib\\pkg\\") "")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:\\work\\w\\stdlib\\pkg\\")
+      "C:\\work\\w\\")
+    (string.eq (load.compiler-load-local-stdlib-tree "C:\\proj\\") "C:\\proj\\")
+    (string.eq
+      (load.compiler-load-local-stdlib-tree "C:/proj/stdlib")
+      "C:/proj/")
+    (load.compiler-load-cwd-directory? "")
+    (load.compiler-load-cwd-directory? ".")
+    (load.compiler-load-cwd-directory? "./")
+    (not (load.compiler-load-cwd-directory? "../entry/"))
+    (not (load.compiler-load-cwd-directory? "C:\\proj\\"))))
+
 (define (compiler-load-canonical-module-id-ok?) : bool
   (and
     (string.eq
@@ -6537,6 +6575,9 @@
   (unless
     (compiler-load-normalize-ok?)
     (return (io.panic "compiler-load: normalize smoke mismatch")))
+  (unless
+    (compiler-load-local-stdlib-tree-ok?)
+    (return (io.panic "compiler-load: local stdlib tree smoke mismatch")))
   (unless
     (compiler-load-canonical-module-id-ok?)
     (return (io.panic "compiler-load: canonical module id smoke mismatch")))

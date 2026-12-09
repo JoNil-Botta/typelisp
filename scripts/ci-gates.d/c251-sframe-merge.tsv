@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+c251-sframe-merge	20	linux	stage2 static ELF GNU SFrame v3 merge GNU oracle	bootstrap-compiler	stage2	1024	-	sh scripts/verify-sframe-merge.sh	linux-2	-	compiler,stdlib,corpus	Builds the static ELF linker with the canonical produced compiler and compares its merged SFrame with GNU ld.

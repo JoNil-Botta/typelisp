@@ -138,12 +138,13 @@
           (for [i (iterator.range 0 (array-length library.hints))]
             (let
               [hint (& (array-ref library.hints i))]
-              [name (string.substring-view raw hint.name-offset hint.name-size)]
+              [name : String
+                (string.substring raw hint.name-offset hint.name-size)]
               (unless
-                (hints.contains-borrowed? (& libs.index) name)
+                (hints.contains-borrowed? (& libs.index) (& name))
                 (hints.insert-ref!
                   (&mut libs.index)
-                  (string.copy name)
+                  name
                   (SymbolHint
                     (+ base hint.target.ordinal)
                     (cast i : u32)

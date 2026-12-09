@@ -47,6 +47,9 @@ tests/fixtures/elf-dso/*.in binary
 tests/fixtures/elf-dso/*.expected text eol=lf
 tests/fixtures/elf-dso/producer.manifest text eol=lf
 
+# GNU SFrame merge oracle sources are compiled on Linux only.
+tests/fixtures/sframe-merge/*.in text eol=lf
+
 # Native-link v1 golden bytes are byte-exact on both checkout hosts.
 tests/fixtures/native-link/*.in binary
 tests/fixtures/native-link/*.expected text eol=lf

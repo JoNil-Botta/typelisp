@@ -184,5 +184,9 @@
     [lines (table.lines (io.arg 1))]
     [graph (load-events (& lines))]
     (publish (& graph))
-    (cost.report "graph" (* 72 1048576))
+    ;; The largest coverage graph allocates 24.6 MB on main before HTTPS.
+    ;; Once the net.http groups reach TLS, x509 and crypto through
+    ;; http_connector it allocates 55.8 MB on Linux and 76.6 MB on hosted
+    ;; Windows CI; 96 MiB leaves about 25% headroom over the Windows peak.
+    (cost.report "graph" (* 96 1048576))
     0))

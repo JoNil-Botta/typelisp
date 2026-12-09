@@ -186,9 +186,14 @@ runtime hooks. Samples stay on stderr.
 | configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
 | anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
 | observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 1,024 | 1,737 / 1,616 |
-| graph | Traversal edge visit, root/node scan or emitted closure observation | 32,000,000 | 72 | 426.4 / 451.7 |
+| graph | Traversal edge visit, root/node scan or emitted closure observation | 32,000,000 | 96 | 426.4 / 451.7 |
 | verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
 | policy | Column, authority record or graph fact visited by the join | 98,304 | 96 | 282.7 / 305.1 |
+
+The graph cap follows the largest coverage graph. It allocated 24.6 MB on
+main before HTTPS; once the `net.http` groups reach TLS, x509 and crypto
+through `http_connector`, it allocates 55.8 MB on Linux and 76.6 MB on hosted
+Windows CI. The 96 MiB cap leaves about 25% headroom over the Windows peak.
 
 CPU figures are means from interleaved executions on one Linux CPU with
 byte-identical outputs written to disk. Each variant parsed the 125 sources

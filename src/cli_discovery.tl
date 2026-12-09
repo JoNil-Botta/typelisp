@@ -241,7 +241,7 @@
         [(string.eq command "fmt") "--manifest-path"]
         [(string.eq command "clean") "--manifest-path --experiments"]
         [(string.eq command "config")
-          "--manifest-path --profile --release --deps-only --locked --update-lock"]
+          "--manifest-path --profile --release --deps-only --locked --offline --frozen --update-lock"]
         [else ""])]
     [else ""]))
 

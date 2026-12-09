@@ -18,6 +18,8 @@
 ;; `out=<value> hits=<cleanup-sum>`, both computed by the generator's model.
 (import stdlib.byte_buf)
 (import gen)
+(import place_cf)
+(import borrow)
 (import stdlib.io)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -1432,7 +1434,7 @@
 
 ;; Seeds at or above family-count * family-span name no family.
 (define family-count : i64
-  1)
+  3)
 
 ;; Every seed in [first, first + count) names a family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
@@ -1440,8 +1442,11 @@
 
 (define (generate-case [seed : i64]) : gen.Case
   (let
-    [_family : i64 (/ seed gen.family-span)]
-    (cond [else (core-case seed)])))
+    [family : i64 (/ seed gen.family-span)]
+    (cond
+      [(= family 1) (place_cf.generate seed)]
+      [(= family 2) (borrow.generate seed)]
+      [else (core-case seed)])))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI

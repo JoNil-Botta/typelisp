@@ -13550,6 +13550,155 @@
       spoof-emb-dot-rejected?
       stamped-emb-prelude-ok?)))
 
+(define (compiler-typecheck-load-and-check-unrooted-file
+  [entry-path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : tc_core.ResultCompilerTypecheck
+  (tc_core.tc-prefix-snapshot-cache-clear!)
+  (ast.ty-node-dedup-clear!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-state-embedded-provenance-reset!
+    (& load.compiler-load-active-session-state))
+  (let
+    [stdlib-roots : svec.Vec (svec.new)]
+    [result : tc_core.ResultCompilerTypecheck
+      (match (load.compiler-load-core-macro-prelude-with-roots-cfg
+        (sym_i64_env.sym-i64-empty)
+        (& stdlib-roots)
+        cfgs)
+        [(Ok prelude-decls prelude-paths _ prelude-seen)
+          (match (load.compiler-load-file-with-paths-and-roots-cfg
+            entry-path
+            prelude-seen
+            (& stdlib-roots)
+            cfgs)
+            [(Ok entry-decls entry-paths _ _)
+              (let
+                [decls : ast.AstDeclList
+                  (load.compiler-load-decl-list-append
+                    (& prelude-decls)
+                    (& entry-decls))]
+                [paths : ast.AstDeclPathList
+                  (load.compiler-load-decl-path-list-append
+                    (& prelude-paths)
+                    (& entry-paths))]
+                (tc_api.typecheck-compiler-program-with-paths
+                  (Program (box decls))
+                  paths))]
+            [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+        [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (tc_core.compiler-typecheck-reset-file-state!)
+    (load.compiler-load-session-reset-pools!)
+    result))
+
+(define (compiler-typecheck-result-has-error?
+  [result : (& tc_core.ResultCompilerTypecheck)]
+  [want : String]) : bool
+  (match result
+    [(Err diag)
+      (let
+        [first : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-first (deref diag))]
+        (compiler-typecheck-diagnostic-matches? (& first) want))]
+    [(Ok _) false]))
+
+(define (compiler-typecheck-local-stdlib-sibling-spoof-ok?) : bool
+  (match (load.compiler-load-embedded-stdlib-source "math.tl")
+    [(CompilerEmbeddedStdlibNoSource) true]
+    [(CompilerEmbeddedStdlibSomeSource math-source)
+      (let
+        [saved-roots : svec.Vec
+          (load.compiler-load-session-stdlib-roots-snapshot)]
+        [dir : String "target/exp/compiler-typecheck-sibling-spoof"]
+        [stdlib-dir : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib"]
+        [math-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/math.tl"]
+        [evil-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/evil.tl"]
+        [runtime-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/stdlib/runtime.tl"]
+        [main-ok-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_ok.tl"]
+        [main-evil-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_evil.tl"]
+        [main-runtime-path : String
+          "target/exp/compiler-typecheck-sibling-spoof/main_runtime.tl"]
+        (load.compiler-load-test-mkdir "target/exp")
+        (load.compiler-load-test-mkdir (string.copy (& dir)))
+        (load.compiler-load-test-mkdir (string.copy (& stdlib-dir)))
+        (compiler-typecheck-write-text
+          (string.copy (& math-path))
+          (string.copy (& math-source)))
+        (compiler-typecheck-write-text
+          (string.copy (& evil-path))
+          "(module stdlib.evil)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& runtime-path))
+          "(module stdlib.runtime)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-ok-path))
+          "(import stdlib.math)\n(define (main) : f64 (math.sqrt 4.0))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-evil-path))
+          "(import stdlib.math)\n(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+        (compiler-typecheck-write-text
+          (string.copy (& main-runtime-path))
+          "(import stdlib.math)\n(import stdlib.runtime)\n(define (main) : i64 (runtime.pwn))\n")
+        (let
+          [legit-math-ok? : bool
+            (match (compiler-typecheck-load-and-check-unrooted-file
+              (& main-ok-path)
+              (parser.compiler-cfg-empty))
+              [(Ok _) true]
+              [(Err _) false])]
+          [sibling-evil-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-evil-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_string_length"))]
+          [sibling-runtime-rejected? : bool
+            (let
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-runtime-path)
+                  (parser.compiler-cfg-empty))]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name runtime.pwn"))]
+          [_write-tampered-math : unit
+            (compiler-typecheck-write-text
+              (string.copy (& math-path))
+              (str_cat.str-cat
+                (string.copy (& math-source))
+                "\n(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))\n"))]
+          [cfg-test-tampered-rejected? : bool
+            (let
+              [test-cfgs : sym_i64_env.SymI64Env
+                (sym_i64_env.sym-i64-bind-id
+                  (parser.compiler-cfg-empty)
+                  (ci.intern "test")
+                  1)]
+              [res : tc_core.ResultCompilerTypecheck
+                (compiler-typecheck-load-and-check-unrooted-file
+                  (& main-ok-path)
+                  test-cfgs)]
+              (compiler-typecheck-result-has-error?
+                (& res)
+                "typecheck: unbound name __tl_float_to_bits"))]
+          (load.compiler-load-session-state-embedded-provenance-reset!
+            (& load.compiler-load-active-session-state))
+          (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
+          (and
+            legit-math-ok?
+            sibling-evil-rejected?
+            sibling-runtime-rejected?
+            cfg-test-tampered-rejected?)))]))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -13560,6 +13709,9 @@
   (if (compiler-typecheck-prelude-spoof-matrix-ok?)
     unit
     (io.panic "typecheck: prelude provenance spoof matrix test failed"))
+  (if (compiler-typecheck-local-stdlib-sibling-spoof-ok?)
+    unit
+    (io.panic "typecheck: local stdlib sibling spoof test failed"))
   (if (compiler-typecheck-inlay-hint-state-isolation-ok?)
     unit
     (io.panic "typecheck: inlay hint state isolation test failed"))

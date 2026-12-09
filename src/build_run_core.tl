@@ -5,6 +5,7 @@
 (import package_source_core)
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
+(import external_link_plan_exec as external_exec)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
 
@@ -1689,19 +1690,19 @@
 
 ;; `-z start-stop-gc` stops the `__start_`/`__stop_` references of the abort
 ;; lookup from keeping every `tl_abort_sites` section: each row then stays only
-;; with the function it is linked to.
-(define (source-tool-linker-command
+;; with the function it is linked to. The freestanding link is a validated
+;; external_link_plan (#7422) with exact environment. With `verify?` its tool
+;; is sealed and its inputs rechecked immediately before the spawn; without,
+;; the command is rendered for a transcript only and nothing is read.
+(define (source-tool-linux-link-command
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolLinkInputs)])
-  (:cold) : process.ProcessCommand
-  (let
-    [output : process.ProcessStringList
-      (process.args-cons
-        obj-path
-        (process.args-cons "-o" (process.args-single bin-path)))]
-    (if (source-tool-linux-crt-entry? (Linux) link-inputs)
+  [link-inputs : (& SourceToolLinkInputs)]
+  [verify? : bool])
+  (:cold) : ResultSourceToolCommand
+  (if (source-tool-linux-crt-entry? (Linux) link-inputs)
+    (Ok
       (source-tool-bind-command
         (& tools.crt-linker)
         (process.args-cons
@@ -1711,34 +1712,34 @@
             (process.args-cons
               "-Wl,-z,start-stop-gc"
               (process.args-append
-                output
-                (source-tool-link-inputs-linux-args link-inputs))))))
-      (let
-        [archives : process.ProcessStringList
-          (source-tool-link-inputs-archives link-inputs)]
-        [inputs : process.ProcessStringList
-          (if (source-tool-link-inputs-have-archives? link-inputs)
-            (process.args-append
-              output
-              (process.args-cons
-                "--start-group"
-                (process.args-append
-                  archives
-                  (process.args-single "--end-group"))))
-            output)]
-        (source-tool-bind-command
-          (& tools.linker)
-          (process.args-cons
-            "-static"
-            (process.args-cons
-              "-e"
-              (process.args-cons
-                "_tl_start"
                 (process.args-cons
-                  "--gc-sections"
-                  (process.args-cons
-                    "-z"
-                    (process.args-cons "start-stop-gc" inputs)))))))))))
+                  obj-path
+                  (process.args-cons "-o" (process.args-single bin-path)))
+                (source-tool-link-inputs-linux-args link-inputs)))))))
+    (match (if verify?
+      (external_exec.freestanding-command
+        (& (process.command-executable (& tools.linker)))
+        (& (process.command-env (& tools.linker)))
+        (& obj-path)
+        (& (source-tool-link-inputs-archives link-inputs))
+        (& bin-path))
+      (external_exec.freestanding-transcript-command
+        (& (process.command-executable (& tools.linker)))
+        (& (process.command-env (& tools.linker)))
+        (& obj-path)
+        (& (source-tool-link-inputs-archives link-inputs))
+        (& bin-path)))
+      [(external_exec.ExternalHostReady command) (Ok command)]
+      [(external_exec.ExternalHostRejected why)
+        (Err (str_cat.str-cat "Error: external link plan rejected: " why))])))
+
+(define (source-tool-linker-command
+  [tools : (& native_tools.SourceToolBindings)]
+  [obj-path : String]
+  [bin-path : String]
+  [link-inputs : (& SourceToolLinkInputs)])
+  (:cold) : ResultSourceToolCommand
+  (source-tool-linux-link-command tools obj-path bin-path link-inputs false))
 
 ;; Freestanding Win32: no CRT (no vcruntime140/ucrt/msvcrt) and only the
 ;; audited kernel32 plus ntdll system boundary.
@@ -2372,7 +2373,13 @@
           tools
           (Linker)
           target
-          (source-tool-linker-command tools obj-path bin-path (& link-inputs))
+          (try
+            (source-tool-linux-link-command
+              tools
+              obj-path
+              bin-path
+              (& link-inputs)
+              true))
           link-inputs
           cancel)
           [(Ok) (Ok)]

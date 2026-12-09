@@ -681,6 +681,12 @@
     (string.int->string ordinal)
     ">"))
 
+;; The type variable a row returns for lambdas without a declared return
+;; type. No source spells it, so it never resolves to a nominal type and a
+;; consumer treats the row as reachable from every signature (#11201).
+(define (tli-lambda-callback-return-var) : String
+  "<lambda return>")
+
 ;; The link-symbol spelling of that row: it is never defined or called.
 (define (tli-lambda-callback-symbol [module-name : (& str)] [ordinal : i64]) : String
   (str_cat.str-cat

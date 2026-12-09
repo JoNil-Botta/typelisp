@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-elf-dynamic-image-oracle	20	linux	stage2 ELF dynamic image (PIE and DSO) load-and-run oracle	bootstrap-compiler	stage2	1024	-	sh scripts/verify-elf-dynamic-image.sh	linux-2	-	compiler,stdlib,corpus	Builds the ELF oracle driver with the canonical produced compiler, links a PIE and a DSO with it and runs them.

@@ -182,7 +182,8 @@ run {{each}} "{{dir}}/missing.tl" --target {{target}}
 exit nonzero
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr contains missing_module_8981.tl:1:1
+stderr contains missing_module_8981.tl
+stderr contains missing.tl:1:1
 step missing-include
 run {{each}} "{{dir}}/include.tl" --target {{target}}
 exit nonzero
@@ -294,25 +295,29 @@ run check "{{dir}}/main.tl" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match missing_9007([/\\]member)?\.tl:1:1
+stderr match cannot read import .*missing_9007([/\\]member)?\.tl
+stderr match main\.tl:1:1
 step package-check
 run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match missing_9007([/\\]member)?\.tl:1:1
+stderr match cannot read import .*missing_9007([/\\]member)?\.tl
+stderr match main\.tl:1:1
 step plain-build
 run build "{{dir}}/main.tl" -o "{{dir}}/plain{{exe}}" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match missing_9007([/\\]member)?\.tl:1:1
+stderr match cannot read import .*missing_9007([/\\]member)?\.tl
+stderr match main\.tl:1:1
 step package-build
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match missing_9007([/\\]member)?\.tl:1:1
+stderr match cannot read import .*missing_9007([/\\]member)?\.tl
+stderr match main\.tl:1:1
 file typelisp.pkg
 (package
   (name "missing_parity")
@@ -336,7 +341,8 @@ run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
-stderr match missing_9007([/\\]member)?\.tl:1:1
+stderr match cannot read import .*missing_9007([/\\]member)?\.tl
+stderr match main\.tl:1:1
 
 case loader-package-module-controls
 target -
@@ -663,6 +669,19 @@ file removed-syntax.tl
 (define (main) : i64
   (box-get (box 42)))
 end-file
+file unknown-metadata.tl
+(defstruct Point
+  (:bogus c)
+  (x i64))
+(define (main) : i64 0)
+end-file
+file duplicate-metadata.tl
+(defstruct Point
+  (:repr c)
+  (:repr c)
+  (x i64))
+(define (main) : i64 0)
+end-file
 file mixed.tl
 (define (bad-form) : i64 (if true 1))
 (define (bad-pattern [items : (& (Slice i64))]) : i64
@@ -700,6 +719,16 @@ run check "{{dir}}/removed-syntax.tl"
 exit nonzero
 stdout empty
 stderr contains error[E0107]: parse: box-get was removed
+step unknown-metadata
+run check "{{dir}}/unknown-metadata.tl"
+exit nonzero
+stdout empty
+stderr contains error[E0105]: parse: unknown defstruct metadata :bogus
+step duplicate-metadata
+run check "{{dir}}/duplicate-metadata.tl"
+exit nonzero
+stdout empty
+stderr contains error[E0106]: parse: duplicate defstruct :repr metadata
 step mixed-recovery-order
 run check "{{dir}}/mixed.tl"
 exit nonzero

@@ -50,6 +50,7 @@
 
 ;: Result of adding public input bytes to the checked SHA-1 byte count.
 (defenum GitSha1LengthResult
+  (:must-use)
   (GitSha1LengthOk u64)
   (GitSha1LengthErr GitSha1Error))
 
@@ -67,16 +68,19 @@
 
 ;: Result of extending an incremental legacy-Git digest.
 (defenum GitSha1UpdateResult
+  (:must-use)
   (GitSha1UpdateOk)
   (GitSha1UpdateErr GitSha1Error))
 
 ;: Result of finalizing an incremental legacy-Git digest.
 (defenum GitSha1FinalizeResult
+  (:must-use)
   (GitSha1FinalizeOk GitSha1Digest)
   (GitSha1FinalizeErr GitSha1Error))
 
 ;: Result of consuming a state into exact caller-owned 20-byte storage.
 (defenum GitSha1FinalizeIntoResult
+  (:must-use)
   (GitSha1FinalizeIntoOk)
   (GitSha1FinalizeIntoErr GitSha1Error))
 

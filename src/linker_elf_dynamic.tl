@@ -15,6 +15,8 @@
   0)
 (define dt-needed : i64
   1)
+(define dt-pltrelsz : i64
+  2)
 (define dt-pltgot : i64
   3)
 (define dt-hash : i64
@@ -25,6 +27,10 @@
   6)
 (define dt-rela : i64
   7)
+(define dt-relasz : i64
+  8)
+(define dt-relaent : i64
+  9)
 (define dt-strsz : i64
   10)
 (define dt-syment : i64
@@ -41,18 +47,26 @@
   17)
 (define dt-debug : i64
   21)
+(define dt-pltrel : i64
+  20)
 (define dt-jmprel : i64
   23)
 (define dt-init-array : i64
   25)
 (define dt-fini-array : i64
   26)
+(define dt-init-arraysz : i64
+  27)
+(define dt-fini-arraysz : i64
+  28)
 (define dt-runpath : i64
   29)
 (define dt-flags : i64
   30)
 (define dt-preinit-array : i64
   32)
+(define dt-preinit-arraysz : i64
+  33)
 (define dt-relr : i64
   36)
 (define dt-gnu-hash : i64

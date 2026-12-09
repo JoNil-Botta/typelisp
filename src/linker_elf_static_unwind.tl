@@ -90,7 +90,9 @@
       (let
         [fixups : graph.AssociatedFixups (array-ref g.associated.slots i)]
         (when
-          (< fixups.owner 0)
+          (and
+            (< fixups.owner 0)
+            (= (array-ref g.sections.slots fixups.section).class input.unwind))
           (let
             [s : (& g graph.LinkSection)
               (& (array-ref g.sections.slots fixups.section))]
@@ -127,7 +129,9 @@
         (let
           [fixups : graph.AssociatedFixups (array-ref g.associated.slots i)]
           (when
-            (< fixups.owner 0)
+            (and
+              (< fixups.owner 0)
+              (= (array-ref g.sections.slots fixups.section).class input.unwind))
             (when
               (< fixups.image 0)
               (match (eh.compiler-eh-frame-decode

@@ -424,7 +424,12 @@
 ;; all); valid statements respect both. `ldeny`/`ldeny-read` are the subsets
 ;; whose borrows are used again on every path from here, and `live` is false
 ;; when both are empty: only an access conflicting with them is a certain
-;; violation (E0207).
+;; violation (E0207). `view` renders the active reference as the field `vN.r`
+;; of a lifetime-parameterized struct; `hold-id` names an enclosing holder
+;; (`rN` or, with `hold-view`, `vN`) whose last use follows (family 2).
+;; `no-deref` reads a reassigned reference binding through `peek` only: a
+;; `deref` of it is an unsupported construct of the ownership checker (E0211,
+;; the joined-loan limit of docs/ownership-ir.md).
 (defstruct Ctx
   (fam i64)
   (deny i64)
@@ -443,10 +448,36 @@
   (loop-nb i64)
   (div bool)
   (hot i64)
-  (wrap i64))
+  (wrap i64)
+  (view bool)
+  (hold-id i64)
+  (hold-view bool)
+  (no-deref bool))
 
 (define (new-ctx [fam : i64]) : Ctx
-  (Ctx fam 0 0 0 0 0 -1 -1 false false false false false false 0 false -1 0))
+  (Ctx
+    fam
+    0
+    0
+    0
+    0
+    0
+    -1
+    -1
+    false
+    false
+    false
+    false
+    false
+    false
+    0
+    false
+    -1
+    0
+    false
+    -1
+    false
+    false))
 
 ;; `c` at a point where its borrows may be dead.
 (define (unlive [c : Ctx]) : Ctx
@@ -482,6 +513,10 @@
   11)
 (define wrap-backedge : i64
   12)
+(define wrap-holder : i64
+  13)
+(define wrap-view : i64
+  14)
 
 (define (wrap-name [w : i64]) : String
   (cond
@@ -497,12 +532,16 @@
     [(= w 10) "borrow-loop"]
     [(= w 11) "borrowed-match"]
     [(= w 12) "loop-backedge"]
+    [(= w 13) "ref-holder"]
+    [(= w 14) "view-holder"]
     [else "plain"]))
 
 ;; ---------------------------------------------------------------------------
 ;; Rendering
 (define (ref-name [c : Ctx]) : String
-  (str_cat.str-cat "r" (gen.num c.ref-id)))
+  (if c.view
+    (str_cat.str-cat "v" (gen.num c.ref-id) ".r")
+    (str_cat.str-cat "r" (gen.num c.ref-id))))
 
 (define (render-op [c : Ctx] [kind : i64] [p : i64] [a : i64] [b : i64]) : String
   (let
@@ -545,7 +584,7 @@
           [else
             "(match e [(Full bb n) (set! acc (mix acc (+ (take bb) n)))] [(Empty) (set! acc (mix acc 7))])"])]
       [(= kind op-ref-read)
-        (if (and (< p 5) (= (% a 2) 0))
+        (if (and (< p 5) (= (% a 2) 0) (not c.no-deref))
           (acc-line (str_cat.str-cat "(deref (deref " (ref-name c) "))"))
           (acc-line (str_cat.str-cat "(" (reader p) " " (ref-name c) ")")))]
       [(= kind op-ref-bump)
@@ -712,13 +751,28 @@
     [(= class 10) "mut-borrow-while-shared"]
     [(= class 11) "read-while-mut-borrowed"]
     [(= class 12) "backedge-write-while-borrowed"]
-    [else "mut-borrow-alias"]))
+    [(= class 13) "mut-borrow-alias"]
+    [(= class 14) "ref-outlives-scope"]
+    [(= class 15) "view-outlives-referent"]
+    [else "twophase-conflict"]))
+
+(define class-count : i64
+  17)
 
 (define (class-code [class : i64]) : String
-  (cond [(< class 6) "E0208"] [(< class 8) "E0211"] [else "E0207"]))
+  (cond
+    [(< class 6) "E0208"]
+    [(< class 8) "E0211"]
+    [(or (= class 14) (= class 15)) "E0205"]
+    [else "E0207"]))
 
 (define (class-group [class : i64]) : i64
-  (cond [(< class 6) 0] [(< class 8) 1] [else 2]))
+  (cond
+    [(< class 6) 0]
+    [(< class 8) 1]
+    [(or (= class 14) (= class 15)) 3]
+    [(= class 16) 4]
+    [else 2]))
 
 (defstruct Cands
   (cls (Array i64 64))
@@ -800,8 +854,29 @@
         (when
           (and c.live init (!= (bit-and mask c.ldeny-read) 0))
           (add-cand! cs 11 p)
-          (when (< p 5) (add-cand! cs 13 p))))
-      (+= p 1))))
+          (when (< p 5) (add-cand! cs 13 p)))
+        ;; Family 2: a reference that outlives its referent's scope (E0205),
+        ;; built through a join from a readable Box leaf when no holder is
+        ;; open, and a two-phase `(bump (&mut p) ...)` whose later argument
+        ;; moves, writes or mutably borrows `p` or a prefix (E0207).
+        (when
+          (and (= c.fam 2) (< p 5))
+          (when
+            (and (< c.hold-id 0) init (= (bit-and mask c.deny-read) 0))
+            (add-cand! cs 14 p)
+            (add-cand! cs 15 p))
+          (when (and init free) (add-cand! cs 16 p))))
+      (+= p 1))
+    ;; Assigning an inner-scope borrow to an enclosing holder whose last use
+    ;; follows.
+    (when
+      (and (= c.fam 2) (>= c.hold-id 0) c.live)
+      (add-cand!
+        cs
+        (if c.hold-view
+          15
+          14)
+        -1))))
 
 (define (violation-text [class : i64] [p : i64]) : String
   (cond
@@ -812,6 +887,92 @@
     [(or (= class 9) (= class 12))
       (str_cat.str-cat "(set! " (place-path p) " " (ctor-text p 9 9) ")")]
     [else (str_cat.str-cat "(bump (&mut " (place-path p) ") 1)")]))
+
+;; The escaping inner-scope borrow of the E0205 classes.
+(define (escaping-ref) : String
+  "(let [xq : (Box i64) (box 9)] (& xq))")
+
+(define (escaping-view) : String
+  "(let [xq : (Box i64) (box 9)] (ViewB (& xq)))")
+
+;; A prefix of Box leaf `p` (or `p`) that is initialized and not borrowed.
+(define (pick-prefix!
+  [g : (&mut g gen.GenState)]
+  [m : (& m Model)]
+  [c : Ctx]
+  [p : i64]) : i64
+  (let
+    [q : i64 (gen.gen-range! g 0 place-count)]
+    [mask : i64 (place-mask q)]
+    (if (and
+      (!= (bit-and mask (place-mask p)) 0)
+      (mask-init? m mask)
+      (= (bit-and mask (bit-or c.deny c.deny-read)) 0))
+      q
+      p)))
+
+;; The injected line of `class` on place `p` (-1: the enclosing holder).
+(define (violation-line
+  [g : (&mut g gen.GenState)]
+  [m : (& m Model)]
+  [c : Ctx]
+  [class : i64]
+  [p : i64]) : String
+  (cond
+    [(< class 14) (violation-text class p)]
+    [(and (= class 14) (< p 0))
+      (str_cat.str-cat "(set! r" (gen.num c.hold-id) " " (escaping-ref) ")")]
+    [(< p 0)
+      (if (< (gen.gen-range! g 0 2) 1)
+        (str_cat.str-cat "(set! v" (gen.num c.hold-id) ".r " (escaping-ref) ")")
+        (str_cat.str-cat "(set! v" (gen.num c.hold-id) " " (escaping-view) ")"))]
+    [(= class 14)
+      (str_cat.str-cat
+        "(let [rq (if (< k 5) (& "
+        (place-path p)
+        ") "
+        (escaping-ref)
+        ")] "
+        (acc-line "(peek rq)")
+        ")")]
+    [(= class 15)
+      (str_cat.str-cat
+        "(let [vq (if (< k 5) (ViewB (& "
+        (place-path p)
+        ")) "
+        (escaping-view)
+        ")] "
+        (acc-line "(peek vq.r)")
+        ")")]
+    [else
+      ;; A move in a loop would also reach the backedge (E0211).
+      (let
+        [v : i64
+          (gen.gen-range!
+            g
+            (if c.in-loop
+              1
+              0)
+            3)]
+        [q : i64
+          (if (= v 2)
+            p
+            (pick-prefix! g m c p))]
+        (str_cat.str-cat
+          "(bump (&mut "
+          (place-path p)
+          ") "
+          (cond
+            [(= v 0) (str_cat.str-cat "(" (taker q) " " (place-path q) ")")]
+            [(= v 1)
+              (str_cat.str-cat
+                "(begin (set! "
+                (place-path q)
+                " "
+                (ctor-text q 9 9)
+                ") 1)")]
+            [else (str_cat.str-cat "(bump2 (&mut " (place-path q) ") 1)")])
+          ")"))]))
 
 ;; Insert one proven violation here; false when none applies. A `want`
 ;; class >= 0 inserts only that class.
@@ -824,10 +985,25 @@
   [want-class : i64]) : bool
   (let
     [cs : Cands (Cands (make-array i64 64) (make-array i64 64) 0)]
-    [counts : (Array i64 16) (make-array i64 16)]
+    [counts : (Array i64 17) (make-array i64 17)]
     [j : i64 0]
     [want : i64 -1]
     (collect-cands! (&mut cs) m c pos)
+    ;; The escape and two-phase lines (14-16) fit almost every boundary, so
+    ;; the any-class fallback takes them only when nothing else is proven.
+    (when
+      (< want-class 0)
+      (let
+        [k : i64 0]
+        [kept : i64 0]
+        (while (< k cs.n)
+          (when
+            (< (array-ref cs.cls k) 14)
+            (set! (array-ref cs.cls kept) (array-ref cs.cls k))
+            (set! (array-ref cs.pls kept) (array-ref cs.pls k))
+            (+= kept 1))
+          (+= k 1))
+        (when (> kept 0) (set! cs.n kept))))
     (when
       (and (>= want-class 0) (> cs.n 0))
       (let
@@ -852,7 +1028,7 @@
           [present : i64 0]
           [conflicts : i64 0]
           [ci : i64 0]
-          (while (< ci 16)
+          (while (< ci class-count)
             (when
               (> (array-ref counts ci) 0)
               (+= present 1)
@@ -869,7 +1045,7 @@
                   conflicts
                   present))]
             (set! ci 0)
-            (while (< ci 16)
+            (while (< ci class-count)
               (when
                 (and
                   (> (array-ref counts ci) 0)
@@ -888,7 +1064,9 @@
             (when (= pick 0) (set! p (array-ref cs.pls j)))
             (-= pick 1))
           (+= j 1))
-        (gen.emit-bad! g (str_cat.str-cat (ind n) (violation-text class p)))
+        (gen.emit-bad!
+          g
+          (str_cat.str-cat (ind n) (violation-line g m c class p)))
         (set! g.viol-scen 1)
         (set! g.viol-class class)
         (set!

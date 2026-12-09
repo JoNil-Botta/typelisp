@@ -6,7 +6,11 @@
 ;; of the reference, a reference chosen through an `if` join, a borrow held
 ;; across a loop whose guarded break/return arms may move the borrowed place
 ;; (the borrow is not used after the loop), a borrowed `match` on a tuple,
-;; struct or enum, and loops whose iterations each create their own borrow.
+;; struct or enum, loops whose iterations each create their own borrow, and
+;; holders: a let-bound reference or a lifetime-parameterized `ViewB` struct
+;; built from a borrow of a nested Box leaf, read through after joins and
+;; loops. The invalid twin may also inject a two-phase `&mut` argument
+;; conflict (E0207) or a reference outliving its referent's scope (E0205).
 ;; Reads go through `(& T)` formals by explicit borrow, call-site auto-borrow
 ;; or shared reborrow of a `&mut`; writes go through `&mut` references and
 ;; explicit reborrows. Borrow bodies hold place_cf statements, joins, arms of
@@ -84,6 +88,8 @@
     (set! bc.bctx true)
     (set! bc.wrap wrap)
     (set! bc.hot (place_cf.sibling tgt))
+    (set! bc.view false)
+    (set! bc.no-deref false)
     bc))
 
 (define (ref-open [id : i64] [mut : bool] [p : i64]) : String
@@ -314,6 +320,109 @@
             (place_cf.join-stat! m (& dead) place_cf.why-join)))
         (place_cf.line! g (+ n 1) ")")))))
 
+;; The other Box leaf under the same root as Box leaf `p`, or -1. A holder is
+;; only reassigned within its root: the checker types a reference binding
+;; with its referent's root, so a borrow of another root does not fit it.
+(define (same-root-leaf [p : i64]) : i64
+  (cond [(< p 2) (- 1 p)] [(> p 2) (- 7 p)] [else -1]))
+
+;; A holder: `(let [rN (& leaf)] ...)` or a lifetime-parameterized struct
+;; `(let [vN (ViewB (& leaf))] ...)` holding a shared borrow of a Box leaf,
+;; read through `rN` / `vN.r` in its body and at its end. Outside loops a
+;; `(when (< k C) (set! rN (& leaf2)))` may first move it to the other leaf of
+;; the same root, so later reads see the leaf the taken path chose and both
+;; leaves stay borrowed. Before that join the first leaf is not borrowed on
+;; every path, so no conflict with it is inserted there. Its body is where the
+;; invalid twin may assign an inner-scope borrow to the holder (E0205).
+(define (gen-holder!
+  [g : (&mut g gen.GenState)]
+  [m : (&mut m place_cf.Model)]
+  [c : place_cf.Ctx]
+  [n : i64]
+  [depth : i64]) : unit
+  (let
+    [view : bool (< (gen.gen-range! g 0 2) 1)]
+    [p : i64 (gen.gen-range! g 0 5)]
+    [q : i64 (same-root-leaf p)]
+    [cv : i64 (gen.gen-range! g 0 10)]
+    (cond
+      [(not (borrowable? m c p false)) (place_cf.gen-simple! g m c n)]
+      [else
+        ;; No reassignment inside a loop body: a struct built from borrows
+        ;; chosen across a join inside `while` is falsely rejected (E0205,
+        ;; #11144).
+        (when
+          (or
+            c.in-loop
+            (< q 0)
+            (not (borrowable? m c q false))
+            (< (gen.gen-range! g 0 2) 1))
+          (set! q -1))
+        (let
+          [id : i64 (fresh-id! g)]
+          [mask : i64
+            (bit-or
+              (place_cf.place-mask p)
+              (if (< q 0)
+                0
+                (place_cf.place-mask q)))]
+          [bc : place_cf.Ctx
+            (enter
+              c
+              mask
+              false
+              id
+              p
+              (if view
+                place_cf.wrap-view
+                place_cf.wrap-holder))]
+          (set! bc.view view)
+          (set! bc.hold-id id)
+          (set! bc.hold-view view)
+          (set! bc.no-deref (and (>= q 0) (not view)))
+          (place_cf.line!
+            g
+            n
+            (str_cat.str-cat
+              "(let ["
+              (if view
+                "v"
+                "r")
+              (gen.num id)
+              (if view
+                " (ViewB (& "
+                " (& ")
+              (place_cf.place-path p)
+              (if view
+                "))]"
+                ")]")))
+          (when
+            (>= q 0)
+            (let
+              [pre : place_cf.Ctx bc]
+              (set! pre.ldeny c.ldeny)
+              (gen-b-body! g m pre (+ n 1) (+ depth 1) (gen.gen-range! g 0 3))
+              (place_cf.line!
+                g
+                (+ n 1)
+                (str_cat.str-cat
+                  "(when (< k "
+                  (gen.num cv)
+                  ") (set! "
+                  (if view
+                    "v"
+                    "r")
+                  (gen.num id)
+                  (if view
+                    ".r (& "
+                    " (& ")
+                  (place_cf.place-path q)
+                  ")))"))
+              (when (< m.k cv) (set! bc.ref-tgt q))))
+          (gen-b-body! g m bc (+ n 1) (+ depth 1) (gen.gen-range! g 1 4))
+          (emit-final-use! g m bc (+ n 1))
+          (place_cf.line! g (+ n 1) ")"))])))
+
 ;; A loop whose body creates a borrow per iteration.
 (define (gen-b-loop!
   [g : (&mut g gen.GenState)]
@@ -329,12 +438,13 @@
     (while (< j count)
       (place_cf.viol-point! g m lc (+ n 2) 0)
       (let
-        [r : i64 (gen.gen-range! g 0 6)]
+        [r : i64 (gen.gen-range! g 0 7)]
         (cond
           [(>= m.jn 40) unit]
           [(< r 2) (place_cf.gen-loop-item! g m lc (+ n 2))]
           [(< r 4) (gen-borrow-let! g m lc (+ n 2) depth)]
           [(< r 5) (gen-borrowed-match! g m lc (+ n 2) depth)]
+          [(< r 6) (gen-holder! g m lc (+ n 2) depth)]
           [else (place_cf.gen-simple! g m lc (+ n 2))]))
       (+= j 1))
     (place_cf.loop-close! g m lc n frame)))
@@ -348,11 +458,16 @@
   (let
     [r : i64 (gen.gen-range! g 0 12)]
     [nest : bool (< depth place_cf.max-depth)]
+    [top : i64
+      (if (= c.nb 0)
+        (gen.gen-range! g 0 10)
+        0)]
     (cond
       [c.in-loop
         (if (and (< r 3) (< c.nb 2) (< m.jn 40))
           (gen-borrow-let! g m c n depth)
           (place_cf.gen-simple! g m c n))]
+      [(and (= c.nb 0) (< top 1)) (gen-holder! g m c n depth)]
       [(= c.nb 0)
         (cond
           [(< r 2) (place_cf.gen-item! g m c n depth)]
@@ -408,15 +523,25 @@
     [out : i64 0]
     [hits : i64 0]
     [j : i64 0]
-    [target : i64 (gen.gen-range! g 0 8)]
+    [target : i64 (gen.gen-range! g 0 11)]
     (set! g.viol-scen 0)
     (set! g.viol-block (gen.gen-range! g 1 16))
     ;; Target classes: the borrow conflicts 8-13, a use in a diverging arm
-    ;; (5) and a use after a move (0), both inside a borrow construct.
+    ;; (5) and a use after a move (0), both inside a borrow construct, the
+    ;; scope escapes 14-15 and the two-phase conflict 16.
     (set!
       g.viol-class
-      (cond [(< target 6) (+ 8 target)] [(= target 6) 5] [else 0]))
+      (cond
+        [(< target 6) (+ 8 target)]
+        [(= target 6) 5]
+        [(= target 7) 0]
+        [else (+ 6 target)]))
     (place_cf.emit-prelude! g)
+    (gen.emit! g "(defstruct ViewB (:lifetimes a) (r (& a (Box i64))))")
+    (gen.emit!
+      g
+      "(define (bump2 [b : (&mut (Box i64))] [d : i64]) : i64 (bump b d) d)")
+    (gen.emit! g "")
     (while (< j nfn)
       (let
         [k : i64 (gen.gen-range! g 0 10)]

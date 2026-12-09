@@ -29,7 +29,7 @@ rules, the bounds and how expectations are derived.
 | ------ | ----- | ------ | ------- | -------------------- |
 | 0 | 0-999999 | `main.tl` | the core ownership generator described above | the 20 classes above |
 | 1 | 1000000-1999999 | `place_cf.tl` (#7781) | Box owners in nested struct/tuple/enum places; moves, partial moves, reinit, `replace!` in if/match joins, arms of type `never`, loops with break/continue/return arms | use after move/join/break/match move, whole use after partial move, use in a diverging arm (E0208); move reaching a backedge or `continue` (E0211) |
-| 2 | 2000000-2999999 | `borrow.tl` (#7859) | family 1 plus let-bound `&`/`&mut`, a reference chosen through a join, a borrow across a loop, borrowed `match`, per-iteration borrows, auto-borrow and reborrow at `(& T)`/`(&mut T)` formals | move, write, `&mut` or read conflicting with a live borrow, including through a backedge (E0207); use of a moved place inside a borrow construct (E0208) |
+| 2 | 2000000-2999999 | `borrow.tl` (#7859) | family 1 plus let-bound `&`/`&mut`, a reference chosen through a join, a borrow across a loop, borrowed `match`, per-iteration borrows, reference and lifetime-parameterized struct holders, auto-borrow and reborrow at `(& T)`/`(&mut T)` formals | move, write, `&mut` or read conflicting with a live borrow, including through a backedge, or with a two-phase `&mut` argument (E0207); use of a moved place inside a borrow construct (E0208); a reference or struct field outliving its referent's scope (E0205) |
 
 ## Running
 

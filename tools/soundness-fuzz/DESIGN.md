@@ -61,7 +61,8 @@ Statements:
 - `while` loop (`(while (< i N) ...)` or `(while true ... (when (> i N)
   (break)))`) whose body holds place operations and guarded arms
   `(when (= i C) ops... (break|continue|return))`;
-- family 2 only: borrow constructs (see below).
+- family 2 only: borrow constructs, holders and the two-phase and escape
+  lines (see below).
 
 Arms of `if` and `match` hold statements again, up to the depth bound. A loop
 body never holds a loop or a join (only guarded arms and, in family 2,
@@ -91,11 +92,18 @@ run-time value. An operation is emitted only when the static state admits it:
   nothing.
 - Borrows (family 2): a live shared borrow of a place denies moving or
   writing every overlapping place. A live mutable borrow denies every direct
-  access to them. Disjoint siblings stay free. A borrow is *live* at a point
-  only when a later use of its reference follows on every path from that point
-  (SPEC 3.10, non-lexical lifetimes). The generator emits only accesses
-  allowed under this rule. It inserts a borrow conflict only at points where
-  the borrow is live on every path.
+  access to them. Disjoint siblings stay free. SPEC 3.10 (non-lexical
+  lifetimes) keeps a borrow live until the last use of a reference carrying
+  it: a later use on *some* path from a point keeps it live there. Valid
+  programs respect this rule: they never access a place against a borrow
+  that a later use on any path may still need. The invalid twin is stricter.
+  It inserts a borrow conflict only at points where a use of the borrow
+  follows on *every* path, so the conflict is certain whatever the checker's
+  path precision. The one documented exception is the backedge (class 12,
+  `backedge-write-while-borrowed`): a write at the end of a loop body whose
+  borrow is used again at the start of the body. The use follows only on the
+  backedge path, not on the loop exit, which is enough under the some-path
+  rule.
 
 ## Expectations
 
@@ -117,7 +125,8 @@ of the last function, one is forced. The class fixes the expected code:
 | ----- | ------- |
 | E0208 | use-after-move, use-after-join, use-after-break, use-after-match-move, partial-move-whole-use, use-in-diverging-arm |
 | E0211 | move-in-loop (end of a loop body), move-before-continue |
-| E0207 | move-while-borrowed, write-while-borrowed, mut-borrow-while-shared, read-while-mut-borrowed, backedge-write-while-borrowed, mut-borrow-alias |
+| E0207 | move-while-borrowed, write-while-borrowed, mut-borrow-while-shared, read-while-mut-borrowed, backedge-write-while-borrowed, mut-borrow-alias, twophase-conflict |
+| E0205 | ref-outlives-scope, view-outlives-referent |
 
 Only the inserted line may be wrong, and it must be the first error. So a
 backedge move is offered only for a place the loop body has not touched yet.
@@ -168,9 +177,42 @@ Seeds 2000000 and up. Family 1's statements inside borrow constructs:
 - `(match (& p) ...)` on `t`, `o.a`, `(tuple-ref t 1)` and `e`. The bindings
   are shared references, used at the end of the arm.
 - loops whose iterations each create their own borrow.
-
+- holders: `(let [rN (& leaf)] ...)` or a lifetime-parameterized struct
+  `(defstruct ViewB (:lifetimes a) (r (& a (Box i64))))` built as
+  `(let [vN (ViewB (& leaf))] ...)` from a borrow of a Box leaf (`o.a.bx`,
+  `(tuple-ref t 1).bx`, ...). The body reads through `rN` / `vN.r` and the
+  holder is read at its end, with values from the model. Outside loops a
+  `(when (< k C) (set! rN (& leaf2)))` (or `vN.r`) may first move it to the
+  other Box leaf of the same root. Later reads see the leaf of the taken
+  path, and both leaves stay borrowed to the end. Before that join the first
+  leaf is not borrowed on every path, so no conflict with it is inserted
+  there. Reassignment stays within one root: the checker types a reference
+  binding with its referent's root, so a borrow of another root is a type
+  error even though both outlive the holder. A reassigned `rN` is read only
+  through `(peek rN)`: a `deref` of it is the checker's unsupported
+  joined-loan construct (E0211, docs/ownership-ir.md). A holder is never
+  reassigned inside a loop body: a struct built from borrows chosen across a
+  join inside `while` is falsely rejected (#11144).
 Body statements cross the borrow with sibling and prefix partial moves, joins,
 diverging arms and loops. The invalid twin inserts a conflicting move, write,
 `&mut` or read where the borrow is live (including a write at the end of a
 loop body that the borrow reaches through the backedge), or a use of a moved
-place inside a borrow construct.
+place inside a borrow construct. Three more classes are single lines that fit
+almost any boundary, so the any-class fallback takes them only when nothing
+else is proven there:
+
+- `twophase-conflict` (E0207, SPEC 3.10 two-phase mutable call borrows): the
+  invalid twin of `(bump (&mut p) (peek (& p)))`. Its later argument moves
+  `p` or a prefix (never in a loop, where the move would also reach the
+  backedge), writes `p` or a prefix with `(begin (set! q ...) 1)`, or takes
+  a second `(bump2 (&mut p) 1)`. `p` and the prefix are initialized and not
+  borrowed.
+- `ref-outlives-scope` and `view-outlives-referent` (E0205, SPEC 3.10
+  "Storage outlives its borrows"): a reference to an inner-scope local
+  `(let [xq ...] (& xq))`, or a `ViewB` built from one, assigned to the
+  enclosing holder (`(set! rN ...)`, `(set! vN.r ...)`, `(set! vN ...)`)
+  whose last use follows, which crosses the holder body's joins, loop exits
+  and backedges; outside holders, the same value chosen through an `if` join
+  against a borrow of a readable Box leaf, bound and read. A plain
+  `(set! rN (& xq))` is not used: it fails the assignment's lifetime
+  coercion first (E0210, SPEC 3.10.3).

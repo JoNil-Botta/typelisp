@@ -3762,14 +3762,28 @@
       (size))))"
       "typecheck: lambda cannot capture region-tagged value; region value would escape")
     ;; A nested form's allocation cannot outlive it inside the outer body.
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-rendered-error-ok?
       "(define (main) : i64
   (with-scratch
     (let
       [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       (with-scratch (set! items (__tl_make-array i64 4)) 0)
       (array-length items))))"
-      "typecheck: assignment type mismatch: expected (__tl_dyn-array i64), found (__tl_dyn-array i64)")
+      "error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+  --> :5:21
+   |
+ 5 |       (with-scratch (set! items (__tl_make-array i64 4)) 0)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  --> :5:21
+   |
+ 5 |       (with-scratch (set! items (__tl_make-array i64 4)) 0)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ target binding `items` lives longer than the assigned value
+  --> :5:33
+   |
+ 5 |       (with-scratch (set! items (__tl_make-array i64 4)) 0)
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^ assigned value carries a shorter lifetime
+   = help: return an owned clone, keep the value inside the arena/scope, or use with-escape for supported clone-out
+")
     ;; A try's Ok payload keeps the operand's region.
     (compiler-typecheck-error-ok?
       "(defenum Outcome

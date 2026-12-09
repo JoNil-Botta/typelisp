@@ -573,7 +573,7 @@ failed worker wait.
 
 ## HTTP, TLS and URL (#7625, partial)
 
-Mark 126 declarations in `stdlib/net/http*.tl`, `stdlib/net/tls*.tl` and
+Mark 129 declarations in `stdlib/net/http*.tl`, `stdlib/net/tls*.tl` and
 `stdlib/net/url.tl`. Each is returned by an operation or an I/O callback, and
 dropping it loses a parse, validation, construction or transport failure, the
 only successor parser or body state, a consumed or produced byte count, or an
@@ -595,12 +595,12 @@ socket, TCP, UDP and DNS modules stay with their own rollout.
 | `http_exchange` | 10 | `HttpExchangeIo`, `HttpExchangeIdleProbe`, `HttpExchangeStart`, `HttpExchangeHeadStep`, `HttpExchangeBodyStep`, `HttpExchangeSourceStart`, `HttpExchangeSourceStep`, `HttpExchangeDecoderResult`, `HttpExchangePreparation`, `HttpExchangeStageResult` | Preserve transport progress counts, exchange failures and the owned exchange. |
 | `http_collect` | 2 | `HttpCollectLimitResult`, `HttpCollectStep` | Preserve limit and collection failures. |
 | `http_connector` | 4 | `HttpConnectResult`, `OriginPlanResult`, `SecurityCheck`, `SecureResult` | Preserve connect, plan and TLS rejection and the owned stream. |
-| `http_pool` | 9 | `HttpPoolNewResult`, `HttpPoolCheckoutResult`, `HttpPoolBodyRead`, `HttpPoolCollectResult`, `HttpPoolRequestResult`, `HttpPoolSourceResult`, `HttpPoolFactoryResult`, `DriveHeadOutcome`, `DriveSourceOutcome` | Preserve pool failures and the leased connection, response, source or factory. |
+| `http_pool` | 12 | `HttpPoolNewResult`, `HttpPoolCheckoutResult`, `HttpPoolBodyRead`, `HttpPoolCollectResult`, `HttpPoolRequestResult`, `HttpPoolSourceResult`, `HttpPoolFactoryResult`, `HttpPoolAuthResult`, `DriveHeadOutcome`, `DriveSourceOutcome`, `RequestStart`, `AuthSend` | Preserve pool failures, the anchored deadline and the leased connection, response, source, factory or returned auth body. |
 | `http_client` | 1 | `SendOutcome` | Preserve the send failure and the body owner. |
 | `http_redirect` | 3 | `HttpRedirectRequestResult`, `HttpRedirectResult`, `HttpRedirectRebuild` | Preserve the redirect decision and rejections. |
 | `http_redirect_chain` | 4 | `ChainStep`, `ChainGate`, `ChainFactoryClose`, `InitialBodyAction` | Preserve chain failures, the factory close status and the body rejection. |
 | `http_auth` | 3 | `HttpAuthParseResult`, `AuthStep`, `AuthValueResult` | Preserve challenge parse errors. |
-| `http_auth_wire` | 9 | `CredentialCheck`, `ApprovedResult`, `FrameResult`, `OpenResult`, `PublicStart`, `Round`, `FrameWrite`, `SourceStart`, `SourceRound` | Preserve credential, framing and round failures and owned material. |
+| `http_auth_wire` | 9 | `CredentialCheck`, `ApprovedResult`, `FrameResult`, `OpenResult`, `PublicStart`, `Round`, `FrameSent`, `SourceStart`, `SourceRound` | Preserve credential, framing and round failures and owned material, including the returned frame sink. |
 | `http_origin_auth` | 4 | `ProviderResult`, `AuthResult`, `SessionResult`, `AuthDecision` | Preserve provider failures, supplied credentials and the retry decision. |
 | `tls_wire` | 19 | `TlsWireCheck`, `TlsRecordHeaderResult`, `TlsRecordStep`, `TlsInnerPlaintextResult`, `TlsHandshakeNext`, `TlsExtensionsResult`, `TlsCodeResult`, `TlsCodesResult`, `TlsBytesResult`, `TlsBytesListResult`, `TlsKeySharesResult`, `TlsKeyShareResult`, `TlsClientHelloResult`, `TlsServerHelloResult`, `TlsCertificateRequestResult`, `TlsCertificateResult`, `TlsCertificateVerifyResult`, `TlsNewSessionTicketResult`, `TlsAlertResult` | Preserve wire errors and record and handshake progress. |
 | `tls_transcript` | 4 | `TlsTranscriptNewResult`, `TlsTranscriptStatus`, `TlsTranscriptDigestResult`, `TlsTranscriptHashResult` | Preserve transcript errors. |
@@ -628,7 +628,9 @@ Exclusions:
   `RetrySlot`, `ChainSourceReport`, `AttemptHistory` and `ChainHead`.
 - Inputs: `HttpExchangeControl`, `HttpExchangeInterest`,
   `HttpExchangeUploadInput`, `HttpExchangeDriveInput`, `ChainBodyInput`,
-  `ChainUploadInput`, `HttpClientBody`, `HttpBodyScriptStep` and
+  `ChainUploadInput`, `HttpClientBody`, `HttpBodyScriptStep`, the auth
+  write sinks `AuthWriter`, `FrameSink`, `IdleSink`, `UploadSink` and
+  `HttpSecretSink`, `PoolAuthBody`, `HttpClientAuth`, `AuthHeld` and
   `tls_client/TransportStatus`.
 - Observations and classifications: `tls_client/Event` (`poll` observes a
   borrowed client), `HttpBodyRemaining`, `HttpRedirectFilter`,

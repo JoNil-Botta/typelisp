@@ -672,12 +672,95 @@
         (exchange.HttpExchangeCancel)
         (exchange.HttpExchangeContinue)))))
 
+;: What the client holds while a retry's replay factory is in the pool:
+;: the unchanged body owner, or the capability of the lent factory.
+(defenum AuthHeld
+  (:lifetimes input)
+  (:cleanup drop-auth-held)
+  (AuthHeldOwner (chain.ChainBodyInput input) (:owned))
+  (AuthHeldCapability (source.HttpBodyCapability input)))
+
+;: Rebuild the body owner from what was held and what the pool handed back.
+(define (rejoin [held : (AuthHeld input)] [back : (pool.PoolAuthBody input)]) : (chain.ChainBodyInput
+    input)
+  (match held
+    [(AuthHeldOwner owner)
+      (match back
+        [(PoolAuthNoBody) owner]
+        ;; `split-owner` lends a factory only with `AuthHeldCapability`, so
+        ;; nothing reports this close; the kept owner outranks it.
+        [(PoolAuthReplay factory)
+          (let
+            [_closed (source.body-factory-close factory)]
+            owner)])]
+    [(AuthHeldCapability capability)
+      (match back
+        [(PoolAuthReplay factory) (chain.ChainFactory factory capability)]
+        [(PoolAuthNoBody) (chain.ChainNoSource)])]))
+
+;: The held part of a body owner and the body lent to the pool for a retry.
+(defstruct AuthSplit
+  (:lifetimes input)
+  (:cleanup drop-auth-split)
+  (held (AuthHeld input) (:owned))
+  (body (pool.PoolAuthBody input) (:owned)))
+
+;: Lend the replay factory when the retry replays the body; otherwise keep
+;: the whole owner and send no body.
+(define (split-owner [owner : (chain.ChainBodyInput input)] [replay? : bool]) : (AuthSplit
+    input)
+  (match owner
+    [(ChainFactory factory capability)
+      (if replay?
+        (AuthSplit
+          (AuthHeldCapability capability)
+          (pool.PoolAuthReplay factory))
+        (AuthSplit
+          (AuthHeldOwner (chain.ChainFactory factory capability))
+          (pool.PoolAuthNoBody)))]
+    [(ChainOneShot attempt)
+      (AuthSplit
+        (AuthHeldOwner (chain.ChainOneShot attempt))
+        (pool.PoolAuthNoBody))]
+    [(ChainNoSource)
+      (AuthSplit (AuthHeldOwner (chain.ChainNoSource)) (pool.PoolAuthNoBody))]))
+
+;: Settle the response to an authenticated retry, or report why it failed.
+(define (settle-auth!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [session : (&mut oauth.AuthSession)]
+  [request : redirect.HttpRedirectRequest]
+  [held : (AuthHeld input)]
+  [result : (pool.HttpPoolAuthResult input)]
+  [history : redirect.HttpRedirectHistory]
+  [progress : HttpClientProgress]
+  [cap : query.Capabilities]) : HttpClientResult
+  (match result
+    [(PoolAuthResponse next back)
+      (settle!
+        client
+        state
+        session
+        request
+        (rejoin held back)
+        next
+        history
+        progress
+        cap)]
+    [(PoolAuthFailed failure back)
+      (fail (rejoin held back) (pool-failure failure) progress)]
+    [(PoolAuthStopped reason back)
+      (fail (rejoin held back) (ClientAuthFailed reason) progress)]))
+
 ;: Answer an unread 401 with at most one credential retry. The challenge is
 ;: parsed and its connection closed before the provider runs. A supplied
 ;: credential goes out once in a fresh exchange on a new connection to the
-;: challenged origin, and the response is settled like any other: a redirect
-;: is planned from the public request, so it never carries the credential.
-;: Only a request without a body is retried; a body would need replay.
+;: challenged origin, with a fresh producer from the replay factory when the
+;: request has a body, and the response is settled like any other: a
+;: redirect is planned from the public request, so it never carries the
+;: credential. A one-shot body cannot be sent again, so its 401 ends the
+;: request before the provider is asked.
 (define (authenticate!
   [client : (&mut HttpClient)]
   [state : (&mut resolver.Resolver)]
@@ -688,72 +771,84 @@
   [history : redirect.HttpRedirectHistory]
   [progress : HttpClientProgress]
   [cap : query.Capabilities]) : HttpClientResult
-  (when
-    (match (& request.body-plan)
-      [(or (HttpRequestPlanNone) (HttpRequestPlanFixed 0)) false]
-      [_ true])
-    (pool.pool-response-abandon! (&mut client.pool) response)
-    (return (fail owner (ClientAuthFailed (wire.BodyReplayRequired)) progress)))
   (let
     [action : redirect.HttpRedirectBodyAction
-      (match (& request.body-plan)
-        [(HttpRequestPlanFixed 0) (redirect.HttpRedirectBodyEmptyFixed)]
-        [_ (redirect.HttpRedirectBodyNone)])]
-    [mode : exchange.HttpExchangeRequestMode
-      (match (& request.body-plan)
-        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
-        [_ (exchange.ExchangeBodyless)])]
-    [control (auth-control cap)]
-    [decision : oauth.AuthDecision
-      (match (& client.auth)
-        [(ClientAuthProvider credentials _)
-          (oauth.authorize-with
-            session
-            (& request)
-            (& action)
-            mode
-            (pool.pool-response-into-challenge! (&mut client.pool) response)
-            (& (oauth.AuthProvider credentials control)))]
-        [(ClientAuthNone)
+      (match (chain.initial-body-action (& request) (& owner))
+        [(InitialBodyAllowed allowed) allowed]
+        [(InitialBodyRejected)
           (pool.pool-response-abandon! (&mut client.pool) response)
-          (oauth.AuthReject (wire.Declined))])]
-    [counted : HttpClientProgress
-      (HttpClientProgress
-        progress.redirects
-        progress.stale-retries
-        (oauth.attempt-count session))]
-    (match decision
-      [(AuthReject reason) (fail owner (ClientAuthFailed reason) counted)]
-      [(AuthReturn body)
-        (exchange.exchange-abandon-body body)
-        (fail owner (ClientAuthFailed (wire.TargetMismatch)) counted)]
-      [(AuthRetry frame)
-        (let
-          [origin : url.HttpOrigin (url.http-url-origin (& request.url))]
-          [target : String (url.http-url-request-target (& request.url))]
-          (match (pool.pool-request-auth-frame!
-            (&mut client.pool)
-            state
-            session
-            (& origin)
-            (byte_buf.str-as-bytes (& target))
-            frame
-            cap)
-            [(PoolAuthStopped reason)
-              (fail owner (ClientAuthFailed reason) counted)]
-            [(PoolAuthFailed failure)
-              (fail owner (pool-failure failure) counted)]
-            [(PoolAuthResponse next)
-              (settle!
-                client
+          (return
+            (fail owner (ClientAuthFailed (wire.BodyReplayRequired)) progress))])]
+    [replay? : bool
+      (match (& action)
+        [(HttpRedirectBodyReplay _) true]
+        [_ false])]
+    (when
+      (and
+        (not replay?)
+        (match (& request.body-plan)
+          [(or (HttpRequestPlanNone) (HttpRequestPlanFixed 0)) false]
+          [_ true]))
+      (pool.pool-response-abandon! (&mut client.pool) response)
+      (return
+        (fail owner (ClientAuthFailed (wire.BodyReplayRequired)) progress)))
+    (let
+      [mode : exchange.HttpExchangeRequestMode
+        (match (& action)
+          [(HttpRedirectBodyEmptyFixed) (exchange.ExchangeEmptyFixed)]
+          [(HttpRedirectBodyReplay _)
+            (exchange.ExchangeUpload
+              (redirect.body-intent (& request.body-plan))
+              (pool.copy-upload-limits (& client.upload)))]
+          [_ (exchange.ExchangeBodyless)])]
+      [control (auth-control cap)]
+      [decision : oauth.AuthDecision
+        (match (& client.auth)
+          [(ClientAuthProvider credentials _)
+            (oauth.authorize-with
+              session
+              (& request)
+              (& action)
+              mode
+              (pool.pool-response-into-challenge! (&mut client.pool) response)
+              (& (oauth.AuthProvider credentials control)))]
+          [(ClientAuthNone)
+            (pool.pool-response-abandon! (&mut client.pool) response)
+            (oauth.AuthReject (wire.Declined))])]
+      [counted : HttpClientProgress
+        (HttpClientProgress
+          progress.redirects
+          progress.stale-retries
+          (oauth.attempt-count session))]
+      (match decision
+        [(AuthReject reason) (fail owner (ClientAuthFailed reason) counted)]
+        [(AuthReturn body)
+          (exchange.exchange-abandon-body body)
+          (fail owner (ClientAuthFailed (wire.TargetMismatch)) counted)]
+        [(AuthRetry frame)
+          (let
+            [origin : url.HttpOrigin (url.http-url-origin (& request.url))]
+            [target : String (url.http-url-request-target (& request.url))]
+            [split : (AuthSplit input) (split-owner owner replay?)]
+            [held split.held]
+            (settle-auth!
+              client
+              state
+              session
+              request
+              held
+              (pool.pool-request-auth-frame!
+                (&mut client.pool)
                 state
                 session
-                request
-                owner
-                next
-                history
-                counted
-                cap)]))])))
+                (& origin)
+                (byte_buf.str-as-bytes (& target))
+                frame
+                split.body
+                cap)
+              history
+              counted
+              cap))]))))
 
 ;: Check the body owner's capability against the checked request framing.
 (define (body-matches-plan?

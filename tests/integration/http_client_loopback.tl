@@ -48,8 +48,10 @@
 ;; 11: requests that carried Authorization to origin B
 ;; 12: requests to /auth with the expected credential
 ;; 13: POST /auth requests
+;; 14: POST /auth-body requests with the 9-byte body and no Authorization
+;; 15: POST /auth-body requests with the 9-byte body and the credential
 (define control : atomic.AtomicI64Buffer
-  (atomic.i64-buffer 14))
+  (atomic.i64-buffer 16))
 
 (define (stop-server?) : bool
   (!= (atomic.atomic-i64-load (& control) 2) 0))
@@ -372,6 +374,20 @@
       [(has-prefix? (& conn.buf) "POST /auth ")
         (atomic.atomic-i64-add! (& control) 13 1)
         (challenge-text "loop")]
+      [(has-prefix? (& conn.buf) "POST /auth-body ")
+        (cond
+          [(!= decoded 9)
+            (record-server-error!)
+            (challenge-text "loop")]
+          [authed?
+            (atomic.atomic-i64-add! (& control) 15 1)
+            (ok-text (string.int->string decoded))]
+          [authorization?
+            (record-server-error!)
+            (challenge-text "loop")]
+          [else
+            (atomic.atomic-i64-add! (& control) 14 1)
+            (challenge-text "loop")])]
       [(has-prefix? (& conn.buf) "GET /close-after ")
         (set! conn.close-flag? true)
         (ok-text "ok")]
@@ -1715,7 +1731,43 @@
         "/proxy-auth"
         "proxy-unsupported"
         0))
-    ;; A request with a body is not retried, one-shot or replayable.
+    ;; A replayable body is sent again from a fresh producer with the
+    ;; credential; a one-shot body cannot be, so the provider is not asked.
+    (let
+      [calls : i64 provider-calls]
+      [payload : byte_buf.ByteBuf (byte_buf.from-string "replay-me")]
+      (match (source.body-bytes-factory
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic)
+        4)
+        [(HttpBodyFactoryRejected _ _) (io.panic "auth factory")]
+        [(HttpBodyFactoryReady factory capability)
+          (let
+            [f
+              (fetch
+                (&mut http-client)
+                state
+                "POST"
+                (parse-url
+                  (& (str_cat.str-cat (string.copy base) "/auth-body")))
+                (no-fields)
+                (http.HttpRequestBodyFixed 9)
+                (client.ClientReplayable factory capability)
+                "replayable auth")]
+            (expect (= f.status 200) "replayable body authenticated")
+            (expect (same? (& f.body) "9") "replayed body length")
+            (expect (= f.auth 1) "replayable credential attempt")
+            (expect (= f.redirects 0) "replay is not a redirect"))])
+      (expect
+        (= provider-calls (+ calls 1))
+        "provider asked for the body retry")
+      (expect
+        (= (atomic.atomic-i64-load (& control) 14) 1)
+        "body sent once without a credential")
+      (expect
+        (= (atomic.atomic-i64-load (& control) 15) 1)
+        "body sent once with the credential"))
     (let
       [calls : i64 provider-calls]
       [payload : byte_buf.ByteBuf (byte_buf.from-string "once")]
@@ -1747,34 +1799,13 @@
                 (& (client.client-error-reason (& err)))
                 "auth-body-replay-required")
               "one-shot body is not replayed")
-            (expect (= err.progress.auth-attempts 0) "no credential for a body"))])
-      (match (source.body-bytes-factory
-        (byte_buf.as-bytes (& payload))
-        (source.default-source-limits)
-        (http.HttpHeaderPublic)
-        4)
-        [(HttpBodyFactoryRejected _ _) (io.panic "auth factory")]
-        [(HttpBodyFactoryReady factory capability)
-          (let
-            [err
-              (fetch-error
-                (&mut http-client)
-                state
-                "POST"
-                (parse-url (& (str_cat.str-cat (string.copy base) "/auth")))
-                (no-fields)
-                (http.HttpRequestBodyFixed 4)
-                (client.ClientReplayable factory capability)
-                "replayable auth")]
             (expect
-              (same?
-                (& (client.client-error-reason (& err)))
-                "auth-body-replay-required")
-              "replayable body is not retried yet"))])
-      (expect (= provider-calls calls) "no provider call for a body")
+              (= err.progress.auth-attempts 0)
+              "no credential for a one-shot body"))])
+      (expect (= provider-calls calls) "no provider call for a one-shot body")
       (expect
-        (= (atomic.atomic-i64-load (& control) 13) 2)
-        "each POST sent once"))
+        (= (atomic.atomic-i64-load (& control) 13) 1)
+        "one-shot POST sent once"))
     ;; Callers cannot send their own credential fields.
     (expect
       (match (client.client-request

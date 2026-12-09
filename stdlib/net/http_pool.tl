@@ -2840,6 +2840,7 @@
 ;: The overall deadline of a request that starts now, or the secret-free
 ;: reason it cannot start: cancellation, an unavailable clock or expiry.
 (defenum RequestStart
+  (:must-use)
   (RequestStartAt net.NetDeadline)
   (RequestStartFailed HttpPoolError))
 
@@ -2899,19 +2900,97 @@
     response.origin-gen)
   response.body)
 
-;: A response to an authenticated retry, a pool or transport failure before
-;: the frame was sent, or the redacted reason the authenticated send stopped.
+;: The request body of an origin-auth retry: none, or the replay factory
+;: that makes a fresh producer for it. The factory is handed back.
+(defenum PoolAuthBody
+  (:lifetimes input)
+  (:cleanup drop-pool-auth-body)
+  (PoolAuthNoBody)
+  (PoolAuthReplay (source.HttpBodyFactory input) (:owned)))
+
+;: A response to an authenticated retry, a pool, transport or producer
+;: failure, or the redacted reason the authenticated send stopped. Each
+;: carries the retry's body owner back.
 (defenum HttpPoolAuthResult
+  (:lifetimes input)
   (:cleanup drop-pool-auth-result)
   (:must-use)
-  (PoolAuthResponse HttpPooledResponse (:owned))
-  (PoolAuthFailed HttpPoolError)
-  (PoolAuthStopped wire.AuthFailure))
+  (PoolAuthResponse HttpPooledResponse (:owned) (PoolAuthBody input) (:owned))
+  (PoolAuthFailed HttpPoolError (PoolAuthBody input) (:owned))
+  (PoolAuthStopped wire.AuthFailure (PoolAuthBody input) (:owned)))
 
 ;: Wipe an unsent frame and report a failure before any credential byte left.
-(define (auth-frame-failed [frame : wire.AuthFrame] [failure : HttpPoolError]) : HttpPoolAuthResult
+(define (auth-frame-failed
+  [frame : wire.AuthFrame]
+  [failure : HttpPoolError]
+  [body : (PoolAuthBody input)]) : (HttpPoolAuthResult input)
   (wire.wipe-frame frame)
-  (PoolAuthFailed failure))
+  (PoolAuthFailed failure body))
+
+;: How one authenticated exchange ended.
+(defenum AuthSend
+  (:must-use)
+  (:cleanup drop-auth-send)
+  (AuthSendResponse exchange.HttpExchangeBody (:owned))
+  (AuthSendFailed HttpPoolError)
+  (AuthSendStopped wire.AuthFailure))
+
+;: The end of an authenticated exchange and the body owner it hands back.
+(defstruct AuthSent
+  (:lifetimes input)
+  (:cleanup drop-auth-sent)
+  (outcome AuthSend (:owned))
+  (body (PoolAuthBody input) (:owned)))
+
+;: Write the frame on the attested transport, preceded for a body by a
+;: fresh producer from the replay factory that the upload then drives.
+(define (send-auth-body!
+  [session : (&mut oauth.AuthSession)]
+  [frame : wire.AuthFrame]
+  [transport : wire.AuthTransport]
+  [body : (PoolAuthBody input)]
+  [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
+  [origin : (& url.HttpOrigin)]) : (AuthSent input)
+  (match body
+    [(PoolAuthNoBody)
+      (AuthSent
+        (match (oauth.send-on-transport session frame transport control)
+          [(RoundResponse response-body) (AuthSendResponse response-body)]
+          [(RoundFailed reason) (AuthSendStopped reason)])
+        (PoolAuthNoBody))]
+    [(PoolAuthReplay factory)
+      (let
+        [token (source.body-factory-token (& factory))]
+        (match (source.body-factory-create
+          factory
+          token
+          (source.body-cancellation false))
+          [(HttpBodyCreateFailed retained failure)
+            (wire.wipe-frame frame)
+            (wire.close-transport transport)
+            (AuthSent
+              (AuthSendFailed
+                (PoolBodyFactoryError failure (url.http-origin-key origin)))
+              (PoolAuthReplay retained))]
+          [(HttpBodyCreated retained attempt)
+            (AuthSent
+              (match (oauth.send-source-on-transport
+                session
+                frame
+                transport
+                attempt
+                control)
+                [(SourceResponse response-body _)
+                  (AuthSendResponse response-body)]
+                [(SourceRejected reason _)
+                  (AuthSendFailed
+                    (PoolExchangeRejected reason (url.http-origin-key origin)))]
+                [(SourceUploadFailed error _)
+                  (AuthSendFailed (classify-exchange-error origin error))]
+                [(SourceOpenFailed reason _) (AuthSendStopped reason)]
+                [(SourceInterrupted reason _) (AuthSendStopped reason)]
+                [(SourceFailed reason) (AuthSendStopped reason)])
+              (PoolAuthReplay retained))]))]))
 
 ;: Send one `#7339` origin-auth retry built for `origin` and the origin-form
 ;: `target`. A credential is never replayed, so the frame goes on a freshly
@@ -2919,7 +2998,8 @@
 ;: is attested from its transport identity, the frame is written through its
 ;: own TCP or TLS stream under the session's step budget and the request-write
 ;: plus response-head deadline, and the response is pooled like any other.
-;: A malformed target fails with `UnapprovedTarget` before any I/O.
+;: A body is uploaded from a fresh producer of its replay factory. A malformed
+;: target fails with `UnapprovedTarget` before any I/O.
 (define (pool-request-auth-frame!
   [pool : (&mut HttpPool)]
   [state : (&mut resolver.Resolver)]
@@ -2927,7 +3007,8 @@
   [origin : (& o url.HttpOrigin)]
   [target : (& t bytes)]
   [frame : wire.AuthFrame]
-  [cap : query.Capabilities]) : HttpPoolAuthResult
+  [body : (PoolAuthBody input)]
+  [cap : query.Capabilities]) : (HttpPoolAuthResult input)
   (let
     [origin-key : String (url.http-origin-key origin)]
     (unless
@@ -2941,7 +3022,8 @@
               (connector.UnapprovedTarget)
               origin-key
               (connector.HttpRetryNotSafe)
-              (connector.HttpDispositionNotOpened))))))
+              (connector.HttpDispositionNotOpened)))
+          body)))
     (let
       [dial-config : connector.HttpConnectorConfig
         (copy-connector-config (& pool.config.connector))]
@@ -2952,7 +3034,7 @@
           cap)
           [(RequestStartAt deadline) deadline]
           [(RequestStartFailed failure)
-            (return (auth-frame-failed frame failure))])]
+            (return (auth-frame-failed frame failure body))])]
       [anchored-config : connector.HttpConnectorConfig
         (connector-config-with-overall (& dial-config) overall)]
       [dial : (PoolDialTarget o t) (PoolDialAuth origin target)]
@@ -2963,7 +3045,7 @@
         (copy-connector-config (& anchored-config))
         cap
         true)
-        [(HttpPoolCheckoutErr failure) (auth-frame-failed frame failure)]
+        [(HttpPoolCheckoutErr failure) (auth-frame-failed frame failure body)]
         [(HttpPoolLeased lease)
           (let
             [pool-id : i64 lease.pool-id]
@@ -2997,34 +3079,44 @@
                 (net.Deadline deadline)
                 cap.canceled
                 anchored-config.io-work))
-            (match (oauth.send-on-transport
-              session
-              frame
-              (wire.bind-connection destination lease.connection)
-              control)
-              [(RoundFailed reason)
-                (record-closed-active! pool pool-id origin-index origin-gen)
-                (PoolAuthStopped reason)]
-              [(RoundResponse response-body)
-                (match (finalize-response-head!
-                  pool
-                  pool-id
-                  origin-index
-                  origin-gen
-                  lease.origin
-                  lease.identity
-                  lease.peer
-                  lease.created-ms
-                  lease.requests-served
-                  false
-                  false
-                  (copy-phase-deadlines (& anchored-config.deadlines))
-                  overall
-                  anchored-config.io-work
-                  response-body
-                  cap)
-                  [(PoolResponseOk response) (PoolAuthResponse response)]
-                  [(PoolResponseErr failure) (PoolAuthFailed failure)])]))]))))
+            (let
+              [sent
+                (send-auth-body!
+                  session
+                  frame
+                  (wire.bind-connection destination lease.connection)
+                  body
+                  control
+                  (& lease.origin))]
+              [outcome sent.outcome]
+              [back sent.body]
+              (match outcome
+                [(AuthSendStopped reason)
+                  (record-closed-active! pool pool-id origin-index origin-gen)
+                  (PoolAuthStopped reason back)]
+                [(AuthSendFailed failure)
+                  (record-closed-active! pool pool-id origin-index origin-gen)
+                  (PoolAuthFailed failure back)]
+                [(AuthSendResponse response-body)
+                  (match (finalize-response-head!
+                    pool
+                    pool-id
+                    origin-index
+                    origin-gen
+                    lease.origin
+                    lease.identity
+                    lease.peer
+                    lease.created-ms
+                    lease.requests-served
+                    false
+                    false
+                    (copy-phase-deadlines (& anchored-config.deadlines))
+                    overall
+                    anchored-config.io-work
+                    response-body
+                    cap)
+                    [(PoolResponseOk response) (PoolAuthResponse response back)]
+                    [(PoolResponseErr failure) (PoolAuthFailed failure back)])])))]))))
 
 ;: Retire an unadmitted source attempt and wrap its counters/close status.
 (define (retire-source-attempt [attempt : (source.HttpBodySource input)]) : exchange.HttpExchangeSourceReport

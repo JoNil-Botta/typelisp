@@ -416,6 +416,21 @@
   [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.Round
   (wire.send-frame frame transport control (&mut state.fuel)))
 
+;: Send one approved retry with a fresh body source on a transport the
+;: caller opened and attested, under this session's shared step budget.
+(define (send-source-on-transport
+  [state : (&mut AuthSession)]
+  [frame : wire.AuthFrame]
+  [transport : wire.AuthTransport]
+  [attempt : (source.HttpBodySource input)]
+  [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.SourceRound
+  (wire.send-source-frame
+    frame
+    (wire.Opened transport)
+    attempt
+    control
+    (&mut state.fuel)))
+
 ;: Consume an unread 401/407 response and drive approved bodyless retries.
 (define (authenticate
   [state : (&mut AuthSession)]

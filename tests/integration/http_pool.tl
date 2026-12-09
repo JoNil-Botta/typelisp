@@ -1674,8 +1674,10 @@
         (& o-a)
         (byte_buf.as-bytes (& good-t))
         frame
+        (pool.PoolAuthNoBody)
         (caps))
-        [(PoolAuthResponse r)
+        [(PoolAuthResponse r body)
+          (pool.drop-pool-auth-body body)
           (expect
             (= total-creates (+ before-creates 1))
             "8b frame uses a fresh dial")
@@ -1697,8 +1699,10 @@
           (& o-a)
           (byte_buf.as-bytes (& bad-t))
           retry-frame
+          (pool.PoolAuthNoBody)
           (caps))
-          [(PoolAuthFailed (PoolTransportError err))
+          [(PoolAuthFailed (PoolTransportError err) body)
+            (pool.drop-pool-auth-body body)
             (expect (= err.phase (connector.HttpPhasePolicy)) "8b bad phase")
             (expect
               (= err.kind (connector.UnapprovedTarget))

@@ -8,8 +8,10 @@
 ;# `hash.string-key`/`hash.key-string-eq?` rules. i64 keys hash to themselves
 ;# and use scalar equality; `slot-index` multiplies the bits under the capacity
 ;# mask and folds a multiply of the bits above it into the home slot, so dense
-;# ids stay collision-free and keys that differ in any bit above the mask still
-;# spread. Every insert, lookup, removal and rehash path finds its home slot
+;# ids below the capacity stay collision-free and every key bit above the mask
+;# reaches the home slot. That spread is a mix, not a guarantee: the inline
+;# probe-bound tests pin it for the structured key families from #9555 and
+;# #10640. Every insert, lookup, removal and rehash path finds its home slot
 ;# through that one helper. Other cloneable keys use the `(hash.hash K)`
 ;# and `(eq.eq K)` adapters through shared borrows; a nominal key (or one that
 ;# holds a nominal) needs its owner's `(eq.gen K)`/`(hash.gen K)` hooks or
@@ -242,8 +244,11 @@
     ;; multiply's bits [32, 32 + s) (s = log2 of the capacity) only see its
     ;; input bits below 32 + s, so the high part first xors its top half onto
     ;; its bottom half; otherwise keys that differ only above bit 32 + s
-    ;; (`j << 48`, #10640) share a home slot. Below 2^32 the fold is the
-    ;; identity. The low multiply uses the multiplier's low 32 bits: they are
+    ;; (`j << 48`, #10640) share a home slot. The top half is multiplied by
+    ;; the odd 32-bit constant 0x9E3779B1 first: a bare xor cancels when the
+    ;; top half equals the bottom half above the mask (`(j << 16) * (2^32 + 1)`)
+    ;; and sends that whole family down one probe chain. Below 2^32 the fold is
+    ;; the identity. The low multiply uses the multiplier's low 32 bits: they are
     ;; the only bits that reach the masked result, and a 32-bit immediate
     ;; multiplies without first loading a 64-bit constant.
     ;; String and adapter hashes are already reduced modulo a prime.
@@ -254,7 +259,11 @@
           (bit-and
             (bit-xor
               (* hash 1284865837)
-              (shr (* (bit-xor high (shr high 32)) 6364136223846793005) 32))
+              (shr
+                (*
+                  (bit-xor high (* (shr high 32) 2654435761))
+                  6364136223846793005)
+                32))
             mask))
         `(bit-and hash mask))]
     [key-eq-body : comptime.Expr
@@ -1559,7 +1568,8 @@
 ;: Key `j` (0 <= j < n) of a probe-distribution family: 0 is the #9555
 ;: `source * places + target` family (places = 4n, target = 3), 1 and 2 are
 ;: `j << 40` and `j << 48` (#10640), 3 is dense ids, 4 is `j + (j << 32)`,
-;: and 5 is a fixed pseudo-random sequence.
+;: 5 is a fixed pseudo-random sequence, and 6 is `(j << 16) * (2^32 + 1)`,
+;: whose top half equals its bottom half above the mask.
 (cfg
   test
   (define (hashmap-test-family-key [family : i64] [n : i64] [j : i64]) : i64
@@ -1569,6 +1579,7 @@
       [2 (shl j 48)]
       [3 j]
       [4 (+ j (shl j 32))]
+      [6 (* (shl j 16) 4294967297)]
       [_
         (let
           [x : i64 (* (+ j 1) -7046029254386353131)]
@@ -1640,7 +1651,7 @@
     hashmap-i64-key-families-spread-across-buckets
     (let
       [family : i64 1]
-      (while (<= family 5)
+      (while (<= family 6)
         (let
           [small : i64 (hashmap-test-family-probes family 2048)]
           [large : i64 (hashmap-test-family-probes family 4096)]

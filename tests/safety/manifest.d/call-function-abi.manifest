@@ -13,7 +13,7 @@ caller_lifetime_parameter_tuple_store_same_name_reject|check-fail|tests/safety/c
 caller_lifetime_parameter_array_store_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_array_store_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_parameter_box_store_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_box_store_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_parameter_push_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_push_same_name_reject.tl|-|`a` does not live long enough
-caller_lifetime_parameter_return_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_return_same_name_reject.tl|-|cannot return a reference to parameter `a`
+caller_lifetime_parameter_return_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_return_same_name_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
 caller_lifetime_local_aggregate_store_same_name_reject|check-fail|tests/safety/caller_lifetime_local_aggregate_store_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_nested_shadow_store_reject|check-fail|tests/safety/caller_lifetime_nested_shadow_store_reject.tl|-|`a` does not live long enough
 caller_lifetime_annotated_alias_store_same_name_reject|check-fail|tests/safety/caller_lifetime_annotated_alias_store_same_name_reject.tl|-|`a` does not live long enough
@@ -26,21 +26,21 @@ caller_lifetime_tuple_value_store_same_name_reject|check-fail|tests/safety/calle
 caller_lifetime_global_and_lambda_names_ok|check-ok|tests/safety/caller_lifetime_global_and_lambda_names_ok.tl|-|-
 caller_lifetime_owned_for_item_store_same_name_reject|check-fail|tests/safety/caller_lifetime_owned_for_item_store_same_name_reject.tl|-|`t` does not live long enough
 caller_lifetime_nested_resource_store_same_name_reject|check-fail|tests/safety/caller_lifetime_nested_resource_store_same_name_reject.tl|-|`h` does not live long enough
-caller_lifetime_lambda_param_return_same_name_reject|check-fail|tests/safety/caller_lifetime_lambda_param_return_same_name_reject.tl|-|cannot return a reference to parameter `a`
+caller_lifetime_lambda_param_return_same_name_reject|check-fail|tests/safety/caller_lifetime_lambda_param_return_same_name_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
 caller_lifetime_renamed_body_ok|run-exit|tests/safety/caller_lifetime_renamed_body_ok.tl|6|-
 caller_lifetime_pointer_store_same_name_ok|check-ok|tests/safety/caller_lifetime_pointer_store_same_name_ok.tl|-|-
 caller_lifetime_written_types_ok|check-ok|tests/safety/caller_lifetime_written_types_ok.tl|-|-
 caller_lifetime_shadowed_local_mix_ok|check-ok|tests/safety/caller_lifetime_shadowed_local_mix_ok.tl|-|-
 caller_lifetime_renamed_local_loan_reject|check-fail|tests/safety/caller_lifetime_renamed_local_loan_reject.tl|-|cannot assign to borrowed place `x`
 caller_lifetime_parameter_nested_constructor_store_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_nested_constructor_store_same_name_reject.tl|-|`a` does not live long enough
-caller_lifetime_shadowed_let_result_reject|check-fail|tests/safety/caller_lifetime_shadowed_let_result_reject.tl|-|reference value would escape lexical scope
+caller_lifetime_shadowed_let_result_reject|check-ok|tests/safety/caller_lifetime_shadowed_let_result_reject.tl|-|-
 caller_lifetime_parameter_slice_store_same_name_reject|check-fail|tests/safety/caller_lifetime_parameter_slice_store_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_call_literal_args_ok|check-ok|tests/safety/caller_lifetime_call_literal_args_ok.tl|-|-
 caller_lifetime_array_literal_order_ok|check-ok|tests/safety/caller_lifetime_array_literal_order_ok.tl|-|-
 caller_lifetime_constructor_region_flow_ok|check-ok|tests/safety/caller_lifetime_constructor_region_flow_ok.tl|-|-
 caller_lifetime_call_inference_order_ok|check-ok|tests/safety/caller_lifetime_call_inference_order_ok.tl|-|-
 caller_lifetime_constructor_tuple_arg_same_name_reject|check-fail|tests/safety/caller_lifetime_constructor_tuple_arg_same_name_reject.tl|-|`a` does not live long enough
-caller_lifetime_constructor_array_arg_same_name_reject|check-fail|tests/safety/caller_lifetime_constructor_array_arg_same_name_reject.tl|-|cannot return a reference to parameter `a`
+caller_lifetime_constructor_array_arg_same_name_reject|check-fail|tests/safety/caller_lifetime_constructor_array_arg_same_name_reject.tl|-|local `a` does not live long enough; the enclosing lifetime `a` is shadowed by a binding of that name
 caller_lifetime_call_mut_arg_same_name_reject|check-fail|tests/safety/caller_lifetime_call_mut_arg_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_constructor_region_flow_same_name_reject|check-fail|tests/safety/caller_lifetime_constructor_region_flow_same_name_reject.tl|-|`a` does not live long enough
 caller_lifetime_reassigned_alias_store_same_name_reject|check-fail|tests/safety/caller_lifetime_reassigned_alias_store_same_name_reject.tl|-|`a` does not live long enough

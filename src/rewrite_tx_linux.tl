@@ -27,6 +27,7 @@
   (deadline-ms i64)
   (paths string_vec.Vec)
   (dirs directory_vec.Vec (:owned))
+  (guard-paths string_vec.Vec)
   (guards guard_vec.Vec (:owned)))
 
 ;; Return a refusal from an Outcome-returning entry point.
@@ -112,7 +113,17 @@
       [guard (acquire session path)]
       [else (Ok)])))
 
+;; Release a guard's lock now. Its close releases the lock even when the
+;; unlock fails, so neither outcome changes what follows.
+(define (unlock! [guard : (&mut lx.FsLinuxRootedGuard)]) : unit
+  (let
+    [_release : lx.FsLinuxRootedGuardRelease
+      (lx.linux-rooted-guard-release! guard)]
+    unit))
+
 ;; One nonblocking attempt per slice until the absolute monotonic deadline.
+;; Holders unlink the guard before they release it, so a lock taken on a file
+;; that no longer has the guard's name serializes nothing: drop it and retry.
 (define (acquire [session : (&mut session-l Session)] [path : (& str)]) : core.Step
   (while true
     (let
@@ -121,32 +132,74 @@
           (s-dir session path)
           (& core.guard-name)
           session.cancel)]
-      [result : lx.FsLinuxRootedResult (lx.linux-rooted-guard-result (& guard))]
+      [locked : bool (ok? (lx.linux-rooted-guard-result (& guard)))]
+      [result : lx.FsLinuxRootedResult
+        (if locked
+          (lx.linux-rooted-finish-operation
+            (lx.linux-rooted-guard-revalidate
+              (s-dir session path)
+              (& core.guard-name)
+              (& guard)
+              session.cancel))
+          (lx.linux-rooted-guard-result (& guard)))]
       [now : i64
         (match (time.monotonic-ms)
           [(OkTimeMs ms) ms]
           [(ErrTimeMs _) session.deadline-ms])]
+      ;; A lock that does not serialize is released now, not at cleanup.
+      (unless (ok? result) (unlock! (&mut guard)))
       (guard_vec.push-ref! (&mut session.guards) guard)
-      (when (ok? result) (return (Ok)))
-      (unless
-        (and
+      (when
+        (ok? result)
+        (string_vec.push-ref! (&mut session.guard-paths) (string.copy path))
+        (return (Ok)))
+      (let
+        [stale : bool
+          (and
+            locked
+            (match result
+              [(LinuxRootedNotFound) true]
+              [(LinuxRootedIdentityChanged) true]
+              [_ false]))]
+        [busy : bool
           (match result
             [(LinuxRootedLockConflict) true]
-            [_ false])
-          (< now session.deadline-ms)
-          (not (session.cancel)))
-        (return
-          (Err
-            (match result
-              [(LinuxRootedLockConflict)
-                (Conflict (failure (& (core.shown path)) result))]
-              [(LinuxRootedCancelled)
-                (Conflict (failure (& (core.shown path)) result))]
-              [_ (Invalid (failure (& (core.shown path)) result))]))))
-      (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
-        [(OkTimeUnit) unit]
-        [(ErrTimeUnit _) unit])))
+            [_ false])]
+        (unless
+          (and
+            (or stale busy)
+            (< now session.deadline-ms)
+            (not (session.cancel)))
+          (return
+            (Err
+              (cond
+                [(or stale busy)
+                  (Conflict (failure (& (core.shown path)) result))]
+                [else
+                  (match result
+                    [(LinuxRootedCancelled)
+                      (Conflict (failure (& (core.shown path)) result))]
+                    [_ (Invalid (failure (& (core.shown path)) result))])])))))
+      (match result
+        [(LinuxRootedLockConflict)
+          (match (time.sleep-ms (core.min 10 (- session.deadline-ms now)))
+            [(OkTimeUnit) unit]
+            [(ErrTimeUnit _) unit])]
+        [_ unit])))
   (Ok))
+
+;; Unlink every guard while all are still held, then release them, so no
+;; guard file outlives its session. A failed unlink leaves a guard file that
+;; the next holder reuses and removes.
+(define (release! [session : (&mut session-l Session)]) : unit
+  (let
+    [paths (string_vec.view (& session.guard-paths))]
+    (for [i (iterator.range 0 (length paths))]
+      (s-unlink session (& (array-ref paths i)) (& core.guard-name))))
+  (let
+    [guards (guard_vec.view-mut (&mut session.guards))]
+    (for [i (iterator.range 0 (length guards))]
+      (unlock! (&mut (array-ref guards i))))))
 
 ;; Read one regular entry with a byte bound; symlinks and specials fail.
 (defenum Read
@@ -698,6 +751,7 @@
     deadline-ms
     (string_vec.new)
     (directory_vec.new)
+    (string_vec.new)
     (guard_vec.new)))
 
 (define (preflight
@@ -725,21 +779,52 @@
   (with
     ([held (new-session fault cancel deadline-ms) cleanup-session])
     (let
-      [session (&mut held)]
-      [snapshots : snapshot_vec.Vec (snapshot_vec.new)]
-      [tx : String (new-tx)]
-      (settle (open-plan! session root checked true))
-      (settle (check-idle session checked))
-      (settle (admit session checked candidates (&mut snapshots)))
-      (when
-        (= (string.string-length (& tx)) 0)
-        (return (RolledBack "transaction id unavailable")))
-      (let
-        [journal : core.Record (build-journal checked candidates tx)]
-        (match (prepare session checked candidates (& snapshots) (& journal))
-          [(Err (Interrupted)) Interrupted]
-          [(Err outcome) (finish session checked (& journal.tx) outcome)]
-          [(Ok) (cutover session checked (& snapshots) (& journal))])))))
+      [done : core.Outcome (commit-held (&mut held) root checked candidates)]
+      (release! (&mut held))
+      done)))
+
+(define (commit-held
+  [session : (&mut session-l Session)]
+  [root : (& str)]
+  [checked : (& checked-l core.Plan)]
+  [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
+  (let
+    [snapshots : snapshot_vec.Vec (snapshot_vec.new)]
+    [tx : String (new-tx)]
+    (settle (open-plan! session root checked true))
+    (settle (check-idle session checked))
+    (settle (admit session checked candidates (&mut snapshots)))
+    (when
+      (= (string.string-length (& tx)) 0)
+      (return (RolledBack "transaction id unavailable")))
+    (let
+      [journal : core.Record (build-journal checked candidates tx)]
+      (match (prepare session checked candidates (& snapshots) (& journal))
+        [(Err (Interrupted)) Interrupted]
+        [(Err outcome) (finish session checked (& journal.tx) outcome)]
+        [(Ok) (cutover session checked (& snapshots) (& journal))]))))
+
+;; Without a journal, drop the orphans of `pointer` (in `path`) and of the
+;; same transaction in its coordinator, which may name no destination of the
+;; caller; other directories' orphans resolve when they are recovered.
+(define (clean-orphans
+  [session : (& session-l Session)]
+  [path : (& str)]
+  [coord : (& str)]
+  [pointer : (& pointer-l core.Record)]) : core.Outcome
+  (let
+    [done : core.Outcome (clean-orphan session path pointer)]
+    (match done
+      [(Recovered)
+        (if (string.eq path coord)
+          done
+          (match (read-pointer session coord)
+            [(Ok other)
+              (if (string.eq (& other.tx) (& pointer.tx))
+                (clean-orphan session coord (& other))
+                done)]
+            [(Err _) done]))]
+      [_ done])))
 
 ;; Without a journal no destination changed: drop the pointer's owned entries.
 (define (clean-orphan
@@ -777,6 +862,25 @@
     [(Missing) (Err "")]
     [(Failed _) (Err "pointer")]))
 
+;; Levels from directory `dir` (opened as given) up to the coordinator its
+;; pointer names; -1 without a pointer or an openable directory, 0 when the
+;; pointer is unreadable so that `recover` reports it. Unguarded: it only
+;; locates the root that `recover` then resolves under the guards.
+(define (pending-levels [dir : (& str)]) : i64
+  (with
+    ([held
+        (lx.linux-rooted-open-root dir core.never-cancelled)
+        lx.cleanup-linux-rooted-directory])
+    (if (ok? (lx.linux-rooted-directory-result (& held)))
+      (match (read-entry (& held) (& core.pointer-name) core.max-record-bytes)
+        [(Found text)
+          (match (core.decode (& text) (& core.pointer-header))
+            [(Ok pointer) pointer.value]
+            [(Err _) 0])]
+        [(Missing) -1]
+        [(Failed _) 0])
+      -1)))
+
 (define (recover
   [root : (& str)]
   [path : (& str)]
@@ -786,61 +890,67 @@
   (with
     ([held (new-session fault cancel deadline-ms) cleanup-session])
     (let
-      [session (&mut held)]
-      [required : core.Outcome (RecoveryRequired (core.shown path))]
-      (settle (open-dir! session root path true))
+      [done : core.Outcome (recover-held (&mut held) root path)]
+      (release! (&mut held))
+      done)))
+
+(define (recover-held
+  [session : (&mut session-l Session)]
+  [root : (& str)]
+  [path : (& str)]) : core.Outcome
+  (let
+    [required : core.Outcome (RecoveryRequired (core.shown path))]
+    (settle (open-dir! session root path true))
+    (let
+      [pointer : core.Record
+        (match (read-pointer session path)
+          [(Ok pointer) pointer]
+          [(Err message)
+            (return
+              (if (= (string.string-length (& message)) 0)
+                Unchanged
+                required))])]
+      [coord : String (core.ancestor path pointer.value)]
+      (when (string.eq (& coord) "?") (return required))
+      (settle (open-dir! session root (& coord) true))
+      (unless
+        (s-unlink session (& coord) (& core.journal-next-name))
+        (return required))
       (let
-        [pointer : core.Record
-          (match (read-pointer session path)
-            [(Ok pointer) pointer]
-            [(Err message)
-              (return
-                (if (= (string.string-length (& message)) 0)
-                  Unchanged
-                  required))])]
-        [coord : String (core.ancestor path pointer.value)]
-        (when (string.eq (& coord) "?") (return required))
-        (settle (open-dir! session root (& coord) true))
-        (unless
-          (s-unlink session (& coord) (& core.journal-next-name))
-          (return required))
-        (let
-          [journal : core.Record
-            (match (read-entry
-              (s-dir session (& coord))
-              (& core.journal-name)
-              core.max-record-bytes)
-              [(Missing) (return (clean-orphan session path (& pointer)))]
-              [(Failed _) (return required)]
-              [(Found text)
-                (match (core.decode (& text) (& core.journal-header))
-                  [(Ok journal) journal]
-                  [(Err _) (return required)])])]
-          [checked : core.Plan
-            (match (core.journal-plan (& journal) (& coord))
-              [(Ok checked) checked]
-              [(Err outcome) (return outcome)])]
-          [dirs (string_vec.view (& checked.dirs))]
-          [dests (dest_vec.view (& checked.dests))]
-          [entries (entry_vec.view (& journal.entries))]
-          (unless (string.eq (& journal.tx) (& pointer.tx)) (return required))
-          (settle (open-plan! session root (& checked) true))
-          (for [i (iterator.range 0 (length dirs))]
-            (match (read-pointer session (& (array-ref dirs i)))
-              [(Ok other)
-                (unless
-                  (string.eq (& other.tx) (& journal.tx))
-                  (return required))]
-              [(Err _) (return required)]))
-          (if (= journal.value 1)
-            (for [p (iterator.range 0 (length dests))]
-              (let
-                [d (& (array-ref dests p))]
-                (unless
-                  (string.eq
-                    (& (s-digest session (& d.parent) (& d.name)))
-                    (& (array-ref entries p).new))
-                  (return (RecoveryRequired (core.dest-path d))))))
-            (settle
-              (restore-all session (& checked) (& journal) (length dests))))
-          (finish session (& checked) (& journal.tx) Recovered))))))
+        [journal : core.Record
+          (match (read-entry
+            (s-dir session (& coord))
+            (& core.journal-name)
+            core.max-record-bytes)
+            [(Missing)
+              (return (clean-orphans session path (& coord) (& pointer)))]
+            [(Failed _) (return required)]
+            [(Found text)
+              (match (core.decode (& text) (& core.journal-header))
+                [(Ok journal) journal]
+                [(Err _) (return required)])])]
+        [checked : core.Plan
+          (match (core.journal-plan (& journal) (& coord))
+            [(Ok checked) checked]
+            [(Err outcome) (return outcome)])]
+        [dirs (string_vec.view (& checked.dirs))]
+        [dests (dest_vec.view (& checked.dests))]
+        [entries (entry_vec.view (& journal.entries))]
+        (unless (string.eq (& journal.tx) (& pointer.tx)) (return required))
+        (settle (open-plan! session root (& checked) true))
+        (for [i (iterator.range 0 (length dirs))]
+          (match (read-pointer session (& (array-ref dirs i)))
+            [(Ok other)
+              (unless (string.eq (& other.tx) (& journal.tx)) (return required))]
+            [(Err _) (return required)]))
+        (if (= journal.value 1)
+          (for [p (iterator.range 0 (length dests))]
+            (let
+              [d (& (array-ref dests p))]
+              (unless
+                (string.eq
+                  (& (s-digest session (& d.parent) (& d.name)))
+                  (& (array-ref entries p).new))
+                (return (RecoveryRequired (core.dest-path d))))))
+          (settle (restore-all session (& checked) (& journal) (length dests))))
+        (finish session (& checked) (& journal.tx) Recovered)))))

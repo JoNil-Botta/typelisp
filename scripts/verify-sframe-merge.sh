@@ -102,6 +102,19 @@ u64_at() {
     od -An -tu8 -j"$2" -N8 "$1" | tr -d ' '
 }
 
+# The raw sh_type of section $2 of the ELF64 file $1. It is read from the
+# section header itself because readelf before binutils 2.45 does not name
+# SHT_GNU_SFRAME (it prints LOOS+0xffffff4).
+section_type() {
+    od -An -tu4 -j$(($(header_offset "$1") + $(section_field "$1" "$2" 1) * 64 + 4)) -N4 "$1" |
+        tr -d ' '
+}
+
+# The file offset of the section header table of $1.
+header_offset() {
+    readelf -Wh "$1" | awk '/Start of section headers/ {print $5}'
+}
+
 # The fixture link: objects, a COMDAT loser and an archive whose second
 # member is never selected.
 link_inputs() {
@@ -128,7 +141,7 @@ fi
 # One read-only SHT_GNU_SFRAME section, exactly covered by PT_GNU_SFRAME and
 # by the first read-only PT_LOAD. GNU ld 2.47 sizes its segment from the
 # input tables instead, so only TypeLisp's segment is checked exactly.
-[ "$(section_field "$RUN/ours" .sframe 3)" = GNU_SFRAME ] ||
+[ "$(section_type "$RUN/ours" .sframe)" = $((0x6ffffff4)) ] ||
     fail '.sframe is not SHT_GNU_SFRAME'
 [ "$(section_field "$RUN/ours" .sframe 8)" = A ] ||
     fail '.sframe is not read-only allocated'
@@ -158,7 +171,7 @@ sframe=$((0x$(section_field "$obj" .sframe 5)))
 rela=$((0x$(section_field "$obj" .rela.sframe 5)))
 rela_index=$(section_field "$obj" .rela.sframe 1)
 rela_size=$((0x$(section_field "$obj" .rela.sframe 6)))
-shoff=$(readelf -Wh "$obj" | awk '/Start of section headers/ {print $5}')
+shoff=$(header_offset "$obj")
 first_field=$(u64_at "$obj" "$rela")
 
 poke "$obj" $((sframe + 2)) 1 2

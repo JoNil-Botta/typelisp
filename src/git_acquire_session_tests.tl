@@ -159,7 +159,7 @@
         (byte_buf.bytes-set! view i (array-ref sent (+ start i)))))
     (byte_buf.bytes-to-string (byte_buf.as-bytes (& buffer)))))
 
-(define (http-close [context : i64]) : unit
+(define (http-close [_context : i64]) : unit
   (+= closes 1))
 
 (define (http-connect) : http.Connection

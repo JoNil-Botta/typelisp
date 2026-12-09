@@ -230,6 +230,62 @@ stderr contains kit
 run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains kit
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains kit
 exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains kit
+# A source only test material imports is test material: it resolves in the
+# test view, as `check` and `test` load it, and gets no production check, so
+# its test-only helpers never skip it under a baseline.
+step lint-test-material-source
+file src/support.tl
+(import kit.src.lib as kit)
+(cfg test (define (h) : i64 1))
+(define (w) : i64 (h))
+(cfg (not test) (define (p) : i64 0))
+
+(define (kit-seven) : i64 (kit.seven))
+
+(test t unit)
+end-file
+file src/main.tl
+(import core.src.lib as core)
+(cfg test (import support))
+(cfg test (import stdlib.test))
+
+(define (main) : i64 (core.base))
+
+(test support-sees-kit
+  (test.assert-i64-eq (support.kit-seven) 7 "kit"))
+end-file
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains passed
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains lint: 0 finding(s)
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --generate-baseline "{{dir}}/debt.jsonl"
+stdout contains semantic-skipped=0
+stdout not-contains semantic-skipped src/support.tl
+# Code `test` deselects is production source even with no `main` and no
+# test-only dependency: its unresolved import fails lint.
+step lint-not-test-load-error
+file typelisp.pkg
+(package
+  (name "ctxtest")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies (core "vendor/core")))
+end-file
+sh rm -f "{{dir}}/src/support.tl"
+file src/main.tl
+(import core.src.lib as core)
+(cfg (not test) (import gone.src.lib as gone))
+
+(define (value) : i64 (core.base))
+
+(test value-runs unit)
+end-file
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains gone

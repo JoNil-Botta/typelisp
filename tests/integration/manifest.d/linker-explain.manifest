@@ -1,3 +1,3 @@
 # Native integration case: static linker decision explanations over real ELF and COFF inputs.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
-linker_explain_ledger|all|-|src/linker_explain_tests.tl|42|-|-|linker_explain.tl linker_explain_render.tl linker_elf_static_input.tl linker_pe_resolve.tl|stage-stdlib
+linker_explain_ledger|all|-|src/linker_explain_tests.tl|42|-|-|linker_explain.tl linker_explain_render.tl linker_explain_trace.tl linker_elf_static_input.tl linker_pe_resolve.tl|stage-stdlib

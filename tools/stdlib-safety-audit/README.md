@@ -32,6 +32,11 @@ fragments. For a reviewed graph, proof or authority change, run
 `scripts/verify-stdlib-proof-ledger.sh --regenerate` after updating the relevant
 fragments, and inspect the resulting snapshot diff.
 
+PR CI runs this gate only when a change selects it. The `ledger-freshness`
+job of `.github/workflows/self-compile-reference.yml` runs it on every push to
+main (`scripts/check-stdlib-proof-ledger-main.sh`). A merge that leaves the
+ledger stale fails there, and the job lists the stale shards and rows.
+
 PRs already green against a base before this gate was introduced may need
 fragments for their added or changed modules when they pick up the new base.
 A green result on the older base does not cover the new census. Include the

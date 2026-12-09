@@ -9,7 +9,7 @@
   (:cleanup release-handles)
   (arena arena.Arena)
   (mark arena.ArenaMark)
-  (file io.FileHandle)
+  (file io.FileHandle (:owned))
   (lock fs.FsFileLock)
   (channel numbers.Channel (:owned))
   (hash sha.Sha256State))

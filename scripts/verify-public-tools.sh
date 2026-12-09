@@ -101,6 +101,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-parser-must-use.cases \
+                tests/cli/public-result-must-use.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \
                 tests/cli/public-explain-examples.cases \
                 tests/cli/public-expand.cases \

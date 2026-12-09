@@ -1,0 +1,92 @@
+# Generated Result must-use contract on the source and embedded stdlib routes (#7617).
+do none
+target -
+opt -
+
+case result-must-use
+file result_must_use.tl
+(import stdlib.option)
+(import stdlib.result)
+
+(defstruct Payload
+  (id i64))
+
+(import (result.result i64 String) as result_i64)
+(import (result.result i64 String) as result_i64_again)
+(import (result.result Payload String) as result_payload)
+(import (result.result result_i64.Result String) as result_nested)
+(import (option.option i64) as option_i64)
+
+(cfg
+  discard-results
+  (define (discard-results) : unit
+    (result_i64.ok 1)
+    (result_i64_again.err "again")
+    (result_i64.map
+      (result_i64.ok 2)
+      (lambda ([value : i64]) : i64
+        (+ value 1)))
+    (result_payload.ok (Payload 3))
+    (result_nested.ok (result_i64.ok 4))
+    unit))
+
+(define (discard-option) : unit
+  (option_i64.some 5)
+  (option_i64.none)
+  unit)
+
+(define (repeated-import-is-one-type) : result_i64_again.Result
+  (result_i64.ok 6))
+
+(define (consume [value : result_i64.Result]) : i64
+  (match value
+    [(Ok number) number]
+    [(Err _) 0]))
+
+(define (increment [value : result_i64.Result]) : result_i64.Result
+  (let
+    [number (try value)]
+    (result_i64.ok (+ number 1))))
+
+(define (acknowledge) : unit
+  (let
+    [_ignored (result_payload.err "ignored")]
+    unit))
+end-file
+cwd {{dir}}
+step check-source
+run check result_must_use.tl --cfg discard-results --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr count-fixed = 5 unused must-use value of type
+step discarded-source
+run lint result_must_use.tl --cfg discard-results --format flat --check --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 5 finding(s)
+stdout count-fixed = 5 unused must-use value of type
+stdout count-fixed = 3 unused must-use value of type stdlib.result.generated.i64.String/Result
+stdout contains result_must_use.tl:22:5: unused must-use value of type stdlib.result.generated.struct_0_7_Payload.String/Result
+stdout contains result_must_use.tl:23:5: unused must-use value of type stdlib.result.generated.enum_
+step handled-and-option-source
+run lint result_must_use.tl --check --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+step check-embedded
+run check result_must_use.tl --cfg discard-results
+exit 0
+stderr count-fixed = 5 unused must-use value of type
+step discarded-embedded
+run lint result_must_use.tl --cfg discard-results --format flat --check
+exit nonzero
+stderr empty
+stdout contains lint: 5 finding(s)
+stdout count-fixed = 5 unused must-use value of type
+stdout count-fixed = 3 unused must-use value of type stdlib.result.generated.i64.String/Result
+stdout contains result_must_use.tl:22:5: unused must-use value of type stdlib.result.generated.struct_0_7_Payload.String/Result
+stdout contains result_must_use.tl:23:5: unused must-use value of type stdlib.result.generated.enum_
+step handled-and-option-embedded
+run lint result_must_use.tl --check
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

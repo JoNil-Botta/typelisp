@@ -93944,7 +93944,7 @@ i0.cont:
 
 (define (opt-cvp-range-test-render [src : String]) : String
   (let
-    [prog : ir.CompilerIrProgram (irt.program src)]
+    [prog : ir.CompilerIrProgram (opt-sret-test-program src)]
     (match (opt.optimize-program-with-spans-and-level
       (& prog)
       (ir.compiler-source-spans-empty)
@@ -98266,7 +98266,7 @@ i0.cont:
 
 (define (opt-test-render-program-at-level [src : String] [level : i64]) : String
   (let
-    [prog : ir.CompilerIrProgram (irt.program src)]
+    [prog : ir.CompilerIrProgram (opt-sret-test-program src)]
     (match (opt.optimize-program-with-spans-and-level
       (& prog)
       (ir.compiler-source-spans-empty)
@@ -99244,3 +99244,1120 @@ i0.cont:
                 (opt.opt-verify-ok? (& (opt.opt-verify-function (& main1))))
                 "single-block BoundsCheck caller must pass --verify-ir"))]
           [(No) (test.assert-true false "main missing in bounds-seed test")]))]))
+
+;; --- sret-init summary, inductive capacity guard & zero-fill elision tests ---
+(define (opt-sret-test-bind-runtime-instrs
+  [s-alloc : i64]
+  [s-zero : i64]
+  [s-alloc-z : i64]
+  [s-abort : i64]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (let
+    [builder (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+    (for [i (iterator.range 0 instrs.len)]
+      (let
+        [instr (ir.compiler-ir-instr-seq-ref (& instrs) i)]
+        (ir.compiler-ir-instr-builder-push!
+          (&mut builder)
+          (match instr
+            [(Call dst name args ty)
+              (Call
+                dst
+                (cond
+                  [(= name s-alloc) cbi.compiler-builtin-id-tl-alloc]
+                  [(= name s-zero) cbi.compiler-builtin-id-tl-array-zero]
+                  [(= name s-alloc-z) cbi.compiler-builtin-id-tl-alloc-zeroed]
+                  [(= name s-abort) cbi.compiler-builtin-id-tl-oob-abort]
+                  [else name])
+                args
+                ty)]
+            [_ instr]))))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
+
+(define (opt-sret-test-bind-runtime-blocks
+  [s-alloc : i64]
+  [s-zero : i64]
+  [s-alloc-z : i64]
+  [s-abort : i64]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 (ir.compiler-ir-block-seq-count seq)]
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity count)]
+        (for [bi (iterator.range 0 count)]
+          (match (ir.compiler-ir-block-seq-ref seq bi)
+            [(Block lbl instrs)
+              (ir.compiler-ir-block-builder-push!
+                (&mut out)
+                (Block
+                  lbl
+                  (opt-sret-test-bind-runtime-instrs
+                    s-alloc
+                    s-zero
+                    s-alloc-z
+                    s-abort
+                    instrs)))]))
+        (ir.compiler-ir-block-builder-to-list out))]))
+
+(define (opt-sret-test-program [src : String]) : ir.CompilerIrProgram
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [s-alloc : i64 (opt-test-symbol "tl_alloc")]
+    [s-zero : i64 (opt-test-symbol "tl_array_zero")]
+    [s-alloc-z : i64 (opt-test-symbol "tl_alloc_zeroed")]
+    [s-abort : i64 (opt-test-symbol "tl_oob_abort")]
+    (match (irt.program src)
+      [(Program globals functions externs entry)
+        (let
+          [builder
+            (ir.compiler-ir-function-builder-with-capacity functions.len)]
+          (for [i (iterator.range 0 functions.len)]
+            (let
+              [func (ir.compiler-ir-function-seq-ref (& functions) i)]
+              [blocks (opt.opt-function-blocks (& func))]
+              (ir.compiler-ir-function-builder-push!
+                (&mut builder)
+                (opt.opt-function-with-frame-blocks
+                  (& func)
+                  (opt.opt-function-frame (& func))
+                  (opt-sret-test-bind-runtime-blocks
+                    s-alloc
+                    s-zero
+                    s-alloc-z
+                    s-abort
+                    (& blocks))))))
+          (ir.CompilerIrProgram.Program
+            globals
+            (ir.compiler-ir-function-builder-to-seq builder)
+            externs
+            entry))])))
+
+(define (opt-test-count-store-ptr-blocks
+  [blocks : (& (Slice ir.CompilerIrBlock))]) : i64
+  (let
+    [total : i64 0]
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block _ instrs)
+          (for [pi (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+              [(or (StorePtr _ _ _) (StoreOwned _ _ _)) (+= total 1)]
+              [_ unit]))]))
+    total))
+
+(define (opt-test-count-bounds-check-blocks
+  [blocks : (& (Slice ir.CompilerIrBlock))]) : i64
+  (let
+    [total : i64 0]
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block _ instrs)
+          (for [pi (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+              [(BoundsCheck _ _ _) (+= total 1)]
+              [_ unit]))]))
+    total))
+
+(define (opt-test-sret-summary-for-program [src : String]) : opt.OptSretInitSummary
+  (match (opt-sret-test-program src)
+    [(Program globals functions externs _)
+      (let
+        [summaries : opt.OptProgramSummaries
+          (opt.opt-build-program-summaries
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& globals)
+            (& externs)
+            (& functions)
+            2)]
+        summaries.sret-init)]))
+
+(define (opt-test-sret-has-fresh-zero-at?
+  [summary : (& opt.OptSretInitSummary)]
+  [fn-name : String]
+  [off : i64]
+  [expected-scale : i64]) : bool
+  (let
+    [idx : i64
+      (opt.opt-sret-init-summary-lookup
+        summary
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol fn-name)))]
+    (if (< idx 0)
+      false
+      (let
+        [found? : bool false]
+        [fc : i64 (array-ref summary.entries idx).field-count]
+        (for [fi (iterator.range 0 fc)]
+          (let
+            [fe : opt.OptSretFieldEntry
+              (array-ref (array-ref summary.entries idx).fields fi)]
+            (when
+              (and (= fe.offset off) (= fe.width 8))
+              (match (& fe.fact)
+                [(FreshZeroBuf sc _)
+                  (when (= sc expected-scale) (set! found? true))]
+                [_ unit]))))
+        found?))))
+
+(define (opt-test-sret-has-const-at?
+  [summary : (& opt.OptSretInitSummary)]
+  [fn-name : String]
+  [off : i64]
+  [expected : i64]) : bool
+  (let
+    [idx : i64
+      (opt.opt-sret-init-summary-lookup
+        summary
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol fn-name)))]
+    (if (< idx 0)
+      false
+      (let
+        [found? : bool false]
+        [fc : i64 (array-ref summary.entries idx).field-count]
+        (for [fi (iterator.range 0 fc)]
+          (let
+            [fe : opt.OptSretFieldEntry
+              (array-ref (array-ref summary.entries idx).fields fi)]
+            (when
+              (and (= fe.offset off) (= fe.width 8))
+              (match (& fe.fact)
+                [(ConstI64 c) (when (= c expected) (set! found? true))]
+                [_ unit]))))
+        found?))))
+
+(define (opt-test-sret-has-param-max-at?
+  [summary : (& opt.OptSretInitSummary)]
+  [fn-name : String]
+  [off : i64]
+  [expected-k : i64]
+  [expected-floor : i64]) : bool
+  (let
+    [idx : i64
+      (opt.opt-sret-init-summary-lookup
+        summary
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol fn-name)))]
+    (if (< idx 0)
+      false
+      (let
+        [found? : bool false]
+        [fc : i64 (array-ref summary.entries idx).field-count]
+        (for [fi (iterator.range 0 fc)]
+          (let
+            [fe : opt.OptSretFieldEntry
+              (array-ref (array-ref summary.entries idx).fields fi)]
+            (when
+              (and (= fe.offset off) (= fe.width 8))
+              (match (& fe.fact)
+                [(ParamMaxI64 k fl)
+                  (when
+                    (and (= k expected-k) (= fl expected-floor))
+                    (set! found? true))]
+                [_ unit]))))
+        found?))))
+
+(test
+  opt-sret-init-summary-positive-and-negative
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; Positive: transitive allocate-slots -> with-capacity (max(1, arg[1]), len=0, fresh zeroed buf).
+  (let
+    [summary : opt.OptSretInitSummary
+      (opt-test-sret-summary-for-program
+        "function @alloc_slots($__sret=%0:u64, cap=%1:i64) -> u64 vars 13 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64 i64) source (-> i64 (__tl_dyn-array i64)) {
+         entry:
+           %2 = le 0, %1 : i64
+           branch %2, ok_nonneg, fail
+         ok_nonneg:
+           %3 = le %1, 1152921504606846975 : i64
+           branch %3, ok_len, fail
+         fail:
+           %4 = call tl_oob_abort() : never
+         ok_len:
+           %5 = mul %1, 8 : i64
+           %6 = call tl_alloc(%5) : u64
+           %7 = call tl_array_zero(%6, %5) : unit
+           %8 = alloc (__tl_dyn-array i64)
+           %9 = alloc (__tl_dyn-array i64)
+           %10 = addr_of %9 storage 2
+           %11 = gep %10, 0 : u8
+           store_ptr %11, %6 : u64
+           %12 = gep %10, 8 : u8
+           store_ptr %12, %1 : i64
+           copy_bytes %0, %10, 16
+           return %0
+         }
+         function @with_cap($__sret=%0:u64, cap=%1:i64) -> u64 vars 13 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+         entry:
+           %2 = mov 1 : i64
+           %3 = lt %1, %2 : i64
+           branch %3, then_b, else_b
+         then_b:
+           %4 = mov 1 : i64
+           jump merge_b
+         else_b:
+           jump merge_b
+         merge_b:
+           %5 = phi [%4, then_b], [%1, else_b] : i64
+           %7 = alloc (__tl_dyn-array i64)
+           %8 = alloc (__tl_dyn-array i64)
+           %9 = addr_of %8 storage 2
+           %10 = call alloc_slots([sret arg 0] %9, %5) : u64
+           copy_bytes %0, %9, 16
+           %12 = gep %0, 16 : u8
+           store_ptr %12, 0 : i64
+           return %0
+         }
+         function @main() -> i64 vars 2 {
+         entry:
+           return 0
+         }")]
+    (test.assert-true
+      (opt-test-sret-has-fresh-zero-at? (& summary) "alloc_slots" 0 8)
+      "alloc_slots must summarize sret+0 as FreshZeroBuf(scale=8)")
+    (test.assert-true
+      (opt-test-sret-has-fresh-zero-at? (& summary) "with_cap" 0 8)
+      "with_cap must transitively summarize sret+0 as FreshZeroBuf(scale=8)")
+    (test.assert-true
+      (opt-test-sret-has-param-max-at? (& summary) "with_cap" 8 1 1)
+      "with_cap must summarize sret+8 as max(arg[1], 1)")
+    (test.assert-true
+      (opt-test-sret-has-const-at? (& summary) "with_cap" 16 0)
+      "with_cap must summarize sret+16 as ConstI64(0)"))
+  ;; Negative: partial-path zeroing, buffer clobber, missing overflow guard, and conflicting returns must fail closed.
+  (let
+    [summary : opt.OptSretInitSummary
+      (opt-test-sret-summary-for-program
+        "function @partial_zero($__sret=%0:u64, flag=%1:bool) -> u64 vars 8 abi return-storage internal-leading arg 0 bytes 16 align 8 output (Array i64 2) result u64 params (u64 bool) source (-> bool (Array i64 2)) {
+         entry:
+           %2 = call tl_alloc(64) : u64
+           branch %1, do_z, skip_z
+         do_z:
+           %3 = call tl_array_zero(%2, 64) : unit
+           jump merge
+         skip_z:
+           jump merge
+         merge:
+           store_ptr %0, %2 : u64
+           %4 = gep %0, 8 : u8
+           store_ptr %4, 8 : i64
+           return %0
+         }
+         function @clobbered_buf($__sret=%0:u64) -> u64 vars 8 abi return-storage internal-leading arg 0 bytes 16 align 8 output (Array i64 2) result u64 params (u64) source (-> (Array i64 2)) {
+         entry:
+           %1 = call tl_alloc_zeroed(64) : u64
+           store_ptr %1, 99 : i64
+           store_ptr %0, %1 : u64
+           return %0
+         }
+         function @unguarded_mul($__sret=%0:u64, cap=%1:i64) -> u64 vars 8 abi return-storage internal-leading arg 0 bytes 16 align 8 output (Array i64 2) result u64 params (u64 i64) source (-> i64 (Array i64 2)) {
+         entry:
+           %2 = mul %1, 8 : i64
+           %3 = call tl_alloc_zeroed(%2) : u64
+           store_ptr %0, %3 : u64
+           return %0
+         }
+         function @conflict_ret($__sret=%0:u64, flag=%1:bool) -> u64 vars 8 abi return-storage internal-leading arg 0 bytes 16 align 8 output (Array i64 2) result u64 params (u64 bool) source (-> bool (Array i64 2)) {
+         entry:
+           branch %1, r0, r1
+         r0:
+           store_ptr %0, 0 : i64
+           return %0
+         r1:
+           store_ptr %0, 1 : i64
+           return %0
+         }
+         function @main() -> i64 vars 2 {
+         entry:
+           return 0
+         }")]
+    (test.assert-false
+      (opt-test-sret-has-fresh-zero-at? (& summary) "partial_zero" 0 1)
+      "partial-path tl_array_zero must NOT summarize FreshZeroBuf")
+    (test.assert-false
+      (opt-test-sret-has-fresh-zero-at? (& summary) "clobbered_buf" 0 1)
+      "clobbered buffer before return must NOT summarize FreshZeroBuf")
+    (test.assert-false
+      (opt-test-sret-has-fresh-zero-at? (& summary) "unguarded_mul" 0 8)
+      "mul without overflow guard must NOT summarize FreshZeroBuf")
+    (test.assert-false
+      (opt-test-sret-has-const-at? (& summary) "conflict_ret" 0 0)
+      "conflicting returning paths must NOT summarize ConstI64(0)")))
+
+(test
+  opt-inductive-cap-and-zero-fill-elision-positive-os-o2
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; End-to-end positive test: with_cap + counted push-0 loop with grow slow path
+  ;; must fold the capacity branch, prune grow, AND elide the zero-fill loop at
+  ;; both -Os (3) and -O2 (2) while passing --verify-ir.
+  (let
+    [src : String
+      "function @alloc_slots($__sret=%0:u64, cap=%1:i64) -> u64 vars 13 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64 i64) source (-> i64 (__tl_dyn-array i64)) {
+       entry:
+         %2 = le 0, %1 : i64
+         branch %2, ok_nonneg, fail
+       ok_nonneg:
+         %3 = le %1, 1152921504606846975 : i64
+         branch %3, ok_len, fail
+       fail:
+         %4 = call tl_oob_abort() : never
+       ok_len:
+         %5 = mul %1, 8 : i64
+         %6 = call tl_alloc(%5) : u64
+         %7 = call tl_array_zero(%6, %5) : unit
+         %8 = alloc (__tl_dyn-array i64)
+         %9 = alloc (__tl_dyn-array i64)
+         %10 = addr_of %9 storage 2
+         %11 = gep %10, 0 : u8
+         store_ptr %11, %6 : u64
+         %12 = gep %10, 8 : u8
+         store_ptr %12, %1 : i64
+         copy_bytes %0, %10, 16
+         return %0
+       }
+       function @with_cap($__sret=%0:u64, cap=%1:i64) -> u64 vars 13 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+       entry:
+         %2 = mov 1 : i64
+         %3 = lt %1, %2 : i64
+         branch %3, then_b, else_b
+       then_b:
+         %4 = mov 1 : i64
+         jump merge_b
+       else_b:
+         jump merge_b
+       merge_b:
+         %5 = phi [%4, then_b], [%1, else_b] : i64
+         %7 = alloc (__tl_dyn-array i64)
+         %8 = alloc (__tl_dyn-array i64)
+         %9 = addr_of %8 storage 2
+         %10 = call alloc_slots([sret arg 0] %9, %5) : u64
+         copy_bytes %0, %9, 16
+         %12 = gep %0, 16 : u8
+         store_ptr %12, 0 : i64
+         return %0
+       }
+       function @grow_slow(v=%0:(MutPtr i64)) -> unit vars 4 {
+       entry:
+         %1 = call tl_oob_abort() : never
+       }
+       function @make_buf($__sret=%0:u64, n=%1:i64) -> u64 vars 32 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+       entry:
+         %20 = alloc (Array i64 3)
+         %21 = alloc (Array i64 3)
+         %22 = alloc (Array i64 3)
+         %3 = addr_of %22 storage 3
+         %4 = call with_cap([sret arg 0] %3, %1) : u64
+         jump loop_hdr
+       loop_hdr:
+         %5 = phi [%18, loop_cont], [0, entry] : i64
+         %6 = lt %5, %1 : i64
+         branch %6, loop_body, loop_exit
+       loop_body:
+         %7 = gep %3, 16 : u8
+         %8 = load %7 : i64
+         %9 = gep %3, 8 : u8
+         %10 = load %9 : i64
+         %11 = cast %8 : i64 to u64
+         %12 = cast %10 : i64 to u64
+         %13 = lt %11, %12 : u64
+         branch %13, fast_arm, slow_arm
+       slow_arm:
+         %14 = call grow_slow(%3) : unit
+         jump fast_arm
+       fast_arm:
+         %15 = load %3 : (MutPtr i64)
+         %16 = gep %15, %8 : i64
+         store_ptr %16, 0 : i64
+         %17 = add %8, 1 : i64
+         store_ptr %7, %17 : i64
+         jump loop_cont
+       loop_cont:
+         %18 = add %5, 1 : i64
+         jump loop_hdr
+       loop_exit:
+         copy_bytes %0, %3, 24
+         return %0
+       }
+       function @main(n=%0:i64) -> i64 vars 12 {
+       entry:
+         %6 = alloc (Array i64 3)
+         %7 = alloc (Array i64 3)
+         %8 = alloc (Array i64 3)
+         %2 = addr_of %8 storage 3
+         %3 = call make_buf([sret arg 0] %2, %0) : u64
+         %4 = gep %2, 16 : u8
+         %5 = load %4 : i64
+         return %5
+       }"]
+    [prog : ir.CompilerIrProgram (opt-sret-test-program src)]
+    ;; Verify at -Os (level 3)
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      3)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (test.assert-true
+              (match (opt-function-seq-find fns "grow_slow")
+                [(No) true]
+                [(Some _) false])
+              "-Os must dead-prune grow_slow once inductive_cap folds the capacity branch")
+            (match (opt-function-seq-find fns "make_buf")
+              [(Some mb)
+                (let
+                  [blks : ir.CompilerIrBlockList (opt.opt-function-blocks mb)]
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blks)
+                      "grow_slow")
+                    0
+                    "-Os make_buf must not call grow_slow")
+                  (test.assert-i64-eq
+                    (opt-test-count-store-ptr-blocks
+                      (ir.compiler-ir-block-list-view blks))
+                    1
+                    "-Os make_buf must elide zero-store loop leaving only the guarded len store")
+                  (test.assert-true
+                    (opt.opt-verify-ok? (& (opt.opt-verify-function (& mb))))
+                    "-Os make_buf must pass --verify-ir"))]
+              [(No) (test.assert-true false "make_buf missing at -Os")])])])
+    ;; Verify at -O2 (level 2)
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      2)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (test.assert-true
+              (match (opt-function-seq-find fns "grow_slow")
+                [(No) true]
+                [(Some _) false])
+              "-O2 must dead-prune grow_slow once inductive_cap folds the capacity branch")
+            (for [fi (iterator.range 0 (ir.compiler-ir-function-seq-count fns))]
+              (test.assert-true
+                (opt.opt-verify-ok?
+                  (&
+                    (opt.opt-verify-function
+                      (ir.compiler-ir-function-seq-borrow fns fi))))
+                "-O2 optimized functions must pass --verify-ir"))])])))
+
+(test
+  opt-inductive-cap-negative-soundness
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; Negative 1: capacity (4) < loop bound (10) -> MUST NOT fold grow_slow!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @grow_slow(v=%0:(MutPtr i64)) -> unit vars 4 {
+         entry:
+           %1 = call tl_oob_abort() : never
+         }
+         function @main() -> i64 vars 24 {
+         entry:
+           %16 = alloc (Array i64 3)
+           %17 = alloc (Array i64 3)
+           %18 = alloc (Array i64 3)
+           %1 = addr_of %18 storage 3
+           %2 = call tl_alloc_zeroed(32) : u64
+           store_ptr %1, %2 : u64
+           %3 = gep %1, 8 : u8
+           store_ptr %3, 4 : i64
+           %4 = gep %1, 16 : u8
+           store_ptr %4, 0 : i64
+           jump hdr
+         hdr:
+           %5 = phi [%14, cont], [0, entry] : i64
+           %6 = lt %5, 10 : i64
+           branch %6, body, exit
+         body:
+           %7 = load %4 : i64
+           %8 = load %3 : i64
+           %9 = cast %7 : i64 to u64
+           %10 = cast %8 : i64 to u64
+           %11 = lt %9, %10 : u64
+           branch %11, fast, slow
+         slow:
+           %12 = call grow_slow(%1) : unit
+           jump fast
+         fast:
+           %13 = add %7, 1 : i64
+           store_ptr %4, %13 : i64
+           jump cont
+         cont:
+           %14 = add %5, 1 : i64
+           jump hdr
+         exit:
+           %15 = load %4 : i64
+           return %15
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-inductive-cap-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blks)
+                  "grow_slow")
+                1
+                "cap < bound MUST keep grow_slow"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 2: double increment per iteration (`len += 1` twice) -> MUST NOT fold!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @grow_slow(v=%0:(MutPtr i64)) -> unit vars 4 {
+         entry:
+           %1 = call tl_oob_abort() : never
+         }
+         function @main(n=%0:i64) -> i64 vars 24 {
+         entry:
+           %18 = alloc (Array i64 3)
+           %19 = alloc (Array i64 3)
+           %20 = alloc (Array i64 3)
+           %2 = addr_of %20 storage 3
+           %3 = gep %2, 8 : u8
+           store_ptr %3, %0 : i64
+           %4 = gep %2, 16 : u8
+           store_ptr %4, 0 : i64
+           jump hdr
+         hdr:
+           %5 = phi [%16, cont], [0, entry] : i64
+           %6 = lt %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = load %4 : i64
+           %8 = load %3 : i64
+           %9 = cast %7 : i64 to u64
+           %10 = cast %8 : i64 to u64
+           %11 = lt %9, %10 : u64
+           branch %11, fast, slow
+         slow:
+           %12 = call grow_slow(%2) : unit
+           jump fast
+         fast:
+           %13 = add %7, 1 : i64
+           store_ptr %4, %13 : i64
+           %14 = add %13, 1 : i64
+           store_ptr %4, %14 : i64
+           jump cont
+         cont:
+           %16 = add %5, 1 : i64
+           jump hdr
+         exit:
+           %17 = load %4 : i64
+           return %17
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-inductive-cap-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blks)
+                  "grow_slow")
+                1
+                "double len increment per iteration MUST keep grow_slow"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 3: fast-path escape of slot to unknown call -> MUST NOT fold!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @grow_slow(v=%0:(MutPtr i64)) -> unit vars 4 {
+         entry:
+           %1 = call tl_oob_abort() : never
+         }
+         function @mutate_slot(v=%0:(MutPtr i64)) -> unit vars 4 {
+         entry:
+           store_ptr %0, 99 : i64
+           return
+         }
+         function @main(n=%0:i64) -> i64 vars 24 {
+         entry:
+           %18 = alloc (Array i64 3)
+           %19 = alloc (Array i64 3)
+           %20 = alloc (Array i64 3)
+           %2 = addr_of %20 storage 3
+           %3 = gep %2, 8 : u8
+           store_ptr %3, %0 : i64
+           %4 = gep %2, 16 : u8
+           store_ptr %4, 0 : i64
+           jump hdr
+         hdr:
+           %5 = phi [%15, cont], [0, entry] : i64
+           %6 = lt %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = load %4 : i64
+           %8 = load %3 : i64
+           %9 = cast %7 : i64 to u64
+           %10 = cast %8 : i64 to u64
+           %11 = lt %9, %10 : u64
+           branch %11, fast, slow
+         slow:
+           %12 = call grow_slow(%2) : unit
+           jump fast
+         fast:
+           %13 = call mutate_slot(%2) : unit
+           %14 = add %7, 1 : i64
+           store_ptr %4, %14 : i64
+           jump cont
+         cont:
+           %15 = add %5, 1 : i64
+           jump hdr
+         exit:
+           %16 = load %4 : i64
+           return %16
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-inductive-cap-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blks)
+                  "grow_slow")
+                1
+                "fast-path slot escape MUST keep grow_slow"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 4: non-zero initial len exceeding cap (init_len=5, cap=n) -> MUST NOT fold!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @grow_slow(v=%0:(MutPtr i64)) -> unit vars 4 {
+         entry:
+           %1 = call tl_oob_abort() : never
+         }
+         function @main(n=%0:i64) -> i64 vars 24 {
+         entry:
+           %18 = alloc (Array i64 3)
+           %19 = alloc (Array i64 3)
+           %20 = alloc (Array i64 3)
+           %2 = addr_of %20 storage 3
+           %3 = gep %2, 8 : u8
+           store_ptr %3, %0 : i64
+           %4 = gep %2, 16 : u8
+           store_ptr %4, 5 : i64
+           jump hdr
+         hdr:
+           %5 = phi [%15, cont], [0, entry] : i64
+           %6 = lt %5, %0 : i64
+           branch %6, body, exit
+         body:
+           %7 = load %4 : i64
+           %8 = load %3 : i64
+           %9 = cast %7 : i64 to u64
+           %10 = cast %8 : i64 to u64
+           %11 = lt %9, %10 : u64
+           branch %11, fast, slow
+         slow:
+           %12 = call grow_slow(%2) : unit
+           jump fast
+         fast:
+           %14 = add %7, 1 : i64
+           store_ptr %4, %14 : i64
+           jump cont
+         cont:
+           %15 = add %5, 1 : i64
+           jump hdr
+         exit:
+           %16 = load %4 : i64
+           return %16
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-inductive-cap-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-blocks
+                  (ir.compiler-ir-block-list-view blks)
+                  "grow_slow")
+                1
+                "init_len > init_i with symbolic cap=n MUST keep grow_slow"))]
+          [(No) (test.assert-true false "main missing")])])))
+
+(test
+  opt-zero-fill-elision-positive-and-negative
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; Positive: direct tl_alloc_zeroed(64) + 0..8 zero-fill loop -> elided cleanly!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                0
+                "direct tl_alloc_zeroed zero-fill loop must be elided")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+                "elided direct zero-fill loop must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Positive 2: +0.0 (float-bits:0) f64 zero-fill loop -> elided cleanly!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : f64
+           store_ptr %3, float-bits:0 : f64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                0
+                "+0.0 fill over tl_alloc_zeroed must be elided")
+              (test.assert-true
+                (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+                "elided +0.0 zero-fill loop must pass --verify-ir"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 1: non-zero store value (1) -> MUST NOT elide!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 1 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "non-zero constant fill MUST NOT be elided"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 2: negative zero -0.0 (sign bit set: 9223372036854775808) -> MUST NOT elide!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : f64
+           store_ptr %3, float-bits:9223372036854775808 : f64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "-0.0 fill MUST NOT be elided"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 3: intervening write to buf before loop -> MUST NOT elide!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           store_ptr %0, 42 : i64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                2
+                "intervening write to buf MUST NOT elide zero-fill loop"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 4: outer-loop stale buffer reuse -> MUST NOT elide!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 20 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump outer_hdr
+         outer_hdr:
+           %10 = phi [%12, outer_latch], [0, entry] : i64
+           %11 = lt %10, 4 : i64
+           branch %11, inner_pre, outer_exit
+         inner_pre:
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, inner_pre] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, outer_latch
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         outer_latch:
+           store_ptr %0, 77 : i64
+           %12 = add %10, 1 : i64
+           jump outer_hdr
+         outer_exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                2
+                "outer-loop stale buffer reuse MUST NOT elide zero-fill loop"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 5: loop contains BoundsCheck -> MUST NOT elide or drop BoundsCheck!
+  (let
+    [prog : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main(lim=%5:i64) -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           bounds_check %1, %5 message \"ok.0\"
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-bounds-check-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "BoundsCheck inside zero-fill loop MUST be preserved")
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "zero-fill loop with BoundsCheck MUST NOT be elided"))]
+          [(No) (test.assert-true false "main missing")])]))
+  ;; Negative 6: unzeroed tl_alloc (no tl_array_zero) and undersized buffer (32 < 8*8) -> MUST NOT elide!
+  (let
+    [prog1 : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc(64) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    [prog2 : ir.CompilerIrProgram
+      (opt-sret-test-program
+        "function @main() -> u64 vars 16 {
+         entry:
+           %0 = call tl_alloc_zeroed(32) : u64
+           jump hdr
+         hdr:
+           %1 = phi [%4, body], [0, entry] : i64
+           %2 = lt %1, 8 : i64
+           branch %2, body, exit
+         body:
+           %3 = gep %0, %1 : i64
+           store_ptr %3, 0 : i64
+           %4 = add %1, 1 : i64
+           jump hdr
+         exit:
+           return %0
+         }")]
+    (match (& prog1)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "unzeroed tl_alloc MUST NOT elide zero-fill loop"))]
+          [(No) (test.assert-true false "main missing")])])
+    (match (& prog2)
+      [(Program _ fns _ _)
+        (match (opt-function-seq-find fns "main")
+          [(Some mf)
+            (let
+              [out : ir.CompilerIrFunction
+                (opt.opt-zero-fill-elide-function
+                  (& (opt.opt-sret-init-summary-empty))
+                  (& (opt_i64_i64_map.with-capacity 1))
+                  (& mf))]
+              [blks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+              (test.assert-i64-eq
+                (opt-test-count-store-ptr-blocks
+                  (ir.compiler-ir-block-list-view blks))
+                1
+                "undersized tl_alloc_zeroed(32) MUST NOT elide 64-byte zero-fill loop"))]
+          [(No) (test.assert-true false "main missing")])])))

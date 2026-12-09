@@ -4,6 +4,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_regalloc as reg)
 (import compiler_profile_state as profile_state)
+(cfg test (import compiler_diagnostic as cdiag))
 (import compiler_abi as cabi)
 (import compiler_liveness as live)
 (import compiler_liveness_tests as live_tests)
@@ -11595,7 +11596,7 @@
       [mapped-blocked : live.CompilerLiveI64Set
         (reg.compiler-reg-coalesce-root-set-from-vars
           (& coalesce-map)
-          (live_tests.compiler-live-set2 1 4))]
+          (& (live_tests.compiler-live-set2 1 4)))]
       (and
         var1-disjoint-reuses
         root-hole-reuses
@@ -13650,9 +13651,7 @@
         0
         (Register cabi.compiler-reg-id-r12))]
     [_reset : unit
-      (reg.compiler-reg-unassign-special-candidates!
-        assignments
-        (reg.clone-compiler-reg-interval-seq (& candidates)))]
+      (reg.compiler-reg-unassign-special-candidates! assignments (& candidates))]
     (match (let
       [regs (reg.compiler-reg-vector-registers-for-abi Linux)]
       [group-vars (live.compiler-live-set-empty)]
@@ -21340,3 +21339,515 @@
   (test.assert-true
     (compiler-reg-parallel-phi-backedge-swap-ok? Windows)
     "Win64: dead phi before backedge-swap phis gets a distinct home from all live loop phis"))
+
+;; Differential verification of sparse `compiler-live-after` vs `(cfg test)`
+;; dense `compiler-live-block-instr-after` across every block & instruction,
+;; for both baseline and edge-precise liveness.
+(cfg
+  test
+  (define (compiler-reg-sparse-after-matches-dense-for-live?
+    [func : (& ir.CompilerIrFunction)]
+    [liveness : (& live.CompilerFunctionLiveness)]) : bool
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (match (& blocks)
+          [(Array seq)
+            (let
+              [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
+              (for [bi (iterator.range 0 bcount)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block label instrs)
+                    (match (live.compiler-live-function-find-block
+                      liveness
+                      label)
+                      [(Some lb)
+                        (let
+                          [dense : live.CompilerLiveInstrSetVec
+                            (live.compiler-live-block-instr-after lb)]
+                          (for [ii (iterator.range 0 instrs.len)]
+                            (let
+                              [sp : live.CompilerLiveI64Set
+                                (live.compiler-live-after liveness label ii)]
+                              [dn : live.CompilerLiveI64Set
+                                (live.compiler-live-instr-set-vec-nth
+                                  (& dense)
+                                  ii)]
+                              (when
+                                (not (live.compiler-live-set-eq? sp dn))
+                                (return false)))))]
+                      [(No) (return false)])]))
+              true)])])))
+
+(cfg
+  test
+  (define (compiler-reg-sparse-after-matches-dense?
+    [func : (& ir.CompilerIrFunction)]) : bool
+    (let
+      [base-live : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function func)]
+      [ep-live : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise func)]
+      (and
+        (compiler-reg-sparse-after-matches-dense-for-live? func (& base-live))
+        (compiler-reg-sparse-after-matches-dense-for-live? func (& ep-live))))))
+
+(cfg
+  test
+  (define (compiler-reg-assignments-match-exact?
+    [left : reg.CompilerRegAssignmentTable]
+    [right : reg.CompilerRegAssignmentTable]
+    [vars : i64]) : bool
+    (for [v (iterator.range 0 vars)]
+      (match (reg.compiler-reg-assignment-lookup left v)
+        [(No)
+          (match (reg.compiler-reg-assignment-lookup right v)
+            [(No) unit]
+            [(Some _) (return false)])]
+        [(Some lv)
+          (match (reg.compiler-reg-assignment-lookup right v)
+            [(No) (return false)]
+            [(Some rv)
+              (when
+                (not (reg.compiler-reg-location-eq? (& lv) (& rv)))
+                (return false))])]))
+    true))
+
+;; Differential verification of `compiler-reg-plan-and-split-scalar`
+;; (incremental remapped trial replans) vs standalone full replans
+;; (`plan -> call-hole -> loop-park P3c -> loop-park S3`).
+(cfg
+  test
+  (define (compiler-reg-incremental-pipeline-matches-full?
+    [target-abi : cabi.CompilerRegTargetAbi]
+    [func : (& ir.CompilerIrFunction)]) : bool
+    (let
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [type-info : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types func)]
+      [full-init : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types
+          tsb
+          target-abi
+          func
+          (- 0 1)
+          type-info)]
+      [full-hole : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-call-hole-split-rewrite-function
+          tsb
+          target-abi
+          func
+          type-info
+          (& full-init)
+          (- 0 1))]
+      [full-final : reg.CompilerRegCallHoleSplit
+        (match (& full-hole)
+          [(Split hf _ hp ht hth)
+            (let
+              [p3c : reg.CompilerRegCallHoleSplit
+                (reg.compiler-reg-loop-park-rewrite-function
+                  tsb
+                  target-abi
+                  (& hf)
+                  ht
+                  (& hp)
+                  hth
+                  false
+                  false)]
+              (match (& p3c)
+                [(Split pf _ pp pt pth)
+                  (reg.compiler-reg-loop-park-rewrite-function
+                    tsb
+                    target-abi
+                    (& pf)
+                    pt
+                    (& pp)
+                    pth
+                    false
+                    true)]))])]
+      [incr-final : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          target-abi
+          func
+          (- 0 1)
+          type-info
+          (cdiag.compiler-advisory-sink-new))]
+      (match (& full-final)
+        [(Split _ fvars fplan _ fth)
+          (match (& incr-final)
+            [(Split _ ivars iplan _ ith)
+              (and
+                (= fvars ivars)
+                (= fth ith)
+                (compiler-reg-assignments-match-exact?
+                  (reg.compiler-reg-plan-assignments (& fplan))
+                  (reg.compiler-reg-plan-assignments (& iplan))
+                  fvars))])]))))
+
+(cfg
+  test
+  (define (compiler-reg-stack-only-intervals-match-reference?
+    [func : (& ir.CompilerIrFunction)]) : bool
+    (match func
+      [(Function _ _ _ vars _ _ _)
+        (let
+          [fast : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-stack-only-block-intervals func)]
+          [ref : reg.CompilerRegIntervalSeq
+            (reg.compiler-reg-live-intervals
+              func
+              (& (live.compiler-live-analyze-function func)))]
+          [fast-idx : reg.CompilerRegIntervalIndex
+            (reg.compiler-reg-interval-index-build (& fast) vars)]
+          (if (or (<= fast.len 0) (< fast.len ref.len))
+            false
+            (begin
+              (for [i (iterator.range 0 ref.len)]
+                (let
+                  [iv : reg.CompilerRegInterval (array-ref ref.slots i)]
+                  [fs : i64 (array-ref fast-idx.starts iv.var)]
+                  [fe : i64 (array-ref fast-idx.ends iv.var)]
+                  (when
+                    (or (< fs 0) (> fs iv.start) (< fe iv.end))
+                    (return false))))
+              true)))])))
+
+(cfg
+  test
+  (define (compiler-reg-incr-replan-recomputes-alu-prefer-rhs-ok?) : bool
+    (let
+      [orig-func : ir.CompilerIrFunction
+        (irt.func
+          "function @incr_alu_rhs_orig(p=%0:i64, b=%1:i64) -> i64 vars 4 {
+           entry:
+             %2 = load %0 : i64
+             %3 = add %2, %1 : i64
+             return %3
+           }")]
+      [new-func : ir.CompilerIrFunction
+        (irt.func
+          "function @incr_alu_rhs_new(p=%0:i64, b=%1:i64) -> i64 vars 5 {
+           entry:
+             %2 = load %0 : i64
+             %4 = mov %2 : i64
+             %3 = add %2, %1 : i64
+             return %3
+           }")]
+      [orig-apr : (__tl_dyn-array i64)
+        (reg.compiler-reg-function-alu-prefer-rhs (& orig-func))]
+      [new-apr : (__tl_dyn-array i64)
+        (reg.compiler-reg-function-alu-prefer-rhs (& new-func))]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [orig-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& orig-func))]
+      [new-types : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& new-func))]
+      [no-early : reg.CompilerRegCallHoleEarlyReject
+        (reg.compiler-reg-call-hole-early-reject-none)]
+      [init : reg.CompilerRegScalarInitial
+        (reg.compiler-reg-plan-scalar-core
+          tsb
+          Linux
+          (& orig-func)
+          (- 0 1)
+          (- 0 1)
+          false
+          orig-types
+          (reg.compiler-reg-assignment-table-empty)
+          (& no-early)
+          true)]
+      [orig-seq : ir.CompilerIrBlockSeq
+        (match (& orig-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [new-seq : ir.CompilerIrBlockSeq
+        (match (& new-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [seeds : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (set! (array-ref seeds 0) 2)
+      (let
+        [delta : reg.CompilerRegIncrDelta
+          (reg.compiler-reg-incr-build-delta
+            (& orig-seq)
+            (& new-seq)
+            4
+            5
+            (& seeds)
+            1
+            false
+            (& empty-i64))]
+        [incr-plan : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-incremental-replan
+            tsb
+            Linux
+            (& orig-seq)
+            (& init.ep-live)
+            (& new-func)
+            (& new-seq)
+            4
+            (- 0 1)
+            false
+            new-types
+            (& init.base)
+            (& delta)
+            (& no-early))]
+        [full-plan : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
+            tsb
+            Linux
+            (& new-func)
+            4
+            (- 0 1)
+            false
+            new-types
+            (reg.compiler-reg-assignment-table-empty))]
+        (and
+          (> (array-length orig-apr) 3)
+          (= (array-ref orig-apr 3) 1)
+          (= (array-length new-apr) 0)
+          delta.ok?
+          (compiler-reg-assignments-match-exact?
+            (reg.compiler-reg-plan-assignments (& incr-plan))
+            (reg.compiler-reg-plan-assignments (& full-plan))
+            5))))))
+
+(cfg
+  test
+  (define (compiler-reg-early-reject-safe-csr-guard-ok?) : bool
+    (let
+      [table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-insert
+          (reg.compiler-reg-assignment-table-with-min-capacity
+            (reg.compiler-reg-assignment-table-empty)
+            2)
+          0
+          (Register cabi.compiler-reg-id-rbx))]
+      [csr : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+      [sel1 : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [sel2 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      (set! (array-ref csr 0) true)
+      (set! (array-ref csr 1) false)
+      (set! (array-ref sel1 0) 0)
+      (set! (array-ref sel2 0) 0)
+      (set! (array-ref sel2 1) 1)
+      (let
+        [csr-only-blocked? : bool
+          (not
+            (reg.compiler-reg-call-hole-early-reject-safe?
+              table
+              (& csr)
+              (& sel1)
+              1))]
+        [mixed-csr-spill-blocked? : bool
+          (not
+            (reg.compiler-reg-call-hole-early-reject-safe?
+              table
+              (& csr)
+              (& sel2)
+              2))]
+        (set! (array-ref sel1 0) 1)
+        (let
+          [spilled-only-allowed? : bool
+            (reg.compiler-reg-call-hole-early-reject-safe?
+              table
+              (& csr)
+              (& sel1)
+              1)]
+          [table2 : reg.CompilerRegAssignmentTable
+            (reg.compiler-reg-assignment-table-insert
+              table
+              1
+              (Register cabi.compiler-reg-id-rax))]
+          [homed-only-blocked? : bool
+            (not
+              (reg.compiler-reg-call-hole-early-reject-safe?
+                table2
+                (& csr)
+                (& sel1)
+                1))]
+          (and
+            csr-only-blocked?
+            mixed-csr-spill-blocked?
+            spilled-only-allowed?
+            homed-only-blocked?))))))
+
+(cfg
+  test
+  (define (compiler-reg-incr-delta-dead-leading-phi-hole-ok?) : bool
+    (let
+      [orig-func : ir.CompilerIrFunction
+        (irt.func
+          "function @dead_phi_hole_orig(x=%0:i64) -> i64 vars 5 {
+           entry:
+             %4 = eq %0, 0 : i64
+             branch %4, pred, alt
+           pred:
+             %1 = add %0, 1 : i64
+             jump merge
+           alt:
+             %1 = add %0, 2 : i64
+             jump merge
+           merge:
+             %2 = phi [0, pred], [1, alt] : i64
+             %2 = add %1, 3 : i64
+             return %2
+           }")]
+      [new-func : ir.CompilerIrFunction
+        (irt.func
+          "function @dead_phi_hole_new(x=%0:i64) -> i64 vars 6 {
+           entry:
+             %4 = eq %0, 0 : i64
+             branch %4, pred, alt
+           pred:
+             %1 = add %0, 1 : i64
+             jump merge
+           alt:
+             %1 = add %0, 2 : i64
+             jump merge
+           merge:
+             %2 = phi [0, pred], [1, alt] : i64
+             %5 = mov %1 : i64
+             %2 = add %1, 3 : i64
+             return %2
+           }")]
+      [orig-seq : ir.CompilerIrBlockSeq
+        (match (& orig-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [new-seq : ir.CompilerIrBlockSeq
+        (match (& new-func)
+          [(Function _ _ _ _ blocks _ _)
+            (live.compiler-live-ir-block-list-to-seq (& blocks))])]
+      [seeds : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (set! (array-ref seeds 0) 1)
+      (let
+        [delta : reg.CompilerRegIncrDelta
+          (reg.compiler-reg-incr-build-delta
+            (& orig-seq)
+            (& new-seq)
+            5
+            6
+            (& seeds)
+            1
+            false
+            (& empty-i64))]
+        [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [orig-types : reg.CompilerRegVarTypes
+          (reg.compiler-reg-function-var-types (& orig-func))]
+        [new-types : reg.CompilerRegVarTypes
+          (reg.compiler-reg-function-var-types (& new-func))]
+        [no-early : reg.CompilerRegCallHoleEarlyReject
+          (reg.compiler-reg-call-hole-early-reject-none)]
+        [init : reg.CompilerRegScalarInitial
+          (reg.compiler-reg-plan-scalar-core
+            tsb
+            Linux
+            (& orig-func)
+            (- 0 1)
+            (- 0 1)
+            false
+            orig-types
+            (reg.compiler-reg-assignment-table-empty)
+            (& no-early)
+            true)]
+        [incr-plan : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-incremental-replan
+            tsb
+            Linux
+            (& orig-seq)
+            (& init.ep-live)
+            (& new-func)
+            (& new-seq)
+            5
+            (- 0 1)
+            false
+            new-types
+            (& init.base)
+            (& delta)
+            (& no-early))]
+        [full-plan : reg.CompilerRegPlan
+          (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
+            tsb
+            Linux
+            (& new-func)
+            5
+            (- 0 1)
+            false
+            new-types
+            (reg.compiler-reg-assignment-table-empty))]
+        (and
+          delta.ok?
+          (>= (array-ref delta.var-to-bit 2) 0)
+          (compiler-reg-assignments-match-exact?
+            (reg.compiler-reg-plan-assignments (& incr-plan))
+            (reg.compiler-reg-plan-assignments (& full-plan))
+            6))))))
+
+(test
+  regalloc-sparse-after-and-incremental-replan-differential
+  (test.assert-true
+    (compiler-reg-sparse-after-matches-dense?
+      (& (compiler-reg-call-hole-round-function)))
+    "sparse compiler-live-after matches dense on call-hole round fixture")
+  (test.assert-true
+    (compiler-reg-sparse-after-matches-dense?
+      (& (compiler-reg-loop-split-resident-function)))
+    "sparse compiler-live-after matches dense on loop-split resident fixture")
+  (test.assert-true
+    (compiler-reg-sparse-after-matches-dense?
+      (& (compiler-reg-loop-split-nested-function)))
+    "sparse compiler-live-after matches dense on loop-split nested fixture")
+  (test.assert-true
+    (compiler-reg-sparse-after-matches-dense?
+      (& (compiler-reg-parallel-phi-backedge-swap-func)))
+    "sparse compiler-live-after matches dense on parallel-phi backedge-swap fixture")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Linux
+      (& (compiler-reg-call-hole-round-function)))
+    "Linux: incremental scalar pipeline matches full replans on call-hole round")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Windows
+      (& (compiler-reg-call-hole-round-function)))
+    "Win64: incremental scalar pipeline matches full replans on call-hole round")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Linux
+      (& (compiler-reg-loop-park-deep-nest-function)))
+    "Linux: incremental scalar pipeline matches full replans on deep loop-park")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Linux
+      (& (compiler-reg-loop-split-resident-function)))
+    "Linux: incremental scalar pipeline matches full replans on S3 loop-split resident")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Linux
+      (& (compiler-reg-loop-split-nested-function)))
+    "Linux: incremental scalar pipeline matches full replans on S3 loop-split nested")
+  (test.assert-true
+    (compiler-reg-incremental-pipeline-matches-full?
+      Linux
+      (& (compiler-reg-loop-split-sibling-function)))
+    "Linux: incremental scalar pipeline matches full replans on S3 loop-split sibling")
+  (test.assert-true
+    (compiler-reg-stack-only-intervals-match-reference?
+      (& (compiler-reg-parallel-phi-backedge-swap-func)))
+    "fused stack-only block intervals cover live intervals on phi-loop fixture")
+  (test.assert-true
+    (compiler-reg-stack-only-intervals-match-reference?
+      (& (compiler-reg-call-hole-round-function)))
+    "fused stack-only block intervals cover live intervals on call-hole fixture")
+  (test.assert-true
+    (compiler-reg-incr-replan-recomputes-alu-prefer-rhs-ok?)
+    "incremental replan recomputes alu-prefer-rhs after carrier Mov insertion")
+  (test.assert-true
+    (compiler-reg-early-reject-safe-csr-guard-ok?)
+    "early-reject skips group-pair allocation only when spilled and no CSR selected vars")
+  (test.assert-true
+    (compiler-reg-incr-delta-dead-leading-phi-hole-ok?)
+    "incremental delta touches dead leading Phi dest before post-Phi Mov insertion"))

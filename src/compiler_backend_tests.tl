@@ -392,25 +392,18 @@
       (match block
         [(Block label instrs)
           (let
-            [live-afters : compiler_liveness.CompilerLiveInstrSetVec
-              (regalloc.compiler-reg-live-intervals-find-afters
-                (& liveness)
-                label)]
-            [after-items : (__tl_dyn-array compiler_liveness.CompilerLiveI64Set)
-              live-afters.items]
             [count : i64 instrs.len]
-            (if (> count 0)
-              (regalloc.compiler-reg-extend-set-words
-                starts
-                ends
-                (&
-                  (if (> (array-length after-items) 0)
-                    (compiler_liveness.clone-compiler-live-i64-set
-                      (& (array-ref after-items 0)))
-                    (compiler_liveness.compiler-live-set-empty)))
-                0
-                point)
-              unit)
+            (when
+              (> count 0)
+              (let
+                [after0 : compiler_liveness.CompilerLiveI64Set
+                  (compiler_liveness.compiler-live-after (& liveness) label 0)]
+                (regalloc.compiler-reg-extend-set-words
+                  starts
+                  ends
+                  (& after0)
+                  0
+                  point)))
             (compiler-backend-test-scavenge-seed-block-liveins
               rest
               liveness
@@ -497,39 +490,37 @@
           false)]
       [liveness : compiler_liveness.CompilerFunctionLiveness
         (compiler_liveness.compiler-live-analyze-function (& func))]
-      [starts : (__tl_dyn-array i64) (__tl_make-array i64 slot-vars)]
-      [ends : (__tl_dyn-array i64) (__tl_make-array i64 slot-vars)]
       (match (backend.compiler-backend-scavenge-assignments-build
         assignments
         slot-vars)
         [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-          (regalloc.compiler-reg-fill-i64-array (&mut starts) -1)
-          (regalloc.compiler-reg-fill-i64-array (&mut ends) -1)
-          (regalloc.compiler-reg-live-intervals-blocks-with-live
-            (& emit-blocks)
+          (match (regalloc.compiler-reg-live-interval-selection-with-live-in
+            (& func)
             (& liveness)
-            0
-            (&mut starts)
-            (&mut ends))
-          (compiler-backend-test-scavenge-seed-block-liveins
-            (ir.compiler-ir-block-list-view emit-blocks)
-            liveness
-            0
-            (&mut starts)
-            (&mut ends))
-          (backend.compiler-backend-set-scavenge-ctx-ready!
-            (be_state.compiler-backend-state-function-state backend-state)
-            starts
-            ends
-            assignment-index
-            plan-mask
-            (backend.compiler-backend-scavenge-occupancy-build
-              starts
-              ends
-              assignment-index
-              (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
-              slot-vars)
-            slot-vars)]))))
+            false)
+            [(Selection _ idx)
+              (let
+                [starts : (__tl_dyn-array i64) idx.starts]
+                [ends : (__tl_dyn-array i64) idx.ends]
+                (compiler-backend-test-scavenge-seed-block-liveins
+                  (ir.compiler-ir-block-list-view emit-blocks)
+                  liveness
+                  0
+                  (&mut starts)
+                  (&mut ends))
+                (backend.compiler-backend-set-scavenge-ctx-ready!
+                  (be_state.compiler-backend-state-function-state backend-state)
+                  starts
+                  ends
+                  assignment-index
+                  plan-mask
+                  (backend.compiler-backend-scavenge-occupancy-build
+                    starts
+                    ends
+                    assignment-index
+                    (__tl_make-array regalloc.CompilerRegIntervalSeq 0)
+                    slot-vars)
+                  slot-vars))])]))))
 
 (define (compiler-backend-scavenge-occupied-mask-for-instr
   [starts : (& starts (__tl_dyn-array i64))]

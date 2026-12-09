@@ -1,0 +1,4 @@
+# Curve25519 (Ed25519, X25519) fixture compiled against the embedded stdlib
+# payload only; tests/cli/public-installed-stdlib.cases runs it from a copied
+# compiler.
+installed_stdlib_crypto_25519|all|-|tests/integration/installed_stdlib_crypto_25519.tl|42|-|-|-|-

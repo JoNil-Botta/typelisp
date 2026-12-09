@@ -325,8 +325,46 @@
         [_ (windows-outcome result.flush)])
       close)))
 
+;: Report whether `name` under the retained parent still names the retained
+;: directory `dir`. Ok means it does; UnsafeResolution means it names another
+;: object or a link. Linux compares device and inode numbers, and Windows the
+;: volume serial number and file ID. The close slot holds the close outcome of
+;: the temporary observation handle.
+(define (directory-at
+  [parent : (& Directory)]
+  [name : (& str)]
+  [dir : (& Directory)]) : Status
+  (cfg
+    windows
+    (windows-status
+      (native.directory-at
+        (& parent.owner)
+        name
+        255
+        (& dir.owner)
+        never-cancelled))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (if (ok? validation)
+        (let
+          [result : native.FsLinuxRootedFinishResult
+            (native.linux-rooted-directory-at
+              (& parent.owner)
+              name
+              (& dir.owner))]
+          (Status (linux-outcome result.operation) (linux-outcome result.close)))
+        (Status validation Closed)))))
+
 ;: Move the acquired staging directory into an empty destination name.
-;: Linux callers must exclude other mutations of the source name.
+;: Windows renames the retained handle itself. Linux renames by name: callers
+;: must exclude every other mutation of the source name until this returns.
+;: Linux checks that the source name still names `dir` before the rename and
+;: that the target names it after. Whenever that post-check fails, it moves
+;: the entry back to the source name and returns the check's own failure:
+;: UnsafeResolution for a different object, WrongKind for a non-directory, or
+;: IoFailure when the observation open fails. Until then the target name can
+;: briefly show the foreign entry, and if the move back fails, that entry stays
+;: at the target and is not deleted.
 (define (publish-directory!
   [_parent : (& Directory)]
   [_name : (& str)]
@@ -347,22 +385,18 @@
         (tuple-ref result 0)
         (windows-outcome (tuple-ref result 1))))
     (let
-      [current : native.FsLinuxRootedFinishResult
-        (native.linux-rooted-directory-at (& _parent.owner) _name (& dir.owner))]
+      [result : native.FsLinuxRootedFinishResult
+        (native.linux-rooted-publish-directory
+          (& _parent.owner)
+          _name
+          (& dir.owner)
+          (& destination.owner)
+          target
+          cancel)]
       (Mutation
-        (if (native.linux-rooted-finish-ok? current)
-          (linux-outcome
-            (native.linux-rooted-rename-no-replace
-              (& _parent.owner)
-              _name
-              (& destination.owner)
-              target
-              cancel))
-          (if (native.linux-rooted-result-ok? current.operation)
-            IoFailure
-            (linux-outcome current.operation)))
+        (linux-outcome result.operation)
         Closed
-        (linux-outcome current.close)))))
+        (linux-outcome result.close)))))
 
 ;: Move the currently named entry under the caller's coordination guard.
 (define (quarantine-entry

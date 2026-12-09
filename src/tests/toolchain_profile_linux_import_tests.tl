@@ -536,14 +536,14 @@
     (for [mode (iterator.range 0 6)]
       (match (& (array-ref result.modes mode).status)
         [(t.ModeProfile profile bytes identity)
-          (match (codec.profile-identity (& profile) (& limits.wire))
+          (match (codec.profile-identity profile (& limits.wire))
             [(codec.NativeDigest again)
               (test.assert-true
                 (same-identity? again.sha256 identity.sha256)
                 "codec profile identity matches the import fingerprint")]
             [_ (test.assert-true false "profile identity failed")])
           (match (reader.decode
-            (& bytes)
+            bytes
             (binary.ProfileDocument)
             (& limits.wire))
             [(reader.Decoded decoded-tree)
@@ -554,7 +554,7 @@
                     (& limits.wire))
                     [(codec.NativeBytes again)
                       (test.assert-true
-                        (codec.bytes-equal? (& again) (& bytes))
+                        (codec.bytes-equal? (& again) bytes)
                         "decoded profile re-encodes to identical canonical bytes")]
                     [_ (test.assert-true false "re-encode failed")])]
                 [_ (test.assert-true false "profile schema decode failed")])]

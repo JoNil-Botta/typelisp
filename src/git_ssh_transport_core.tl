@@ -26,10 +26,17 @@
 (import stdlib.byte_buf_core as buf_core)
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)
-(import stdlib.ssh_key_login as keys)
 (import stdlib.ssh_exec as ex)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
+(import stdlib.ssh_key_login as key_login)
+(import (key_login.login
+  stdlib.ssh_private_key
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  git_ssh_transport_core.key_login) as keys)
 (import stdlib.ssh_session as sess)
 (import stdlib.ssh_transport as tr)
 (import stdlib.ssh_userauth_client as ua)
@@ -790,7 +797,7 @@
   [limits : GitSshLimits]) : GitSshRemoteStart
   (let
     [endpoint (git-ssh-endpoint (& request.remote) login)]
-    (match (keys.login s (& endpoint) sources key conf)
+    (match (keys.login s (& endpoint) sources (private_key.context key) conf)
       [(NotConnected why) (GitSshRemoteRefused why)]
       [(Connected live)
         (GitSshRemoteStarted

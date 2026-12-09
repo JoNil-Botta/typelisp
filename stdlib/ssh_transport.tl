@@ -217,6 +217,7 @@
 
 ;: Admission of one outbound application payload.
 (defenum Send
+  (:must-use)
   (Queued)
   (Backpressure)
   (Refused))
@@ -539,6 +540,7 @@
 ;: The caller's buffer with SSH string(session ID) appended, or the buffer
 ;: unchanged before the first exchange or when the owner cannot be read.
 (defenum SessionString
+  (:must-use)
   (SessionAppended buf.ByteBuf)
   (NoSessionId buf.ByteBuf))
 

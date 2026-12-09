@@ -60,6 +60,8 @@ template program demonstrates concrete `eq`, `hash`, `option`, `queue`,
 `result`, `set`, `sort` and `vector` specializations. Ordinary source groups
 also include generated declarations produced by stdlib imports and
 declaration-emitting macros.
+`ssh_key_login.login`, like `ssh_credentials.backend`, is observed only
+through its stdlib instantiations.
 
 In the replay on main `8017bad20`, the default checks of `roots.tl` observe
 52 of 177 source files across both targets. The supplemental checks observe

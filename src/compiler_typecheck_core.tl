@@ -104716,11 +104716,15 @@
                       (& facts)
                       (array-ref (deref calls) entry)))]
                 [target : i64
-                  (tc-spawn-global-func-node!
+                  (tc-spawn-global-record-call-type!
                     owner
                     collector
-                    (& call-ty)
-                    collector.graph.indirect)]
+                    (tc-spawn-global-func-node!
+                      owner
+                      collector
+                      (& call-ty)
+                      collector.graph.indirect)
+                    (& call-ty))]
                 (global_effects.add-call! (&mut collector.graph) index target)))))
         (when
           (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)

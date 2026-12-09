@@ -44,7 +44,6 @@
 (import (vector.vector tli.TliValueDecl core) as values)
 (import (vector.vector tli.TliMacroHandle core) as macros)
 (import (vector.vector tli.TliDispatchDecl core) as dispatches)
-(import (vector.vector tli.TliGlobalWrite core) as writes)
 (import (vector.vector tli.TliCompactBodyEntry core) as compact_bodies)
 (import (vector.vector i64) as indices)
 (import (vector.vector i64 core) as effect_words)
@@ -693,12 +692,15 @@
     [_ (io.panic "TLI expected a checked enum layout")]))
 
 (defstruct TliExtractEffects
-  (globals (__tl_dyn-array writes.Vec))
+  ;; Per node, the globals it writes as `tli-extract-global-lists` packs
+  ;; them; `global-symbols` names each global written or read.
+  (globals (__tl_dyn-array indices.Vec))
+  (global-symbols (__tl_dyn-array String))
   ;; Per node of the spawn graph (`tc-spawn-global-collector`): declarations,
   ;; the indirect union, the wild node, then signature buckets. The globals
   ;; each node writes and reads as a spawned-task check sees it.
-  (spawn-writes (__tl_dyn-array writes.Vec))
-  (spawn-reads (__tl_dyn-array writes.Vec))
+  (spawn-writes (__tl_dyn-array indices.Vec))
+  (spawn-reads (__tl_dyn-array indices.Vec))
   ;; Per node of the spawn graph: the signature type ids of the buckets its
   ;; safe code calls through function values, transitively; -1 stands for
   ;; the whole union or a bucket no call site typed (#11168).
@@ -782,35 +784,28 @@
           (& rescanned))]
       ;; Declarations, the indirect union, then the arena-store union nodes
       ;; of lambda callback rows.
-      [global-writes : (__tl_dyn-array writes.Vec)
-        (tli-extract-global-lists
-          ctx
-          sources
-          root-origins
-          (&mut routed)
-          count
-          0)]
+      [global-writes : (__tl_dyn-array indices.Vec)
+        (tli-extract-global-lists (&mut routed) count 0)]
       ;; The graph a source spawn check builds, once per library: `unsafe`
       ;; code is exempt and a call through a function value reaches the
       ;; callbacks of its parameter and return types (#11168, #11179).
       [spawn : tc.TcGlobalEffectCollector
         (tc.tc-spawn-global-collector ctx state count 0 false)]
-      [spawn-writes : (__tl_dyn-array writes.Vec)
+      [spawn-writes : (__tl_dyn-array indices.Vec)
+        (tli-extract-global-lists (&mut spawn.graph) count 0)]
+      [spawn-reads : (__tl_dyn-array indices.Vec)
         (tli-extract-global-lists
-          ctx
-          sources
-          root-origins
-          (&mut spawn.graph)
-          count
-          0)]
-      [spawn-reads : (__tl_dyn-array writes.Vec)
-        (tli-extract-global-lists
-          ctx
-          sources
-          root-origins
           (&mut spawn.graph)
           count
           (tc.tc-global-effect-read-key count 0))]
+      [global-symbols : (__tl_dyn-array String)
+        (tli-extract-global-symbols
+          ctx
+          sources
+          root-origins
+          (& routed)
+          (& spawn.graph)
+          count)]
       [spawn-calls : (__tl_dyn-array indices.Vec)
         (tli-extract-spawn-calls
           (&mut spawn.graph)
@@ -834,7 +829,7 @@
           (when
             (and
               (= (array-ref indirect index) 0)
-              (= (writes.len (& (array-ref global-writes index))) 0)
+              (= (indices.len (& (array-ref global-writes index))) 0)
               (with-scratch
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
@@ -894,6 +889,7 @@
                     (set! (array-ref any index) 1))))))
           (TliExtractEffects
             global-writes
+            global-symbols
             spawn-writes
             spawn-reads
             spawn-calls
@@ -914,43 +910,61 @@
             calls))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
-;; writes at base 0, reads past `tc-global-effect-read-key`. A witness of -1
-;; is the node's own access (flag 1), else a callee's (flag 2).
+;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
+;; `(+ (* global 4) flag)`: flag 1 for the node's own access (a witness of
+;; -1), else 2 for a callee's. `tli-extract-write-set!` names the globals.
 (define (tli-extract-global-lists
-  [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
   [graph : (&mut graph effects.Graph)]
   [count : i64]
   [base : i64])
-  (:cold) : (__tl_dyn-array writes.Vec)
+  (:cold) : (__tl_dyn-array indices.Vec)
   (let
     [nodes : i64 (array-length graph.callers)]
-    [out : (__tl_dyn-array writes.Vec) (__tl_make-array writes.Vec nodes)]
+    [out : (__tl_dyn-array indices.Vec) (__tl_make-array indices.Vec nodes)]
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 nodes)]
     (for [index (iterator.range 0 nodes)]
-      (set! (array-ref out index) (writes.new)))
+      (set! (array-ref out index) (indices.new)))
     (for [index (iterator.range 0 count)]
       (when
         (effects.written? graph (+ base index))
         (let
-          [symbol : String
-            (tli-extract-symbol-at ctx sources root-origins index)]
           [reached : effect_words.Vec
             (effects.reach! graph (+ base index) (&mut seen))]
           (for [at (iterator.range 0 (effect_words.len (& reached)))]
             (let
               [node : i64 (effect_words.get (& reached) at 0)]
-              (writes.push-ref!
+              (indices.push-ref!
                 (&mut (array-ref out node))
-                (tli.TliGlobalWrite
-                  (string.copy (& symbol))
-                  (cast
-                    (if (= (array-ref seen node) -1)
-                      1
-                      2)
-                    : u8)))
+                (+
+                  (* index 4)
+                  (if (= (array-ref seen node) -1)
+                    1
+                    2)))
               (set! (array-ref seen node) 0))))))
+    out))
+
+;; The symbol of each global that `routed` writes or `spawn` writes or reads,
+;; resolved once per library; other declarations stay empty.
+(define (tli-extract-global-symbols
+  [ctx : tc.TcContext]
+  [sources : (& sources (__tl_dyn-array TliSource))]
+  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [routed : (& routed effects.Graph)]
+  [spawn : (& spawn effects.Graph)]
+  [count : i64])
+  (:cold) : (__tl_dyn-array String)
+  (let
+    [out : (__tl_dyn-array String) (__tl_make-array String count)]
+    [reads : i64 (tc.tc-global-effect-read-key count 0)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref out index)
+        (if (or
+          (effects.written? routed index)
+          (effects.written? spawn index)
+          (effects.written? spawn (+ reads index)))
+          (tli-extract-symbol-at ctx sources root-origins index)
+          "")))
     out))
 
 ;; Per node of spawn graph `graph`, the signature type id (`types`) of every
@@ -1388,7 +1402,7 @@
               (and
                 (= (array-ref facts.impure index) 0)
                 (= (array-ref facts.indirect index) 0)
-                (= (writes.len (& (array-ref facts.globals index))) 0)
+                (= (indices.len (& (array-ref facts.globals index))) 0)
                 (match ret
                   [(Never) false]
                   [_ true]))))
@@ -1478,6 +1492,7 @@
         -1)
       (tli-extract-write-set!
         out
+        facts
         (&
           (array-ref
             facts.globals
@@ -1487,11 +1502,13 @@
       (if spawn-known
         (tli-extract-write-set!
           out
+          facts
           (& (array-ref facts.spawn-writes spawn-node)))
         -1)
       (if spawn-known
         (tli-extract-write-set!
           out
+          facts
           (& (array-ref facts.spawn-reads spawn-node)))
         -1)
       (if spawn-known
@@ -1716,9 +1733,9 @@
           tli.tli-fn-arena-callback))]
     [mask : i64 0]
     [extra : indices.Vec (indices.new)]
-    [writes-out : writes.Vec (writes.new)]
-    [spawn-writes-out : writes.Vec (writes.new)]
-    [spawn-reads-out : writes.Vec (writes.new)]
+    [writes-out : indices.Vec (indices.new)]
+    [spawn-writes-out : indices.Vec (indices.new)]
+    [spawn-reads-out : indices.Vec (indices.new)]
     [spawn-calls-out : indices.Vec (indices.new)]
     [reached : indices.Vec (indices.new)]
     [seen : i64_map.Map (i64_map.with-capacity 0)]
@@ -1801,9 +1818,9 @@
         (= (indices.len (& reached)) 0))
         -1
         (tli-extract-call-set! out ctx roots facts (& reached)))
-      (tli-extract-write-set! out (& writes-out))
-      (tli-extract-write-set! out (& spawn-writes-out))
-      (tli-extract-write-set! out (& spawn-reads-out))
+      (tli-extract-write-set! out facts (& writes-out))
+      (tli-extract-write-set! out facts (& spawn-writes-out))
+      (tli-extract-write-set! out facts (& spawn-reads-out))
       (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
       -1
       (cast 0 : u8)
@@ -2163,64 +2180,74 @@
       (set! index (+ index 1)))
     rows))
 
-(define (tli-extract-copy-writes [source : (& source writes.Vec)])
+;; The `global-write-sets` row of packed globals `items` (see
+;; `tli-extract-global-lists`), named by `symbols`.
+(define (tli-extract-copy-writes
+  [symbols : (& symbols (__tl_dyn-array String))]
+  [items : (& items indices.Vec)])
   (:cold) : (__tl_dyn-array tli.TliGlobalWrite)
   (let
-    [count : i64 (writes.len source)]
+    [count : i64 (indices.len items)]
     [out : (__tl_dyn-array tli.TliGlobalWrite)
       (__tl_make-array tli.TliGlobalWrite count)]
     (for [index (iterator.range 0 count)]
       (let
-        [row (& (array-ref source.slots index))]
+        [item : i64 (indices.get items index 0)]
         (set!
           (array-ref out index)
-          (tli.TliGlobalWrite (string.copy (& row.symbol)) row.flags))))
+          (tli.TliGlobalWrite
+            (string.copy (& (array-ref (deref symbols) (/ item 4))))
+            (cast (bit-and item 3) : u8)))))
     out))
 
 (define (tli-extract-writes-eq?
   [left : (& left (__tl_dyn-array tli.TliGlobalWrite))]
-  [right : (& right writes.Vec)])
+  [symbols : (& symbols (__tl_dyn-array String))]
+  [right : (& right indices.Vec)])
   (:cold) : bool
-  (unless (= (array-length (deref left)) (writes.len right)) (return false))
-  (for [index (iterator.range 0 (writes.len right))]
+  (unless (= (array-length (deref left)) (indices.len right)) (return false))
+  (for [index (iterator.range 0 (indices.len right))]
     (let
       [a (& (array-ref (deref left) index))]
-      [b (& (array-ref right.slots index))]
+      [item : i64 (indices.get right index 0)]
       (unless
-        (and (= a.flags b.flags) (string.eq (& a.symbol) (& b.symbol)))
+        (and
+          (= (cast a.flags : i64) (bit-and item 3))
+          (string.eq (& a.symbol) (& (array-ref (deref symbols) (/ item 4)))))
         (return false))))
   true)
 
-;; Append a copy of each global of `items` to `out`.
+;; Append each packed global of `items` to `out`.
 (define (tli-extract-append-globals!
-  [out : (&mut writes.Vec)]
-  [items : (& items writes.Vec)])
+  [out : (&mut indices.Vec)]
+  [items : (& items indices.Vec)])
   (:cold) : unit
-  (for [k (iterator.range 0 (writes.len items))]
-    (let
-      [item (& (array-ref items.slots k))]
-      (writes.push-ref!
-        out
-        (tli.TliGlobalWrite (string.copy (& item.symbol)) item.flags)))))
+  (for [k (iterator.range 0 (indices.len items))]
+    (indices.push-ref! out (indices.get items k 0))))
 
-;; The record's `global-write-sets` row listing `items`, else -1 when empty.
-;; Summaries that write, or read, the same globals share a row.
+;; The record's `global-write-sets` row listing packed globals `items` of
+;; `facts`, else -1 when empty. Summaries that write, or read, the same
+;; globals share a row; its symbols are copied once.
 (define (tli-extract-write-set!
   [out : (&mut TliExtractModule)]
-  [items : (& items writes.Vec)])
+  [facts : (& facts TliExtractEffects)]
+  [items : (& items indices.Vec)])
   (:cold) : i64
   (let
-    [count : i64 (writes.len items)]
+    [count : i64 (indices.len items)]
     [key : i64 count]
+    [symbols (& facts.global-symbols)]
     (when (= count 0) (return -1))
     (for [index (iterator.range 0 count)]
       (let
-        [item (& (array-ref items.slots index))]
+        [item : i64 (indices.get items index 0)]
         (set!
           key
           (hash.combine
-            (hash.combine key (hash.string-key (& item.symbol)))
-            (cast item.flags : i64)))))
+            (hash.combine
+              key
+              (hash.string-key (& (array-ref (deref symbols) (/ item 4)))))
+            (bit-and item 3)))))
     (let
       [found : i64 (i64_map.get-value-or (& out.write-set-slots) key -1)]
       (when
@@ -2228,13 +2255,14 @@
           (>= found 0)
           (tli-extract-writes-eq?
             (& (array-ref out.write-sets.slots found))
+            symbols
             items))
         (return found))
       (let
         [slot : i64 (write_sets.len (& out.write-sets))]
         (write_sets.push-ref!
           (&mut out.write-sets)
-          (tli-extract-copy-writes items))
+          (tli-extract-copy-writes symbols items))
         (when
           (< found 0)
           (i64_map.insert-ref! (&mut out.write-set-slots) key slot))
@@ -2542,11 +2570,14 @@
     [result : ast.AstType (tc.tc-resolve-type ctx signature.ret)]
     [call-set : i64 (tli-extract-fn-call-set! out ctx roots facts index)]
     [write-set : i64
-      (tli-extract-write-set! out (& (array-ref facts.globals index)))]
+      (tli-extract-write-set! out facts (& (array-ref facts.globals index)))]
     [spawn-write-set : i64
-      (tli-extract-write-set! out (& (array-ref facts.spawn-writes index)))]
+      (tli-extract-write-set!
+        out
+        facts
+        (& (array-ref facts.spawn-writes index)))]
     [spawn-read-set : i64
-      (tli-extract-write-set! out (& (array-ref facts.spawn-reads index)))]
+      (tli-extract-write-set! out facts (& (array-ref facts.spawn-reads index)))]
     [spawn-call-set : i64
       (tli-extract-spawn-call-set!
         out
@@ -2685,14 +2716,17 @@
                     [write-set : i64
                       (tli-extract-write-set!
                         out
+                        facts
                         (& (array-ref facts.globals index)))]
                     [spawn-write-set : i64
                       (tli-extract-write-set!
                         out
+                        facts
                         (& (array-ref facts.spawn-writes index)))]
                     [spawn-read-set : i64
                       (tli-extract-write-set!
                         out
+                        facts
                         (& (array-ref facts.spawn-reads index)))]
                     [spawn-call-set : i64
                       (tli-extract-spawn-call-set!

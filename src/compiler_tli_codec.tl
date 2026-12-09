@@ -10,6 +10,8 @@
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as string_set)
+(import (hashmap.hashmap i64 i64) as pool_index)
+(import stdlib.hash)
 (import stdlib.iterator)
 (import stdlib.sort)
 (import stdlib.string)
@@ -112,18 +114,32 @@
   (collecting? bool)
   (pool strings.Vec)
   (pool-seen string_set.Map)
+  ;; While writing: by name hash, the index of the first such name in the
+  ;; sorted pool.
+  (pool-index pool_index.Map)
   (out buf.ByteBufBuilder)
   (body-metas (__tl_dyn-array TliCompactBodyMeta)))
 
 (define (tli-write-context-new
   [pool : strings.Vec]
   [body-metas : (__tl_dyn-array TliCompactBodyMeta)]) : TliWriteContext
-  (TliWriteContext
-    false
-    pool
-    (string_set.with-capacity 0)
-    (buf.byte-buf-builder-new)
-    body-metas))
+  (let
+    [count : i64 (strings.len (& pool))]
+    [index : pool_index.Map (pool_index.with-capacity count)]
+    [slots (strings.slots (& pool))]
+    (for [slot (iterator.range 0 count)]
+      (let
+        [key : i64 (hash.string-key (& (array-ref slots slot)))]
+        (unless
+          (pool_index.contains? (& index) key)
+          (pool_index.insert-ref! (&mut index) key slot))))
+    (TliWriteContext
+      false
+      pool
+      (string_set.with-capacity 0)
+      index
+      (buf.byte-buf-builder-new)
+      body-metas)))
 
 (define (tli-body-meta-less?
   [a-mod : (& str)]
@@ -193,19 +209,26 @@
     (for [index (iterator.range 0 32)]
       (buf.byte-buf-builder-push (&mut ctx.out) (array-ref digest index)))))
 
-(define (tli-find-string [pool : (& pool strings.Vec)] [name : (& name str)]) : i64
+(define (tli-find-string [ctx : (& ctx TliWriteContext)] [name : (& name str)]) : i64
   (let
-    [low : i64 0]
-    [high : i64 (strings.len pool)]
-    [slots (strings.slots pool)]
-    (while (< low high)
-      (let
-        [mid : i64 (+ low (/ (- high low) 2))]
-        [candidate (& (array-ref slots mid))]
-        (if (sort.string-less-borrowed? candidate name)
-          (set! low (+ mid 1))
-          (set! high mid))))
-    low))
+    [slots (strings.slots (& ctx.pool))]
+    [hit : i64
+      (pool_index.get-value-or (& ctx.pool-index) (hash.string-key name) -1)]
+    (when
+      (and (>= hit 0) (string.eq (& (array-ref slots hit)) name))
+      (return hit))
+    ;; A name sharing its hash with an earlier one.
+    (let
+      [low : i64 0]
+      [high : i64 (strings.len (& ctx.pool))]
+      (while (< low high)
+        (let
+          [mid : i64 (+ low (/ (- high low) 2))]
+          [candidate (& (array-ref slots mid))]
+          (if (sort.string-less-borrowed? candidate name)
+            (set! low (+ mid 1))
+            (set! high mid))))
+      low)))
 
 (define (tli-write-name!
   [ctx : (&mut ctx TliWriteContext)]
@@ -215,7 +238,7 @@
       (string_set.contains-borrowed? (& ctx.pool-seen) name)
       (string_set.insert-ref! (&mut ctx.pool-seen) (string.copy name) 1)
       (strings.push-ref! (&mut ctx.pool) (string.copy name)))
-    (le.push-u32! (&mut ctx.out) (tli-find-string (& ctx.pool) name))))
+    (le.push-u32! (&mut ctx.out) (tli-find-string ctx name))))
 
 (define (tli-write-names!
   [ctx : (&mut ctx TliWriteContext)]
@@ -260,9 +283,9 @@
   [symbol : (& symbol str)]
   [index : i64]) : TliOrderKey
   (TliOrderKey
-    (tli-find-string (& ctx.pool) name)
+    (tli-find-string ctx name)
     kind
-    (tli-find-string (& ctx.pool) symbol)
+    (tli-find-string ctx symbol)
     index))
 
 (define (tli-key-eq? [a : TliOrderKey] [b : TliOrderKey]) : bool
@@ -1263,7 +1286,7 @@
               (tli-order-key
                 (& ctx)
                 (& entry.module-name)
-                (tli-find-string (& ctx.pool) (& entry.fn-name))
+                (tli-find-string (& ctx) (& entry.fn-name))
                 (& entry.link-symbol)
                 i))))
         (key_sort.sort! (&mut border) tli-key-less?)
@@ -1299,6 +1322,7 @@
         true
         (strings.new)
         (string_set.with-capacity 256)
+        (pool_index.with-capacity 0)
         (buf.byte-buf-builder-new)
         (__tl_make-array TliCompactBodyMeta 0))]
     (tli-write-name! (&mut ctx) "")
@@ -1411,11 +1435,11 @@
           (le.set-u32!
             (&mut bytes)
             72
-            (tli-find-string (& ctx.pool) (& bundle.compiler-build)))
+            (tli-find-string (& ctx) (& bundle.compiler-build)))
           (le.set-u32!
             (&mut bytes)
             76
-            (tli-find-string (& ctx.pool) (& bundle.target-triple)))
+            (tli-find-string (& ctx) (& bundle.target-triple)))
           (let
             [index : (Array u8 32)
               (tli-index-digest (& bytes) (+ dir-offset dir-len))]

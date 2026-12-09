@@ -1512,3 +1512,107 @@ step source-applied-lambda-same-bucket
 run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
 exit nonzero
 stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `counter` without synchronization
+
+# A library row reaching a prebuilt row's call through a function value keeps
+# that call's signature when it is extracted in turn, so an unrelated
+# escaping writer leaves the task accepted, as from source: through a stdlib
+# formatter writer, and through two user interfaces.
+case spawn-prebuilt-call-signature-extra-tli
+file lib/lfw.tl
+(import stdlib.format)
+
+(define (sink [c : i64] [s : String]) : i64 0)
+
+(define (go [n : i64]) : i64
+  (let
+    [f (format.formatter-writer 0 sink)]
+    (format.formatter-write-string! (&mut f) "x")
+    n))
+end-file
+file lib/root.tl
+(import lfw)
+
+(define (main) : i64 0)
+end-file
+file a/la.tl
+(define (run [f : (-> bool unit)]) : unit (f true))
+end-file
+file a/root.tl
+(import la)
+
+(define (main) : i64 0)
+end-file
+file b/lb.tl
+(import la)
+
+(define (go [f : (-> bool unit)]) : unit (la.run f))
+end-file
+file b/root.tl
+(import lb)
+
+(define (main) : i64 0)
+end-file
+file use/fmt.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lfw)
+
+(define g : i64 0)
+
+(define (w [x : i64]) : unit (set! g x))
+
+(define keep : (-> i64 unit) w)
+
+(define (touch) : unit (set! keep w))
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (lfw.go 3)))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/chain.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lb)
+
+(define g : i64 0)
+
+(define (w [x : i64]) : unit (set! g x))
+
+(define keep : (-> i64 unit) w)
+
+(define (touch) : unit (set! keep w))
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (lb.go (lambda ([b : bool]) : unit unit))
+      0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-formatter-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/fw.tli"
+exit 0
+stderr empty
+step emit-chain-a-tli
+run compile "{{dir}}/a/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/a.tli"
+exit 0
+stderr empty
+step emit-chain-b-tli
+run compile "{{dir}}/b/root.tl" --extra-tli "{{dir}}/a.tli" --emit-tli --target {{host-target}} -o "{{dir}}/b.tli"
+exit 0
+stderr empty
+step prebuilt-formatter-writer
+run compile "{{dir}}/use/fmt.tl" --extra-tli "{{dir}}/fw.tli" --target {{host-target}} -o "{{dir}}/fmt.s"
+exit 0
+step prebuilt-chain
+run compile "{{dir}}/use/chain.tl" --extra-tli "{{dir}}/a.tli" --extra-tli "{{dir}}/b.tli" --target {{host-target}} -o "{{dir}}/chain.s"
+exit 0
+step source-formatter-writer
+sh cp "{{dir}}/lib/lfw.tl" "{{dir}}/a/la.tl" "{{dir}}/b/lb.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/fmt.tl" --target {{host-target}} -o "{{dir}}/fmt.s"
+exit 0
+step source-chain
+run compile "{{dir}}/use/chain.tl" --target {{host-target}} -o "{{dir}}/chain.s"
+exit 0

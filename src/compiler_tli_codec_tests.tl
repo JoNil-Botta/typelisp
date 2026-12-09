@@ -906,7 +906,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v9-wire-tags-and-digests
+  tli-v10-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -916,7 +916,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 423 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 9 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 10 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -929,7 +929,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "7e4f884f9a79c4ca9cfc892e90a15a6d205c0c17c86617b431d7deff83bcc92a"
+            "68a9245dd8d7f1a3a9e8cc06a3551d05b31b594b1e602cbfc7e6ee0852f937bf"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -939,7 +939,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "eb64a95052755a06bc2394e786d0633912eba4153e96c0461d355bf0a928b4f5"
+              "3964b07f190425545c2a3cd491528bdb7b742c399ec1abdbe968c5c53af1d36b"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))

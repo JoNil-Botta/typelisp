@@ -55,7 +55,9 @@
   (:must-use)
   (No)
   (Ok char i64)
-  (Err String))
+  ;; The message and the byte it points at; the lexer reports the literal's
+  ;; start, the formatter the byte itself.
+  (Err String i64))
 
 (defenum ResultStringLiteral
   (:must-use)
@@ -103,20 +105,23 @@
       [else (or (= code 33) (and (>= code 37) (<= code 38)) (= code 95))])))
 
 ;; Use the same byte membership in the lexer entry and the symbol-run scan.
-;; Class codes: 0 = not a symbol char, 1 = ordinary symbol char, 2 = ':'.
+;; Class codes: 0 = none of these, 1 = ordinary symbol char, 2 = ':',
+;; 3 = whitespace (the formatter's per-byte test).
 (define (make-symbol-byte-table) : (Array u8 256)
   (let
     [classes : (Array u8 256) (make-array u8 256)]
     (for [byte (iterator.range 0 256)]
       (let
         [c : char (cast byte : char)]
-        (when
-          (is-symbol-char c)
-          (set!
-            (array-ref classes byte)
-            (if (= c ':')
-              (cast 2 : u8)
-              (cast 1 : u8))))))
+        (cond
+          [(is-symbol-char c)
+            (set!
+              (array-ref classes byte)
+              (if (= c ':')
+                (cast 2 : u8)
+                (cast 1 : u8)))]
+          [(is-space c) (set! (array-ref classes byte) (cast 3 : u8))]
+          [else unit])))
     classes))
 
 (define symbol-byte-table : (Array u8 256)
@@ -660,11 +665,12 @@
                 [(Ok c)
                   (let
                     [message : String (char-close-error src (+ i 3) n)]
-                    (if (ok? message)
-                      (Ok c (+ i 4))
-                      (Err message)))]
-                [(Err message) (Err message)])
-              (Err "lexer: unterminated character literal")))]
+                    (cond
+                      [(ok? message) (Ok c (+ i 4))]
+                      [(< (+ i 3) n) (Err message (+ i 3))]
+                      [else (Err message (+ i 2))]))]
+                [(Err message) (Err message esc-idx)])
+              (Err "lexer: unterminated character literal" i)))]
         [(or (= payload '\'') (= payload '\n') (= payload '\r')) (No)]
         ;; A `char` is one byte, so a multi-byte UTF-8 character such as
         ;; `'é'` cannot be one; a single raw byte (`'<FF>'`) still is.
@@ -672,7 +678,8 @@
             (>= (bit-and (cast payload : i64) 255) 128)
             (not (and (< (+ i 2) n) (= (__tl_string_ref src (+ i 2)) '\''))))
           (Err
-            "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string")]
+            "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string"
+            i)]
         [else
           (if (< (+ i 2) n)
             (if (= (__tl_string_ref src (+ i 2)) '\'')
@@ -1019,7 +1026,7 @@
                     (+= count 1)
                     (+= col (- end i))
                     (set! i end)]
-                  [(Err err)
+                  [(Err err _)
                     (set! ok false)
                     (set! message err)
                     (set! err-pos i)]

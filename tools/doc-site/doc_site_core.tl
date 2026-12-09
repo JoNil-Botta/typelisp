@@ -10,7 +10,9 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.vector)
-(import doc_site_doc_bridge as doc_bridge)
+(import doc_extract)
+(import doc_render)
+(import doc_html)
 (import doc_md)
 (import doc_site_stdlib_manifest as stdlib_manifest)
 (import doc_site_search_asset as search_asset)
@@ -442,7 +444,7 @@
 (define (doc-site-string-prefix?
   [text : (& text str)]
   [prefix : (& prefix str)]) : bool
-  (doc_bridge.bridge-doc-string-prefix-at? text prefix 0))
+  (string.is-string-prefix-at text prefix 0))
 
 (define (doc-site-find-prefix
   [text : (& text str)]
@@ -453,7 +455,7 @@
     [n : i64 (string.string-length text)]
     [found : i64 (string.string-length text)]
     (while (and (< i n) (= found n))
-      (if (doc_bridge.bridge-doc-string-prefix-at? text prefix i)
+      (if (string.is-string-prefix-at text prefix i)
         (set! found i)
         unit)
       (set! i (+ i 1)))
@@ -464,12 +466,12 @@
 
 (define (doc-site-href-external? [target : (& target str)]) : bool
   (or
-    (doc_bridge.bridge-doc-string-contains? target "://")
+    (string.contains target "://")
     (doc-site-string-prefix? target "//")
     (doc-site-string-prefix? target "mailto:")))
 
 (define (doc-site-href-file-like? [target : (& target str)]) : bool
-  (doc_bridge.bridge-doc-string-contains? target "."))
+  (string.contains target "."))
 
 (define (doc-site-repo-source-url [target : String]) : String
   (let
@@ -915,9 +917,9 @@ pre {
 (define (doc-site-index-module-entry [module : DocSiteModule]) : String
   (str_cat.str-cat
     "<li><a href=\""
-    (doc_bridge.bridge-doc-html-escape (doc-site-module-output module))
+    (doc_html.doc-html-escape (doc-site-module-output module))
     "\"><code>"
-    (doc_bridge.bridge-doc-html-escape (doc-site-module-source module))
+    (doc_html.doc-html-escape (doc-site-module-source module))
     "</code></a></li>\n"))
 
 (define (doc-site-index-module-entries
@@ -939,9 +941,9 @@ pre {
 (define (doc-site-index-guide-entry [guide : DocSiteGuidePage]) : String
   (str_cat.str-cat
     "<li><a href=\""
-    (doc_bridge.bridge-doc-html-escape (doc-site-guide-output guide))
+    (doc_html.doc-html-escape (doc-site-guide-output guide))
     "\">"
-    (doc_bridge.bridge-doc-html-escape (doc-site-guide-label guide))
+    (doc_html.doc-html-escape (doc-site-guide-label guide))
     "</a></li>\n"))
 
 (define (doc-site-index-guide-entries [guides : doc_site_guides.Vec]) : String
@@ -964,9 +966,9 @@ pre {
   [guides : doc_site_guides.Vec]) : String
   (str_cat.str-cat
     "<nav class=\"tl-doc-site-nav\" aria-label=\""
-    (doc_bridge.bridge-doc-html-escape title)
+    (doc_html.doc-html-escape title)
     "\">\n<h2>"
-    (doc_bridge.bridge-doc-html-escape title)
+    (doc_html.doc-html-escape title)
     "</h2>\n<ul>\n"
     (doc-site-index-guide-entries guides)
     "</ul>\n</nav>\n"))
@@ -976,9 +978,9 @@ pre {
     [root : String (doc-site-api-tree-root tree)]
     (str_cat.str-cat
       "<nav class=\"tl-doc-site-nav\" aria-label=\""
-      (doc_bridge.bridge-doc-html-escape root)
+      (doc_html.doc-html-escape root)
       " API\">\n<h2>"
-      (doc_bridge.bridge-doc-html-escape root)
+      (doc_html.doc-html-escape root)
       "</h2>\n<ul>\n"
       (doc-site-index-module-entries (doc-site-api-tree-modules tree))
       "</ul>\n</nav>\n")))
@@ -1026,11 +1028,11 @@ pre {
   (if (string.eq href current)
     (str_cat.str-cat
       "<a class=\"tl-doc-tree-link is-current\" aria-current=\"page\" href=\""
-      (doc_bridge.bridge-doc-html-escape href)
+      (doc_html.doc-html-escape href)
       "\">")
     (str_cat.str-cat
       "<a class=\"tl-doc-tree-link\" href=\""
-      (doc_bridge.bridge-doc-html-escape href)
+      (doc_html.doc-html-escape href)
       "\">")))
 
 (define (doc-site-sidebar-root-link
@@ -1040,15 +1042,15 @@ pre {
   (if (string.eq href current)
     (str_cat.str-cat
       "<a class=\"tl-doc-tree-root is-current\" aria-current=\"page\" href=\""
-      (doc_bridge.bridge-doc-html-escape href)
+      (doc_html.doc-html-escape href)
       "\">"
-      (doc_bridge.bridge-doc-html-escape label)
+      (doc_html.doc-html-escape label)
       "</a>\n")
     (str_cat.str-cat
       "<a class=\"tl-doc-tree-root\" href=\""
-      (doc_bridge.bridge-doc-html-escape href)
+      (doc_html.doc-html-escape href)
       "\">"
-      (doc_bridge.bridge-doc-html-escape label)
+      (doc_html.doc-html-escape label)
       "</a>\n")))
 
 (define (doc-site-sidebar-guide-entry
@@ -1057,7 +1059,7 @@ pre {
   (str_cat.str-cat
     "<li>"
     (doc-site-sidebar-link-open (doc-site-guide-output guide) current)
-    (doc_bridge.bridge-doc-html-escape (doc-site-guide-label guide))
+    (doc_html.doc-html-escape (doc-site-guide-label guide))
     "</a></li>\n"
     ""))
 
@@ -1087,7 +1089,7 @@ pre {
     "<li>"
     (doc-site-sidebar-link-open (doc-site-module-output module) current)
     "<code>"
-    (doc_bridge.bridge-doc-html-escape (doc-site-module-label module))
+    (doc_html.doc-html-escape (doc-site-module-label module))
     "</code></a></li>\n"))
 
 (define (doc-site-sidebar-module-entries
@@ -1115,7 +1117,7 @@ pre {
   [current : (& current str)]) : String
   (str_cat.str-cat
     "<li><span class=\"tl-doc-tree-root\">"
-    (doc_bridge.bridge-doc-html-escape title)
+    (doc_html.doc-html-escape title)
     "</span>\n<ul>\n"
     (doc-site-sidebar-guide-entries guides current)
     "</ul>\n</li>\n"))
@@ -1179,18 +1181,18 @@ pre {
     [compiler-identity : String (doc-site-build-identity)]
     [source-identity : String (doc-site-source-identity)]
     (str_cat.str-cat
-      (doc_bridge.bridge-doc-html-page-open-with-metadata
+      (doc_html.doc-html-page-open-with-metadata
         title
         (string.copy (& compiler-identity))
         (string.copy (& source-identity))
         (doc-site-package-identity))
-      (doc_bridge.bridge-doc-html-header "TypeLisp Docs" subtitle)
+      (doc_html.doc-html-header "TypeLisp Docs" subtitle)
       "<p class=\"tl-doc-build-identity\">Package <code>"
-      (doc_bridge.bridge-doc-html-escape (doc-site-package-identity))
+      (doc_html.doc-html-escape (doc-site-package-identity))
       "</code> · compiler <code>"
-      (doc_bridge.bridge-doc-html-escape (& compiler-identity))
+      (doc_html.doc-html-escape (& compiler-identity))
       "</code> · source <code>"
-      (doc_bridge.bridge-doc-html-escape source-identity)
+      (doc_html.doc-html-escape source-identity)
       "</code></p>\n"
       "<div class=\"tl-doc-search\" role=\"search\">\n<label for=\"tl-doc-search-input\">Search documentation <small>(press /)</small></label>\n<input id=\"tl-doc-search-input\" data-doc-search-input type=\"search\" autocomplete=\"off\" aria-controls=\"tl-doc-search-results\" aria-describedby=\"tl-doc-search-status\">\n<p id=\"tl-doc-search-status\" class=\"tl-doc-search-status\" data-doc-search-status aria-live=\"polite\"></p>\n<ul id=\"tl-doc-search-results\" class=\"tl-doc-search-results\" data-doc-search-results hidden></ul>\n</div>\n"
       "<div class=\"tl-doc-shell\">\n"
@@ -1198,7 +1200,7 @@ pre {
       "<main class=\"tl-doc-content\">\n"
       body
       "</main>\n</div>\n"
-      (doc_bridge.bridge-doc-html-page-close))))
+      (doc_html.doc-html-page-close))))
 
 (define (doc-site-render-index
   [sections : (& sections doc_site_sections.Vec)]
@@ -1221,7 +1223,7 @@ pre {
     (doc-site-guide-output guide)
     (str_cat.str-cat
       "<article class=\"tl-doc-language\" data-doc-source=\""
-      (doc_bridge.bridge-doc-html-escape (doc-site-guide-source guide))
+      (doc_html.doc-html-escape (doc-site-guide-source guide))
       "\">\n"
       (doc-site-rewrite-language-links
         sections
@@ -1252,9 +1254,10 @@ pre {
       (string.copy (& source))
       sections
       (doc-site-module-output module)
-      (doc_bridge.bridge-doc-html-module-section-source-url
-        (string.copy (& source))
-        source-text
+      (doc_html.doc-html-module-section-with-source-url
+        (doc_render.DocModule.Module
+          (string.copy (& source))
+          (doc_extract.doc-extract-source source-text))
         (doc-site-repo-source-url source)))))
 
 (define (doc-site-read-module-source [source : String]) : String
@@ -1393,10 +1396,12 @@ pre {
           (str_cat.str-cat
             out
             ","
-            (doc_bridge.bridge-doc-html-search-records-for-module
+            (doc_html.doc-html-search-records-for-module
               (doc-site-module-output module)
-              (string.copy (& source))
-              (doc-site-read-module-source source))))
+              (doc_render.DocModule.Module
+                (string.copy (& source))
+                (doc_extract.doc-extract-source
+                  (doc-site-read-module-source source))))))
         (set! i (+ i 1))))
     out))
 
@@ -1412,11 +1417,10 @@ pre {
         (match block
           [(Heading _ heading)
             (let
-              [anchor : String
-                (doc_bridge.bridge-doc-render-anchor (& heading))]
+              [anchor : String (doc_render.doc-render-anchor (& heading))]
               (str_cat.str-cat
                 ","
-                (doc_bridge.bridge-doc-html-search-record
+                (doc_html.doc-html-search-record
                   (str_cat.str-cat
                     (doc-site-guide-output (& guide))
                     "#"
@@ -1454,8 +1458,8 @@ pre {
     [block-count : i64 (doc_md.md-block-list-count (& blocks))]
     (str_cat.str-cat
       ","
-      (doc_bridge.bridge-doc-html-search-record
-        (doc_bridge.bridge-doc-render-anchor (& source))
+      (doc_html.doc-html-search-record
+        (doc_render.doc-render-anchor (& source))
         "guide"
         (doc-site-guide-title (& guide))
         source
@@ -1512,11 +1516,11 @@ pre {
     [source-identity : String (doc-site-source-identity)]
     (str_cat.str-cat
       "globalThis.TYPELISP_DOC_SEARCH=Object.freeze({\"schema\":1,\"compilerIdentity\":"
-      (doc_bridge.bridge-doc-html-json-string (& compiler-identity))
+      (doc_html.doc-html-json-string (& compiler-identity))
       ",\"sourceIdentity\":"
-      (doc_bridge.bridge-doc-html-json-string (& source-identity))
+      (doc_html.doc-html-json-string (& source-identity))
       ",\"packageIdentity\":"
-      (doc_bridge.bridge-doc-html-json-string (doc-site-package-identity))
+      (doc_html.doc-html-json-string (doc-site-package-identity))
       ",\"records\":Object.freeze(["
       (doc-site-search-records sections)
       "])});\n")))
@@ -1650,10 +1654,11 @@ See [the spec](SPEC.md), [the second module](stdlib/second.tl), and [the builder
         (Module "stdlib/twins.tl" "stdlib-twins.html")
         (doc-site-anchor-twins-source))]
     [twins-records : String
-      (doc_bridge.bridge-doc-html-search-records-for-module
+      (doc_html.doc-html-search-records-for-module
         "stdlib-twins.html"
-        "stdlib/twins.tl"
-        (doc-site-anchor-twins-source))]
+        (doc_render.DocModule.Module
+          "stdlib/twins.tl"
+          (doc_extract.doc-extract-source (doc-site-anchor-twins-source))))]
     [language-page : String
       (doc-site-render-guide-page
         sections
@@ -1681,166 +1686,166 @@ See [the spec](SPEC.md), [the second module](stdlib/second.tl), and [the builder
           "../tools/doc-site/doc_site.tl")
         (doc-site-repo-source-url "tools/doc-site/doc_site.tl"))
       "doc-site: parent repository link rewrite missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "<nav class=\"tl-doc-site-nav\" aria-label=\"stdlib API\">"
       "doc-site: site nav missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "<nav class=\"tl-doc-site-nav\" aria-label=\"Language\">"
       "doc-site: language nav missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "href=\"readme.html\""
       "doc-site: readme link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "href=\"spec.html\""
       "doc-site: spec link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "<nav class=\"tl-doc-stdlib-sidebar\" aria-label=\"Documentation tree\">"
       "doc-site: sidebar missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "href=\"stdlib.html\">stdlib</a>"
       "doc-site: sidebar root missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "href=\"stdlib-smoke.html\""
       "doc-site: module link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "<code>second</code>"
       "doc-site: sidebar module label missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       index
       "stdlib/smoke&lt;&amp;&gt;.tl"
       "doc-site: index escaping missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "<title>TypeLisp API: stdlib/smoke&lt;&amp;&gt;.tl</title>"
       "doc-site: module title missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "class=\"tl-doc-tree-link is-current\" aria-current=\"page\" href=\"stdlib-smoke.html\""
       "doc-site: current sidebar link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "<code>smoke&lt;&amp;&gt;</code>"
       "doc-site: sidebar current label escaping missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "id=\"tl-stdlib_2fsmoke_3c_26_3e_2etl\""
       "doc-site: module anchor missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "Smoke module docs mention &lt;api&gt;, &amp; value, and &quot;quote&quot;."
       "doc-site: module docs escaping missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "href=\"#tl-stdlib_2fsmoke_3c_26_3e_2etl.define.doc-site-smoke-value\""
       "doc-site: item anchor link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-page
       "id=\"tl-stdlib_2ftwins_2etl.define-function.ready_3f\""
       "doc-site: escaped twin anchor missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-page
       "id=\"tl-stdlib_2ftwins_2etl.define-function.ready-63\""
       "doc-site: literal twin anchor missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-page
       "href=\"#tl-stdlib_2ftwins_2etl.define-function.ready_3f\""
       "doc-site: escaped twin link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-page
       "href=\"#tl-stdlib_2ftwins_2etl.define-function.ready-63\""
       "doc-site: literal twin link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-records
       "\"identity\":\"tl-stdlib_2ftwins_2etl.define-function.ready_3f\""
       "doc-site: escaped twin search identity missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-records
       "\"href\":\"stdlib-twins.html#tl-stdlib_2ftwins_2etl.define-function.ready_3f\""
       "doc-site: escaped twin search link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-records
       "\"identity\":\"tl-stdlib_2ftwins_2etl.define-function.ready-63\""
       "doc-site: literal twin search identity missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       twins-records
       "\"href\":\"stdlib-twins.html#tl-stdlib_2ftwins_2etl.define-function.ready-63\""
       "doc-site: literal twin search link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       second-page
       "Second smoke module docs."
       "doc-site: second page missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       second-page
       "class=\"tl-doc-tree-link is-current\" aria-current=\"page\" href=\"stdlib-second.html\""
       "doc-site: second current sidebar link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "<title>TypeLisp Overview</title>"
       "doc-site: language page title missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "class=\"tl-doc-tree-link is-current\" aria-current=\"page\" href=\"readme.html\""
       "doc-site: language current sidebar link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "<h1 id=\"tl-Language_20Reference\">Language Reference</h1>"
       "doc-site: language heading anchor missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "href=\"spec.html\""
       "doc-site: language spec link rewrite missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "href=\"stdlib-second.html\""
       "doc-site: language api link rewrite missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       (str_cat.str-cat
         "href=\""
         (doc-site-repo-source-url "tools/doc-site/doc_site.tl")
         "\"")
       "doc-site: language repo link rewrite missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "data-doc-search-input"
       "doc-site: search input missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       "name=\"typelisp-compiler-identity\""
       "doc-site: compiler identity metadata missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       page
       (str_cat.str-cat
         "href=\""
-        (doc_bridge.bridge-doc-html-escape
+        (doc_html.doc-html-escape
           (doc-site-repo-source-url "stdlib/smoke<&>.tl"))
         "\"")
       "doc-site: immutable module source link missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       language-page
       "<pre><code class=\"language-typelisp\">(<span class=\"tl-syn-keyword\">define</span> <span class=\"tl-syn-definition\">answer</span> : <span class=\"tl-syn-type\">i64</span> <span class=\"tl-syn-number\">42</span>)"
       "doc-site: language code fence missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       (doc-site-css)
       ".tl-syn-keyword"
       "doc-site: syntax css marker missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       (doc-site-css)
       "color-scheme: dark;"
       "doc-site: dark color-scheme marker missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       (doc-site-css)
       "background: #0b1120;"
       "doc-site: dark page background missing")
-    (doc_bridge.bridge-doc-html-require-contains
+    (doc_html.doc-html-require-contains
       (doc-site-css)
       "background: #164e63;"
       "doc-site: dark current-nav background missing")

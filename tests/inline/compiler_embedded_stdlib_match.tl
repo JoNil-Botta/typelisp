@@ -174,7 +174,7 @@
                 (when (= depth 1) (set! elements (+ elements 1)))
                 (set! i end)]
               [(No) (set! i (+ i 1))]
-              [(Err _) (set! valid false)])]
+              [(Err _ _) (set! valid false)])]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
             (when (= depth 1) (set! elements (+ elements 1)))

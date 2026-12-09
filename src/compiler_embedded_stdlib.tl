@@ -555,7 +555,7 @@
                   (when (= depth 1) (+= elements 1))
                   (set! i end)]
                 [(No) (+= i 1)]
-                [(Err _) (set! valid false)])
+                [(Err _ _) (set! valid false)])
               (begin
                 (when (= depth 1) (+= elements 1))
                 (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))))]

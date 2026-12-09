@@ -1,19 +1,23 @@
 ;# Hermetic Linux+Windows loopback tests for the public stdlib.net.http_client
 ;# over two 127.0.0.1 origins and [::1] (when IPv6 loopback is available).
-;# Covers request/response framing, redirects, the 401 hand-back, early final
-;# responses, pooling, abandonment, idle-close recovery, timeouts,
-;# cancellation and https rejection. Zero unsafe, zero external network.
+;# Covers request/response framing, redirects, the 401 hand-back, origin
+;# authentication, early final responses, pooling, abandonment, idle-close
+;# recovery, timeouts, cancellation and https rejection. Zero unsafe, zero
+;# external network.
 (import stdlib.atomic)
 (import stdlib.byte_buf)
+(import stdlib.crypto_secret as secret)
 (cfg (not windows) (import stdlib.fs))
 (cfg windows (import stdlib.msvc))
 (cfg windows (import stdlib.process))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
+(import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_client as client)
 (import stdlib.net.http_connector as connector)
+(import stdlib.net.http_origin_auth as oauth)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_types as http)
 (import stdlib.net.ip)
@@ -41,8 +45,11 @@
 ;; 8: origin B IPv4 port
 ;; 9: requests that carried a sensitive field to origin B
 ;; 10: client port of the connection closed after /close-after
+;; 11: requests that carried Authorization to origin B
+;; 12: requests to /auth with the expected credential
+;; 13: POST /auth requests
 (define control : atomic.AtomicI64Buffer
-  (atomic.i64-buffer 11))
+  (atomic.i64-buffer 14))
 
 (define (stop-server?) : bool
   (!= (atomic.atomic-i64-load (& control) 2) 0))
@@ -214,6 +221,13 @@
     location
     "\r\nContent-Length: 0\r\n\r\n"))
 
+;; A Basic challenge for `realm`.
+(define (challenge-text [realm : (& str)]) : String
+  (str_cat.str-cat
+    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\""
+    (string.copy realm)
+    "\"\r\nContent-Length: 6\r\n\r\ndenied"))
+
 ;; mode: 0 serve, 1 hold silent, 2 discard input.
 (defstruct ServerConn
   (:cleanup cleanup-server-conn)
@@ -260,6 +274,16 @@
       (or
         (head-has? (& conn.buf) head-end "\r\nX-Api-Key:")
         (head-has? (& conn.buf) head-end "\r\nCookie:"))]
+    [authorization? : bool
+      (head-has? (& conn.buf) head-end "\r\nAuthorization:")]
+    [authed? : bool
+      (head-has?
+        (& conn.buf)
+        head-end
+        "\r\nAuthorization: Basic dXNlcjpwYXNz\r\n")]
+    (when
+      (and authorization? conn.origin-b?)
+      (atomic.atomic-i64-add! (& control) 11 1))
     (cond
       [(has-prefix? (& conn.buf) "GET /fixed ") (ok-text "fixed")]
       [(has-prefix? (& conn.buf) "HEAD /fixed ")
@@ -309,7 +333,45 @@
           "302 Found"
           (str_cat.str-cat "https://127.0.0.1:" a-port "/fixed"))]
       [(has-prefix? (& conn.buf) "GET /auth ")
-        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"loop\"\r\nContent-Length: 6\r\n\r\ndenied"]
+        (if authed?
+          (begin
+            (atomic.atomic-i64-add! (& control) 12 1)
+            (ok-text "authed"))
+          (challenge-text "loop"))]
+      [(has-prefix? (& conn.buf) "GET /auth-same ")
+        (if authed?
+          (redirect-text "302 Found" "/seen")
+          (challenge-text "loop"))]
+      [(has-prefix? (& conn.buf) "GET /auth-cross ")
+        (if authed?
+          (redirect-text
+            "302 Found"
+            (str_cat.str-cat "http://127.0.0.1:" b-port "/seen"))
+          (challenge-text "loop"))]
+      [(has-prefix? (& conn.buf) "GET /to-b-auth ")
+        (redirect-text
+          "302 Found"
+          (str_cat.str-cat "http://127.0.0.1:" b-port "/auth"))]
+      [(has-prefix? (& conn.buf) "GET /seen ")
+        (ok-text
+          (if authorization?
+            "auth"
+            "none"))]
+      [(or
+          (has-prefix? (& conn.buf) "GET /auth-again ")
+          (has-prefix? (& conn.buf) "GET /auth-decline ")
+          (has-prefix? (& conn.buf) "GET /auth-fail "))
+        (challenge-text "loop")]
+      [(has-prefix? (& conn.buf) "GET /auth-rotate ")
+        (challenge-text
+          (if authed?
+            "second"
+            "loop"))]
+      [(has-prefix? (& conn.buf) "GET /proxy-auth ")
+        "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\nContent-Length: 0\r\n\r\n"]
+      [(has-prefix? (& conn.buf) "POST /auth ")
+        (atomic.atomic-i64-add! (& control) 13 1)
+        (challenge-text "loop")]
       [(has-prefix? (& conn.buf) "GET /close-after ")
         (set! conn.close-flag? true)
         (ok-text "ok")]
@@ -634,7 +696,8 @@
   (pooled? bool)
   (reused? bool)
   (redirects i64)
-  (stale i64))
+  (stale i64)
+  (auth i64))
 
 (defenum Drained
   (DrainedOk byte_buf.ByteBuf bool)
@@ -679,7 +742,8 @@
           pooled?
           reused?
           progress.redirects
-          progress.stale-retries)]
+          progress.stale-retries
+          progress.auth-attempts)]
       [(DrainedFailed reason)
         (io.panic (& (str_cat.str-cat (string.copy label) " body: " reason)))])))
 
@@ -1492,6 +1556,265 @@
     (expect (= (accepts) acc0) "https opened no connection")
     (client.client-close http-client)))
 
+;; Credential requests seen by `provide`.
+(define provider-calls : i64
+  0)
+
+;; The value the loopback server accepts for origin A.
+(define (credential-text) : String
+  "Basic dXNlcjpwYXNz")
+
+(define (origin-a) : url.HttpOrigin
+  (url.http-url-origin
+    (&
+      (parse-url
+        (&
+          (str_cat.str-cat
+            "http://127.0.0.1:"
+            (string.int->string (atomic.atomic-i64-load (& control) 0))
+            "/"))))))
+
+;; Decline or fail by target; otherwise supply origin A's credential for the
+;; first challenge of realm "loop", wherever the challenge came from.
+(define (provide [request : (& request (oauth.ProviderRequest r c))]) : oauth.ProviderResult
+  (+= provider-calls 1)
+  (let
+    [target : String (byte_buf.bytes-to-string request.target)]
+    (cond
+      [(same? (& target) "/auth-decline") (oauth.Decline)]
+      [(same? (& target) "/auth-fail") (oauth.ProviderFailed)]
+      [else
+        (let
+          [text : String (credential-text)]
+          (match (secret.bytes-from-bytes
+            (byte_buf.str-as-bytes (& text))
+            (string-length text))
+            [(SecretBytesOk owner)
+              (oauth.Supply
+                (wire.credential
+                  (origin-a)
+                  0
+                  true
+                  (byte_buf.from-string "loop")
+                  owner))]
+            [(SecretBytesErr _) (oauth.ProviderFailed)]))])))
+
+(define (auth-client [attempts : i64]) : client.HttpClient
+  (let
+    [cfg : client.HttpClientConfig (plain-client-config)]
+    [limits : oauth.DriverLimits (oauth.default-driver-limits)]
+    (set! limits.attempts attempts)
+    (set!
+      cfg.auth
+      (client.ClientAuthProvider (oauth.CredentialProvider provide) limits))
+    (make-client cfg)))
+
+;; Expect a GET to fail with `reason` after `auths` credential attempts.
+(define (expect-auth-error
+  [http-client : (&mut client.HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [base : (& str)]
+  [path : (& str)]
+  [reason : (& str)]
+  [auths : i64]) : unit
+  (let
+    [err
+      (fetch-error
+        http-client
+        state
+        "GET"
+        (parse-url (& (str_cat.str-cat (string.copy base) (string.copy path))))
+        (no-fields)
+        (http.HttpRequestBodyNone)
+        (client.ClientNoBody)
+        path)]
+    [got : String (client.client-error-reason (& err))]
+    (expect (same? (& got) reason) path)
+    (expect (= err.progress.auth-attempts auths) "auth attempts counted")
+    (expect
+      (not (string.contains (& got) "dXNlcjpwYXNz"))
+      "credential absent from the reason")))
+
+(define (check-auth [state : (&mut resolver.Resolver)] [base : (& str)]) : unit
+  (let
+    [http-client (auth-client 3)]
+    ;; A 401 is answered once on a fresh connection, even with an idle one.
+    (let
+      [warm (get (&mut http-client) state base "/fixed" (no-fields) "warm")]
+      (expect warm.pooled? "warm connection pooled")
+      (let
+        [before : i64 (accepts)]
+        [calls : i64 provider-calls]
+        [f (get (&mut http-client) state base "/auth" (no-fields) "auth")]
+        (expect (= f.status 200) "authenticated status")
+        (expect (same? (& f.body) "authed") "authenticated body")
+        (expect (= f.auth 1) "one credential attempt")
+        (expect (= f.redirects 0) "auth is not a redirect")
+        (expect (not f.reused?) "credential sent on a fresh connection")
+        (expect (= (accepts) (+ before 1)) "only the retry dialed")
+        (expect (= provider-calls (+ calls 1)) "provider asked once")
+        (expect f.pooled? "authenticated response pooled")
+        (expect
+          (= (atomic.atomic-i64-load (& control) 12) 1)
+          "server saw the credential once")))
+    ;; A redirect after authentication never carries the credential.
+    (let
+      [b-hits0 (atomic.atomic-i64-load (& control) 11)]
+      [same (get (&mut http-client) state base "/auth-same" (no-fields) "same")]
+      [cross
+        (get (&mut http-client) state base "/auth-cross" (no-fields) "cross")]
+      (expect
+        (same? (& same.body) "none")
+        "same-origin redirect has no credential")
+      (expect (and (= same.auth 1) (= same.redirects 1)) "same-origin counts")
+      (expect
+        (same? (& cross.body) "none")
+        "cross-origin redirect has no credential")
+      (expect
+        (and (= cross.auth 1) (= cross.redirects 1))
+        "cross-origin counts")
+      ;; Origin B's challenge cannot take origin A's credential.
+      (expect-auth-error
+        (&mut http-client)
+        state
+        base
+        "/to-b-auth"
+        "auth-scope-mismatch"
+        1)
+      (expect
+        (= (atomic.atomic-i64-load (& control) 11) b-hits0)
+        "origin B never saw Authorization"))
+    (let
+      [calls : i64 provider-calls]
+      (expect-auth-error
+        (&mut http-client)
+        state
+        base
+        "/auth-again"
+        "auth-repeated-challenges"
+        2)
+      (expect (= provider-calls (+ calls 1)) "repeat stops before the provider")
+      (expect-auth-error
+        (&mut http-client)
+        state
+        base
+        "/auth-decline"
+        "auth-declined"
+        1)
+      (expect-auth-error
+        (&mut http-client)
+        state
+        base
+        "/auth-fail"
+        "auth-provider-failure"
+        1)
+      (expect-auth-error
+        (&mut http-client)
+        state
+        base
+        "/proxy-auth"
+        "proxy-unsupported"
+        0))
+    ;; A request with a body is not retried, one-shot or replayable.
+    (let
+      [calls : i64 provider-calls]
+      [payload : byte_buf.ByteBuf (byte_buf.from-string "once")]
+      [desc
+        (source.HttpBodyDescriptor
+          (source.HttpBodyExact 4)
+          (source.default-source-limits)
+          (http.HttpHeaderPublic))]
+      [capability (source.body-one-shot desc)]
+      (match (source.body-bytes
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))
+        [(HttpBodySourceRejected _ _) (io.panic "auth body-bytes")]
+        [(HttpBodySourceReady attempt)
+          (let
+            [err
+              (fetch-error
+                (&mut http-client)
+                state
+                "POST"
+                (parse-url (& (str_cat.str-cat (string.copy base) "/auth")))
+                (no-fields)
+                (http.HttpRequestBodyFixed 4)
+                (client.ClientOneShot attempt capability)
+                "one-shot auth")]
+            (expect
+              (same?
+                (& (client.client-error-reason (& err)))
+                "auth-body-replay-required")
+              "one-shot body is not replayed")
+            (expect (= err.progress.auth-attempts 0) "no credential for a body"))])
+      (match (source.body-bytes-factory
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic)
+        4)
+        [(HttpBodyFactoryRejected _ _) (io.panic "auth factory")]
+        [(HttpBodyFactoryReady factory capability)
+          (let
+            [err
+              (fetch-error
+                (&mut http-client)
+                state
+                "POST"
+                (parse-url (& (str_cat.str-cat (string.copy base) "/auth")))
+                (no-fields)
+                (http.HttpRequestBodyFixed 4)
+                (client.ClientReplayable factory capability)
+                "replayable auth")]
+            (expect
+              (same?
+                (& (client.client-error-reason (& err)))
+                "auth-body-replay-required")
+              "replayable body is not retried yet"))])
+      (expect (= provider-calls calls) "no provider call for a body")
+      (expect
+        (= (atomic.atomic-i64-load (& control) 13) 2)
+        "each POST sent once"))
+    ;; Callers cannot send their own credential fields.
+    (expect
+      (match (client.client-request
+        (& http-client)
+        (http.HttpMethod (byte_buf.from-string "GET"))
+        (parse-url (& (str_cat.str-cat (string.copy base) "/fixed")))
+        (&
+          (http.headers-append
+            (http.headers-empty)
+            (field "Proxy-Authorization" "Basic cHJveHk6cHc=" true)))
+        (http.HttpRequestBodyNone))
+        [(HttpClientRequestRejected _) true]
+        [(HttpClientRequestOk _) false])
+      "Proxy-Authorization rejected")
+    (expect
+      (match (client.client-request
+        (& http-client)
+        (http.HttpMethod (byte_buf.from-string "GET"))
+        (parse-url (& (str_cat.str-cat (string.copy base) "/fixed")))
+        (&
+          (http.headers-append
+            (http.headers-empty)
+            (field "Authorization" (credential-text) true)))
+        (http.HttpRequestBodyNone))
+        [(HttpClientRequestRejected _) true]
+        [(HttpClientRequestOk _) false])
+      "Authorization rejected")
+    (client.client-close http-client))
+  ;; With one attempt, a second challenge ends the request.
+  (let
+    [http-client (auth-client 1)]
+    (expect-auth-error
+      (&mut http-client)
+      state
+      base
+      "/auth-rotate"
+      "auth-attempts-exhausted"
+      1)
+    (client.client-close http-client)))
+
 (define (run-client [a-port : i64] [v6-port : i64]) : unit
   (let
     [state (make-resolver)]
@@ -1502,6 +1825,7 @@
     (check-validation (&mut state) (& base))
     (check-framing (&mut state) (& base))
     (check-redirects (&mut state) (& base))
+    (check-auth (&mut state) (& base))
     (check-ownership (&mut state) (& base))
     (check-failures (&mut state) (& base) (& host))
     (when

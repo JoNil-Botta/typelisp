@@ -4373,7 +4373,7 @@ evidence	function:stdlib.hashmap.generated.i64.i64/round-capacity	untrusted-inpu
 evidence	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	memory-validity	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	resource-state	fixture|tests/integration/hashmap_slot_update_shape.tl|      (= (scalar.get-value-or (& sm) 1 -1) 30)	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	resource-state	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index 1 7) 5) (return 18))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index 9 7) 7) (return 19))
-evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	untrusted-input	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 15) 9) (return 22))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 0) 0) (return 23))
+evidence	function:stdlib.hashmap.generated.i64.i64/slot-index	untrusted-input	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 15) 15) (return 22))	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.slot-index -1 0) 0) (return 23))
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	lifetime-ownership	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	memory-validity	-	-
 evidence	function:stdlib.hashmap.generated.i64.i64/slot-value-borrowed	resource-state	-	-

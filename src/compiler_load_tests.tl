@@ -7691,3 +7691,111 @@
     (compiler-load-synthetic-provenance-and-windows-paths-ok?)
     (io.panic
       "synthetic provenance tags must not probe disk and Windows backslash paths must normalize consistently")))
+
+(define (compiler-load-stamp-seen-provenance-ok?) : bool
+  (let
+    [mod-comptime : i64 (load.compiler-load-source-path-id "stdlib.comptime")]
+    [mod-other : i64 (load.compiler-load-source-path-id "app.other")]
+    [raw-id : i64 (load.compiler-load-source-path-id "stdlib/comptime.tl")]
+    [other-id : i64 (load.compiler-load-source-path-id "src/other.tl")]
+    [embedded-path : String "<embedded-stdlib>:stdlib/comptime.tl"]
+    [embedded-id : i64 (load.compiler-load-source-path-id (& embedded-path))]
+    [tli-id : i64
+      (load.compiler-load-source-path-id "<tli-stdlib>:stdlib/io.tl")]
+    [dedup-key : i64 (load.compiler-load-source-path-id "dedup:comptime")]
+    [seen0 : sym_i64_env.SymI64Env
+      (sym_i64_env.sym-i64-bind-id
+        (sym_i64_env.sym-i64-bind-id
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-empty)
+            mod-comptime
+            raw-id)
+          mod-other
+          other-id)
+        dedup-key
+        1)]
+    [decls0 : ast.AstDeclList
+      (ast.ast-decl-cons
+        (& (ast.ast-decl-module-id mod-comptime))
+        (& (ast.ast-decl-list-new)))]
+    [paths0 : ast.AstDeclPathList
+      (ast.ast-decl-path-list-prepend-builder-with-owner-id
+        "stdlib/comptime.tl"
+        raw-id
+        (ast.ast-decl-path-list-new))]
+    [modules0 : ast.AstDeclModuleList
+      (ast.ast-decl-module-cons-id
+        mod-comptime
+        (& (ast.ast-decl-module-list-new)))]
+    [stamped : load.ResultCompilerLoadWithPaths
+      (load.compiler-load-stamp-result-provenance-id
+        (load.ResultCompilerLoadWithPaths.Ok decls0 paths0 modules0 seen0)
+        raw-id
+        "stdlib/comptime.tl"
+        (& embedded-path))]
+    [deps : load.CompilerPkgDeps (load.compiler-pkg-deps-empty)]
+    (match stamped
+      [(Ok out-decls out-paths _ out-seen)
+        (let
+          [holder-comptime : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) mod-comptime -1)]
+          [holder-other : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) mod-other -1)]
+          [holder-dedup : i64
+            (sym_i64_env.sym-i64-lookup-id-or (& out-seen) dedup-key -1)]
+          [closure-ok? : bool
+            (not
+              (load.compiler-load-imported-closure-identity-taken?
+                (& out-decls)
+                (& out-paths)
+                out-seen
+                "."
+                (& deps)))]
+          [forged-rejected? : bool
+            (load.compiler-load-imported-closure-identity-taken?
+              (& out-decls)
+              (& out-paths)
+              seen0
+              "."
+              (& deps))]
+          [same-id-ok? : bool
+            (and
+              (load.compiler-load-same-source-path-id? embedded-id embedded-id)
+              (not (load.compiler-load-same-source-path-id? embedded-id raw-id))
+              (not (load.compiler-load-same-source-path-id? raw-id embedded-id)))]
+          [seen-with-tli : sym_i64_env.SymI64Env
+            (sym_i64_env.sym-i64-bind-id
+              out-seen
+              (load.compiler-load-source-path-id "stdlib.io")
+              tli-id)]
+          [reachable : ast.AstDeclPathList
+            (load.compiler-load-package-reachable-paths
+              "src/main.tl"
+              (& (ast.ast-decl-path-list-new))
+              seen-with-tli)]
+          [reachable-clean? : bool true]
+          [saw-other? : bool false]
+          (for [i (iterator.range 0 (ast.ast-decl-path-list-len (& reachable)))]
+            (let
+              [p : String (ast.ast-decl-path-list-get (& reachable) i "")]
+              (when
+                (load.compiler-load-synthetic-provenance-path? (& p))
+                (set! reachable-clean? false))
+              (when (string.eq (& p) "src/other.tl") (set! saw-other? true))))
+          (and
+            (= holder-comptime embedded-id)
+            (= holder-other other-id)
+            (= holder-dedup 1)
+            closure-ok?
+            forged-rejected?
+            same-id-ok?
+            reachable-clean?
+            saw-other?))]
+      [(Err _) false])))
+
+(test
+  compiler-load-stamp-seen-provenance
+  (unless
+    (compiler-load-stamp-seen-provenance-ok?)
+    (io.panic
+      "provenance stamping must update seen holders and keep synthetic tags out of disk path checks")))

@@ -7958,6 +7958,42 @@
     from-provenance-id
     to-provenance-id))
 
+(define (compiler-load-stamp-seen-provenance-ids
+  [seen : sym_i64_env.SymI64Env]
+  [from-provenance-id : i64]
+  [alt-from-provenance-id : i64]
+  [to-provenance-id : i64]) : sym_i64_env.SymI64Env
+  (if (and
+    (= from-provenance-id to-provenance-id)
+    (= alt-from-provenance-id to-provenance-id))
+    seen
+    (let
+      [out : sym_i64_env.SymI64Env seen]
+      [cursor : sym_i64_env.SymI64Env seen]
+      [done : bool false]
+      (while (not done)
+        (match (sym_i64_env.sym-i64-view cursor)
+          [(SymI64ViewNil) (set! done true)]
+          [(SymI64ViewBind key holder rest)
+            (when
+              (and
+                (> holder 1)
+                (or
+                  (= holder from-provenance-id)
+                  (= holder alt-from-provenance-id)))
+              (let
+                [current : i64
+                  (sym_i64_env.sym-i64-lookup-id-or (& out) key -1)]
+                (when
+                  (or
+                    (= current from-provenance-id)
+                    (= current alt-from-provenance-id))
+                  (set!
+                    out
+                    (sym_i64_env.sym-i64-bind-id out key to-provenance-id)))))
+            (set! cursor rest)]))
+      out)))
+
 (define (compiler-load-stamp-result-provenance-id
   [result : ResultCompilerLoadWithPaths]
   [from-id : i64]
@@ -7976,7 +8012,11 @@
             alt-from-id
             to-id)
           modules
-          seen))]
+          (compiler-load-stamp-seen-provenance-ids
+            seen
+            from-id
+            alt-from-id
+            to-id)))]
     [(Err diag) (Err diag)]))
 
 (define (compiler-load-stamp-result-provenance
@@ -8349,10 +8389,14 @@
           ;; Value 1 is a dedup marker. Larger values are source-path ids.
           (when
             (> holder 1)
-            (compiler-load-reachable-path-add!
-              (&mut out)
-              (&mut added)
-              (& (ci.intern-str holder))))
+            (let
+              [holder-path : String (ci.intern-str holder)]
+              (unless
+                (compiler-load-synthetic-provenance-path? (& holder-path))
+                (compiler-load-reachable-path-add!
+                  (&mut out)
+                  (&mut added)
+                  (& holder-path)))))
           (set! cursor rest)]))
     out))
 
@@ -16511,19 +16555,24 @@
   [path : (& str)]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]) : bool
-  (for [index (iterator.range 0 (compiler-pkg-dep-list-count (& deps.ordered)))]
-    (let
-      [dep : CompilerPkgDep (compiler-pkg-dep-list-at (& deps.ordered) index)]
-      (when
-        (compiler-load-path-under-root?
-          path
-          (&
-            (compiler-load-normalize-path
-              (compiler-load-join-root-path
-                (string.copy manifest-dir)
-                (string.copy dep.path)))))
-        (return true))))
-  false)
+  (if (compiler-load-synthetic-provenance-path? path)
+    false
+    (begin
+      (for [index
+        (iterator.range 0 (compiler-pkg-dep-list-count (& deps.ordered)))]
+        (let
+          [dep : CompilerPkgDep
+            (compiler-pkg-dep-list-at (& deps.ordered) index)]
+          (when
+            (compiler-load-path-under-root?
+              path
+              (&
+                (compiler-load-normalize-path
+                  (compiler-load-join-root-path
+                    (string.copy manifest-dir)
+                    (string.copy dep.path)))))
+            (return true))))
+      false)))
 
 (define (compiler-load-same-source-path-id? [a : i64] [b : i64]) : bool
   (or
@@ -16533,9 +16582,15 @@
       (> b 1)
       (ci.intern-renderable-id? a)
       (ci.intern-renderable-id? b)
-      (string.eq
-        (compiler-load-canonical-path (& (ci.intern-str a)))
-        (compiler-load-canonical-path (& (ci.intern-str b)))))))
+      (let
+        [pa : String (ci.intern-str a)]
+        [pb : String (ci.intern-str b)]
+        (and
+          (not (compiler-load-synthetic-provenance-path? (& pa)))
+          (not (compiler-load-synthetic-provenance-path? (& pb)))
+          (string.eq
+            (compiler-load-canonical-path (& pa))
+            (compiler-load-canonical-path (& pb))))))))
 
 ;; A module identity has one recorded holder. A package import that finds its
 ;; module already held by another source would lose its declarations and bind

@@ -61,6 +61,17 @@
   (Fail)
   (Crash))
 
+;; A platform effect's read of one bounded regular entry.
+(defenum Read
+  (Found String)
+  (Missing)
+  (Unreadable))
+
+;; A platform effect's result; a failure carries its reason for diagnostics.
+(defenum Effect
+  (Done)
+  (Failure String))
+
 (define step-pointer : i64
   1)
 (define step-stage : i64

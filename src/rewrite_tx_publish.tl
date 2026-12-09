@@ -17,7 +17,7 @@
 (import stdlib.vector)
 (import (vector.vector core.Candidate core) as candidate_vec)
 (import (vector.vector String) as string_vec)
-(cfg (not windows) (import rewrite_tx_linux as linux))
+(cfg (not windows) (import rewrite_tx_driver as driver))
 
 ;; Side-effect-free observation: no guard, stage, pointer or journal.
 (cfg
@@ -26,7 +26,7 @@
     [root : (& str)]
     [checked : (& checked-l core.Plan)]
     [candidates : (& candidates-l candidate_vec.Vec)]) : core.Outcome
-    (linux.preflight root checked candidates)))
+    (driver.preflight root checked candidates)))
 
 ;; Commit the plan. Every refusal or handled failure leaves the complete old
 ;; set authoritative; Interrupted and RecoveryRequired leave a record that
@@ -40,7 +40,7 @@
     [fault : (-> i64 i64 core.Fault)]
     [cancel : (-> bool)]
     [deadline-ms : i64]) : core.Outcome
-    (linux.commit root checked candidates fault cancel deadline-ms)))
+    (driver.commit root checked candidates fault cancel deadline-ms)))
 
 ;; Finish the transaction whose pointer lives in directory `path` (relative
 ;; to `root`): the complete old set under restore-old, the complete new set
@@ -53,13 +53,13 @@
     [fault : (-> i64 i64 core.Fault)]
     [cancel : (-> bool)]
     [deadline-ms : i64]) : core.Outcome
-    (linux.recover root path fault cancel deadline-ms)))
+    (driver.recover root path fault cancel deadline-ms)))
 
 ;; Levels from `dir` up to its pointer's coordinator; -1 without a pointer.
 (cfg
   (not windows)
   (define (pending-levels [dir : (& str)]) : i64
-    (linux.pending-levels dir)))
+    (driver.pending-levels dir)))
 
 ;; Windows: the same entry points refuse before any side effect.
 (cfg

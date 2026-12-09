@@ -31,7 +31,9 @@ check() {
     echo "check-arch-ratchet: base $base .. HEAD $head"
     g cat-file blob "$head:$TABLE" > "$WORK/table" || die "cannot read $TABLE at HEAD"
     g ls-tree -r --name-only "$head" > "$WORK/tracked" || die "cannot list tracked files at HEAD"
-    awk -F '\t' -v table="$TABLE" '
+    # The validator re-emits the data rows newline-terminated and counts them,
+    # so no row is skipped by `read` (a final row without newline included).
+    awk -F '\t' -v table="$TABLE" -v count="$WORK/count" '
         function fail(m) { print "check-arch-ratchet: " table ":" FNR ": " m > "/dev/stderr"; bad = 1; exit 1 }
         FNR == 1 { if ($0 != "name\tglobs\ttracker") fail("header must be name<TAB>globs<TAB>tracker"); next }
         {
@@ -40,12 +42,14 @@ check() {
                 fail("malformed row (name<TAB>glob,glob<TAB>#N): " $0)
             if (seen[$1]++) fail("duplicate row: " $1)
             rows++
+            print
         }
-        END { if (bad) exit 1; if (!rows) fail("no rows") }
-    ' "$WORK/table" || die "invalid $TABLE"
+        END { if (bad) exit 1; if (!rows) fail("no rows"); print rows > count }
+    ' "$WORK/table" > "$WORK/rows" || die "invalid $TABLE"
     status=0
+    checked=0
     while IFS=$TAB read -r name globs tracker; do
-        [ "$name" = name ] && continue
+        checked=$((checked + 1))
         set -f
         old_ifs=$IFS
         IFS=,
@@ -67,7 +71,8 @@ check() {
             echo "check-arch-ratchet: FAIL: $name grew by +$net net LOC; shrink it (see $tracker)" >&2
             status=1
         fi
-    done < "$WORK/table"
+    done < "$WORK/rows"
+    [ "$checked" = "$(cat "$WORK/count")" ] || die "checked $checked rows of $(cat "$WORK/count") in $TABLE"
     [ "$status" -eq 0 ] || exit 1
     echo "check-arch-ratchet: passed"
 }
@@ -99,6 +104,10 @@ self_test() {
     st_case missing-glob-fails 1 'sub/b\*.tl matches no tracked file at HEAD; drop that path'
     printf 'name\tglobs\ttracker\nold\ta.tl\t1\n' > "$r/$TABLE" && commit malformed
     st_case malformed-row-fails 1 'malformed row'
+    printf 'name\tglobs\ttracker\nold\ta.tl\t#1' > "$r/$TABLE" && lines a.tl 13 && commit no-final-newline
+    st_case no-final-newline-checked 1 'FAIL: old grew by +3'
+    printf 'name\tglobs\ttracker\nname\ta.tl\t#1\n' > "$r/$TABLE" && commit row-named-name
+    st_case row-named-name-checked 1 'FAIL: name grew by +3'
     git -C "$r" checkout -q -B main origin/main && lines a.tl 12 && commit on-base &&
         git -C "$r" update-ref refs/remotes/origin/main HEAD
     st_case head-on-base-uses-parent 1 'old grew by +2'
